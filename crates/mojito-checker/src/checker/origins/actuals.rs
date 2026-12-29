@@ -341,10 +341,10 @@ impl Checker<'_> {
     pub(in crate::checker) fn receiver_reference_actual(
         &self,
         object: &Expr,
-        signature: &mojito_types::origin::RefSig,
+        reference: &mojito_types::origin::RefTy,
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
         let mutable = matches!(
-            signature.mutability,
+            reference.mutability,
             mojito_types::origin::Mutability::Mutable
         );
         self.reference_actual_lending(object, mutable, mojito_types::origin::Mutability::Immutable)
@@ -361,7 +361,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn solving_reference_actual(
         &self,
         expr: &Expr,
-        signature: &mojito_types::origin::RefSig,
+        reference: &mojito_types::origin::RefTy,
     ) -> Option<mojito_types::origin::RefTy> {
         use mojito_types::origin::{Origin, RefTy};
         // A `ref[o]` binding of the enclosing signature lends `o` itself
@@ -382,7 +382,7 @@ impl Checker<'_> {
                 ..reference
             });
         }
-        self.receiver_reference_actual(expr, signature).ok()
+        self.receiver_reference_actual(expr, reference).ok()
     }
 
     /// The place a borrow of a non-place expression lends, as upstream's
@@ -896,7 +896,7 @@ impl Checker<'_> {
                     .get(method)?
                     .iter()
                     .find(|signature| signature.returns_reference)?;
-                let declared = &signature.call_ref_return()?;
+                let references = signature.references();
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
                 // (`ref[origin_of(self)._get_owned_interior["element"]]`)
@@ -904,16 +904,12 @@ impl Checker<'_> {
                 // itself carries an abstract origin resolves abstractly; a
                 // concrete receiver place leaves the call's concrete record
                 // to the caller's `reference_actual`.
-                if sig_origin_self_rooted(&declared.origin) {
+                if references.result_is_self_rooted() {
                     let receiver = self.returned_reference_parameter_origin(object)?;
-                    return Some(super::subst::substitute_sig_origin_with_self(
-                        &declared.origin,
-                        &[],
-                        Some(receiver),
-                    ))
-                    .filter(is_abstract);
+                    return references.result_at(&receiver).filter(is_abstract);
                 }
-                let mut origin = instantiate_sig_origin(
+                let declared = references.receiver_result()?;
+                let mut origin = instantiate_bound_origin(
                     &declared.origin,
                     &info.instance_origin_bindings(arguments),
                 );
@@ -1382,16 +1378,12 @@ impl Checker<'_> {
             .get(method)?
             .iter()
             .find(|signature| signature.overload.as_deref() == qualifier)?
-            .call_ref_return()?;
-        if !sig_origin_self_rooted(&declared.origin) {
+            .references();
+        if !declared.result_is_self_rooted() {
             return None;
         }
         let receiver = self.returned_reference_parameter_origin(object)?;
-        Some(super::subst::substitute_sig_origin_with_self(
-            &declared.origin,
-            &[],
-            Some(receiver),
-        ))
+        declared.result_at(&receiver)
     }
 
     /// `ty` with the origin binder `slot` of the struct at `path` below it
@@ -1520,21 +1512,6 @@ fn origin_at_receiver(
         }
         Origin::Param(_) => None,
         _ => origin.pointer_loan_origin(),
-    }
-}
-
-/// Whether every member of a declared reference contract is rooted at the
-/// callee's own `self` (`ref[self]`, `ref[origin_of(self.xs)]`, a projection
-/// such as `._get_owned_interior["element"]`, or a union of those).
-fn sig_origin_self_rooted(origin: &mojito_types::origin::SigOrigin) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match origin {
-        SigOrigin::Self_ => true,
-        SigOrigin::Projected(base, _) => sig_origin_self_rooted(base),
-        SigOrigin::Union(members) => {
-            !members.is_empty() && members.iter().all(sig_origin_self_rooted)
-        }
-        _ => false,
     }
 }
 

@@ -506,10 +506,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
-                instantiated.bound_ref_return(self, &reference)
-            });
+            let references = instantiated.references(self, sig, info.params.decls());
             let declared_ret = instantiated.bound_result(self, sig.result_handle(self.ctx));
             let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
@@ -587,10 +584,7 @@ impl Checker<'_> {
                     } else {
                         None
                     },
-                    self_ref: None,
-                    declared_self_ref: None,
-                    ref_params: sig.contracts().params,
-                    ref_return,
+                    references,
                     param_types: params,
                     param_decls: sig.declared.clone(),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,

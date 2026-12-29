@@ -1631,8 +1631,8 @@ impl Ty {
 
     /// The `!lit.ref` this is as the type of a signature's argument passed by
     /// `convention`, when it types the argument's address: a `ref` one's, or
-    /// a `mut` or `read` one's over its implicit origin. A `read` argument
-    /// of a reference type is typed by its value.
+    /// any other one's over its implicit origin. A `read` argument of a
+    /// reference type is typed by its value.
     pub fn argument_reference(
         &self,
         convention: Option<ArgConvention>,
@@ -2081,8 +2081,9 @@ pub struct FuncTy {
     pub environment: crate::origin::CallableEnvironment,
     /// Each regular parameter's type, as upstream's function type types its
     /// input. A `ref` one's is the `!lit.ref<T, o>` over the origin its
-    /// clause names; a `mut` one's and a memory-only `read` one's is a
-    /// `!lit.ref<T, *[0,k]>` over its implicit origin
+    /// clause names; a `mut` one's, and a memory-only one's of any other
+    /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
+    /// origin
     /// ([`Origin::Implicit`](crate::origin::Origin::Implicit)).
     /// [`Self::value_ty`] reads `T`.
     pub params: Vec<Ty>,
@@ -2195,20 +2196,27 @@ impl FuncTy {
         }
     }
 
-    /// The regular parameter typed over the implicit origin `*[0,index]`.
+    /// The regular parameter whose own the implicit origin `*[0,index]` is:
+    /// the one typed over it that is no `ref`, or the first `ref` one where
+    /// none is.
     pub fn implicit_owner(&self, index: u32) -> Option<usize> {
-        (0..self.params.len()).find(|&at| {
-            self.ref_argument(at).is_some_and(|reference| {
+        let over = |at: &usize| {
+            self.ref_argument(*at).is_some_and(|reference| {
                 reference.origin == crate::origin::Origin::Implicit { depth: 0, index }
             })
-        })
+        };
+        let clause = |at: &usize| self.conventions.get(*at) == Some(&Some(ArgConvention::Ref));
+        (0..self.params.len())
+            .filter(over)
+            .find(|at| !clause(at))
+            .or_else(|| (0..self.params.len()).find(over))
     }
 
     /// The `!lit.ref` of each `ref` parameter, then of the `ref` result, as
     /// two function types compare them: an implicit origin is named by the
-    /// parameter typed over it, since how many precede it differs with what
-    /// else the two take by address. A `mut` or `read` parameter's origin is
-    /// its own, and says no more than its convention.
+    /// parameter whose own it is, since how many precede it differs with what
+    /// else the two take by address. Any other parameter's origin is its own,
+    /// and says no more than its convention.
     fn reference_contracts(&self) -> Vec<Option<crate::origin::RefTy>> {
         let count = self.params.len() as u32;
         let named = |reference: &crate::origin::RefTy| crate::origin::RefTy {

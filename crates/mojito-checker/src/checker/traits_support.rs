@@ -213,10 +213,10 @@ pub(super) fn method_satisfies_requirement(
     ) {
         return Ok(false);
     }
-    let (got_contracts, required_contracts) =
-        (canonical_contracts(got), canonical_contracts(required));
-    if got_contracts.receiver != required_contracts.receiver
-        || got_contracts.params != required_contracts.params
+    let (got_references, required_references) =
+        (canonical_references(got), canonical_references(required));
+    if got_references.receiver != required_references.receiver
+        || got_references.arguments != required_references.arguments
     {
         return Ok(false);
     }
@@ -341,10 +341,10 @@ pub(super) fn own_origins_past(
     Ok(shifted_sig)
 }
 
-/// Whether `a` and `b` return one `ref` contract up to their own binders,
-/// each named by its place in its method's list ([`canonical_contracts`]).
+/// Whether `a` and `b` return one `ref` type up to their own binders, each
+/// named by its place in its method's list ([`canonical_references`]).
 pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {
-    canonical_contracts(a).result == canonical_contracts(b).result
+    canonical_references(a).result == canonical_references(b).result
 }
 
 /// Whether `got` returns a `ref` within the subtree `required`'s result
@@ -353,20 +353,16 @@ pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {
 /// as upstream's `EnumLike` lets a witness choose any origin within the
 /// subject's subtree.
 pub(super) fn ref_return_within_subtree(got: &MethodSig, required: &MethodSig) -> bool {
-    use mojito_types::origin::{OriginSeg, SigOrigin};
-    fn flatten(origin: &SigOrigin) -> (&SigOrigin, Vec<OriginSeg>) {
+    use mojito_types::origin::{Origin, OriginSeg};
+    fn flatten(origin: &Origin) -> (&Origin, &[OriginSeg]) {
         match origin {
-            SigOrigin::Projected(base, path) => {
-                let (root, mut segments) = flatten(base);
-                segments.extend(path.iter().cloned());
-                (root, segments)
-            }
-            other => (other, Vec::new()),
+            Origin::Projected(base, path) => (base, path),
+            other => (other, &[]),
         }
     }
     let (Some(got), Some(required)) = (
-        canonical_contracts(got).result,
-        canonical_contracts(required).result,
+        canonical_references(got).result,
+        canonical_references(required).result,
     ) else {
         return false;
     };
@@ -502,8 +498,8 @@ fn same_signature(
 /// `method` with its own origin binders and their `mut=` binders named by
 /// their place in the own list wherever its signature types read them
 /// (`V[m, Int, o]` for `v: V[Int, o]` over `m: Bool, //, o:
-/// Origin[mut=m]`), as [`canonical_contracts`] names them in a `ref`
-/// contract. Neither is an argument binder, so [`same_signature`] leaves both
+/// Origin[mut=m]`), as [`canonical_references`] names them in a `ref`
+/// type. Neither is an argument binder, so [`same_signature`] leaves both
 /// where a type names them; each declaration's own
 /// binder ids name its owner, and a method numbers its own origin ids past
 /// every origin its owner declares.
@@ -584,106 +580,139 @@ fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamB
     renamed
 }
 
-/// `method`'s `ref` contracts with its own binders named by position
-/// ([`canonical_ref_sig`]).
-fn canonical_contracts(method: &MethodSig) -> CallableContracts {
-    let canonical = canonical_ref_sig(method);
-    let contracts = method.contracts();
-    CallableContracts {
-        receiver: contracts.receiver.as_ref().map(&canonical),
-        params: (contracts.params.iter())
-            .map(|contract| contract.as_ref().map(&canonical))
-            .collect(),
-        result: contracts.result.as_ref().map(&canonical),
-    }
+/// The `ref` types of `method`, their referents left out, as two methods
+/// compare them: its own binders named by position ([`OwnBinders`]), and an
+/// implicit origin by the argument whose own it is, since how many precede it
+/// differs with what else the two take by address.
+fn canonical_references(method: &MethodSig) -> CallReferences {
+    use mojito_types::origin::{Origin, RefTy};
+    let binders = OwnBinders::of(method);
+    let references = CallReferences::of_method(method, &|_| false, &|_| None);
+    let named = |index: u32| match references.owner(index) {
+        Some(CalleeArgument::Receiver) => 0,
+        Some(CalleeArgument::Regular(at)) => at as u32 + 1,
+        None => index,
+    };
+    references.clone().map(&|reference| RefTy {
+        referent: Ty::none(),
+        origin: binders.origin(&match reference.origin.map_implicit(&named) {
+            Origin::Union(members) => Origin::union(members),
+            origin => origin,
+        }),
+        mutability: binders.mutability(&reference.mutability),
+        address_space: binders.address_space(&reference.address_space),
+    })
 }
 
 /// The origins `method`'s view result binds, its own binders named by
-/// position ([`canonical_ref_sig`]).
+/// position ([`OwnBinders`]).
 fn canonical_view_return(method: &MethodSig) -> Vec<ViewReturnOrigin> {
-    let canonical = canonical_ref_sig(method);
-    (method.view_return.iter())
-        .map(|view| ViewReturnOrigin {
-            sig: canonical(&view.sig),
-            ..view.clone()
-        })
-        .collect()
-}
-
-/// A contract of `method` with the method's own binders named by position: each origin binder by its place among the
-/// declared origin binders, each value binder an address space reads by
-/// [`canonical_binder_refs`]. A method's own origin ids are numbered past
-/// its owner's, so a requirement and a parametric struct's witness spell
-/// one binder differently.
-fn canonical_ref_sig(
-    method: &MethodSig,
-) -> impl Fn(&mojito_types::origin::RefSig) -> mojito_types::origin::RefSig + '_ {
-    use mojito_types::origin::{
-        InteriorTag, Mutability, Origin, OriginParamId, OriginSeg, RefSig, SigOrigin,
-    };
-    fn rename(
-        origin: &SigOrigin,
-        origins: &HashMap<OriginParamId, OriginParamId>,
-        own: &dyn Fn(usize) -> Option<usize>,
-    ) -> SigOrigin {
+    use mojito_types::origin::{RefSig, SigOrigin};
+    fn contract(origin: &SigOrigin, binders: &OwnBinders<'_>) -> SigOrigin {
         match origin {
-            SigOrigin::Bound(Origin::Param(id)) => {
-                SigOrigin::Bound(Origin::Param(origins.get(id).copied().unwrap_or(*id)))
-            }
+            SigOrigin::Bound(origin) => SigOrigin::Bound(binders.origin(origin)),
             SigOrigin::Projected(base, path) => SigOrigin::Projected(
-                Box::new(rename(base, origins, own)),
+                Box::new(contract(base, binders)),
                 path.iter()
-                    .map(|segment| match segment {
-                        OriginSeg::Interior(InteriorTag::Binder(index)) => {
-                            OriginSeg::Interior(InteriorTag::Binder(own(*index).unwrap_or(*index)))
-                        }
-                        other => other.clone(),
-                    })
+                    .map(|segment| binders.segment(segment))
                     .collect(),
             ),
             SigOrigin::Union(members) => SigOrigin::Union(
-                members
-                    .iter()
-                    .map(|member| rename(member, origins, own))
+                (members.iter())
+                    .map(|member| contract(member, binders))
                     .collect(),
             ),
             other => other.clone(),
         }
     }
-    let origins: HashMap<OriginParamId, OriginParamId> = own_origin_slots(method).collect();
-    let context = ParamContext::shared();
-    let values = canonical_binder_refs(method);
-    // An interior tag binder's index counts the owner's parameters, as each
-    // own origin binder's id does, so the first one shows how many there are.
-    let declared = || {
-        method
-            .declared
-            .decls()
-            .iter()
+    let binders = OwnBinders::of(method);
+    (method.view_return.iter())
+        .map(|view| ViewReturnOrigin {
+            sig: RefSig {
+                origin: contract(&view.sig.origin, &binders),
+                mutability: binders.mutability(&view.sig.mutability),
+                address_space: binders.address_space(&view.sig.address_space),
+            },
+            ..view.clone()
+        })
+        .collect()
+}
+
+/// A method's own binders named by position: each origin binder by its place
+/// among the declared origin binders, each value binder an address space
+/// reads by [`canonical_binder_refs`]. A method's own origin ids are numbered
+/// past its owner's, so a requirement and a parametric struct's witness spell
+/// one binder differently.
+struct OwnBinders<'m> {
+    method: &'m MethodSig,
+    origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::OriginParamId>,
+    values: mojito_types::param_expr::ParamBindings,
+}
+
+impl<'m> OwnBinders<'m> {
+    fn of(method: &'m MethodSig) -> Self {
+        Self {
+            method,
+            origins: own_origin_slots(method).collect(),
+            values: canonical_binder_refs(method),
+        }
+    }
+
+    fn origin(&self, origin: &mojito_types::origin::Origin) -> mojito_types::origin::Origin {
+        use mojito_types::origin::Origin;
+        match origin {
+            Origin::Param(id) => Origin::Param(self.origins.get(id).copied().unwrap_or(*id)),
+            Origin::Projected(base, path) => Origin::Projected(
+                Box::new(self.origin(base)),
+                path.iter().map(|segment| self.segment(segment)).collect(),
+            ),
+            Origin::Union(members) => {
+                Origin::Union(members.iter().map(|member| self.origin(member)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// An interior tag binder's index as the own list's canonical slot. It
+    /// counts the owner's parameters, as each own origin binder's id does, so
+    /// the first one shows how many there are.
+    fn segment(
+        &self,
+        segment: &mojito_types::origin::OriginSeg,
+    ) -> mojito_types::origin::OriginSeg {
+        use mojito_types::origin::{InteriorTag, OriginSeg};
+        let OriginSeg::Interior(InteriorTag::Binder(index)) = segment else {
+            return segment.clone();
+        };
+        let declared = || {
+            (self.method.declared.decls().iter())
+                .enumerate()
+                .filter(|(_, decl)| !decl.is_pack_list())
+        };
+        let own = declared()
             .enumerate()
-            .filter(|(_, decl)| !decl.is_pack_list())
-    };
-    let owner_params = declared()
-        .enumerate()
-        .find_map(|(index, (_, decl))| match decl {
-            ParamDecl::Origin { origin, .. } => (origin.0 as usize).checked_sub(index),
-            _ => None,
-        });
-    // An interior tag binder's index as the own list's canonical slot.
-    let own = move |index: usize| {
-        owner_params
+            .find_map(|(index, (_, decl))| match decl {
+                ParamDecl::Origin { origin, .. } => (origin.0 as usize).checked_sub(index),
+                _ => None,
+            })
             .and_then(|owner| index.checked_sub(owner))
             .and_then(|own| declared().nth(own))
-            .map(|(slot, _)| CANONICAL_ORIGIN_BASE as usize + slot)
-    };
-    let mutability = move |sig: &RefSig| match &sig.mutability {
-        Mutability::Param(binder) => method
-            .declared
-            .decls()
-            .iter()
+            .map(|(slot, _)| CANONICAL_ORIGIN_BASE as usize + slot);
+        OriginSeg::Interior(InteriorTag::Binder(own.unwrap_or(*index)))
+    }
+
+    fn mutability(
+        &self,
+        mutability: &mojito_types::origin::Mutability,
+    ) -> mojito_types::origin::Mutability {
+        use mojito_types::origin::Mutability;
+        let Mutability::Param(binder) = mutability else {
+            return mutability.clone();
+        };
+        (self.method.declared.decls().iter())
             .position(|decl| *decl.id() == binder.id)
             .map_or_else(
-                || sig.mutability.clone(),
+                || mutability.clone(),
                 |slot| {
                     Mutability::param(mojito_types::param_expr::ParamRef {
                         id: ParamId::new(
@@ -693,22 +722,22 @@ fn canonical_ref_sig(
                         name: format!("${slot}").into(),
                     })
                 },
+            )
+    }
+
+    fn address_space(
+        &self,
+        space: &mojito_types::types::AddressSpaceSlot,
+    ) -> mojito_types::types::AddressSpaceSlot {
+        use mojito_types::types::AddressSpaceSlot;
+        match space {
+            AddressSpaceSlot::Expr(expr) => AddressSpaceSlot::Expr(
+                ParamContext::shared()
+                    .replace(expr, &self.values)
+                    .unwrap_or_else(|_| expr.clone()),
             ),
-        _ => sig.mutability.clone(),
-    };
-    move |sig: &RefSig| RefSig {
-        origin: rename(&sig.origin, &origins, &own),
-        mutability: mutability(sig),
-        address_space: match &sig.address_space {
-            mojito_types::types::AddressSpaceSlot::Expr(expr) => {
-                mojito_types::types::AddressSpaceSlot::Expr(
-                    context
-                        .replace(expr, &values)
-                        .unwrap_or_else(|_| expr.clone()),
-                )
-            }
-            known @ mojito_types::types::AddressSpaceSlot::Known(_) => known.clone(),
-        },
+            known @ AddressSpaceSlot::Known(_) => known.clone(),
+        }
     }
 }
 

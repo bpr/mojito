@@ -38,56 +38,7 @@
 use super::*;
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::lit::types::RefType;
-use mojito_types::origin::{
-    AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace, RefSig,
-};
-
-/// The declared `ref` contracts of a call's callee, which decide the `ref`
-/// arguments it reaches mutably: only an origin the declaration itself makes
-/// mutable (`ref[o] b` over `o: MutOrigin`) grants that. A `ref` whose
-/// mutability the call infers is an immutable access whatever it is passed,
-/// as at the pin, which runs `f(s, s)` over `f(ref b: String, c: String)`.
-#[derive(Clone, Copy)]
-pub(in crate::checker) struct RefContracts<'a> {
-    parameters: &'a [Option<RefSig>],
-    receiver: Option<&'a RefSig>,
-}
-
-impl<'a> RefContracts<'a> {
-    /// The contracts of a callee that takes no receiver.
-    pub(in crate::checker) const fn of_parameters(parameters: &'a [Option<RefSig>]) -> Self {
-        Self {
-            parameters,
-            receiver: None,
-        }
-    }
-
-    pub(in crate::checker) fn of_method(resolved: &'a MethodCallResolution) -> Self {
-        Self {
-            parameters: &resolved.ref_params,
-            receiver: resolved.declared_self_ref.as_ref(),
-        }
-    }
-
-    /// Whether the callee reaches parameter `index`, passed by
-    /// `convention`, mutably.
-    pub(in crate::checker) fn writes_parameter(
-        self,
-        index: usize,
-        convention: Option<ArgConvention>,
-    ) -> bool {
-        writes(
-            convention,
-            self.parameters.get(index).and_then(Option::as_ref),
-        )
-    }
-
-    /// Whether the callee reaches its receiver, passed by `convention`,
-    /// mutably.
-    pub(in crate::checker) fn writes_receiver(self, convention: Option<ArgConvention>) -> bool {
-        writes(convention, self.receiver)
-    }
-}
+use mojito_types::origin::{AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace};
 
 /// What a call's exclusivity is judged against besides its arguments: the
 /// callee's name, its parameter names and types, and how it reaches the
@@ -102,7 +53,7 @@ pub(in crate::checker) struct ExclusivityCallee<'a> {
     pub(in crate::checker) declared: &'a [AstType],
     /// The parameter types this call binds, type parameters substituted.
     pub(in crate::checker) bound: &'a [AstType],
-    pub(in crate::checker) references: RefContracts<'a>,
+    pub(in crate::checker) references: &'a CallReferences,
     /// What the callee's signature declares, its origin binders bound for
     /// this call.
     pub(in crate::checker) accesses: std::borrow::Cow<'a, AccessContract>,
@@ -118,7 +69,7 @@ impl<'a> ExclusivityCallee<'a> {
         (call, name): (&'a SourceSpan, &'a str),
         parameter_names: &'a [String],
         (declared, bound): (&'a [AstType], &'a [AstType]),
-        references: &'a [Option<RefSig>],
+        references: &'a CallReferences,
         accesses: std::borrow::Cow<'a, AccessContract>,
         collected: Option<&'a CollectedArguments<'a>>,
     ) -> Self {
@@ -128,7 +79,7 @@ impl<'a> ExclusivityCallee<'a> {
             parameter_names,
             declared,
             bound,
-            references: RefContracts::of_parameters(references),
+            references,
             accesses,
             collected,
             initializer: false,
@@ -424,7 +375,7 @@ impl Checker<'_> {
             access.own = self.own_places(
                 argument,
                 convention,
-                callee.references.writes_parameter(index, convention),
+                callee.references.writes_argument(index, convention),
                 (nested, declared),
             );
             self.record_carried_accesses(
@@ -606,7 +557,7 @@ impl Checker<'_> {
     }
 
     /// An argument passed by reference (`mut`/`ref`) reaches its own place,
-    /// mutably where the callee `writes` it ([`RefContracts`]) and, for a
+    /// mutably where the callee `writes` it ([`CallReferences::writes_argument`]) and, for a
     /// `ref` one, does not only read (`nested`), and a reference to one of
     /// several places each of them; one read by borrow reaches it
     /// immutably, a `^` lent to a read parameter included; one moved from
@@ -834,18 +785,6 @@ enum CarriedSlots {
     Declared,
     /// An argument's own type's `OriginSet` slots alone.
     Sets,
-}
-
-/// Whether a callee reaches an argument passed by `convention`, declared by
-/// `contract` when it is a `ref` one, mutably ([`RefContracts`]).
-fn writes(convention: Option<ArgConvention>, contract: Option<&RefSig>) -> bool {
-    match convention {
-        Some(ArgConvention::Mut) => true,
-        Some(ArgConvention::Ref) => contract.is_some_and(|contract| {
-            contract.mutability == mojito_types::origin::Mutability::Mutable
-        }),
-        _ => false,
-    }
 }
 
 /// `place`'s projections, rooted at each of `referents` instead.

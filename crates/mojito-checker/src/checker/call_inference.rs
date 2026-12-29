@@ -16,6 +16,7 @@ use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::PayloadTyArg;
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
 /// A call typed against one callable: its result, rank, error type, the
@@ -1616,11 +1617,7 @@ impl Checker<'_> {
                 got: param_args.len(),
             });
         }
-        let super::origins::CallableContracts {
-            params: ref_params,
-            result: ref_return,
-            ..
-        } = super::origins::CallableContracts::of(func, &[]);
+        let references = CallReferences::of(func, &[], &|_| false, &|_| None);
         let params: Vec<Ty> = func.value_types().cloned().collect();
         let ret = func.result_ty().clone();
         let FuncTy {
@@ -1758,23 +1755,21 @@ impl Checker<'_> {
         // Borrow check (mutable-XOR-shared), root-sensitive: within one call a
         // variable borrowed exclusively (`mut`/`ref`) or moved (`^`) may not be
         // borrowed again — mutably, shared, or moved.
+        let call = CallArguments {
+            slots: &slots,
+            conventions: &conventions,
+            names: &names,
+            callee: name,
+            overflow: &overflow,
+            args,
+            kwargs,
+        };
         let (effective_conventions, return_ref) = self
-            .solve_open_call_origins(
-                &slots,
-                &conventions,
-                (
-                    &ref_params,
-                    self.bind_ref_sig_pack_origin(ref_return.as_ref(), &overflow, args)?
-                        .as_ref(),
-                    &|_| false,
-                ),
-                args,
-                kwargs,
-                super::origins::CalleeArguments {
-                    names: &names,
-                    receiver: super::origins::CalleeReceiver::Absent,
-                },
-            )
+            .solve_call_origins(&call, &references)
+            .and_then(|(effective, origins)| {
+                let returned = self.call_reference_result(&call, &references, origins, None)?;
+                Ok((effective, returned))
+            })
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
         let bound = self.type_handles(&params)?;
@@ -1783,7 +1778,7 @@ impl Checker<'_> {
                 (span, name),
                 &names,
                 (&bound, &bound),
-                &ref_params,
+                &references,
                 signature.map_or_else(Default::default, |signature| {
                     std::borrow::Cow::Borrowed(&signature.accesses)
                 }),
@@ -1897,8 +1892,6 @@ impl Checker<'_> {
                 "generic call inference received non-generic callee '{name}'"
             )));
         };
-        let contracts = super::origins::CallableContracts::of(func, binders);
-        let ref_params = &contracts.params;
         let patterns: Vec<Ty> = func.value_types().cloned().collect();
         let default_solves = signature.map_or(&[][..], |signature| &signature.default_solves);
         let decls = &*ParamDecl::argument_view(binders);
@@ -1959,7 +1952,9 @@ impl Checker<'_> {
             let actual = solving(arg, pattern, (&solve_params, &solve_actuals))?;
             let actual = self.callable_bound_argument(name, &names[i], arg, actual, pattern)?;
             let (solve_param, solve_actual) = self.reference_solve_pair(
-                ref_params.get(i).and_then(Option::as_ref),
+                func.ref_argument(i)
+                    .filter(|_| conventions[i] == Some(ArgConvention::Ref))
+                    .map(|reference| (names[i].as_str(), reference)),
                 (pattern, actual),
                 arg,
                 binders,
@@ -2028,13 +2023,8 @@ impl Checker<'_> {
         if spread_binding == Some(SpreadBinding::Concatenated) {
             Self::reject_concatenation_into_bracket(name, decls, &tyargs)?;
         }
-        let (use_params, params, variadic, ret, ref_return) = self.bound_generic_callee(
-            func,
-            contracts.result,
-            origins.as_ref(),
-            &use_params,
-            binders,
-        );
+        let (use_params, params, variadic, ret) =
+            self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
         let bracket = explicit
             .origins()
             .iter()
@@ -2092,28 +2082,28 @@ impl Checker<'_> {
         let collector = (name, *variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
-        let (ref_params, ref_return) = closed_call_ref_sigs(
-            (ref_params, ref_return.as_ref()),
-            &|ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone()),
-            &|index| super::origins::declared_projection_operand(binders, &declared, index),
-        );
+        let solved = |id| origins.as_ref()?.operand(id, self);
+        let references = CallReferences::of(func, binders, &open, &solved).map(&|mut reference| {
+            super::origins::bind_origin_operands(&mut reference.origin, &|index| {
+                super::origins::declared_projection_operand(binders, &declared, index)
+            });
+            close_address_space(reference, &|ty| resolve(ty).unwrap_or_else(|_| ty.clone()))
+        });
+        let call = CallArguments {
+            slots: &slots,
+            conventions,
+            names,
+            callee: name,
+            overflow: &overflow,
+            args,
+            kwargs,
+        };
         let (effective_conventions, return_ref) = self
-            .solve_open_call_origins(
-                &slots,
-                conventions,
-                (
-                    &ref_params,
-                    self.bind_ref_sig_pack_origin(ref_return.as_ref(), &overflow, args)?
-                        .as_ref(),
-                    &open,
-                ),
-                args,
-                kwargs,
-                super::origins::CalleeArguments {
-                    names,
-                    receiver: super::origins::CalleeReceiver::Absent,
-                },
-            )
+            .solve_call_origins(&call, &references)
+            .and_then(|(effective, origins)| {
+                let returned = self.call_reference_result(&call, &references, origins, None)?;
+                Ok((effective, returned))
+            })
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
         let declared_types = self.type_handles(&params)?;
         let bound = self.bound_parameter_types(&params, resolve)?;
@@ -2126,7 +2116,7 @@ impl Checker<'_> {
         let (slot_types, gathers) = ((&declared_types[..], &bound[..]), Some(&collected));
         let site = (span, name);
         let aliasing =
-            ExclusivityCallee::of_function(site, names, slot_types, &ref_params, accesses, gathers);
+            ExclusivityCallee::of_function(site, names, slot_types, &references, accesses, gathers);
         self.check_free_call_aliasing(&aliasing, &effective_conventions, &slots, args, kwargs)?;
         let facts = self.declared_slots(conventions, &declared_types, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
@@ -3261,25 +3251,18 @@ impl Checker<'_> {
     /// struct's is its instance's.
     pub(super) fn reference_solve_pair(
         &self,
-        signature: Option<&mojito_types::origin::RefSig>,
+        reference: Option<(&str, &RefTy)>,
         (parameter, actual): (AstType, AstType),
         argument: &Expr,
         decls: &[ParamDecl],
     ) -> Result<(AstType, AstType), TypeError> {
-        use mojito_types::origin::{Mutability, Origin, SigOrigin};
-        let binder = signature.and_then(|signature| match signature.origin {
-            SigOrigin::Bound(Origin::Param(id))
-                if super::origins::declared_origin_binders(decls).any(|own| own == id) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        });
+        let binder = reference.and_then(|reference| own_origin_parameter(reference, decls));
+        let reference = reference.map(|(_, reference)| reference);
         let lent = binder
-            .and(signature)
-            .and_then(|signature| self.solving_reference_actual(argument, signature));
-        let Some(signature) =
-            signature.filter(|signature| signature.address_space.is_symbolic() || lent.is_some())
+            .and(reference)
+            .and_then(|reference| self.solving_reference_actual(argument, reference));
+        let Some(reference) =
+            reference.filter(|reference| reference.address_space.is_symbolic() || lent.is_some())
         else {
             let converted = self.view_conversion_actual((parameter, actual), argument, decls);
             return Ok((parameter, converted.unwrap_or(actual)));
@@ -3288,7 +3271,7 @@ impl Checker<'_> {
         match (binder, lent) {
             (Some(id), Some(lent)) => lent_reference_solve_pair(
                 &self.seam,
-                (signature, decls),
+                (reference, decls),
                 id,
                 (parameter, actual),
                 (&lent.origin, &lent.mutability),
@@ -3298,7 +3281,7 @@ impl Checker<'_> {
                 held(self.seam.reference_to(
                     parameter,
                     (&Origin::Static, &Mutability::Immutable),
-                    &signature.address_space,
+                    &reference.address_space,
                 ))?,
                 held(self.seam.reference_to(
                     actual,
@@ -3444,8 +3427,7 @@ impl Checker<'_> {
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,
-    /// `*args` element, result, and `ref` result contract `ref_return`, each
-    /// a value's type, with the origin
+    /// `*args` element, and result, each a value's type, with the origin
     /// binders its call's solve bound (`origins`) substituted, its type
     /// parameters still abstract. The result reads each bare-`ref` binder
     /// of `binders`, the callee's declared list, as `origin_of` of what it
@@ -3453,7 +3435,6 @@ impl Checker<'_> {
     fn bound_generic_callee(
         &self,
         func: &FuncTy,
-        ref_return: Option<mojito_types::origin::RefSig>,
         origins: Option<&super::origins::ConstructorOriginBindings>,
         use_params: &[Ty],
         binders: &[ParamDecl],
@@ -3476,38 +3457,11 @@ impl Checker<'_> {
                 &self.seam, ret, &implicit,
             ))
         });
-        let (ret, ref_return) = self.bound_callee_result(origins, &ret, ref_return);
         (
             use_params.iter().map(bind).collect(),
             func.value_types().map(bind).collect(),
             func.variadic.as_ref().map(bind),
-            ret,
-            ref_return,
-        )
-    }
-
-    /// A callee's result and `ref` result contract with the origin binders
-    /// its call bound substituted
-    /// ([`ConstructorOriginBindings::substitute_ref_sig`]).
-    fn bound_callee_result(
-        &self,
-        bindings: Option<&super::origins::ConstructorOriginBindings>,
-        ret: &Ty,
-        ref_return: Option<mojito_types::origin::RefSig>,
-    ) -> (Ty, Option<mojito_types::origin::RefSig>) {
-        let Some(bindings) = bindings else {
-            return (ret.clone(), ref_return);
-        };
-        (
-            rewritten(&self.seam, ret, |ret| {
-                Ok(bindings.substitute_result(&self.seam, ret, &|_, origin| {
-                    self.bound_origin_mutability(origin)
-                }))
-            }),
-            ref_return.map(|reference| {
-                bindings
-                    .substitute_ref_sig(&reference, &|owner| self.owner_reference_mutability(owner))
-            }),
+            bind(&ret),
         )
     }
 }
@@ -3566,15 +3520,15 @@ pub(super) struct SolvedCall {
     pub(super) origins: Option<super::origins::ConstructorOriginBindings>,
 }
 
-/// The `(pattern, actual)` a `ref[o]` parameter (`parameter`, under
-/// `signature`) whose clause names the callee's own origin binder `id`
+/// The `(pattern, actual)` a `ref[o]` parameter (`parameter`, typed
+/// `reference`) whose clause names the callee's own origin binder `id`
 /// solves as against an argument of type `actual` lending `lent` from
 /// `address_space`: upstream's `!lit.ref<T, o>` against the reference the
 /// argument lends, so the solve binds `o` to the lent origin and `o`'s
 /// `mut=` binder to the lent capability.
 pub(super) fn lent_reference_solve_pair(
     seam: &Seam<'_>,
-    (signature, decls): (&mojito_types::origin::RefSig, &[ParamDecl]),
+    (reference, decls): (&RefTy, &[ParamDecl]),
     id: mojito_types::origin::OriginParamId,
     (parameter, actual): (AstType, AstType),
     lent: (
@@ -3584,7 +3538,7 @@ pub(super) fn lent_reference_solve_pair(
     address_space: &mojito_types::types::AddressSpaceSlot,
 ) -> Result<(AstType, AstType), TypeError> {
     use mojito_types::origin::{Mutability, Origin};
-    let declared = match signature.mutability {
+    let declared = match reference.mutability {
         Mutability::Param(_) => {
             ParamDecl::origin_mutability(decls, id).unwrap_or(Mutability::Immutable)
         }
@@ -3594,36 +3548,30 @@ pub(super) fn lent_reference_solve_pair(
         held(seam.reference_to(
             parameter,
             (&Origin::Param(id), &declared),
-            &signature.address_space,
+            &reference.address_space,
         ))?,
         held(seam.reference_to(actual, lent, address_space))?,
     ))
 }
 
-/// A call's `ref` contracts, its parameters' and its result's, at the
-/// solved binders: a clause's `AddressSpace` binder closes to the space the
-/// call bound (`close`, [`close_ref_space`]), and an interior tag naming a
-/// binder takes the tag the call bound (`tag`,
-/// [`bind_ref_sig_operands`](super::origins::bind_ref_sig_operands)).
-fn closed_call_ref_sigs(
-    (ref_params, ref_return): (
-        &[Option<mojito_types::origin::RefSig>],
-        Option<&mojito_types::origin::RefSig>,
-    ),
-    close: &dyn Fn(&Ty) -> Ty,
-    tag: &dyn Fn(usize) -> Option<ParamExpr>,
-) -> (
-    Vec<Option<mojito_types::origin::RefSig>>,
-    Option<mojito_types::origin::RefSig>,
-) {
-    let bind = |signature| super::origins::bind_ref_sig_operands(signature, tag);
-    (
-        close_ref_sigs(ref_params, close)
-            .into_iter()
-            .map(|signature| signature.map(bind))
-            .collect(),
-        ref_return.map(|signature| bind(close_ref_space(signature.clone(), close))),
-    )
+/// The origin parameter of `decls`, its callee's own list, a call binds from
+/// the `ref` argument named `name`, of type `reference`: the one that type is
+/// over (`ref[o] x`), unless it is the implicit one of another bare `ref`
+/// argument (`ref[y] x`), which that argument binds.
+pub(super) fn own_origin_parameter(
+    (name, reference): (&str, &RefTy),
+    decls: &[ParamDecl],
+) -> Option<mojito_types::origin::OriginParamId> {
+    let Origin::Param(id) = reference.origin else {
+        return None;
+    };
+    decls
+        .iter()
+        .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
+        .filter(|decl| {
+            mojito_ast::ast::ref_binder_owner(decl.name()).is_none_or(|owner| owner == name)
+        })
+        .map(|_| id)
 }
 
 /// Reject a call result, its reference `returned` or its `referent` type,
@@ -3651,43 +3599,24 @@ pub(in crate::checker) fn reject_parametric_interior(
     Ok(())
 }
 
-/// `signatures` with each address space closed by `close`
-/// ([`close_ref_space`]).
-pub(super) fn close_ref_sigs(
-    signatures: &[Option<mojito_types::origin::RefSig>],
-    close: &dyn Fn(&Ty) -> Ty,
-) -> Vec<Option<mojito_types::origin::RefSig>> {
-    signatures
-        .iter()
-        .map(|signature| {
-            signature
-                .clone()
-                .map(|signature| close_ref_space(signature, close))
-        })
-        .collect()
-}
-
-/// `signature` with a symbolic address space closed as the call closes
+/// `reference` with a symbolic address space closed as the call closes
 /// its result type (`close`): at the call's bound binders, and a method's
 /// at its receiver's struct arguments (`ref[Self.o, Self.a]`).
-pub(super) fn close_ref_space(
-    mut signature: mojito_types::origin::RefSig,
-    close: &dyn Fn(&Ty) -> Ty,
-) -> mojito_types::origin::RefSig {
-    if !signature.address_space.is_symbolic() {
-        return signature;
+pub(super) fn close_address_space(mut reference: RefTy, close: &dyn Fn(&Ty) -> Ty) -> RefTy {
+    if !reference.address_space.is_symbolic() {
+        return reference;
     }
     // A pointer in the space holds it as the argument `close` reads.
-    let closed = close(&Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
+    let closed = close(&Ty::pointer_from_lit_ref(&RefTy {
         referent: Ty::none(),
-        origin: mojito_types::origin::Origin::Static,
-        mutability: mojito_types::origin::Mutability::Immutable,
-        address_space: signature.address_space.clone(),
+        origin: Origin::Static,
+        mutability: Mutability::Immutable,
+        address_space: reference.address_space.clone(),
     }));
     if let Some(closed) = closed.pointer_lit_ref() {
-        signature.address_space = closed.address_space;
+        reference.address_space = closed.address_space;
     }
-    signature
+    reference
 }
 
 /// Rewrite the solver's slot-indexed `ref` argument mismatch, of an exact
@@ -3735,14 +3664,8 @@ pub(super) fn name_ref_origin_mismatch(
 }
 
 /// A generic callee's origin-bound argument patterns, parameters, `*args`
-/// element, result, and `ref` result contract.
-type GenericCalleeOrigins = (
-    Vec<Ty>,
-    Vec<Ty>,
-    Option<Ty>,
-    Ty,
-    Option<mojito_types::origin::RefSig>,
-);
+/// element, and result.
+type GenericCalleeOrigins = (Vec<Ty>, Vec<Ty>, Option<Ty>, Ty);
 
 /// A free call whose callee is an overload set, as each candidate is
 /// checked against it.

@@ -1053,7 +1053,7 @@ impl Checker<'_> {
                 initializing: false,
                 effect_key,
                 method_decls: &signature.decls(),
-                ref_return: signature.contracts().result,
+                ref_return: signature.references().result_contract(),
                 return_annotation: None,
                 generic: !signature.decls().is_empty(),
                 ret_ty: signature.result_ty(),

@@ -1517,8 +1517,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `origins/sig.rs` (74).
   - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
   - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R3764 (a call reads its contracts from the argument types) and
-    R3765 (a clause is lowered to an origin).
+  - Depends on R3765 (a clause is lowered to an origin).
   - Model: Opus, Planned.
 
 - [ ] **R3581 A construction's and an argument's origins are Rust values**
@@ -2344,9 +2343,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - A construction does check it (`Checker::bind_constructor_origins`,
     `checker/origins/construct.rs`), as does a method argument of type
     `Pointer[Int, Self.o]`.
-  - Lever: `MethodSig::owner_origin_binder` names the binder, and the
-    receiver's instance binds it. The call's argument check compares that
-    origin with the place's.
+  - Lever: `MethodInstantiation::references` (`checker.rs`) gives the call each
+    origin parameter bound before its operands are read. Bind the struct's from
+    the receiver's instance there (`StructInfo::instance_substitution`), and
+    `Checker::solve_call_origins` compares it with the place's.
   - Found while landing R589 (2026-12-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4335,7 +4335,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`ImplicitOrigins::with_bare_references`,
     `crates/mojito-checker/src/checker/origins/sig.rs`).
   - A struct whose `__call__` takes the same parameters does conform:
-    `infer_bare_references` (`checker/origins/contracts.rs`) retypes the
+    `infer_bare_references` (`checker/origins/references.rs`) retypes the
     method the same way.
   - Lever: declare the two binders on the function type, as
     `ast::ref_binder_names` spells them for a `def`, then delete both
@@ -11648,26 +11648,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2438 A `ref[o]` argument is not checked against a mutability
-  binder the bracket already bound**
-
-  `f[t=MutUntrackedOrigin](v)` over `def f[m: Bool, //, o:
-  Origin[mut=m], t: Origin[mut=m]](ref[o] v: Int)` with an `imm v: Int`
-  runs, where the pin rejects it: "mutable reference argument 'v'cannot
-  bind to temporary value".
-  - The bracket binds `m = True` before the arguments, so `ref[o]` is a
-    mutable reference there.
-  - `solve_open_call_origins` (`origins/solve.rs`) still reads the
-    contract's mutability, the parameter `m`, as open and takes the
-    argument's.
-  - Lever: close each contract whose `mut=` binder the bracket fixed before
-    the solve, as `bracket_mutable_binders` (`origins/construct.rs`) does
-    for by-value parameters.
-  - Probe: the call above inside `def g(imm v: Int)`.
-  - Found while landing R2428 (2026-11-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1324 A struct over a place origin converts implicitly to one over
   an unsafe any-origin**
 
@@ -14003,29 +13983,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3764 A call solves contracts that name an argument by its slot, not
-  by its implicit origin**
-
-  A method's and a function type's arguments and results are `!lit.ref` types
-  over implicit origins, as upstream's are (R3171), but a call reads
-  them back as `RefSig`s, whose `SigOrigin` names an argument's slot, and
-  substitutes those. Upstream substitutes the actuals into the types
-  (`FuncType::substituteImplicitOriginsIntoValues`,
-  `Mojo/lib/LITDialect/LITTypes.cpp`).
-  - Sites: `CallableContracts` (`checker/origins/contracts.rs`), which this
-    deletes; `bind_ref_binders` and `substitute_sig_origin_with_self`
-    (`origins/subst.rs`, 112 uses of `SigOrigin`); `origins/solve.rs` (48);
-    `MethodSig::contracts`; and `MethodCallResolution::{self_ref,
-    ref_params, ref_return}`.
-  - An argument passed at an owned (`var`) convention has an implicit origin
-    that no argument type names (`Checker::implicit_origins`), so the
-    signature must also say which argument each index is.
-  - Probe: `ref[a, b]` over a `mut` and a `ref` argument, a clause naming a
-    `read` receiver's field, and a call through a function value of each.
-  - Found while landing R589 (2026-12-28).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3765 A `ref` clause is lowered to a `SigOrigin` before it is an
   `Origin`**
 
@@ -14035,12 +13992,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: lower the clause to an `Origin`, each argument it names as that
     argument's implicit origin or binder, and delete
     `ReferenceScope::origin`.
-  - A body's return check (`ReturnRefContract`) then compares `Origin`s too.
+  - A lowered signature's clauses are `LoweredClauses` (`origins/sig.rs`).
+  - A body's return check (`ReturnRefContract`) then compares `Origin`s too, and
+    so does a clause delegating to a callee's `ref` result. The two are the
+    readers of `CallReferences::result_contract` (`origins/references.rs`),
+    which this deletes.
   - Probe: an interior tag or an element index names its binder by position
     (`ProjectionOperand::Binder`), where upstream's operand is the parameter
     itself. This drops that variant.
   - Found while landing R589 (2026-12-28).
-  - Depends on R3764 (a call reads the types alone).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3766 A transfer effect, an access contract, and a view result name
@@ -15951,7 +15912,8 @@ follow-ups the landed producer stages filed come last.
   a register-passable type up to `mem-to-reg-size-limit`
   (`LowerArgConventions.cpp:72-115`, `:255-300`).
   - Probe: a `RegisterPassable` struct with a `__deinit__` passes by value
-    in a template body.
+    in a template body. It has an implicit origin that no argument type
+    names (`Checker::implicit_origins`), the last kind that does.
   - Probe: `read x: T` over `T: RegisterPassable` passes by value in the
     template, where nothing proves `T`'s destructor trivial, so upstream's
     is `imm_mem`.
@@ -15973,6 +15935,8 @@ follow-ups the landed producer stages filed come last.
   a temporary and passes its address. `LowerArgConventions` moves it into a
   register only after elaboration, for a register-passable type within
   `mem-to-reg-size-limit` (`owned_in_memory`'s doc).
+  - The signature types a memory-only one over its implicit origin, as
+    upstream's does, so only the operand is still the value.
   - Mojito's caller passes the value until `lower-arg-conventions`' caller
     half spills it (`spilled_call_operands`). So before the pass a
     caller and an instance still in its generator's form disagree.

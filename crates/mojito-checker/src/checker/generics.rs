@@ -1558,14 +1558,15 @@ impl Checker<'_> {
         // which names none of the method's binders: its origins are the
         // caller's, whose ids may coincide with the method's, so its
         // pattern leaves them unbound.
-        let contracts = signature.contracts();
-        if let (Some(self_ref), Some((receiver_ty, receiver))) = (&contracts.receiver, receiver) {
+        if let (Some(reference), Some((receiver_ty, receiver))) =
+            (signature.receiver_clause(), receiver)
+        {
             let held = self.held_type(receiver_ty)?;
             let receiver_pattern = mojito_types::types::map_every_origin(&held, &|_| {
                 mojito_types::origin::Origin::Unbound
             });
             let (pattern, actual) = self.reference_solve_pair(
-                Some(self_ref),
+                Some(("self", reference)),
                 (self.type_handle(&receiver_pattern)?, receiver_ty),
                 receiver,
                 signature.declared.decls(),
@@ -1614,7 +1615,7 @@ impl Checker<'_> {
                 parameter,
             )?;
             let (pattern, actual) = self.reference_solve_pair(
-                contracts.params.get(index).and_then(Option::as_ref),
+                signature.named_clause(index),
                 (parameter, actual),
                 expression,
                 signature.declared.decls(),

@@ -887,19 +887,20 @@ fn error_or_record(
 
 /// Type the by-address arguments no check typed over their implicit
 /// origins, as [`DeclarationEffect::ref_arguments`] types a source
-/// declaration's: a synthesized member's memory-only `read` ones, and a
-/// closure method's receiver, a `read` of its storage, which the implicit
-/// origins of the arguments its `def` spells follow.
+/// declaration's: a synthesized member's memory-only ones, its receiver's
+/// among them, and a closure method's receiver, a `read` of its storage,
+/// which the implicit origins of the arguments its `def` spells follow.
 fn address_unchecked_arguments(declarations: &mut Declarations) {
     let addressed: Vec<(usize, FunctionDeclaration)> = declarations
         .functions
         .iter()
         .enumerate()
         .filter_map(|(index, function)| {
-            let addressed = if function.is_closure_method() {
+            let consumes = function.receiver_convention == Some(ArgConvention::Deinit);
+            let addressed = if function.is_closure_method() && !consumes {
                 addressed_closure_receiver(declarations, function)
             } else if function.is_synthesized() {
-                Some(addressed_reads(declarations, function))
+                Some(addressed_arguments(declarations, function))
             } else {
                 None
             };
@@ -938,29 +939,43 @@ fn addressed_closure_receiver(
     Some(addressed)
 }
 
-/// The synthesized member `function` with its memory-only `read` arguments
-/// typed.
-fn addressed_reads(
+/// The synthesized member `function` with its memory-only arguments typed.
+fn addressed_arguments(
     declarations: &Declarations,
     function: &FunctionDeclaration,
 ) -> FunctionDeclaration {
     let mut addressed = function.clone();
-    let mut implicit = u32::from(function.has_receiver);
+    // The one receiver a synthesized member takes is `deinit self`.
+    let receiver_addressed = function.has_receiver
+        && mojito_symbol::symbol::split_method_symbol(&function.lowered_name)
+            .and_then(|(owner, _)| {
+                let structure = declarations.structure(owner)?;
+                Some(StructDeclaration::self_type(owner, &structure.param_decls))
+            })
+            .is_some_and(|storage| !declarations.register_passable(&storage));
+    if receiver_addressed {
+        addressed.receiver_ref = Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable));
+    }
+    let mut implicit = u32::from(receiver_addressed);
     for (ty, convention) in addressed
         .param_types
         .iter_mut()
         .zip(&function.param_conventions)
     {
-        let declares = match convention {
-            None | Some(ArgConvention::Imm) => !declarations.borrowed_in_register(ty),
-            Some(ArgConvention::Var | ArgConvention::Deinit) => !declarations.register_passable(ty),
-            Some(ArgConvention::Mut) => true,
-            Some(ArgConvention::Ref | ArgConvention::Out) => false,
+        let memory_only = !declarations.register_passable(ty);
+        let (declares, mutability) = match convention {
+            None | Some(ArgConvention::Imm) => (
+                !declarations.borrowed_in_register(ty),
+                memory_only.then_some(Mutability::Immutable),
+            ),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => {
+                (memory_only, memory_only.then_some(Mutability::Mutable))
+            }
+            Some(ArgConvention::Mut) => (true, None),
+            Some(ArgConvention::Ref | ArgConvention::Out) => (false, None),
         };
-        if matches!(convention, None | Some(ArgConvention::Imm))
-            && !declarations.register_passable(ty)
-        {
-            *ty = Ty::lit_ref(RefTy::implicit(ty.clone(), implicit, Mutability::Immutable));
+        if let Some(mutability) = mutability {
+            *ty = Ty::lit_ref(RefTy::implicit(ty.clone(), implicit, mutability));
         }
         implicit += u32::from(declares);
     }

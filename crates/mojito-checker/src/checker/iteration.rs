@@ -714,16 +714,16 @@ impl Checker<'_> {
         // that to the source place and appends this granularity); a
         // projection applied onto a concrete origin already carries its
         // segments.
-        let yield_interior = match (next_sig.contracts().result, reference_result) {
-            (Some(signature), Some(reference))
+        let yield_interior = match (next_sig.ref_result(), reference_result) {
+            (Some(declared), Some(reference))
                 if matches!(
                     reference.origin.uncast(),
                     mojito_types::origin::Origin::Param(_)
                         | mojito_types::origin::Origin::SelfParam
                 ) =>
             {
-                match signature.origin {
-                    mojito_types::origin::SigOrigin::Projected(_, path) => path,
+                match &declared.origin {
+                    mojito_types::origin::Origin::Projected(_, path) => path.clone(),
                     _ => Vec::new(),
                 }
             }
@@ -881,9 +881,9 @@ impl Checker<'_> {
         let referent = instantiate(signature.result_ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
-        let reference_result = signature.call_ref_return().map(|reference| {
+        let reference_result = signature.references().receiver_result().map(|reference| {
             instantiate_iterator_reference(
-                &reference,
+                reference,
                 referent.clone(),
                 (info.params.decls(), &semantic_arguments),
                 &info.instance_origin_bindings(receiver_arguments),
@@ -1168,8 +1168,10 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
             .any(|(_, ty)| ty.handle().is_pointer(ctx) || ty.handle().isa::<RefType>(ctx))
 }
 
+/// The reference `declared`, an iterator method's `ref` result over its own
+/// receiver, is at an iterator whose origin arguments are `receiver_tail`.
 fn instantiate_iterator_reference(
-    signature: &mojito_types::origin::RefSig,
+    declared: mojito_types::origin::RefTy,
     referent: Ty,
     (decls, arguments): (&[ParamDecl], &[TyArg]),
     receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
@@ -1180,8 +1182,8 @@ fn instantiate_iterator_reference(
 ) -> mojito_types::origin::RefTy {
     use mojito_types::origin::{Mutability, RefTy};
 
-    let origin = crate::checker::origins::instantiate_sig_origin(&signature.origin, receiver_tail);
-    let mutability = match &signature.mutability {
+    let origin = iterator_result_origin(&declared.origin, receiver_tail);
+    let mutability = match &declared.mutability {
         Mutability::Immutable => Mutability::Immutable,
         Mutability::Mutable => Mutability::Mutable,
         Mutability::Param(binder) => iterator_mutability_argument(decls, arguments, binder)
@@ -1206,7 +1208,31 @@ fn instantiate_iterator_reference(
         referent,
         origin,
         mutability,
-        address_space: signature.address_space.clone(),
+        address_space: declared.address_space,
+    }
+}
+
+/// The origin `declared`, an iterator method's `ref` result's, is at an
+/// iterator whose origin arguments are `receiver_tail`. A place the iterator
+/// holds (`self.src[][0]`) is its `self`, which the loop resolves to the
+/// source it borrows.
+fn iterator_result_origin(
+    declared: &mojito_types::origin::Origin,
+    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+) -> mojito_types::origin::Origin {
+    use crate::checker::origins::{instantiate_bound_origin, project_origin};
+    use mojito_types::origin::Origin;
+
+    match declared {
+        Origin::Projected(base, path) if **base == Origin::SelfParam => {
+            project_origin(Origin::SelfParam, path)
+        }
+        Origin::Union(members) => Origin::union(
+            members
+                .iter()
+                .map(|member| iterator_result_origin(member, receiver_tail)),
+        ),
+        _ => instantiate_bound_origin(declared, receiver_tail),
     }
 }
 

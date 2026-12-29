@@ -3011,13 +3011,11 @@ impl<'c> Checker<'c> {
                     sig,
                     self.held_self_instance(name).as_ref(),
                 );
-                let source_borrow = (sig.contracts().params.first())
-                    .and_then(|signature| signature.as_ref())
-                    .map(|signature| {
-                        lent_mutable.unwrap_or(
-                            signature.mutability == mojito_types::origin::Mutability::Mutable,
-                        )
-                    });
+                let source_borrow = sig.ref_clause(0).map(|reference| {
+                    lent_mutable.unwrap_or(
+                        reference.mutability == mojito_types::origin::Mutability::Mutable,
+                    )
+                });
                 let consumes_source = matches!(
                     sig.conventions.first().copied().flatten(),
                     Some(
@@ -3760,9 +3758,10 @@ struct MethodSig {
     has_self: bool,
     /// The type of each regular argument, as upstream's signature types it:
     /// a `ref` one's is the `!lit.ref<T, o>` over the origin its clause
-    /// names, and a `mut` one's and a memory-only `read` one's is a
-    /// `!lit.ref<T, *[0,k]>` over its implicit origin. The collectors' types
-    /// are stored separately. [`Self::values`] reads each `T`.
+    /// names, and a `mut` one's, and a memory-only one's of any other
+    /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
+    /// origin. The collectors' types are stored separately.
+    /// [`Self::values`] reads each `T`.
     arguments: Vec<TableType>,
     names: Vec<String>,
     required: Vec<bool>,
@@ -3844,24 +3843,26 @@ struct MethodSig {
 }
 
 impl MethodSig {
-    /// Its `ref` result contract as a call reads it: each of its own origin
-    /// binders the contract names bound from the `ref` arguments naming it,
-    /// the receiver among them ([`origins::bind_ref_binders_with_receiver`]).
-    fn call_ref_return(&self) -> Option<mojito_types::origin::RefSig> {
-        let contracts = self.contracts();
-        origins::bind_ref_binders_with_receiver(
-            contracts.receiver.as_ref(),
-            &contracts.params,
-            contracts.result.as_ref(),
-            &|_| true,
-        )
-        .1
+    /// Its `ref` types as a call that binds none of its origin parameters
+    /// before its operands reads them.
+    fn references(&self) -> origins::CallReferences {
+        origins::CallReferences::of_method(self, &|_| true, &|_| None)
     }
 
-    /// Its `ref` contracts as a call's solve names their origins, by argument
-    /// slot.
-    fn contracts(&self) -> origins::CallableContracts {
-        origins::CallableContracts::of_method(self)
+    /// The type of the regular argument at `index` when it is a `ref` one.
+    fn ref_clause(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
+        self.ref_argument(index)
+            .filter(|_| self.conventions[index] == Some(ArgConvention::Ref))
+    }
+
+    /// [`Self::ref_clause`], beside the argument's name.
+    fn named_clause(&self, index: usize) -> Option<(&str, &mojito_types::origin::RefTy)> {
+        Some((self.names.get(index)?.as_str(), self.ref_clause(index)?))
+    }
+
+    /// The type of the receiver when it is a `ref` one.
+    fn receiver_clause(&self) -> Option<&mojito_types::origin::RefTy> {
+        (self.receiver_ref.as_ref()).filter(|_| self.self_convention == Some(ArgConvention::Ref))
     }
 
     /// The `!lit.ref` type of the regular argument at `index` when the method
@@ -5106,14 +5107,9 @@ struct MethodCallResolution {
     mutates_receiver: bool,
     consumes_receiver: bool,
     lowered_name: Option<String>,
-    /// See [`origins::CallableContracts::receiver`], with the binders the call bound
-    /// substituted.
-    self_ref: Option<mojito_types::origin::RefSig>,
-    /// See [`origins::CallableContracts::receiver`], as declared
-    /// ([`origins::exclusivity::RefContracts`]).
-    declared_self_ref: Option<mojito_types::origin::RefSig>,
-    ref_params: Vec<Option<mojito_types::origin::RefSig>>,
-    ref_return: Option<mojito_types::origin::RefSig>,
+    /// The signature's `ref` types, with the origins the call bound put in
+    /// them.
+    references: origins::CallReferences,
     param_types: Vec<AstType>,
     /// See [`MethodSig::declared`].
     param_decls: TableParams,
@@ -5152,6 +5148,25 @@ impl MethodCallResolution {
     /// them.
     fn gathered_arguments(&self) -> Gathered<'_> {
         Gathered::of_convention(self.variadic_convention, &self.positional_overflow)
+    }
+
+    /// The arguments `args` and `kwargs` a call of `method` that resolved so
+    /// passes.
+    fn arguments<'c>(
+        &'c self,
+        method: &'c str,
+        args: &'c [Expr],
+        kwargs: &'c [mojito_ast::ast::KwArg],
+    ) -> origins::CallArguments<'c> {
+        origins::CallArguments {
+            slots: &self.slots,
+            conventions: &self.conventions,
+            names: &self.parameter_names,
+            callee: method,
+            overflow: &self.positional_overflow,
+            args,
+            kwargs,
+        }
     }
 
     /// [`Self::declared_instantiation`], else [`Self::instantiation`].
@@ -5467,24 +5482,38 @@ impl MethodInstantiation {
         }
     }
 
-    /// `reference`, a `ref` contract of `sig`, with each interior tag naming
-    /// one of the method's own binders bound to the tag the call bound it
-    /// to. The contract counts the binders of `enclosing`, its struct's
-    /// list, before the method's own ([`origins::lower_sig_interior_tag`]).
-    fn bound_ref_tags(
+    /// The `ref` types of `sig` with the origins its bracket bound
+    /// (`t.first[origin_of(s)]()`), then those the call solved, put in them,
+    /// and each interior tag naming one of the method's own binders bound to
+    /// the tag the call bound it to. A type counts the binders of
+    /// `enclosing`, its struct's list, before the method's own
+    /// ([`origins::lower_sig_interior_tag`]).
+    fn references(
         &self,
+        checker: &Checker,
         sig: &MethodSig,
         enclosing: &[ParamDecl],
-        reference: mojito_types::origin::RefSig,
-    ) -> mojito_types::origin::RefSig {
+    ) -> origins::CallReferences {
         let offset = enclosing.iter().filter(|decl| !decl.is_pack_list()).count();
-        origins::bind_ref_sig_operands(reference, &|index| {
-            origins::declared_projection_operand(
-                sig.declared.decls(),
-                &self.declared,
-                index.checked_sub(offset)?,
-            )
-        })
+        let bracket = |id| {
+            (self.bracket_origins.get(&id)).map(|origin| origins::OriginOperand {
+                origin: origin.clone(),
+                mutability: None,
+            })
+        };
+        let open = |id| !self.bracket_origins.contains_key(&id);
+        origins::CallReferences::of_method(sig, &open, &bracket)
+            .binding(&|id| self.origin_bindings.as_ref()?.operand(id, checker))
+            .map(&|mut reference| {
+                origins::bind_origin_operands(&mut reference.origin, &|index| {
+                    origins::declared_projection_operand(
+                        sig.declared.decls(),
+                        &self.declared,
+                        index.checked_sub(offset)?,
+                    )
+                });
+                reference
+            })
     }
 
     /// `contract`, the accesses the method declares, with the binders of
@@ -5504,38 +5533,6 @@ impl MethodInstantiation {
                 .or_else(|| enclosing.origins.get(&id))
                 .cloned()
         })
-    }
-
-    /// The receiver's `ref` contract with the origins the bracket bound
-    /// (`t.first[origin_of(s)]()`) and the call solved substituted.
-    fn bound_self_ref(
-        &self,
-        checker: &Checker,
-        reference: &mojito_types::origin::RefSig,
-    ) -> mojito_types::origin::RefSig {
-        self.bound_ref_return(checker, reference)
-    }
-
-    /// The declared `ref` result contract with the method's bound origin
-    /// binders substituted, those its bracket bound first
-    /// (`p._get_ref_with_unsafe_interior_origin["element", origin_of(l)]()`).
-    fn bound_ref_return(
-        &self,
-        checker: &Checker,
-        reference: &mojito_types::origin::RefSig,
-    ) -> mojito_types::origin::RefSig {
-        let bracketed = mojito_types::origin::RefSig {
-            origin: origins::bind_sig_origin(&reference.origin, &self.bracket_origins),
-            ..reference.clone()
-        };
-        self.origin_bindings.as_ref().map_or_else(
-            || bracketed.clone(),
-            |bindings| {
-                bindings.substitute_ref_sig(&bracketed, &|owner| {
-                    checker.owner_reference_mutability(owner)
-                })
-            },
-        )
     }
 }
 

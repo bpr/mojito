@@ -768,7 +768,7 @@ impl Checker<'_> {
                 ret,
                 error,
                 (
-                    CallableContracts {
+                    LoweredClauses {
                         receiver: self_ref,
                         params: ref_params,
                         result: ref_return,
@@ -1822,39 +1822,30 @@ impl Checker<'_> {
 
     /// Member `sig`, each of its types a value's, declared where `Self` is
     /// `self_ty`, with the arguments it takes by address and its `ref` result
-    /// typed as its clauses `contracts` say ([`Self::reference_types`]), a
+    /// typed as its `clauses` say ([`Self::reference_types`]), a
     /// clause naming one of the struct's origin binders alone over it, as
     /// `binders` gives each regular argument's.
     pub(super) fn with_reference_types(
         &self,
         sig: MethodSig,
-        contracts: &CallableContracts,
+        clauses: &LoweredClauses,
         binders: &[Option<(
             mojito_types::origin::OriginParamId,
             mojito_types::origin::Mutability,
         )>],
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
-        let own = self.type_handle(self_ty)?;
-        let receiver_ty = sig.custom_self.as_ref().map_or(own, TableType::handle);
-        let implicit = self.implicit_origins(
-            sig.has_self.then_some((sig.self_convention, receiver_ty)),
-            sig.conventions.iter().copied().zip(
-                (sig.arguments.iter())
-                    .map(|ty| AstType(replace_abstract_self(self.ctx, ty.handle().0, own.0))),
-            ),
-            sig.variadic_index.filter(|_| sig.variadic.is_some()),
-        );
+        let implicit = self.method_implicit_origins(&sig, self_ty)?;
         let self_ty = Ty::self_type();
         let referents: Vec<Ty> = sig.arguments.iter().map(|ty| ty.ty().clone()).collect();
         let references = self.reference_types(&super::origins::ReferenceContracts {
             receiver: sig
                 .has_self
-                .then_some((contracts.receiver.as_ref(), &self_ty)),
-            regular: &contracts.params,
+                .then_some((clauses.receiver.as_ref(), &self_ty)),
+            regular: &clauses.params,
             binders,
             referents: &referents,
-            result: (contracts.result.as_ref()).map(|result| (result, sig.result.ty())),
+            result: (clauses.result.as_ref()).map(|result| (result, sig.result.ty())),
             decls: sig.declared.decls(),
             implicit,
         })?;
@@ -1868,18 +1859,27 @@ impl Checker<'_> {
         sig: &MethodSig,
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
-        let binders: Vec<_> = (0..sig.arguments.len())
-            .map(|index| {
-                sig.owner_origin_binder(index)
-                    .map(|(id, mutability)| (id, mutability.clone()))
-            })
-            .collect();
-        self.with_reference_types(
-            sig.clone().by_value(self.ctx)?,
-            &sig.contracts(),
-            &binders,
-            self_ty,
-        )
+        let implicit = self.method_implicit_origins(sig, self_ty)?;
+        let references = implicit.redeclared(sig, self_ty)?;
+        (sig.clone().by_value(self.ctx)?).typed_over(self.ctx, references)
+    }
+
+    /// The implicit origins of member `sig` declared where `Self` is
+    /// `self_ty`.
+    fn method_implicit_origins(
+        &self,
+        sig: &MethodSig,
+        self_ty: &Ty,
+    ) -> Result<super::origins::ImplicitOrigins, TypeError> {
+        let own = self.type_handle(self_ty)?;
+        let receiver_ty = sig.custom_self.as_ref().map_or(own, TableType::handle);
+        let arguments = (sig.param_handles(self.ctx).into_iter())
+            .map(|ty| AstType(replace_abstract_self(self.ctx, ty.0, own.0)));
+        Ok(self.implicit_origins(
+            sig.has_self.then_some((sig.self_convention, receiver_ty)),
+            sig.conventions.iter().copied().zip(arguments),
+            sig.variadic_index.filter(|_| sig.variadic.is_some()),
+        ))
     }
 
     /// Method `m`'s parameter types and signature, the `method_index`-th of

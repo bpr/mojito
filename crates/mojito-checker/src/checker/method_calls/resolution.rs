@@ -331,13 +331,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
-                instantiated.bound_ref_return(self, &reference)
-            });
-            let contracts = sig.contracts();
-            let self_ref = (contracts.receiver.as_ref())
-                .map(|reference| instantiated.bound_self_ref(self, reference));
+            let references = instantiated.references(self, sig, info.params.decls());
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
@@ -439,16 +433,8 @@ impl Checker<'_> {
                     } else {
                         None
                     },
-                    declared_self_ref: contracts.receiver.clone(),
-                    self_ref: self_ref.map(|signature| {
-                        super::super::call_inference::close_ref_space(signature, &close_space)
-                    }),
-                    ref_params: super::super::call_inference::close_ref_sigs(
-                        &contracts.params,
-                        &close_space,
-                    ),
-                    ref_return: ref_return.map(|signature| {
-                        super::super::call_inference::close_ref_space(signature, &close_space)
+                    references: references.map(&|reference| {
+                        super::super::call_inference::close_address_space(reference, &close_space)
                     }),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,
                     declared_instantiation: self
@@ -546,13 +532,7 @@ impl Checker<'_> {
                 }
             };
             // A trait requirement's contract counts its own binders alone.
-            let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(&sig, &[], reference);
-                instantiated.bound_ref_return(self, &reference)
-            });
-            let contracts = sig.contracts();
-            let self_ref = (contracts.receiver.as_ref())
-                .map(|reference| instantiated.bound_self_ref(self, reference));
+            let references = instantiated.references(self, &sig, &[]);
             let declared_ret =
                 instantiated.bound_result(self, at_receiver(sig.result_handle(self.ctx)));
             let MethodInstantiation {
@@ -652,16 +632,8 @@ impl Checker<'_> {
                 // already spells `Self`; the runtime retargets the receiver
                 // prefix once the concrete type is known.
                 lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
-                declared_self_ref: contracts.receiver.clone(),
-                self_ref: self_ref.map(|signature| {
-                    super::super::call_inference::close_ref_space(signature, &close_space)
-                }),
-                ref_params: super::super::call_inference::close_ref_sigs(
-                    &contracts.params,
-                    &close_space,
-                ),
-                ref_return: ref_return.map(|signature| {
-                    super::super::call_inference::close_ref_space(signature, &close_space)
+                references: references.map(&|reference| {
+                    super::super::call_inference::close_address_space(reference, &close_space)
                 }),
                 param_types: params,
                 param_decls: sig.declared.clone(),
@@ -817,10 +789,7 @@ fn value_read_resolution(return_type: AstType, no_params: TableParams) -> Method
         mutates_receiver: false,
         consumes_receiver: false,
         lowered_name: None,
-        self_ref: None,
-        declared_self_ref: None,
-        ref_params: Vec::new(),
-        ref_return: None,
+        references: CallReferences::default(),
         param_types: Vec::new(),
         param_decls: no_params,
         instantiation: None,

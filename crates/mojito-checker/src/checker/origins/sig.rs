@@ -499,23 +499,6 @@ pub(in crate::checker) fn unqualified_struct_binder(name: &str) -> TypeError {
     ))
 }
 
-/// Whether a signature origin names parameter slot `index` (directly, or
-/// under a projection or union).
-pub(in crate::checker) fn sig_origin_mentions_param(
-    origin: &mojito_types::origin::SigOrigin,
-    index: usize,
-) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match origin {
-        SigOrigin::Param(slot) => *slot == index,
-        SigOrigin::Projected(base, _) => sig_origin_mentions_param(base, index),
-        SigOrigin::Union(members) => members
-            .iter()
-            .any(|member| sig_origin_mentions_param(member, index)),
-        _ => false,
-    }
-}
-
 /// Whether a delegated-call receiver path (`self.a.b`) roots at `self`.
 pub(in crate::checker) fn receiver_rooted_at_self(object: &Expr) -> bool {
     let mut root = object;
@@ -1400,10 +1383,9 @@ pub(in crate::checker) struct ImplicitOrigin {
     /// Whether a `!lit.ref` over it is mutable: every convention's but
     /// `read`'s.
     mutability: mojito_types::origin::Mutability,
-    /// Whether the argument is typed over it: a `mut` one and a `read` one
-    /// of a type not proven register-passable. A `var` or `deinit` one, and
-    /// a register-passable `read` one whose destructor runs code, is typed
-    /// by its value.
+    /// Whether the argument is typed over it: every one but a
+    /// register-passable `read` one whose destructor runs code, which is
+    /// typed by its value.
     typed: bool,
 }
 
@@ -1432,7 +1414,7 @@ impl Checker<'_> {
             let (mutability, typed) = match convention {
                 Some(ArgConvention::Mut) => (Mutability::Mutable, true),
                 Some(ArgConvention::Var | ArgConvention::Deinit) if self.memory_only(ty) => {
-                    (Mutability::Mutable, false)
+                    (Mutability::Mutable, true)
                 }
                 None | Some(ArgConvention::Imm) if !self.borrowed_in_register(ty) => {
                     (Mutability::Immutable, self.memory_only(ty))
@@ -1490,6 +1472,96 @@ impl ImplicitOrigins {
         }
         self
     }
+}
+
+impl ImplicitOrigins {
+    /// The `!lit.ref` types of the method `sig` where its implicit origins
+    /// are these: which arguments pass by address may differ from where it
+    /// was declared, so each implicit origin its types name is renumbered to
+    /// the same argument's here.
+    pub(in crate::checker) fn redeclared(
+        &self,
+        sig: &MethodSig,
+        self_ty: &Ty,
+    ) -> Result<ReferenceTypes, TypeError> {
+        use mojito_types::origin::RefTy;
+        let declared = sig.references();
+        let receiver = sig.has_self.then_some(CalleeArgument::Receiver);
+        let own = |argument: CalleeArgument| match argument {
+            CalleeArgument::Receiver => self.receiver.as_ref(),
+            CalleeArgument::Regular(at) => self.regular.get(at)?.as_ref(),
+        };
+        let value = |argument: CalleeArgument| match argument {
+            CalleeArgument::Receiver => self_ty,
+            CalleeArgument::Regular(at) => sig.value_ty(at),
+        };
+        let renumbered = |reference: &RefTy| {
+            let missing = std::cell::Cell::new(None);
+            let origin = reference.origin.map_implicit(&|index| {
+                let Some(owner) = declared.owner(index) else {
+                    return index;
+                };
+                own(owner).map_or_else(
+                    || {
+                        missing.set(Some(owner));
+                        index
+                    },
+                    |origin| origin.index,
+                )
+            });
+            missing.get().map_or_else(
+                || {
+                    Ok(RefTy {
+                        origin,
+                        ..reference.clone()
+                    })
+                },
+                |owner| {
+                    Err(TypeError::NoMemoryOrigin {
+                        ty: value(owner).to_string(),
+                        context: "origin specifier".into(),
+                    })
+                },
+            )
+        };
+        let argument = |argument: CalleeArgument| {
+            let clause = match argument {
+                CalleeArgument::Receiver => sig.receiver_clause(),
+                CalleeArgument::Regular(at) => sig.ref_clause(at),
+            };
+            clause.map_or_else(
+                || {
+                    Ok(own(argument).filter(|origin| origin.typed).map(|origin| {
+                        let referent = match argument {
+                            CalleeArgument::Receiver => Ty::self_type(),
+                            CalleeArgument::Regular(at) => sig.value_ty(at).clone(),
+                        };
+                        RefTy::implicit(referent, origin.index, origin.mutability.clone())
+                    }))
+                },
+                |reference| renumbered(reference).map(Some),
+            )
+        };
+        Ok(ReferenceTypes {
+            arguments: (receiver.into_iter())
+                .chain((0..sig.arguments.len()).map(CalleeArgument::Regular))
+                .map(argument)
+                .collect::<Result<_, _>>()?,
+            result: sig.ref_result().map(renumbered).transpose()?,
+            implicit_origins: self.count,
+        })
+    }
+}
+
+/// The `ref` clauses of a method being declared, lowered, which
+/// [`Checker::reference_types`] types its arguments and its result by.
+#[derive(Debug, Default)]
+pub(in crate::checker) struct LoweredClauses {
+    /// The receiver's. `None` for one that is no `ref`.
+    pub receiver: Option<mojito_types::origin::RefSig>,
+    /// Each regular argument's. `None` for one that is no `ref`.
+    pub params: Vec<Option<mojito_types::origin::RefSig>>,
+    pub result: Option<mojito_types::origin::RefSig>,
 }
 
 /// The arguments and the result of a signature its `!lit.ref` types are read

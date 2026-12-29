@@ -412,10 +412,7 @@ impl Checker<'_> {
                 Err(error) if single_candidate => return Err(error),
                 Err(_) => continue,
             };
-            let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
-                instantiated.bound_ref_return(self, &reference)
-            });
+            let references = instantiated.references(self, sig, info.params.decls());
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
@@ -497,10 +494,7 @@ impl Checker<'_> {
                     } else {
                         None
                     },
-                    self_ref: None,
-                    declared_self_ref: None,
-                    ref_params: sig.contracts().params,
-                    ref_return,
+                    references,
                     param_types: params,
                     param_decls: sig.declared.clone(),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,
@@ -644,7 +638,7 @@ impl Checker<'_> {
                     bindings.bound.origins.get(&id).cloned()
                 });
             }
-            self.record_constructor_reference_borrows(&span, &selected.ref_params, &selected.slots);
+            self.record_constructor_reference_borrows(&span, &selected.references, &selected.slots);
         }
         self.check_consuming_collected(
             selected.variadic_convention == Some(ArgConvention::Var),
@@ -656,27 +650,14 @@ impl Checker<'_> {
         // on an instance call (statics return before that shared tail). A
         // static has no receiver, so its return origin names argument slots
         // exactly as a free function's does.
+        let arguments = selected.arguments(method, args, kwargs);
         let (effective_conventions, returned) = self
-            .solve_open_call_origins(
-                &selected.slots,
-                &selected.conventions,
-                (
-                    &selected.ref_params,
-                    self.bind_ref_sig_pack_origin(
-                        selected.ref_return.as_ref(),
-                        &selected.positional_overflow,
-                        args,
-                    )?
-                    .as_ref(),
-                    &|_| true,
-                ),
-                args,
-                kwargs,
-                crate::checker::origins::CalleeArguments {
-                    names: &selected.parameter_names,
-                    receiver: crate::checker::origins::CalleeReceiver::Absent,
-                },
-            )
+            .solve_call_origins(&arguments, &selected.references)
+            .and_then(|(effective, origins)| {
+                let returned =
+                    self.call_reference_result(&arguments, &selected.references, origins, None)?;
+                Ok((effective, returned))
+            })
             .map_err(|error| {
                 super::super::call_inference::name_ref_origin_mismatch(
                     error,
@@ -726,7 +707,7 @@ impl Checker<'_> {
                 parameter_names: &selected.parameter_names,
                 declared: &declared,
                 bound: &selected.param_types,
-                references: RefContracts::of_method(&selected),
+                references: &selected.references,
                 accesses: std::borrow::Cow::Borrowed(&accesses),
                 collected: Some(&collected),
                 initializer: false,

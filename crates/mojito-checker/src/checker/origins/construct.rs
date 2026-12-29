@@ -319,32 +319,21 @@ impl ConstructorOriginBindings {
         self.bound.is_empty()
     }
 
-    /// Substitute the bound binders into a `ref` result contract: each
-    /// `SigOrigin::Bound` naming a solved binder becomes the origin the call
-    /// bound it to, as the declaration's result is its signature with every
-    /// inferred parameter substituted. A result over exactly one
-    /// mut-parametric binder takes that binding's mutability, as upstream
-    /// infers the binder's `mut` with its origin: a pointer's from its
-    /// provenance, a struct tail's from its owner (`owner_mutability`).
-    pub(in crate::checker) fn substitute_ref_sig(
+    /// What the call puts in the origin binder `id` where a `ref` type names
+    /// it: the origin bound to it, at the mutability of that binding where
+    /// it is decided, as upstream infers the binder's `mut` with its origin:
+    /// a pointer's from its provenance, a struct tail's from its owner.
+    pub(in crate::checker) fn operand(
         &self,
-        signature: &mojito_types::origin::RefSig,
-        owner_mutability: &dyn Fn(mojito_types::origin::OwnerId) -> Mutability,
-    ) -> mojito_types::origin::RefSig {
-        use mojito_types::origin::SigOrigin;
-        let mutability = match (&signature.mutability, &signature.origin) {
-            (Mutability::Param(_) | Mutability::Expr(_), SigOrigin::Bound(Origin::Param(id))) => {
-                self.bound_mutability(*id, owner_mutability)
-                    .filter(|bound| bound.known().is_some())
-                    .unwrap_or_else(|| signature.mutability.clone())
-            }
-            _ => signature.mutability.clone(),
-        };
-        mojito_types::origin::RefSig {
-            origin: self.substitute_sig_origin(&signature.origin),
-            mutability,
-            address_space: signature.address_space.clone(),
-        }
+        id: OriginParamId,
+        checker: &Checker<'_>,
+    ) -> Option<super::OriginOperand> {
+        Some(super::OriginOperand {
+            origin: self.bound.origins.get(&id)?.clone(),
+            mutability: self
+                .bound_mutability(id, &|owner| checker.owner_reference_mutability(owner))
+                .filter(|bound| bound.known().is_some()),
+        })
     }
 
     /// The constructed value's origin tail: each slot's explicit origin where
@@ -401,30 +390,6 @@ impl ConstructorOriginBindings {
             .origins
             .get(&id)?
             .canonical_pointer_parts(&self.bound.mutability(id)?)
-    }
-
-    fn substitute_sig_origin(
-        &self,
-        origin: &mojito_types::origin::SigOrigin,
-    ) -> mojito_types::origin::SigOrigin {
-        use mojito_types::origin::SigOrigin;
-        match origin {
-            SigOrigin::Bound(bound) => {
-                SigOrigin::Bound(super::substitute_origin_params(bound.clone(), &|id| {
-                    self.bound.origins.get(&id).cloned()
-                }))
-            }
-            SigOrigin::Projected(base, path) => {
-                SigOrigin::Projected(Box::new(self.substitute_sig_origin(base)), path.clone())
-            }
-            SigOrigin::Union(members) => SigOrigin::Union(
-                members
-                    .iter()
-                    .map(|member| self.substitute_sig_origin(member))
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
     }
 
     /// Bind binder `id` to a pointer argument's canonical `origin` and

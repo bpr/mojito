@@ -2259,8 +2259,8 @@ mod tests {
     }
 
     #[test]
-    fn a_method_reads_its_reference_contracts_from_its_declared_types() {
-        use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigOrigin};
+    fn a_method_reads_its_references_from_its_declared_types() {
+        use mojito_types::origin::{Mutability, Origin, RefTy};
         use mojito_types::types::AddressSpaceSlot;
         let ctx = Context::new();
         // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
@@ -2297,27 +2297,21 @@ mod tests {
             sig.owner_origin_binder(1),
             Some((mojito_types::origin::OriginParamId(0), &Mutability::Mutable))
         );
-        let contracts = sig.contracts();
-        assert_eq!(contracts.receiver, None);
-        let contract = |origin, mutability| RefSig {
-            origin,
-            mutability,
-            address_space: AddressSpaceSlot::GENERIC,
-        };
-        assert_eq!(
-            contracts.params,
-            [
-                None,
-                Some(contract(SigOrigin::Bound(owner), Mutability::Mutable))
-            ]
+        // Each `!lit.ref` type is read where it stands, and only the `ref`
+        // argument has a clause.
+        assert_eq!(sig.receiver_ref, function.receiver_ref);
+        assert_eq!(sig.receiver_clause(), None);
+        let declared = |index: usize| function.param_types[index].argument_reference(None);
+        assert_eq!(sig.ref_argument(0), declared(0));
+        assert_eq!(sig.ref_clause(0), None);
+        let clause = over(Ty::int(), owner, Mutability::Mutable);
+        assert_eq!(sig.ref_clause(1), Some(&clause));
+        let result = over(
+            Ty::int(),
+            Origin::union([implicit(0), implicit(1)]),
+            Mutability::Immutable,
         );
-        assert_eq!(
-            contracts.result,
-            Some(contract(
-                SigOrigin::union([SigOrigin::Self_, SigOrigin::Param(0)]),
-                Mutability::Immutable
-            ))
-        );
+        assert_eq!(sig.ref_result(), Some(&result));
     }
 
     #[test]

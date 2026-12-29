@@ -636,7 +636,6 @@ impl Checker<'_> {
                             if !matched.keyword_overflow.is_empty() {
                                 continue;
                             }
-                            let refs = signature.contracts().params;
                             for (index, slot) in matched.slots.iter().enumerate() {
                                 let argument = match slot {
                                     mojito_ast::call::ArgSlot::Positional(position) => {
@@ -647,7 +646,7 @@ impl Checker<'_> {
                                     }
                                     mojito_ast::call::ArgSlot::Default => continue,
                                 };
-                                if refs.get(index).is_some_and(Option::is_some) {
+                                if signature.ref_clause(index).is_some() {
                                     if let Ok(reference) = self.argument_reference_actual(argument)
                                     {
                                         append_unique(&mut result, [reference.origin]);

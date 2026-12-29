@@ -283,8 +283,8 @@ fn verify_arguments(loc: &Location, name: &str, func: &FuncType, regular: usize)
 }
 
 /// Check the arguments `func` types over its own implicit origins, among
-/// its first `inputs`: each `mut` one and a `read` one, as mutable as its
-/// convention says, over the origins in their order.
+/// its first `inputs`: each `mut` one, and a `read` or a consumed one, as
+/// mutable as its convention says, over the origins in their order.
 fn verify_addresses(
     ctx: &Context,
     loc: &Location,
@@ -310,14 +310,19 @@ fn verify_addresses(
         let mutable = match convention {
             PayloadConvention::Mut if regular => true,
             PayloadConvention::Unspelled | PayloadConvention::Imm if regular => false,
+            PayloadConvention::OwnedInMem | PayloadConvention::DeinitMem
+                if regular && implicit.is_some() =>
+            {
+                true
+            }
             // A `ref` argument's origin is the one its clause names.
             PayloadConvention::Ref => continue,
             _ if implicit.is_none() => continue,
             _ => {
                 return verify_err!(
                     loc.clone(),
-                    "`{name}` types its argument `{}`, neither `mut` nor `read`, over an implicit \
-                     origin",
+                    "`{name}` types its argument `{}`, a collector or an `out` one, over an \
+                     implicit origin",
                     pog.name
                 );
             }

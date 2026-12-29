@@ -488,26 +488,19 @@ pub(in crate::checker) fn no_constructor_match(name: &str) -> TypeError {
     constructor_miss(name, OverloadSelect::NoMatch, None, None)
 }
 
-/// The `ref` contract of `sig`'s first parameter and the own origin binder it
-/// names (`ref[o] x` of `__init__[o: Origin](out self, ref[o] x: Int)`),
-/// when it names one: the source of a conversion through `sig` lends that
-/// binder its place.
+/// The type of `sig`'s first parameter when it is a `ref` one over one of its
+/// own origin binders (`ref[o] x` of `__init__[o: Origin](out self, ref[o] x:
+/// Int)`), and that binder: the source of a conversion through `sig` lends
+/// that binder its place.
 pub(super) fn own_reference_binder(
     sig: &MethodSig,
 ) -> Option<(
-    mojito_types::origin::RefSig,
+    &mojito_types::origin::RefTy,
     mojito_types::origin::OriginParamId,
 )> {
-    let signature = sig.contracts().params.into_iter().next()??;
-    match signature.origin {
-        mojito_types::origin::SigOrigin::Bound(mojito_types::origin::Origin::Param(id))
-            if super::origins::declared_origin_binders(sig.declared.decls())
-                .any(|own| own == id) =>
-        {
-            Some((signature, id))
-        }
-        _ => None,
-    }
+    let clause = sig.named_clause(0)?;
+    super::call_inference::own_origin_parameter(clause, sig.declared.decls())
+        .map(|id| (clause.1, id))
 }
 
 /// Whether `target`, the arguments of the instance a conversion through
@@ -786,7 +779,7 @@ impl Checker<'_> {
             sig.result.handle(),
             true,
         )?;
-        let contracts = CallableContracts {
+        let clauses = LoweredClauses {
             receiver: self_ref,
             params: lower_ref_param_sigs(
                 &self.enclosing_param_decls,
@@ -813,7 +806,7 @@ impl Checker<'_> {
             .map(|param| self.reference_parameter_struct_binder(param.origin.as_deref()))
             .collect();
         let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        self.with_reference_types(sig, &contracts, &binders, &self_ty)
+        self.with_reference_types(sig, &clauses, &binders, &self_ty)
     }
 
     /// The refined result type an initializer's `out self` annotation
@@ -2988,12 +2981,12 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_constructor_reference_borrows(
         &self,
         span: &SourceSpan,
-        ref_params: &[Option<mojito_types::origin::RefSig>],
+        references: &CallReferences,
         slots: &[ArgSlot],
     ) {
         let mut arguments = Vec::new();
-        for (parameter, signature) in ref_params.iter().enumerate() {
-            let Some(signature) = signature else { continue };
+        for (parameter, reference) in references.arguments.iter().enumerate() {
+            let Some(reference) = reference else { continue };
             let source = match slots.get(parameter) {
                 Some(ArgSlot::Positional(index)) => {
                     mojito_checked::checked::CheckedCallArgumentSource::Positional(*index)
@@ -3005,7 +2998,7 @@ impl Checker<'_> {
             };
             arguments.push((
                 source,
-                signature.mutability == mojito_types::origin::Mutability::Mutable,
+                reference.mutability == mojito_types::origin::Mutability::Mutable,
             ));
         }
         if !arguments.is_empty() {
@@ -3084,20 +3077,17 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
-        let (effective, _) = self.solve_call_origins(
-            binding.slots,
-            binding.conventions,
-            (&binding.ref_params, None),
+        let exclusivity = &binding.exclusivity;
+        let call = CallArguments {
+            slots: binding.slots,
+            conventions: binding.conventions,
+            names: exclusivity.parameter_names,
+            callee: &exclusivity.callee,
+            overflow: &[],
             args,
             kwargs,
-            super::origins::CalleeArguments {
-                names: binding.exclusivity.parameter_names,
-                receiver: super::origins::CalleeReceiver::Passed(Some(
-                    mojito_ast::ast::ArgConvention::Out,
-                )),
-            },
-        )?;
-        let exclusivity = &binding.exclusivity;
+        };
+        let (effective, _) = self.solve_call_origins(&call, &binding.references)?;
         self.check_free_call_aliasing(
             &ExclusivityCallee {
                 call: span,
@@ -3105,7 +3095,7 @@ impl Checker<'_> {
                 parameter_names: exclusivity.parameter_names,
                 declared: &exclusivity.declared,
                 bound: &exclusivity.bound,
-                references: RefContracts::of_parameters(&binding.ref_params),
+                references: &binding.references,
                 accesses: std::borrow::Cow::Borrowed(&exclusivity.accesses),
                 collected: Some(&exclusivity.gathered),
                 initializer: true,
@@ -3134,7 +3124,7 @@ impl Checker<'_> {
             kwargs,
             None,
         );
-        self.record_constructor_reference_borrows(span, &binding.ref_params, binding.slots);
+        self.record_constructor_reference_borrows(span, &binding.references, binding.slots);
         if let Some(constructed) = constructed {
             self.record_construction_contract(span, binding, &effective, constructed, args)?;
         }
@@ -3709,7 +3699,6 @@ impl Checker<'_> {
         patterns: &[AstType],
         actuals: &[AstType],
     ) -> Result<(Vec<AstType>, Vec<AstType>), TypeError> {
-        let contracts = sig.contracts();
         patterns
             .iter()
             .zip(actuals)
@@ -3720,7 +3709,7 @@ impl Checker<'_> {
                     return Ok(pair);
                 };
                 let (pattern, actual) = self.reference_solve_pair(
-                    contracts.params.get(*index).and_then(Option::as_ref),
+                    sig.named_clause(*index),
                     pair,
                     expression,
                     sig.declared.decls(),
@@ -3783,14 +3772,14 @@ impl Checker<'_> {
         };
         let pair = (pattern, source);
         let solved = match (own_reference_binder(sig), argument) {
-            (Some((signature, _)), Some(argument)) => {
-                self.reference_solve_pair(Some(&signature), pair, argument, sig.declared.decls())
+            (Some(_), Some(argument)) => {
+                self.reference_solve_pair(sig.named_clause(0), pair, argument, sig.declared.decls())
             }
-            (Some((signature, id)), None) => {
-                let mutable = signature.mutability == mojito_types::origin::Mutability::Mutable;
+            (Some((reference, id)), None) => {
+                let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
                 super::call_inference::lent_reference_solve_pair(
                     &self.seam,
-                    (&signature, sig.declared.decls()),
+                    (reference, sig.declared.decls()),
                     id,
                     pair,
                     (
@@ -4207,10 +4196,7 @@ impl Checker<'_> {
                                 sig,
                                 self.held_self_instance(name).as_ref(),
                             )),
-                            self_ref: None,
-                            declared_self_ref: None,
-                            ref_params: sig.contracts().params,
-                            ref_return: None,
+                            references: sig.references(),
                             param_types: params,
                             param_decls: sig.declared.clone(),
                             instantiation: self
@@ -4271,7 +4257,7 @@ impl Checker<'_> {
                         &ConstructorBinding {
                             slots: &selected.slots,
                             conventions: &selected.conventions,
-                            ref_params: std::borrow::Cow::Borrowed(&selected.ref_params),
+                            references: std::borrow::Cow::Borrowed(&selected.references),
                             collected: selected.gathered_arguments(),
                             raises: selected.raises,
                             error: selected.error,
@@ -8276,7 +8262,8 @@ struct GenericConstructorMatch {
 struct ConstructorBinding<'a> {
     slots: &'a [ArgSlot],
     conventions: &'a [Option<ArgConvention>],
-    ref_params: std::borrow::Cow<'a, [Option<mojito_types::origin::RefSig>]>,
+    /// The initializer's `ref` types.
+    references: std::borrow::Cow<'a, CallReferences>,
     /// The positions the `*args` collector gathers.
     collected: Gathered<'a>,
     raises: bool,
@@ -8297,7 +8284,7 @@ impl<'a> ConstructorBinding<'a> {
         Self {
             slots,
             conventions: &sig.conventions,
-            ref_params: std::borrow::Cow::Owned(sig.contracts().params),
+            references: std::borrow::Cow::Owned(sig.references()),
             collected,
             raises: sig.raises,
             error: sig.error.as_ref().map(TableType::handle),
@@ -8309,7 +8296,7 @@ impl<'a> ConstructorBinding<'a> {
     /// arguments, by the conventions the check gives its parameters
     /// ([`Checker::fieldwise_conventions`]): no parameter is `ref`, it
     /// gathers nothing, and it never raises.
-    const fn fieldwise(
+    fn fieldwise(
         slots: &'a [ArgSlot],
         conventions: &'a [Option<ArgConvention>],
         exclusivity: ConstructorExclusivity<'a>,
@@ -8317,7 +8304,7 @@ impl<'a> ConstructorBinding<'a> {
         Self {
             slots,
             conventions,
-            ref_params: std::borrow::Cow::Borrowed(&[]),
+            references: std::borrow::Cow::Owned(CallReferences::default()),
             collected: Gathered::NONE,
             raises: false,
             error: None,

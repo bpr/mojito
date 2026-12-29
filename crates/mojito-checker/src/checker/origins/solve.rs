@@ -3,17 +3,26 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
-use mojito_types::origin::{Origin, RefTy};
+use mojito_types::origin::{Mutability, Origin, RefTy};
 
-/// The arguments a call's `ref` contracts name, as its callee declares them.
+/// The arguments of one call, as its solve reads them.
 #[derive(Clone, Copy)]
-pub(in crate::checker) struct CalleeArguments<'c> {
-    /// The name of each argument after the receiver.
+pub(in crate::checker) struct CallArguments<'c> {
+    /// What each regular argument of the callee takes.
+    pub slots: &'c [ArgSlot],
+    /// Its declared convention.
+    pub conventions: &'c [Option<ArgConvention>],
+    /// Its name.
     pub names: &'c [String],
-    pub receiver: CalleeReceiver,
+    /// The callee's name.
+    pub callee: &'c str,
+    /// The positions the callee's positional collector gathers.
+    pub overflow: &'c [usize],
+    pub args: &'c [Expr],
+    pub kwargs: &'c [mojito_ast::ast::KwArg],
 }
 
-/// The receiver a callee's contracts name `self`.
+/// The receiver a callee's body names `self`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::checker) enum CalleeReceiver {
     /// A function's or a static method's: none.
@@ -22,94 +31,50 @@ pub(in crate::checker) enum CalleeReceiver {
     Passed(Option<ArgConvention>),
 }
 
-/// What a `ref` clause that names an argument by its implicit origin asks
-/// of its operand.
-struct ImplicitClause<'c> {
-    /// Whether every argument it names is mutable in the callee.
-    mutable: bool,
-    /// An argument it names that the call consumes.
-    consumed: Option<&'c str>,
+/// The receiver a call's `ref` result may borrow, and how its callee takes
+/// it.
+pub(in crate::checker) type CallReceiver<'c> = (&'c Expr, Option<ArgConvention>);
+
+/// The origins one call puts in its callee's implicit ones.
+#[derive(Default)]
+pub(in crate::checker) struct CallOrigins {
+    /// Of each `ref` argument, and of each origin parameter the call bound.
+    lent: HashMap<u32, OriginOperand>,
+    /// Of each argument the `ref` result names that is no `ref` itself. A
+    /// clause naming one takes no operand of the call, since upstream checks
+    /// it against the implicit origin itself.
+    borrowed: HashMap<u32, OriginOperand>,
 }
 
-impl<'c> ImplicitClause<'c> {
-    /// What a clause naming the argument `name` of `convention` asks;
-    /// `None` for one that has no implicit origin.
-    const fn of(name: &'c str, convention: Option<ArgConvention>) -> Option<Self> {
-        let (mutable, consumed) = match convention {
-            Some(ArgConvention::Ref | ArgConvention::Out) => return None,
-            Some(ArgConvention::Var | ArgConvention::Deinit) => (true, Some(name)),
-            Some(ArgConvention::Mut) => (true, None),
-            None | Some(ArgConvention::Imm) => (false, None),
-        };
-        Some(Self { mutable, consumed })
-    }
-}
-
-impl<'c> CalleeArguments<'c> {
-    /// The name of the argument in `slot`.
-    fn name(&self, slot: usize) -> &'c str {
-        self.names.get(slot).map_or("argument", String::as_str)
+impl<'c> CallArguments<'c> {
+    /// The expression the argument in `slot` takes; `None` for a default.
+    fn expression(&self, slot: usize) -> Option<&'c Expr> {
+        match self.slots.get(slot)? {
+            ArgSlot::Positional(position) => Some(&self.args[*position]),
+            ArgSlot::Keyword(position) => Some(&self.kwargs[*position].value),
+            ArgSlot::Default => None,
+        }
     }
 
-    /// What the clause origin `origin` asks where it names an argument that
-    /// is no `ref` itself, whose origin is an implicit one of the callee's
-    /// signature; `None` where it names none.
-    fn implicit_clause(
+    /// The name of `argument`.
+    fn name(&self, argument: CalleeArgument) -> &'c str {
+        match argument {
+            CalleeArgument::Receiver => "self",
+            CalleeArgument::Regular(slot) => {
+                self.names.get(slot).map_or("argument", String::as_str)
+            }
+        }
+    }
+
+    /// The convention of `argument`, `receiver` the receiver's.
+    fn convention(
         &self,
-        origin: &mojito_types::origin::SigOrigin,
-        conventions: &[Option<ArgConvention>],
-    ) -> Option<ImplicitClause<'c>> {
-        use mojito_types::origin::SigOrigin;
-        match origin {
-            SigOrigin::Param(slot) => {
-                ImplicitClause::of(self.name(*slot), *conventions.get(*slot)?)
-            }
-            SigOrigin::Self_ => match self.receiver {
-                CalleeReceiver::Absent => None,
-                CalleeReceiver::Passed(convention) => ImplicitClause::of("self", convention),
-            },
-            SigOrigin::Projected(base, _) => self.implicit_clause(base, conventions),
-            SigOrigin::Union(members) => members
-                .iter()
-                .filter_map(|member| self.implicit_clause(member, conventions))
-                .reduce(|left, right| ImplicitClause {
-                    mutable: left.mutable && right.mutable,
-                    consumed: left.consumed.or(right.consumed),
-                }),
-            _ => None,
-        }
-    }
-
-    /// The clause origin `origin` as upstream's diagnostic spells it: an
-    /// argument's by its name, a place beneath one and a union as
-    /// `origin_of(...)`.
-    fn clause_text(&self, origin: &mojito_types::origin::SigOrigin) -> String {
-        use mojito_types::origin::SigOrigin;
-        match origin {
-            SigOrigin::Param(_) | SigOrigin::Self_ => self.clause_place(origin),
-            _ => format!("origin_of({})", self.clause_place(origin)),
-        }
-    }
-
-    /// The places `origin` names, as `origin_of(...)` lists them.
-    fn clause_place(&self, origin: &mojito_types::origin::SigOrigin) -> String {
-        use mojito_types::origin::{OriginSeg, SigOrigin};
-        match origin {
-            SigOrigin::Param(slot) => self.name(*slot).to_string(),
-            SigOrigin::Self_ => "self".to_string(),
-            SigOrigin::Projected(base, path) => {
-                path.iter()
-                    .fold(self.clause_place(base), |text, segment| match segment {
-                        OriginSeg::Field(field) => format!("{text}.{field}"),
-                        _ => text,
-                    })
-            }
-            SigOrigin::Union(members) => members
-                .iter()
-                .map(|member| self.clause_place(member))
-                .collect::<Vec<_>>()
-                .join(", "),
-            other => substitute_sig_origin(other, &[]).to_string(),
+        argument: CalleeArgument,
+        receiver: Option<ArgConvention>,
+    ) -> Option<ArgConvention> {
+        match argument {
+            CalleeArgument::Receiver => receiver,
+            CalleeArgument::Regular(slot) => self.conventions.get(slot).copied().flatten(),
         }
     }
 }
@@ -345,206 +310,106 @@ impl Checker<'_> {
         }
     }
 
-    pub(in crate::checker) fn solve_call_origins(
-        &self,
-        slots: &[ArgSlot],
-        conventions: &[Option<ArgConvention>],
-        (signatures, return_signature): (
-            &[Option<mojito_types::origin::RefSig>],
-            Option<&mojito_types::origin::RefSig>,
-        ),
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-        callee: CalleeArguments<'_>,
-    ) -> Result<
-        (
-            Vec<Option<ArgConvention>>,
-            Option<mojito_types::origin::RefTy>,
-        ),
-        TypeError,
-    > {
-        self.solve_open_call_origins(
-            slots,
-            conventions,
-            (signatures, return_signature, &|_| true),
-            args,
-            kwargs,
-            callee,
-        )
-    }
-
-    /// Check the receiver `object` against its `ref` contract `signature`
-    /// (a method's `self_ref`, its bracket's origins bound), as any `ref`
-    /// argument is checked against its clause: its place's address space,
-    /// the mutability the clause's origin requires, and an exact or bound
-    /// origin. The receiver is argument 0 of `names`' call.
+    /// Check the `ref` receiver `object` of `call` against its type in
+    /// `references`, as any `ref` argument is checked: its place's address
+    /// space, the mutability the type demands, and the origin its clause
+    /// names, unless the call infers that from the receiver itself.
     pub(in crate::checker) fn check_receiver_ref(
         &self,
         object: &Expr,
-        signature: &mojito_types::origin::RefSig,
+        call: &CallArguments<'_>,
+        references: &CallReferences,
     ) -> Result<(), TypeError> {
-        let actual = self.receiver_reference_actual(object, signature)?;
-        check_ref_actual(signature, &actual, 0)?;
-        let origin_mismatch = |expected: String| TypeError::RefOriginMismatch {
-            slot: 0,
-            ty: actual.referent.to_string(),
-            expected,
-            actual: spelled_origin(object).unwrap_or_else(|| actual.origin.to_string()),
+        let Some(reference) = &references.receiver else {
+            return Ok(());
         };
-        if let Some(expected) = exact_origin_mismatch(&signature.origin, &actual.origin) {
-            return Err(origin_mismatch(expected.to_string()));
-        }
-        // A binder the call left open (`ref[o] self` with no bracket) is
-        // the receiver's own origin. A lent receiver's is `origin_of(self)`,
-        // which the call's solve binds ([`Self::solving_reference_actual`]).
-        if sig_origin_has_bound(&signature.origin) && !sig_origin_has_open_binder(&signature.origin)
-        {
-            let allowed = substitute_sig_origin(&signature.origin, &[]);
-            let lent = self.lent_receiver(object).is_some_and(|_| {
-                origin_is_declared(&mojito_types::origin::Origin::SelfParam, &allowed)
-            });
-            if !lent && !origin_is_declared(&actual.origin, &allowed) {
-                return Err(origin_mismatch(self.printed_origin(&allowed)));
-            }
-        }
-        Ok(())
+        let actual = self.receiver_reference_actual(object, reference)?;
+        check_ref_actual(reference, &actual, 0)?;
+        self.check_reference_operand(
+            call,
+            references,
+            references.bound(),
+            (CalleeArgument::Receiver, reference),
+            (object, &actual),
+        )
     }
 
-    /// Solve one call's `ref` contracts against its arguments. `contracts`
-    /// are the per-slot and result contracts, with the callee's origin
-    /// binders the call binds (those `open` admits) bound from the `ref`
-    /// arguments naming them ([`bind_ref_binders`]).
-    pub(in crate::checker) fn solve_open_call_origins(
+    /// Solve one call's `ref` arguments against `references`: put each
+    /// operand's origin in the implicit origin it is lent at, and check every
+    /// other operand against its type with those substituted. Returns the
+    /// effective conventions, and the origins the call's result is over
+    /// ([`Self::call_reference_result`]).
+    pub(in crate::checker) fn solve_call_origins(
         &self,
-        slots: &[ArgSlot],
-        conventions: &[Option<ArgConvention>],
-        (signatures, return_signature, open): CallRefContracts<'_>,
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-        callee: CalleeArguments<'_>,
-    ) -> Result<SolvedCallOrigins, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, RefTy};
-        let (signatures, return_signature) = bind_ref_binders(signatures, return_signature, open);
-        let (signatures, return_signature) = (&signatures[..], return_signature.as_ref());
-        let carrier_slots = callee.receiver == CalleeReceiver::Absent;
-        let mut effective = conventions.to_vec();
-        let mut origins = vec![None; slots.len()];
-        let mut mutable = vec![false; slots.len()];
-        // The `mut=` binder of a caller's `ref` parameter an argument is
-        // reached through, which an `Infer` result inherits when no
-        // contributing argument is mutable.
-        let mut symbolic = vec![None; slots.len()];
+        call: &CallArguments<'_>,
+        references: &CallReferences,
+    ) -> Result<(Vec<Option<ArgConvention>>, CallOrigins), TypeError> {
+        let mut effective = call.conventions.to_vec();
         // The declaration convention, not the effective alias-checking
         // convention below, determines whether execution needs the caller's
         // place. An immutable `ref` becomes a shared read for conflict
         // checking, but the VM still needs its handle through the call.
-        for (index, convention) in conventions.iter().enumerate() {
-            if !matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref)) {
-                continue;
+        for (slot, convention) in call.conventions.iter().enumerate() {
+            if matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref))
+                && let Some(expression) = call.expression(slot)
+            {
+                self.record_at(expression.source_span()).call_place_use = true;
             }
-            let Some(slot) = slots.get(index) else {
-                continue;
-            };
-            let expression = match slot {
-                ArgSlot::Positional(position) => &args[*position],
-                ArgSlot::Keyword(position) => &kwargs[*position].value,
-                ArgSlot::Default => continue,
-            };
-            self.record_at(expression.source_span()).call_place_use = true;
         }
-        for (index, signature) in signatures.iter().enumerate() {
-            let Some(signature) = signature else { continue };
-            let Some(slot) = slots.get(index) else {
+        let mut origins = CallOrigins {
+            lent: references.bound().clone(),
+            ..CallOrigins::default()
+        };
+        let mut actuals = Vec::new();
+        for (slot, reference) in references.arguments.iter().enumerate() {
+            let (Some(reference), Some(expression)) = (reference, call.expression(slot)) else {
                 continue;
             };
-            let expression = match slot {
-                ArgSlot::Positional(position) => &args[*position],
-                ArgSlot::Keyword(position) => &kwargs[*position].value,
-                ArgSlot::Default => continue,
-            };
-            let actual = self.argument_reference_actual(expression)?;
-            check_ref_actual(signature, &actual, index).map_err(|error| match error {
+            let mut actual = self.argument_reference_actual(expression)?;
+            check_ref_actual(reference, &actual, slot).map_err(|error| match error {
                 TypeError::RefMutabilityMismatch { .. } => {
                     TypeError::ImmutableBinding("reference argument".to_string())
                 }
                 error => error,
             })?;
-            let is_mutable = actual.mutability == Mutability::Mutable;
-            origins[index] = Some(actual.origin);
-            if let Mutability::Param(parameter) = actual.mutability
-                && signature.mutability.known().is_none()
-            {
-                symbolic[index] = Some(Mutability::Param(parameter));
+            if let Some(mutable) = reference.mutability.known() {
+                actual.mutability = Mutability::of(mutable);
             }
-            mutable[index] = signature.mutability.known().unwrap_or(is_mutable);
-            if !mutable[index] {
-                effective[index] = Some(ArgConvention::Imm);
+            if actual.mutability != Mutability::Mutable {
+                effective[slot] = Some(ArgConvention::Imm);
             }
-        }
-        // A by-value carrier parameter the returned reference borrows
-        // (`def first_key(c: EntryCursor) -> ref[c.current().key] Int` — a
-        // parameter-rooted delegated clause resolved to the carrier itself):
-        // the returned reference designates storage the carrier borrows, so
-        // it loans the sources the carrier holds (its construction-time
-        // origins — upstream's exact origin; the executable handle re-roots
-        // at that storage, not at the carrier). A carrier holding nothing
-        // falls back to the caller's place itself. Free-function calls only
-        // (`carrier_slots`): in a method signature `SigOrigin::Param` indexes
-        // the struct's origin binders, not argument slots.
-        if let (true, Some(return_signature)) = (carrier_slots, return_signature) {
-            for (index, slot) in slots.iter().enumerate() {
-                if origins[index].is_some()
-                    || !sig_origin_mentions_param(&return_signature.origin, index)
-                {
-                    continue;
-                }
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => continue,
+            let argument = CalleeArgument::Regular(slot);
+            if let Some(index) = references.inferred_by(argument, reference) {
+                let operand = OriginOperand {
+                    origin: actual.origin.clone(),
+                    mutability: Some(actual.mutability.clone()),
                 };
-                match self.place_origin(expression) {
-                    Ok(origin) => {
-                        let carried = self.aggregate_origins(expression);
-                        origins[index] = Some(if carried.is_empty() {
-                            origin
-                        } else {
-                            Origin::union(carried)
-                        });
-                    }
-                    // A temporary the result borrows (`field(W(3))`) lives
-                    // as long as the reference, as upstream extends it:
-                    // lowering stores it in a hidden slot the call reads
-                    // through, immutably — a read borrow grants no write.
-                    Err(TypeError::Unsupported(message))
-                        if message.contains("reference binding to a non-place expression")
-                            && self.infer_reference_value(expression).is_none() =>
-                    {
-                        origins[index] = Some(Origin::Place(
-                            self.materialize_borrow_place(expression, false)?,
-                        ));
-                    }
-                    Err(_) => {}
-                }
+                origins.lent.insert(index, operand);
             }
+            actuals.push((slot, reference, expression, actual));
         }
+        origins.borrowed = self.borrowed_operands(call, references)?;
         // An argument the callee reaches mutably may redefine every interior
         // origin below the passed place. This is an explicit checked call
         // effect; lowering must not infer it from a generic `Call` place.
-        let contracts = RefContracts::of_parameters(signatures);
-        for (index, convention) in effective.iter().enumerate() {
-            if !contracts.writes_parameter(index, *convention) {
+        for (slot, convention) in effective.iter().enumerate() {
+            if !references.writes_argument(slot, *convention) {
                 continue;
             }
-            let Some(slot) = slots.get(index) else {
+            let Some(expression) = call.expression(slot) else {
                 continue;
             };
-            let expression = match slot {
-                ArgSlot::Positional(position) => &args[*position],
-                ArgSlot::Keyword(position) => &kwargs[*position].value,
-                ArgSlot::Default => continue,
-            };
-            if let Some(origin) = origins.get(index).and_then(Clone::clone) {
+            let lent = (actuals.iter())
+                .find(|(at, ..)| *at == slot)
+                .map(|(.., actual)| &actual.origin)
+                .or_else(|| {
+                    (origins.borrowed.iter())
+                        .find(|(index, _)| {
+                            references.owner(**index) == Some(CalleeArgument::Regular(slot))
+                        })
+                        .map(|(_, operand)| &operand.origin)
+                });
+            if let Some(origin) = lent {
                 let except = match &expression.kind {
                     ExprKind::Identifier(name) if self.lookup_ref_binding(name).is_some() => {
                         self.lookup_owner(name)
@@ -553,170 +418,28 @@ impl Checker<'_> {
                 };
                 self.record_aggregate_origin_invalidation_except(
                     expression.source_span(),
-                    origin,
+                    origin.clone(),
                     except,
                 );
             } else {
                 self.record_interior_invalidation(expression.source_span(), expression);
             }
         }
-        for (index, signature) in signatures.iter().enumerate() {
-            // An exact-origin clause (`ImmStaticOrigin`, `ImmUntrackedOrigin`,
-            // `MutUntrackedOrigin`) binds only an actual carrying that origin:
-            // a tracked place does not convert, as upstream. (`*UnsafeAnyOrigin`
-            // binds anything.)
-            if let Some(signature) = signature
-                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
-                && let Some(expected) = exact_origin_mismatch(&signature.origin, actual)
-            {
-                let expression = match slots.get(index) {
-                    Some(ArgSlot::Positional(position)) => Some(&args[*position]),
-                    Some(ArgSlot::Keyword(position)) => Some(&kwargs[*position].value),
-                    _ => None,
-                };
-                let ty = expression
-                    .map(|expression| self.infer(expression))
-                    .transpose()?
-                    .map_or_default(|ty| ty.display(self.printer()).to_string());
-                return Err(TypeError::RefOriginMismatch {
-                    slot: index,
-                    ty,
-                    expected: expected.to_string(),
-                    actual: expression
-                        .and_then(spelled_origin)
-                        .unwrap_or_else(|| actual.to_string()),
-                });
-            }
-            // A clause naming another argument (`ref [origin_of(a)] b`) binds
-            // only storage within that argument's, as at the pin. A method's
-            // `SigOrigin::Param` indexes its struct's binders instead.
-            if carrier_slots
-                && let Some(signature) = signature
-                && (0..slots.len()).any(|other| {
-                    signatures[other].is_some()
-                        && sig_origin_mentions_param(&signature.origin, other)
-                })
-                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
-            {
-                let allowed = substitute_sig_origin(&signature.origin, &origins);
-                if !origin_converts_to(actual, &allowed) {
-                    let expression = match slots.get(index) {
-                        Some(ArgSlot::Positional(position)) => &args[*position],
-                        Some(ArgSlot::Keyword(position)) => &kwargs[*position].value,
-                        _ => continue,
-                    };
-                    return Err(TypeError::RefOriginMismatch {
-                        slot: index,
-                        ty: self.infer(expression)?.display(self.printer()).to_string(),
-                        expected: self.printed_origin(&allowed),
-                        actual: spelled_origin(expression)
-                            .unwrap_or_else(|| self.printed_origin(actual)),
-                    });
-                }
-            }
-            if let Some(signature) = signature
-                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
-                && let Some(implicit) = callee.implicit_clause(&signature.origin, conventions)
-            {
-                let expression = match slots.get(index) {
-                    Some(ArgSlot::Positional(position)) => &args[*position],
-                    Some(ArgSlot::Keyword(position)) => &kwargs[*position].value,
-                    _ => continue,
-                };
-                let ty = self.infer(expression)?.display(self.printer()).to_string();
-                if implicit.mutable && !mutable[index] {
-                    return Err(TypeError::RefMutabilityMismatch { slot: index, ty });
-                }
-                let shared = substitute_sig_origin(&signature.origin, &origins);
-                if !matches!(actual, Origin::Untracked { .. } | Origin::UnsafeAny { .. })
-                    && !origin_converts_to(actual, &shared)
-                {
-                    return Err(TypeError::RefOriginMismatch {
-                        slot: index,
-                        ty,
-                        expected: callee.clause_text(&signature.origin),
-                        actual: spelled_origin(expression)
-                            .unwrap_or_else(|| self.printed_origin(actual)),
-                    });
-                }
-                if let Some(name) = implicit.consumed {
-                    return Err(TypeError::BadCall {
-                        func: "reference argument".to_string(),
-                        reason: format!(
-                            "use of uninitialized value: '{name}' is consumed by the call, and the origin of '{}' names it",
-                            callee.name(index)
-                        ),
-                    });
-                }
-            }
-            if let Some(signature) = signature
-                && sig_origin_has_bound(&signature.origin)
-                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
-            {
-                let allowed = substitute_sig_origin(&signature.origin, &origins);
-                if !origin_converts_to(actual, &allowed) {
-                    return Err(TypeError::TypeMismatch {
-                        expected: format!("the specialized origin {allowed:?}"),
-                        found: format!("the argument origin {actual:?}"),
-                        context: "call through an origin-specialized function value".to_string(),
-                    });
-                }
-            }
-        }
-        let returned = return_signature.map(|signature| {
-            let origin = substitute_sig_origin(&signature.origin, &origins);
-            let contributes = |i: usize| match &signature.mutability {
-                Mutability::Immutable | Mutability::Mutable => false,
-                Mutability::Param(_) => signatures[i]
-                    .as_ref()
-                    .is_some_and(|sig| sig.mutability == signature.mutability),
-                Mutability::Expr(_) => origins[i].is_some(),
-            };
-            let mutability = match &signature.mutability {
-                Mutability::Immutable => Mutability::Immutable,
-                Mutability::Mutable => Mutability::Mutable,
-                Mutability::Param(_) | Mutability::Expr(_) => {
-                    if (0..slots.len()).any(|i| contributes(i) && mutable[i]) {
-                        Mutability::Mutable
-                    } else {
-                        // Every contributing argument reached through one
-                        // bare `ref` parameter carries its binder, as
-                        // upstream's result binds `mut` to the argument's.
-                        let mut binders = (0..slots.len())
-                            .filter(|&i| contributes(i))
-                            .map(|i| symbolic[i].clone());
-                        match binders.next() {
-                            Some(Some(binder))
-                                if binders.all(|other| other.as_ref() == Some(&binder)) =>
-                            {
-                                binder
-                            }
-                            _ => Mutability::Immutable,
-                        }
-                    }
-                }
-            };
-            RefTy {
-                referent: Ty::none(), // replaced by the caller's declared return type
-                origin,
-                mutability,
-                address_space: signature.address_space.clone(),
-            }
-        });
-        let mut bool_bindings = HashMap::new();
-        for (index, signature) in signatures.iter().enumerate() {
-            let Some(mojito_types::origin::RefSig {
-                mutability: Mutability::Param(parameter),
-                ..
-            }) = signature
-            else {
-                continue;
-            };
-            if origins.get(index).and_then(Option::as_ref).is_none() {
-                continue;
-            }
-            if let Some(previous) = bool_bindings.insert(&parameter.id, mutable[index])
-                && previous != mutable[index]
+        let mut mutabilities = HashMap::new();
+        for (slot, reference, expression, actual) in &actuals {
+            let argument = CalleeArgument::Regular(*slot);
+            self.check_reference_operand(
+                call,
+                references,
+                &origins.lent,
+                (argument, reference),
+                (expression, actual),
+            )?;
+            let mutable = actual.mutability == Mutability::Mutable;
+            if let Mutability::Param(parameter) = &reference.mutability
+                && references.inferred_by(argument, reference).is_some()
+                && let Some(previous) = mutabilities.insert(&parameter.id, mutable)
+                && previous != mutable
             {
                 return Err(TypeError::BadCall {
                     func: "reference argument".to_string(),
@@ -726,52 +449,310 @@ impl Checker<'_> {
                 });
             }
         }
-        Ok((effective, returned))
+        Ok((effective, origins))
     }
 
-    /// A callee's ref-return signature with its implicit pack origin
-    /// (`ref[args.origin]`) bound to the places of the arguments its `read`
-    /// collector gathers (`overflow`, positions in `args`), as upstream's
-    /// call binds the collector's `VariadicPack` origin.
-    pub(in crate::checker) fn bind_ref_sig_pack_origin(
+    /// The reference the `ref` result of `call` is, over the `origins` the
+    /// call solved and the `receiver` a method takes, its referent left for
+    /// the call to type. `None` for a call that returns a value.
+    pub(in crate::checker) fn call_reference_result(
         &self,
-        signature: Option<&mojito_types::origin::RefSig>,
-        overflow: &[usize],
-        args: &[Expr],
-    ) -> Result<Option<mojito_types::origin::RefSig>, TypeError> {
-        signature
-            .map(|signature| {
-                Ok(mojito_types::origin::RefSig {
-                    origin: self.bind_sig_pack_origin(&signature.origin, overflow, args)?,
-                    mutability: signature.mutability.clone(),
-                    address_space: signature.address_space.clone(),
-                })
+        call: &CallArguments<'_>,
+        references: &CallReferences,
+        mut origins: CallOrigins,
+        receiver: Option<CallReceiver<'_>>,
+    ) -> Result<Option<RefTy>, TypeError> {
+        let Some(result) = &references.result else {
+            return Ok(None);
+        };
+        let convention = receiver.and_then(|(_, convention)| convention);
+        let named = implicit_origins(&result.origin);
+        for argument in named.iter().filter_map(|index| references.owner(*index)) {
+            if consumes(call.convention(argument, convention)) {
+                return Err(consumed_origin(call, argument, "its result"));
+            }
+        }
+        // A temporary receiver of a `ref[self]`-returning method
+        // (`FormatStruct(writer, "P").params(...)`) materializes as an
+        // anonymous owned binding, as a temporary bound to a `ref`
+        // parameter does: the result borrows that frame-local slot and
+        // the temporary lives as long as the statement that chains on it.
+        let lent_receiver = receiver
+            .map(|(object, _)| self.argument_reference_actual(object))
+            .transpose()?;
+        if let Some(actual) = &lent_receiver
+            && let Some(index) = (named.iter().copied())
+                .find(|index| references.owner(*index) == Some(CalleeArgument::Receiver))
+        {
+            let mutability = match convention {
+                Some(ArgConvention::Ref) => (references.receiver.as_ref())
+                    .and_then(|reference| reference.mutability.known())
+                    .map_or_else(|| actual.mutability.clone(), Mutability::of),
+                convention => Mutability::of(convention == Some(ArgConvention::Mut)),
+            };
+            let operand = OriginOperand {
+                origin: actual.origin.clone(),
+                mutability: Some(mutability),
+            };
+            origins.borrowed.insert(index, operand);
+        }
+        let operand =
+            |index: u32| (origins.lent.get(&index)).or_else(|| origins.borrowed.get(&index));
+        // A struct origin parameter in the return (`ref[Self.o]`) resolves to
+        // the origin the receiver's `ref[o]` field borrows, so the returned
+        // reference records a loan on its ultimate source rather than an
+        // abstract parameter the loan machinery would drop.
+        let at_receiver = |origin: Origin| match receiver {
+            Some((object, _)) => self.resolve_receiver_origin_arguments(origin, object),
+            None => origin,
+        };
+        // What an origin the call bound no operand to decides by itself:
+        // `ref[o]` over `o: Origin[mut=m]` has `m`'s mutability, the receiver
+        // instance's `mut` argument, else what the origin there decides, else
+        // the receiver's.
+        let decided = |origin: &Origin| {
+            let Some(((object, _), actual)) = receiver.zip(lent_receiver.as_ref()) else {
+                return (self.bound_origin_mutability(origin)).unwrap_or(Mutability::Immutable);
+            };
+            let resolved = at_receiver(origin.clone());
+            if decided_read_only(&resolved) {
+                return Mutability::Immutable;
+            }
+            (result.mutability.binder())
+                .and_then(|binder| self.receiver_bool_argument(object, binder))
+                .map(Mutability::of)
+                .or_else(|| self.decided_origin_mutability(&resolved))
+                .unwrap_or_else(|| actual.mutability.clone())
+        };
+        let mutability = if result.origin == Origin::Unbound {
+            union_mutability(
+                (origins.lent.values()).map(|operand| operand_mutability(operand, &decided)),
+            )
+        } else {
+            origin_mutability_of(
+                &result.origin,
+                &|index| {
+                    operand(index).map_or(Mutability::Immutable, |operand| {
+                        operand_mutability(operand, &decided)
+                    })
+                },
+                &decided,
+            )
+        };
+        let declared = at_receiver(self.bind_pack_origin(&result.origin, call)?);
+        let origin = if declared == Origin::Unbound {
+            let mut lent: Vec<_> = origins.lent.iter().collect();
+            lent.sort_by_key(|(index, _)| **index);
+            Origin::union(lent.into_iter().map(|(_, operand)| operand.origin.clone()))
+        } else {
+            declared.substitute_implicit(&|index| {
+                operand(index)
+                    .map(|operand| operand.origin.clone())
+                    .or_else(|| references.owner(index).map(|_| Origin::Union(Vec::new())))
             })
-            .transpose()
+        };
+        Ok(Some(RefTy {
+            referent: Ty::none(),
+            origin,
+            mutability: (result.mutability.known()).map_or(mutability, Mutability::of),
+            address_space: result.address_space.clone(),
+        }))
     }
 
-    /// See [`Self::bind_ref_sig_pack_origin`]: bind the pack origin within
-    /// one declared signature origin. Only the callee's declaration names
-    /// its own pack origin; one reaching the call through an actual is the
-    /// caller's. A collected temporary the result borrows
+    /// The origin each argument of `call` that is no `ref` lends the `ref`
+    /// result naming it, by that argument's implicit origin.
+    ///
+    /// A by-value carrier the result borrows (`def first_key(c: EntryCursor)
+    /// -> ref[c.current().key] Int`, a delegated clause resolved to the
+    /// carrier itself) designates storage the carrier borrows, so it lends
+    /// what the carrier holds: the executable handle re-roots at that
+    /// storage, not at the carrier. One holding nothing lends its own place.
+    fn borrowed_operands(
+        &self,
+        call: &CallArguments<'_>,
+        references: &CallReferences,
+    ) -> Result<HashMap<u32, OriginOperand>, TypeError> {
+        let mut borrowed = HashMap::new();
+        let Some(result) = &references.result else {
+            return Ok(borrowed);
+        };
+        for index in implicit_origins(&result.origin) {
+            let Some(CalleeArgument::Regular(slot)) = references.owner(index) else {
+                continue;
+            };
+            let convention = call.conventions.get(slot).copied().flatten();
+            if convention == Some(ArgConvention::Ref) || consumes(convention) {
+                continue;
+            }
+            let Some(expression) = call.expression(slot) else {
+                continue;
+            };
+            let origin = match self.reference_actual(expression) {
+                Ok(reference) => {
+                    let carried = self.aggregate_origins(expression);
+                    if carried.is_empty() {
+                        reference.origin
+                    } else {
+                        Origin::union(carried)
+                    }
+                }
+                // A temporary the result borrows (`field(W(3))`) lives as
+                // long as the reference, as upstream extends it: lowering
+                // stores it in a hidden slot the call reads through,
+                // immutably — a read borrow grants no write.
+                Err(TypeError::Unsupported(message))
+                    if message.contains("reference binding to a non-place expression") =>
+                {
+                    Origin::Place(self.materialize_borrow_place(expression, false)?)
+                }
+                Err(_) => continue,
+            };
+            let operand = OriginOperand {
+                origin,
+                mutability: Some(Mutability::of(convention == Some(ArgConvention::Mut))),
+            };
+            borrowed.insert(index, operand);
+        }
+        Ok(borrowed)
+    }
+
+    /// Check `actual`, the reference `expression` lends the `ref` argument
+    /// `argument` of `call`, against `reference`, its type, over the origins
+    /// `lent` the call has put in the signature: at no less than its
+    /// mutability, at an origin that converts to its origin. An argument the
+    /// call infers that origin from fits it.
+    fn check_reference_operand(
+        &self,
+        call: &CallArguments<'_>,
+        references: &CallReferences,
+        lent: &HashMap<u32, OriginOperand>,
+        (argument, reference): (CalleeArgument, &RefTy),
+        (expression, actual): (&Expr, &RefTy),
+    ) -> Result<(), TypeError> {
+        if references.inferred_by(argument, reference).is_some() {
+            return Ok(());
+        }
+        let slot = match argument {
+            CalleeArgument::Receiver => 0,
+            CalleeArgument::Regular(slot) => slot,
+        };
+        let over = |operands: &HashMap<u32, OriginOperand>| {
+            reference.origin.substitute_implicit(&|index| {
+                operands.get(&index).map(|operand| operand.origin.clone())
+            })
+        };
+        let mismatch = |expected: String| {
+            Ok::<_, TypeError>(TypeError::RefOriginMismatch {
+                slot,
+                ty: self.infer(expression)?.display(self.printer()).to_string(),
+                expected,
+                actual: spelled_origin(expression)
+                    .unwrap_or_else(|| self.printed_origin(&actual.origin)),
+            })
+        };
+        // An exact origin (`ImmStaticOrigin`, `ImmUntrackedOrigin`,
+        // `MutUntrackedOrigin`) binds only an actual carrying that origin: a
+        // tracked place does not convert, as upstream. (`*UnsafeAnyOrigin`
+        // binds anything.)
+        if let Some(expected) = exact_origin_mismatch(&over(references.bound()), &actual.origin) {
+            return Err(mismatch(expected.to_string())?);
+        }
+        let undecided = |_: &Origin| Mutability::Immutable;
+        let demanded = origin_mutability_of(
+            &reference.origin,
+            &|index| match (lent.get(&index), references.owner(index)) {
+                (Some(operand), _) => operand_mutability(operand, &undecided),
+                (None, Some(CalleeArgument::Regular(slot))) => {
+                    let convention = call.conventions.get(slot).copied().flatten();
+                    Mutability::of(convention == Some(ArgConvention::Mut) || consumes(convention))
+                }
+                (None, _) => Mutability::Immutable,
+            },
+            &undecided,
+        );
+        if demanded == Mutability::Mutable && actual.mutability != Mutability::Mutable {
+            return Err(TypeError::RefMutabilityMismatch {
+                slot,
+                ty: self.infer(expression)?.display(self.printer()).to_string(),
+            });
+        }
+        let expected = over(lent);
+        let converts = actual.origin.is_untracked()
+            || origin_converts_to(&actual.origin, &expected)
+            || (self.lent_receiver(expression).is_some()
+                && origin_is_declared(&Origin::SelfParam, &expected));
+        if !converts {
+            return Err(mismatch(self.clause_text(call, references, &expected))?);
+        }
+        (implicit_origins(&expected).into_iter())
+            .filter_map(|index| references.owner(index))
+            .find(|owner| consumes(call.convention(*owner, None)))
+            .map_or(Ok(()), |owner| {
+                let borrower = format!("the origin of '{}'", call.name(argument));
+                Err(consumed_origin(call, owner, &borrower))
+            })
+    }
+
+    /// `origin`, a clause's at a call, as upstream's diagnostic spells it: an
+    /// argument's by its name, a place beneath one and a union as
+    /// `origin_of(...)`.
+    fn clause_text(
+        &self,
+        call: &CallArguments<'_>,
+        references: &CallReferences,
+        origin: &Origin,
+    ) -> String {
+        fn place(origin: &Origin, name: &dyn Fn(&Origin) -> String) -> String {
+            use mojito_types::origin::OriginSeg;
+            match origin {
+                Origin::Projected(base, path) => {
+                    path.iter()
+                        .fold(place(base, name), |text, segment| match segment {
+                            OriginSeg::Field(field) => format!("{text}.{field}"),
+                            _ => text,
+                        })
+                }
+                Origin::Union(members) => (members.iter())
+                    .map(|member| place(member, name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => name(other),
+            }
+        }
+        if implicit_origins(origin).is_empty() {
+            return self.printed_origin(origin);
+        }
+        let text = place(origin, &|origin| match origin {
+            Origin::Implicit { depth: 0, index } => (references.owner(*index))
+                .map_or("argument", |owner| call.name(owner))
+                .to_string(),
+            other => self.printed_origin(other),
+        });
+        match origin {
+            Origin::Implicit { .. } => text,
+            _ => format!("origin_of({text})"),
+        }
+    }
+
+    /// `origin`, a callee's `ref` result's, with its implicit pack origin
+    /// (`ref[args.origin]`) bound to the places of the arguments its `read`
+    /// collector gathers, as upstream's call binds the collector's
+    /// `VariadicPack` origin. A collected temporary the result borrows
     /// (`first(String("q"), s)`, `first(n + 1, s)`) lives as long as the
     /// reference, as at a `read` parameter: lowering stores it in a hidden
     /// slot the pack element reads through, register-passable or not, as
     /// upstream's pack refers to each element where it lies.
-    pub(in crate::checker) fn bind_sig_pack_origin(
+    fn bind_pack_origin(
         &self,
-        signature: &mojito_types::origin::SigOrigin,
-        overflow: &[usize],
-        args: &[Expr],
-    ) -> Result<mojito_types::origin::SigOrigin, TypeError> {
-        use mojito_types::origin::Origin;
-        if !sig_mentions_pack_binder(signature) {
-            return Ok(signature.clone());
+        origin: &Origin,
+        call: &CallArguments<'_>,
+    ) -> Result<Origin, TypeError> {
+        if !mentions_pack_binder(origin) {
+            return Ok(origin.clone());
         }
-        let collected = overflow
-            .iter()
+        let collected = (call.overflow.iter())
             .map(|&position| {
-                let expression = &args[position];
+                let expression = &call.args[position];
                 if !crate::checker::places::is_place_expr(expression)
                     && self.infer_reference_value(expression).is_none()
                 {
@@ -787,11 +768,24 @@ impl Checker<'_> {
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
         let collected = Origin::union(collected.into_iter().flatten());
-        Ok(map_sig_bound_origins(signature, &|origin| {
-            substitute_origin_params(origin.clone(), &|id| {
-                id.is_pack_binder().then(|| collected.clone())
-            })
+        Ok(substitute_origin_params(origin.clone(), &|id| {
+            id.is_pack_binder().then(|| collected.clone())
         }))
+    }
+
+    /// The receiver `object`'s instance argument for the struct's `Bool`
+    /// binder `binder`, when it is one and the instance decides it.
+    fn receiver_bool_argument(&self, object: &Expr, binder: &ParamRef) -> Option<bool> {
+        let applied = self.nominal_struct(self.infer(object).ok()?)?;
+        let arguments = self.held_arguments(&applied.args).ok()?;
+        let position = self
+            .structs
+            .get(applied.symbol.as_str())?
+            .params
+            .decls()
+            .iter()
+            .position(|decl| *decl.id() == binder.id)?;
+        arguments.get(position)?.as_bool()
     }
 }
 
@@ -799,7 +793,7 @@ impl Checker<'_> {
     /// Judge a `var` initializer against the explicit origin arguments its
     /// annotation supplied (erased from the resolved type): an
     /// `ImmStaticOrigin` slot rejects any borrowed local place (the `ref`
-    /// demand's verdict, `solve_open_call_origins`), and an
+    /// demand's verdict, [`Self::solve_call_origins`]), and an
     /// `origin_of(place)` slot rejects a value borrowing only other roots.
     /// A value borrowing nothing (a literal view) satisfies any demand.
     #[allow(
@@ -847,20 +841,92 @@ impl Checker<'_> {
     }
 }
 
-/// The declared exact origin `signature` demands when `actual` does not
-/// carry it: `Static` needs a static actual; `Untracked { mutable }` needs an
-/// untracked actual whose permission covers the demand.
-/// Check `actual`, the place passed in argument `slot`, against its `ref`
-/// contract `signature`: the address space its clause names
-/// (`AddressSpace.generic` when it names none), and the mutability a
-/// mutable clause origin requires.
-fn check_ref_actual(
-    signature: &mojito_types::origin::RefSig,
-    actual: &mojito_types::origin::RefTy,
-    slot: usize,
-) -> Result<(), TypeError> {
+/// The implicit origins of its signature `origin` names.
+fn implicit_origins(origin: &Origin) -> Vec<u32> {
+    match origin {
+        Origin::Implicit { depth: 0, index } => vec![*index],
+        Origin::Projected(base, _) | Origin::MutCast(base, _) => implicit_origins(base),
+        Origin::Union(members) => members.iter().flat_map(implicit_origins).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether an argument of `convention` is consumed by the call.
+const fn consumes(convention: Option<ArgConvention>) -> bool {
+    matches!(convention, Some(ArgConvention::Var | ArgConvention::Deinit))
+}
+
+/// A call whose `borrower` names the origin of `argument`, which the call
+/// itself consumes.
+fn consumed_origin(
+    call: &CallArguments<'_>,
+    argument: CalleeArgument,
+    borrower: &str,
+) -> TypeError {
+    TypeError::BadCall {
+        func: call.callee.to_string(),
+        reason: format!(
+            "use of uninitialized value: '{}' is consumed by the call, and {borrower} names it",
+            call.name(argument)
+        ),
+    }
+}
+
+/// The mutability of the signature's `origin`, `implicit` giving an implicit
+/// origin's and `decided` any other's: a union is as mutable as every member
+/// is, as upstream's `OriginUnionAttr::get` makes it, and a projection as its
+/// base.
+fn origin_mutability_of(
+    origin: &Origin,
+    implicit: &dyn Fn(u32) -> Mutability,
+    decided: &dyn Fn(&Origin) -> Mutability,
+) -> Mutability {
+    use mojito_types::types::LitOriginMut;
+    match origin {
+        Origin::Implicit { depth: 0, index } => implicit(*index),
+        Origin::Projected(base, _) => origin_mutability_of(base, implicit, decided),
+        Origin::MutCast(_, LitOriginMut::Known(mutable)) => Mutability::of(*mutable),
+        Origin::MutCast(_, LitOriginMut::Expr(mutable)) => {
+            Mutability::of_bool(mutable).unwrap_or(Mutability::Immutable)
+        }
+        Origin::Union(members) => union_mutability(
+            (members.iter()).map(|member| origin_mutability_of(member, implicit, decided)),
+        ),
+        other => decided(other),
+    }
+}
+
+/// The mutability `operand` is lent at, which `decided` gives for one its
+/// origin alone decides.
+fn operand_mutability(
+    operand: &OriginOperand,
+    decided: &dyn Fn(&Origin) -> Mutability,
+) -> Mutability {
+    (operand.mutability.clone()).unwrap_or_else(|| decided(&operand.origin))
+}
+
+/// The mutability of a union of origins as mutable as `members`.
+fn union_mutability(members: impl Iterator<Item = Mutability>) -> Mutability {
+    members
+        .reduce(|union, member| union.and(&member).unwrap_or(Mutability::Immutable))
+        .unwrap_or(Mutability::Immutable)
+}
+
+/// Whether `origin`, through its projections, is decided read-only
+/// ([`Origin::static_mutability`]).
+fn decided_read_only(origin: &Origin) -> bool {
+    match origin {
+        Origin::Projected(base, _) => decided_read_only(base),
+        origin => origin.static_mutability() == Some(false),
+    }
+}
+
+/// Check `actual`, the place passed in argument `slot`, against its type
+/// `reference`: the address space its clause names (`AddressSpace.generic`
+/// when it names none), and the mutability a mutable clause origin requires.
+fn check_ref_actual(reference: &RefTy, actual: &RefTy, slot: usize) -> Result<(), TypeError> {
     if let (Some(expected), Some(found)) = (
-        signature.address_space.known(),
+        reference.address_space.known(),
         actual.address_space.known(),
     ) && expected != found
     {
@@ -871,11 +937,7 @@ fn check_ref_actual(
             actual: found,
         });
     }
-    if matches!(
-        signature.mutability,
-        mojito_types::origin::Mutability::Mutable
-    ) && actual.mutability != mojito_types::origin::Mutability::Mutable
-    {
+    if reference.mutability == Mutability::Mutable && actual.mutability != Mutability::Mutable {
         return Err(TypeError::RefMutabilityMismatch {
             slot,
             ty: actual.referent.to_string(),
@@ -884,38 +946,15 @@ fn check_ref_actual(
     Ok(())
 }
 
-/// Whether `signature` names an origin binder a call has not bound.
-fn sig_origin_has_open_binder(signature: &mojito_types::origin::SigOrigin) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match signature {
-        SigOrigin::Bound(origin) => origin_has_param(origin),
-        SigOrigin::Projected(base, _) => sig_origin_has_open_binder(base),
-        SigOrigin::Union(members) => members.iter().any(sig_origin_has_open_binder),
-        _ => false,
-    }
-}
-
-/// Whether `origin` names an origin parameter.
-fn origin_has_param(origin: &mojito_types::origin::Origin) -> bool {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Param(_) => true,
-        Origin::Union(members) => members.iter().any(origin_has_param),
-        Origin::MutCast(inner, _) => origin_has_param(inner),
-        _ => false,
-    }
-}
-
-fn exact_origin_mismatch(
-    signature: &mojito_types::origin::SigOrigin,
-    actual: &mojito_types::origin::Origin,
-) -> Option<&'static str> {
-    use mojito_types::origin::{Origin, SigOrigin};
-    match signature {
-        SigOrigin::Static => {
+/// The exact origin `expected` demands when `actual` does not carry it:
+/// `Static` needs a static actual; `Untracked { mutable }` needs an untracked
+/// actual whose permission covers the demand.
+fn exact_origin_mismatch(expected: &Origin, actual: &Origin) -> Option<&'static str> {
+    match expected {
+        Origin::Static => {
             (!matches!(actual, Origin::Static)).then_some(LangItem::ImmStaticOrigin.name())
         }
-        SigOrigin::Untracked { mutable } => {
+        Origin::Untracked { mutable } => {
             let satisfied =
                 matches!(actual, Origin::Untracked { mutable: have } if !*mutable || *have);
             (!satisfied).then_some(if *mutable {
@@ -1144,38 +1183,6 @@ fn body_place_origin(origin: &mojito_types::origin::Origin) -> bool {
         Origin::Union(members) => members.iter().all(body_place_origin),
         Origin::MutCast(inner, _) => body_place_origin(inner),
         _ => false,
-    }
-}
-
-/// Whether a declared signature origin names the callable's implicit pack
-/// origin.
-fn sig_mentions_pack_binder(signature: &mojito_types::origin::SigOrigin) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match signature {
-        SigOrigin::Bound(origin) => mentions_pack_binder(origin),
-        SigOrigin::Projected(base, _) => sig_mentions_pack_binder(base),
-        SigOrigin::Union(members) => members.iter().any(sig_mentions_pack_binder),
-        _ => false,
-    }
-}
-
-/// Rewrite every `Bound` origin within a declared signature origin.
-fn map_sig_bound_origins(
-    signature: &mojito_types::origin::SigOrigin,
-    map: &impl Fn(&mojito_types::origin::Origin) -> mojito_types::origin::Origin,
-) -> mojito_types::origin::SigOrigin {
-    use mojito_types::origin::SigOrigin;
-    match signature {
-        SigOrigin::Bound(origin) => SigOrigin::Bound(map(origin)),
-        SigOrigin::Projected(base, path) => {
-            SigOrigin::Projected(Box::new(map_sig_bound_origins(base, map)), path.clone())
-        }
-        SigOrigin::Union(members) => SigOrigin::union(
-            members
-                .iter()
-                .map(|member| map_sig_bound_origins(member, map)),
-        ),
-        other => other.clone(),
     }
 }
 

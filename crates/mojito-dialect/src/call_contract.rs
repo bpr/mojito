@@ -451,8 +451,9 @@ pub fn value_types(ctx: &Context, func: &FuncType) -> Vec<TypeHandle> {
 /// The error a raising one returns by address is no argument, and is left
 /// out. An implicit origin `*[0,k]` is named by the position of the input typed over
 /// it, since how many precede it differs with what else the two take by
-/// address. A `mut` or `read` argument's origin is its own, and says no more
-/// than its convention.
+/// address: the one that is no `ref`, whose own it is, and a bare `ref` one
+/// where no other is. Any other argument's origin is its own, and says no
+/// more than its convention.
 pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType>> {
     let conventions = func.metadata.conventions.iter().map(Some);
     let typed: Vec<_> = passed_types(ctx, func)
@@ -461,15 +462,12 @@ pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType
         .collect();
     let owners = Owners {
         inputs: typed.len() as u32,
-        positions: (typed.iter().enumerate())
-            .filter(|(_, (_, convention))| convention.is_some())
-            .filter_map(|(at, ((_, reference), _))| {
-                match *reference.as_ref()?.origin.origin.get(ctx) {
-                    OriginPayload::Implicit { depth: 0, index } => Some((index, at as u32)),
-                    _ => None,
-                }
-            })
-            .collect(),
+        positions: implicit_owners(
+            ctx,
+            typed.iter().filter_map(|((_, reference), convention)| {
+                Some((reference.as_ref(), **(convention.as_ref()?)))
+            }),
+        ),
     };
     typed
         .into_iter()
@@ -487,9 +485,10 @@ pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType
 
 /// The `!lit.ref` a signature types its by-address input by.
 ///
-/// It is a `ref` argument's, or a `mut` or `read` one's over the implicit
-/// origin its signature gives it ([`OriginPayload::Implicit`]). `None` for an
-/// input typed by its value, a `read` one of a reference type among them.
+/// It is a `ref` argument's, or any other one's over the implicit origin its
+/// signature gives it ([`OriginPayload::Implicit`]), an `out` one's aside.
+/// `None` for an input typed by its value, a `read` one of a reference type
+/// among them.
 pub fn declared_reference(
     ctx: &Context,
     ty: TypeHandle,
@@ -502,8 +501,8 @@ pub fn declared_reference(
     );
     let declared = match convention {
         Some(ArgConvention::Ref) => true,
-        None | Some(ArgConvention::Imm | ArgConvention::Mut) => implicit,
-        Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => false,
+        Some(ArgConvention::Out) => false,
+        _ => implicit,
     };
     declared.then(|| reference.clone())
 }
@@ -733,6 +732,35 @@ fn passed_types<'a>(
             };
             (ty, reference)
         })
+}
+
+/// The position of the argument each implicit origin of a signature is the
+/// one of, by its index: of `arguments`, each its `!lit.ref` and convention.
+///
+/// It is the argument typed over it that is no `ref`, or the first `ref` one
+/// where none is.
+fn implicit_owners<'a>(
+    ctx: &Context,
+    arguments: impl Iterator<Item = (Option<&'a RefType>, PayloadConvention)>,
+) -> HashMap<u32, u32> {
+    let mut owners = HashMap::new();
+    let mut clauses = Vec::new();
+    for (at, (reference, convention)) in arguments.enumerate() {
+        let Some(OriginPayload::Implicit { depth: 0, index }) =
+            reference.map(|reference| reference.origin.origin.get(ctx).clone())
+        else {
+            continue;
+        };
+        if convention == PayloadConvention::Ref {
+            clauses.push((index, at as u32));
+        } else {
+            owners.insert(index, at as u32);
+        }
+    }
+    for (index, at) in clauses {
+        owners.entry(index).or_insert(at);
+    }
+    owners
 }
 
 /// The input each implicit origin of a signature is, by its index.

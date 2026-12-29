@@ -14,6 +14,28 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call puts its operands' origins in the callee's `!lit.ref` types (R3764), as
+  upstream's `substituteImplicitOriginsIntoValues` does, instead of solving
+  contracts that named argument slots. A memory-only `var` or `deinit` argument is
+  typed over its implicit origin, as upstream's is, where it was typed by its
+  value. These calls ran and are now refused, as the pin refuses them:
+  - an operand passed where the clause names an argument the call consumes
+    (`assets/type_error/ref_clause_consumed_argument.mojo`), and a `ref` result
+    over one, whose storage was read once freed
+    (`ref_result_consumed_argument.mojo`);
+  - a write through a result over a union of arguments one of which is immutable
+    (`ref_result_union_immutable_member.mojo`);
+  - a method's operand outside the argument its clause names, or outside the
+    origin its bracket binds (`ref_clause_method_other_argument.mojo`,
+    `ref_clause_method_explicit_origin.mojo`).
+
+  A clause naming a consumed receiver was already refused, and now says why
+  (`ref_clause_consumed_receiver.mojo`). An operand of an untracked origin is now
+  taken wherever a clause names an origin. `CallReferences` replaces `CallableContracts`, the artifact version is
+  6.0, and the package format is 373. A bracket that fixes a mutability parameter
+  was already checked against a `ref` argument (R2438), which now has a fixture
+  (`ref_origin_mutability_bound_by_bracket.mojo`).
+
 - A method's signature in the check holds its reference contracts only in its
   types (R589), as upstream's does: each argument taken by address and a `ref`
   result is a `!lit.ref<T, o>`, as its declaration and a function type already
@@ -26,8 +48,8 @@ to evolve under the `0.x` compatibility rules.
   `MethodSig::{arguments, result, receiver_ref, returns_reference,
   implicit_origins}` replace its `params`, `ret`, `self_ref`, `ref_params`,
   `ref_return`, and `origin_binders`; `SigMutability` is `Mutability`; and the
-  package format is 372. What a call solves still names argument slots (R3764 to
-  R3766).
+  package format is 372. What a call solved still named argument slots, until
+  R3764.
 
 - A function type types a `ref` argument and a `ref` result `!lit.ref<T, o>`
   over the origin its clause names, and a `mut` or memory-only `read` argument

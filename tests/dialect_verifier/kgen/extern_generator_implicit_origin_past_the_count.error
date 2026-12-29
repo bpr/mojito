@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`reads` names the implicit origin `*[0,1]`, of the 1 it declares
+`reads` names the implicit origin `*[0,2]`, of the 2 it declares

@@ -155,7 +155,8 @@ impl Checker<'_> {
                  already be declared)"
             )));
         };
-        let callee_ref = &callee.call_ref_return().expect("filtered above");
+        let references = callee.references();
+        let callee_ref = &references.result_contract().expect("filtered above");
         let parameter_rooted = matches!(base, SigOrigin::Param(_));
         let receiver = if segs.is_empty() {
             base

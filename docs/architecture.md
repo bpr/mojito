@@ -1782,15 +1782,11 @@ signature names it (`classify_param_list_after`), so a construction binds its
 struct's binders against its initializer's declared parameters with the own
 binders still open (`bind_constructor_pointer_params`), never against the
 solved ones, whose caller's origins may carry a struct binder's number; a `ref
-[o]` contract over the callable's own binder names the binder itself,
-`SigOrigin::Bound(Origin::Param(o))` (`lower_ref_sig`), as upstream's contract
-names its parameter, so the bracket's substitution rebinds it and the call's
-origin solve binds a binder left open to the union of the `ref` arguments whose
-clauses name it, the receiver (`SigOrigin::Self_`) among them when its `ref[o]
-self` clause does (`bind_ref_binders`, `bind_ref_binders_with_receiver`, read
-by `solve_open_call_origins`, `MethodSig::call_ref_return`, and a
-body's return check)); the receiver's clause is its own `ref` contract
-(`CallableContracts::receiver`); the receiver is argument 0 of every method's one solve
+[o]` argument over the callable's own binder is typed over the binder itself,
+`Origin::Param(o)`, as upstream's is, so the bracket's substitution rebinds it
+and the call's origin solve binds a binder left open to the union of the `ref`
+arguments typed over it, the receiver among them when its `ref[o] self` clause
+names it (`CallReferences`, below)); the receiver is argument 0 of every method's one solve
 (`instantiate_method_generics`), whatever its clause, so the call deduces the
 clause's binders (`ref[o] self`, `ref[_, a] self`) from the reference the
 receiver lends beside the arguments', and `Checker::check_receiver_ref` checks
@@ -4875,7 +4871,7 @@ For each argument, the checker classifies the operation:
 - ordinary read/shared borrow
 - `mut` exclusive borrow
 - `ref` borrow, exclusive only where the declaration makes its origin mutable
-  (`RefContracts`), as `ref[o] b` over `o: MutOrigin` does
+  (`CallReferences::writes_argument`), as `ref[o] b` over `o: MutOrigin` does
 - consuming move via `^`, exclusive unless the value is passed by value
 
 It then applies the mutable-XOR-shared rule by the storage each argument's
@@ -7456,7 +7452,7 @@ upstream's `args.origin`, never a declared binder; a ref-return clause names it
 as `args.origin` or `type_of(args).origin` (`lower_ref_sig_resolved`,
 `pack_collector`), and each call binds the callee's declared one to the
 collected arguments' places before substituting actuals with
-`bind_sig_pack_origin`. A reference reached through a `ref` parameter
+`Checker::bind_pack_origin`. A reference reached through a `ref` parameter
 (`self.n`, `self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`)
 carries its clause binder's `mut=` binder, not `immutable` (`reference_actual`,
 and a call result of unsolved or parametric mutability whose contributing arguments all carry
@@ -7483,12 +7479,14 @@ it as the argument's type (`FunctionDeclaration::param_types`, a receiver's as
 `FunctionDeclaration::value_ty`. A `mut` argument, and a `read` one of a type
 not proven register-passable, a receiver included, is typed
 `!lit.ref<T, *[0,k]>` over an implicit origin of the signature
-(`Origin::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it:
-`Checker::implicit_origins` numbers them in the signature's order, a consumed
-memory-only argument and a collector counted, and a `ref` one not. So whether
-an argument passes by address is read off its declared type
-(`call_bindings::by_address`), and the declarations' verifier refuses a `mut`
-or memory-only `read` argument typed by its value.
+(`Origin::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it, and so
+is a memory-only `var` or `deinit` one, over a mutable origin.
+`Checker::implicit_origins` numbers them in the signature's order, a collector
+counted and a `ref` argument not. So whether a `mut` or `read` argument passes
+by address is read off its declared type (`call_bindings::by_address`), and the
+declarations' verifier refuses a `mut` or memory-only argument typed by its
+value. A caller still passes a consumed one's value until
+`lower-arg-conventions` (R3334).
 
 A function type is typed as a declaration is, in the check (`FuncTy`) and in
 `kgen.func`: `params` and `ret` hold each `!lit.ref`, `returns_reference` is
@@ -7512,15 +7510,31 @@ types it when it is built, and again for an inherited default at its conformer
 method residue holds no contract: an importer's signature takes these types
 from the method's lowered declaration (`MethodResidue::sig`). A rewrite of the
 values' types (`MethodSig::with_types`) keeps each reference's origin, which
-`with_references` rewrites. The call solver still works on contracts naming
-argument slots, which `CallableContracts` reads back from the types (R3764).
+`with_references` rewrites.
+
+A call puts its operands' origins in those types, as upstream's
+`substituteImplicitOriginsIntoValues` does. `CallReferences`
+(`origins/references.rs`) holds the `!lit.ref` of each `ref` argument and of the
+`ref` result, with every origin the callee declares named as an implicit one: an
+origin parameter the call deduces is one more implicit origin of each `ref`
+argument typed over it, and one a bracket bound is an implicit origin already
+holding its operand (`OriginOperand`). So nothing in a type the solve reads
+shares a number with one of the caller's own parameters. It says which argument
+each implicit origin is the own one of (`CalleeArgument`), since the types leave
+a register-passable one's unnamed. `Checker::solve_call_origins`
+(`origins/solve.rs`) takes each operand's origin and mutability, substitutes them
+into every argument's type (`Origin::substitute_implicit`), and requires each
+operand to convert to the result, the mutability judged before the origin.
+`Checker::call_reference_result` substitutes them into the result's type, a union
+as mutable as the `and` of its members' operands. A function value's call solves
+the same way over its `FuncTy`.
 
 A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that
-argument's implicit origin, which only the call binds, so an operand converts
-to it only from an untracked or any origin
-(`CalleeArguments::implicit_clause`), and the body returns such a reference at
-the origin its clause names (`with_arguments_within`).
+argument's implicit origin, which no operand is lent at, so an operand converts
+to it only from an untracked or any origin, and the body returns such a
+reference at the origin its clause names (`with_arguments_within`). A `ref`
+result over an argument the call consumes is a use of an uninitialized value.
 
 A `ref` result is typed the same way, as upstream's `typeCheckResult` types it:
 `!lit.ref<T, o>` over the origin its clause names

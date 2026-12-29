@@ -169,7 +169,7 @@ impl Checker<'_> {
         let MethodCallSite { object, .. } = site;
         Ok(
             if resolved.self_convention == Some(ArgConvention::Ref)
-                && (resolved.ref_return.is_none()
+                && (resolved.references.result.is_none()
                     || self.argument_reference_actual(object)?.mutability
                         != mojito_types::origin::Mutability::Mutable)
             {
@@ -273,19 +273,13 @@ impl Checker<'_> {
 
     /// Check the selected signature's arguments: consumption, origin
     /// solving, aliasing against each other and the receiver, and origin
-    /// exclusivity. Returns the effective conventions and the solved
-    /// reference result.
+    /// exclusivity. Returns the effective conventions and the origins the
+    /// call solved.
     pub(super) fn check_method_arguments(
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
-    ) -> Result<
-        (
-            Vec<Option<ArgConvention>>,
-            Option<mojito_types::origin::RefTy>,
-        ),
-        TypeError,
-    > {
+    ) -> Result<(Vec<Option<ArgConvention>>, CallOrigins), TypeError> {
         let MethodCallSite {
             object,
             method,
@@ -322,29 +316,17 @@ impl Checker<'_> {
             args,
             &format!("method '{method}'"),
         )?;
-        if let Some(self_ref) = &resolved.self_ref {
-            self.check_receiver_ref(object, self_ref).map_err(|error| {
+        let arguments = resolved.arguments(method, args, kwargs);
+        self.check_receiver_ref(object, &arguments, &resolved.references)
+            .map_err(|error| {
                 super::super::call_inference::name_ref_origin_mismatch(
                     error,
                     method,
                     &["self".to_string()],
                 )
             })?;
-        }
-        let (effective_conventions, solved_return) = self
-            .solve_call_origins(
-                &resolved.slots,
-                &resolved.conventions,
-                (&resolved.ref_params, resolved.ref_return.as_ref()),
-                args,
-                kwargs,
-                crate::checker::origins::CalleeArguments {
-                    names: &resolved.parameter_names,
-                    receiver: crate::checker::origins::CalleeReceiver::Passed(
-                        resolved.self_convention,
-                    ),
-                },
-            )
+        let (effective_conventions, origins) = self
+            .solve_call_origins(&arguments, &resolved.references)
             .map_err(|error| {
                 super::super::call_inference::name_ref_origin_mismatch(
                     error,
@@ -399,7 +381,7 @@ impl Checker<'_> {
                 parameter_names: &resolved.parameter_names,
                 declared: &declared,
                 bound: &resolved.param_types,
-                references: RefContracts::of_method(resolved),
+                references: &resolved.references,
                 accesses: std::borrow::Cow::Borrowed(&resolved.accesses),
                 collected: Some(&collected),
                 initializer: false,
@@ -439,16 +421,16 @@ impl Checker<'_> {
             &effective_conventions,
             &resolved.param_types,
         );
-        Ok((effective_conventions, solved_return))
+        Ok((effective_conventions, origins))
     }
 
-    /// The reference a `ref`-returning method hands back, with its origin
-    /// and mutability resolved against the receiver and the actuals.
+    /// The reference a `ref`-returning method hands back, over the receiver
+    /// and the `origins` the call solved.
     pub(super) fn method_reference_result(
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
-        solved_return: Option<mojito_types::origin::RefTy>,
+        origins: CallOrigins,
     ) -> Result<Option<mojito_types::origin::RefTy>, TypeError> {
         let MethodCallSite {
             span,
@@ -458,103 +440,18 @@ impl Checker<'_> {
             ..
         } = site;
         let MethodCallArguments { args, kwargs, .. } = call;
-        let Some(signature) = &resolved.ref_return else {
+        let returned = self.call_reference_result(
+            &resolved.arguments(method, args, kwargs),
+            &resolved.references,
+            origins,
+            Some((object, resolved.self_convention)),
+        )?;
+        let Some(returned) = returned else {
             return Ok(None);
-        };
-        let actual = resolved
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let expression = match slot {
-                    ArgSlot::Positional(position) => &args[*position],
-                    ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(None),
-                };
-                match self.reference_actual(expression) {
-                    Ok(reference) => Ok(Some(reference.origin)),
-                    // A temporary at a read slot the result borrows lives as
-                    // long as the reference, as at a free call (see
-                    // `solve_open_call_origins`).
-                    Err(TypeError::Unsupported(message))
-                        if message.contains("reference binding to a non-place expression")
-                            && reads_slot(resolved, index)
-                            && sig_origin_mentions_param(&signature.origin, index) =>
-                    {
-                        Ok(Some(mojito_types::origin::Origin::Place(
-                            self.materialize_borrow_place(expression, false)?,
-                        )))
-                    }
-                    Err(_) => Ok(None),
-                }
-            })
-            .collect::<Result<Vec<_>, TypeError>>()?;
-        // A temporary receiver of a `ref[self]`-returning method
-        // (`FormatStruct(writer, "P").params(...)`) materializes as an
-        // anonymous owned binding, as a temporary bound to a `ref`
-        // parameter does: the result borrows that frame-local slot and
-        // the temporary lives as long as the statement that chains on it.
-        let self_reference = self.argument_reference_actual(object)?;
-        let declared =
-            self.bind_sig_pack_origin(&signature.origin, &resolved.positional_overflow, args)?;
-        let origin =
-            substitute_sig_origin_with_self(&declared, &actual, Some(self_reference.origin));
-        // A struct origin parameter in the return (`ref[o]`) resolves to the
-        // origin the receiver's `ref[o]` field borrows, so the returned
-        // reference records a loan on its ultimate source rather than an
-        // abstract parameter the loan machinery would drop.
-        let origin = self.resolve_receiver_origin_arguments(origin, object);
-        let mutable = match signature.mutability {
-            mojito_types::origin::Mutability::Immutable => {
-                mojito_types::origin::Mutability::Immutable
-            }
-            mojito_types::origin::Mutability::Mutable => mojito_types::origin::Mutability::Mutable,
-            // An origin whose `mut=` is decided read-only (`ImmOrigin(o)`, the
-            // static origin) makes the reference read-only, as upstream's
-            // `ref[o]` takes `o`'s mutability, whatever the receiver is.
-            _ if decided_read_only(&origin) => mojito_types::origin::Mutability::Immutable,
-            // `ref[o]` over `o: Origin[mut=m]` has `m`'s mutability: the
-            // receiver instance's `mut` argument, else the `mut` the call
-            // bound for the receiver's own clause when the result borrows
-            // the receiver (`ref[o] self -> ref[o]`, a read-only `ref`
-            // receiver over a mutable owner binding `m = False`), else what
-            // the resolved origin decides (an enclosing binder's `mut`, a
-            // place's owner).
-            mojito_types::origin::Mutability::Param(ref binder)
-                if let Some(decided) = self
-                    .receiver_bool_argument(object, binder)
-                    .map(mojito_types::origin::Mutability::of)
-                    .or_else(|| receiver_clause_mutability(&signature.origin, resolved))
-                    .or_else(|| self.decided_origin_mutability(&origin)) =>
-            {
-                decided
-            }
-            _ if (self_reference.mutability == mojito_types::origin::Mutability::Mutable
-                && origin_may_name_receiver(&signature.origin, resolved))
-                || solved_return.is_some_and(|reference| {
-                    reference.mutability == mojito_types::origin::Mutability::Mutable
-                }) =>
-            {
-                mojito_types::origin::Mutability::Mutable
-            }
-            // A parametric-mut receiver's result stays symbolic: a store
-            // through it rejects in the generic body
-            // (`require_writable_reference`), and each instantiation
-            // substitutes the binder's decided mutability.
-            _ if matches!(
-                self_reference.mutability,
-                mojito_types::origin::Mutability::Param(_)
-            ) =>
-            {
-                self_reference.mutability
-            }
-            _ => mojito_types::origin::Mutability::Immutable,
         };
         let reference = mojito_types::origin::RefTy {
             referent: self.held_type(resolved.return_type)?,
-            origin,
-            mutability: mutable,
-            address_space: signature.address_space.clone(),
+            ..returned
         };
         crate::checker::call_inference::reject_parametric_interior(
             Some(&reference),
@@ -572,77 +469,5 @@ impl Checker<'_> {
                 .insert(span.clone());
         }
         Ok(Some(reference))
-    }
-
-    /// The receiver `object`'s instance argument for the struct's `Bool`
-    /// binder `binder`, when it is one and the instance decides it.
-    fn receiver_bool_argument(&self, object: &Expr, binder: &ParamRef) -> Option<bool> {
-        let applied = self.nominal_struct(self.infer(object).ok()?)?;
-        let arguments = self.held_arguments(&applied.args).ok()?;
-        let position = self
-            .structs
-            .get(applied.symbol.as_str())?
-            .params
-            .decls()
-            .iter()
-            .position(|decl| *decl.id() == binder.id)?;
-        arguments.get(position)?.as_bool()
-    }
-}
-
-/// Whether `origin`, through its projections, is decided read-only
-/// ([`mojito_types::origin::Origin::static_mutability`]).
-fn decided_read_only(origin: &mojito_types::origin::Origin) -> bool {
-    match origin {
-        mojito_types::origin::Origin::Projected(base, _) => decided_read_only(base),
-        origin => origin.static_mutability() == Some(false),
-    }
-}
-
-/// Whether argument slot `index` takes the read convention.
-fn reads_slot(resolved: &MethodCallResolution, index: usize) -> bool {
-    matches!(
-        resolved.conventions.get(index),
-        Some(None | Some(ArgConvention::Imm))
-    )
-}
-
-/// Whether a returned reference's signature origin may borrow the receiver,
-/// so the receiver's mutability can make the result mutable. A member naming
-/// a read-convention argument slot, or a read `self`, is ruled out: that
-/// borrow is immutable whatever the receiver is, as the pin rejects
-/// `h.pick(w) = 5` and a store through `__getitem__(self) -> ref[self.a]`.
-fn origin_may_name_receiver(
-    origin: &mojito_types::origin::SigOrigin,
-    resolved: &MethodCallResolution,
-) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match origin {
-        SigOrigin::Self_ => !matches!(resolved.self_convention, None | Some(ArgConvention::Imm)),
-        SigOrigin::Param(index) => !reads_slot(resolved, *index),
-        SigOrigin::Projected(base, _) => origin_may_name_receiver(base, resolved),
-        SigOrigin::Union(members) => members
-            .iter()
-            .any(|member| origin_may_name_receiver(member, resolved)),
-        _ => true,
-    }
-}
-
-/// The mutability the call decided for the receiver's `ref` clause when the
-/// returned reference's origin is the receiver's (`ref[o] self -> ref[o]`,
-/// or a projection of it): the result's `mut` is the clause's origin's, as
-/// upstream infers `o`, and its `mut`, from the receiver's own reference.
-fn receiver_clause_mutability(
-    origin: &mojito_types::origin::SigOrigin,
-    resolved: &MethodCallResolution,
-) -> Option<mojito_types::origin::Mutability> {
-    use mojito_types::origin::{Mutability, SigOrigin};
-    match origin {
-        SigOrigin::Self_ => {
-            let mutability = &resolved.self_ref.as_ref()?.mutability;
-            mutability.known().map(Mutability::of)
-        }
-        SigOrigin::Projected(base, _) => receiver_clause_mutability(base, resolved),
-        _ => None,
     }
 }

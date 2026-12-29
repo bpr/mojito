@@ -19,9 +19,9 @@ struct Mem:
 
 
 # A `read` argument in a register is typed by its value and has none. A
-# consumed one of a memory-only type has one, though it is typed by its value.
+# consumed one of a memory-only type is typed over a mutable one.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "order"
-# CHECK-SAME: kgen.func <builtin.function <(kgen.dtype , lit.struct <"Mem" []>, lit.ref <lit.struct <"Mem" []>, Implicit<0, 1> : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"Mem" []>, Implicit<0, 2> : lit.origin <Known(false)>, Known(0)>)
+# CHECK-SAME: kgen.func <builtin.function <(kgen.dtype , lit.ref <lit.struct <"Mem" []>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"Mem" []>, Implicit<0, 1> : lit.origin <Known(true)>, Known(0)>, lit.ref <lit.struct <"Mem" []>, Implicit<0, 2> : lit.origin <Known(false)>, Known(0)>)
 def order(n: __mlir_type.`!kgen.dtype`, var a: Mem, mut b: Mem, c: Mem):
     pass
 

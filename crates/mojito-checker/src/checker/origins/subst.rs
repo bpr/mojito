@@ -436,40 +436,10 @@ pub(in crate::checker) fn project_origin(
     }
 }
 
-/// Instantiate a callee's declared signature origin against a receiver's
-/// concrete struct type arguments (`TyArg::Origin` entries are retained in
-/// origin tail, keyed by binder): `Self_` maps to the receiver itself,
-/// `Bound(Param(i))` to the origin the receiver's tail binds for binder `i`,
-/// and projections/unions recurse. Shared by the iteration protocol and the
-/// delegated-call expression-origin resolution.
-pub(in crate::checker) fn instantiate_sig_origin(
-    signature: &mojito_types::origin::SigOrigin,
-    tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::{Origin, OriginParamId, SigOrigin};
-
-    match signature {
-        SigOrigin::Self_ | SigOrigin::Infer => Origin::SelfParam,
-        SigOrigin::Carried(_) => Origin::Union(vec![]),
-        SigOrigin::Param(index) => Origin::Param(OriginParamId(*index as u32)),
-        SigOrigin::Bound(origin) => instantiate_bound_origin(origin, tail),
-        SigOrigin::Static => Origin::Static,
-        SigOrigin::Untracked { mutable } | SigOrigin::UnsafeAny { mutable } => {
-            Origin::Untracked { mutable: *mutable }
-        }
-        SigOrigin::Projected(base, path) => {
-            project_origin(instantiate_sig_origin(base, tail), path)
-        }
-        SigOrigin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| instantiate_sig_origin(member, tail)),
-        ),
-    }
-}
-
-/// See [`instantiate_sig_origin`]: resolve a bound origin's parameters against
-/// the receiver's origin tail, leaving unresolvable parameters symbolic.
+/// `origin`, a callee's declared one, at a receiver whose type's origin
+/// arguments are `tail`, keyed by binder, leaving unresolvable parameters
+/// symbolic. Shared by the iteration protocol and the delegated-call
+/// expression-origin resolution.
 pub(in crate::checker) fn instantiate_bound_origin(
     origin: &mojito_types::origin::Origin,
     tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,

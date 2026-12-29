@@ -6,27 +6,14 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
-/// One call's `ref` contracts: per argument slot, the result's, and which
-/// of the callee's origin binders the call binds from its arguments.
-pub(in crate::checker) type CallRefContracts<'a> = (
-    &'a [Option<mojito_types::origin::RefSig>],
-    Option<&'a mojito_types::origin::RefSig>,
-    &'a dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-);
-
-type SolvedCallOrigins = (
-    Vec<Option<ArgConvention>>,
-    Option<mojito_types::origin::RefTy>,
-);
-
 mod accesses;
 mod actuals;
 mod binders;
 mod construct;
-mod contracts;
 mod exclusivity;
 mod interior;
 mod ref_params;
+mod references;
 mod result_alias;
 mod sig;
 mod solve;
@@ -41,14 +28,14 @@ pub(in crate::checker) use construct::{
     bracket_mutable_binders, declared_origin_binders, is_immutable_cast_of, names_origin_binder,
     names_origin_binder_in, uninferred_origin_parameter,
 };
-pub(in crate::checker) use contracts::{
-    CallableContracts, bind_reference_operands, infer_bare_references,
-};
 pub(in crate::checker) use exclusivity::{
-    CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver, RefContracts,
+    CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver,
 };
 pub(in crate::checker) use interior::validate_origin_signature;
+pub(in crate::checker) use references::{
+    CallReferences, CalleeArgument, OriginOperand, bind_reference_operands, infer_bare_references,
+};
 pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;
-pub(in crate::checker) use solve::{CalleeArguments, CalleeReceiver};
+pub(in crate::checker) use solve::{CallArguments, CallOrigins, CalleeReceiver};
 pub(in crate::checker) use subst::*;

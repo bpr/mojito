@@ -849,9 +849,9 @@ pub struct FunctionDeclaration {
     /// Each runtime parameter's declared type, as upstream's function type
     /// types its input. A `ref` argument's is its `!lit.ref<T, o>`, its
     /// origin the binder or origin its clause names and its mutability the
-    /// clause's; a `mut` one's and a memory-only `read` one's is a
-    /// `!lit.ref<T, *[0,k]>` over its implicit origin
-    /// ([`Origin::Implicit`]). [`Self::value_ty`] reads `T`.
+    /// clause's; a `mut` one's, and a memory-only one's of any other
+    /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
+    /// origin ([`Origin::Implicit`]). [`Self::value_ty`] reads `T`.
     pub param_types: Vec<Ty>,
     pub defaults: Vec<Option<CheckedConst>>,
     pub required: Vec<bool>,
@@ -1432,7 +1432,7 @@ fn deinitializer_requirement() -> TraitRequirement {
         kw_variadic: None,
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Deinit),
-        receiver_ref: None,
+        receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
         implicit_origins: 1,
         param_decls: Vec::new(),
         return_type: Ty::none(),

@@ -5122,24 +5122,19 @@ impl Checker<'_> {
         vt: &Ty,
         source: &mojito_types::origin::RefTy,
     ) -> Result<Option<super::origins::ConstructorOriginBindings>, TypeError> {
-        use mojito_types::origin::{Origin, SigOrigin};
-        let Some((signature, id)) =
-            (accessor.contracts().receiver).and_then(|signature| match signature.origin {
-                SigOrigin::Bound(Origin::Param(id))
-                    if super::origins::declared_origin_binders(accessor.declared.decls())
-                        .any(|own| own == id) =>
-                {
-                    Some((signature, id))
-                }
-                _ => None,
-            })
-        else {
+        let Some((reference, id)) = accessor.receiver_clause().and_then(|reference| {
+            super::call_inference::own_origin_parameter(
+                ("self", reference),
+                accessor.declared.decls(),
+            )
+            .map(|id| (reference, id))
+        }) else {
             return Ok(None);
         };
         let receiver = self.type_handle(vt)?;
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
             &self.seam,
-            (&signature, accessor.declared.decls()),
+            (reference, accessor.declared.decls()),
             id,
             (receiver, receiver),
             (&source.origin, &source.mutability),

@@ -1354,9 +1354,9 @@ fn member_self(ctx: &Context, symbol: &str, info: &TypeDeclInfo) -> Result<Optio
     }
 }
 
-/// Each `read` argument of the function `name`, which `op` declares and
-/// `signature` signs, that is typed by its value is of a register-passable
-/// type, `Self` being `own` in a member: upstream types any other one by
+/// Each `read` or consumed argument of the function `name`, which `op`
+/// declares and `signature` signs, that is typed by its value is of a
+/// register-passable type, `Self` being `own` in a member: upstream types any other one by
 /// its address (`makeImplicitRefTypeForArg`). An elaborated module drops the
 /// structs no concrete function names, so a type of one it no longer declares,
 /// or a `Self` with no `own`, is left unjudged.
@@ -1374,13 +1374,16 @@ fn verify_argument_addresses(
         .zip(&func.args.pogs)
         .zip(&func.metadata.conventions)
     {
-        let reads = pog.variadic == VariadicKind::NotVararg
-            && pog.passing != PassingKind::Implicit
-            && matches!(
-                convention,
-                PayloadConvention::Unspelled | PayloadConvention::Imm
-            );
-        if !reads || isa::<RefType>(ctx, ty) {
+        let spelled = match convention {
+            PayloadConvention::Unspelled | PayloadConvention::Imm => "`read`",
+            PayloadConvention::OwnedInMem => "`var`",
+            PayloadConvention::DeinitMem => "`deinit`",
+            _ => continue,
+        };
+        if pog.variadic != VariadicKind::NotVararg
+            || pog.passing == PassingKind::Implicit
+            || isa::<RefType>(ctx, ty)
+        {
             continue;
         }
         let ty = own.map_or(ty, |own| replace_abstract_self(ctx, ty, own));
@@ -1393,7 +1396,7 @@ fn verify_argument_addresses(
         if !info.register_passable(ctx, ty)? {
             return verify_err!(
                 op.deref(ctx).loc(),
-                "`{name}` types its memory-only `read` argument `{}`, a {}, by its value",
+                "`{name}` types its memory-only {spelled} argument `{}`, a {}, by its value",
                 pog.name,
                 spelled_type(ctx, ty)
             );

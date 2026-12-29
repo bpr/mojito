@@ -72,6 +72,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/kgen/extern_generator_result_extra",
             "tests/dialect_verifier/kgen/extern_generator_type_parameter_default",
             "tests/dialect_verifier/kgen/extern_generator_value_parameter_variadic",
+            "tests/dialect_verifier/kgen/extern_generator_var_argument_by_value",
         ],
     },
     DialectOp {
