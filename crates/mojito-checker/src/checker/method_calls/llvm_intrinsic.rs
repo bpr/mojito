@@ -102,11 +102,10 @@ impl Checker<'_> {
                 )));
             }
         };
-        if let Some(intrinsic) = intrinsic
-            .as_constant()
-            .and_then(closed_intrinsic_name)
-            .and_then(LlvmIntrinsic::parse)
-            && spread.is_none()
+        if let Some(intrinsic) = intrinsic.as_constant().and_then(|name| match name {
+            CtValue::KgenString(name) => LlvmIntrinsic::parse(name),
+            _ => None,
+        }) && spread.is_none()
             && result.non_pointer_struct(self.ctx).is_none()
             && std::iter::once(&result)
                 .chain(&operands)
@@ -198,21 +197,18 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !self.is_value_of::<StringType>(&built) {
+        if !self.is_value_of::<StringType>(built) {
             return Err(rejected());
         }
-        match built.as_constant() {
-            Some(constant) => {
-                let name = closed_intrinsic_name(constant).ok_or_else(rejected)?;
-                if LlvmIntrinsic::parse(name).is_none() {
-                    return Err(TypeError::Unsupported(format!(
-                        "the LLVM intrinsic '{name}' is outside the subset: Mojito computes {}",
-                        LlvmIntrinsic::admitted_names()
-                    )));
-                }
-                Ok(built)
+        match self.constant(built) {
+            Some(PayloadValue::KgenString(name)) if LlvmIntrinsic::parse(name).is_none() => {
+                Err(TypeError::Unsupported(format!(
+                    "the LLVM intrinsic '{name}' is outside the subset: Mojito computes {}",
+                    LlvmIntrinsic::admitted_names()
+                )))
             }
-            None => Ok(built),
+            Some(PayloadValue::KgenString(_)) | None => held(self.seam.param(built)),
+            Some(_) => Err(rejected()),
         }
     }
 
@@ -244,17 +240,9 @@ impl Checker<'_> {
             return Err(rejected());
         }
         let built = self.compile_dependent_ct_expr(object)?;
-        if !matches!(built.meta(), MetaTy::Value(ty) if ty.kind().is_bool()) {
+        if !self.is_bool_value(built) {
             return Err(rejected());
         }
-        Ok(built)
-    }
-}
-
-/// The name a closed `intrin` attribute holds.
-fn closed_intrinsic_name(value: &CtValue) -> Option<&str> {
-    match value {
-        CtValue::KgenString(name) => Some(name),
-        _ => None,
+        held(self.seam.param(built))
     }
 }

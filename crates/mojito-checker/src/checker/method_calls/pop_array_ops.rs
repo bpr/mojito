@@ -255,10 +255,10 @@ impl Checker<'_> {
             },
             Err(_) => error,
         })?;
-        if !self.is_value_of::<IndexType>(&built) {
+        if !self.is_value_of::<IndexType>(built) {
             return Err(not_index());
         }
-        Ok(built)
+        held(self.seam.param(built))
     }
 
     /// The element rule of the `pop.array` ops: a register-passable

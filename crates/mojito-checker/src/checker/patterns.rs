@@ -78,7 +78,8 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
-use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::{PayloadNode, list};
 use mojito_dialect::lit::origin::TypedOrigin;
 
 impl Checker<'_> {
@@ -369,7 +370,7 @@ impl Checker<'_> {
         &self,
         ty: &Ty,
         member: &str,
-    ) -> Result<Option<Vec<mojito_types::param_expr::ParamExpr>>, TypeError> {
+    ) -> Result<Option<Vec<ParamKey>>, TypeError> {
         let ty = self.type_handle(ty)?;
         let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
@@ -383,9 +384,7 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        self.param_context
-            .list_elements(&list)
-            .map_err(super::param_error)
+        list::elements(self.ctx, list, None).map_err(super::param_error)
     }
 
     fn check_match_cases(
@@ -1547,8 +1546,8 @@ impl Checker<'_> {
                 "cannot match on a parametric enum type".into(),
             ));
         };
-        let spelled = |case: &mojito_types::param_expr::ParamExpr| match case.as_constant() {
-            Some(CtValue::KgenString(case) | CtValue::Str(case)) => Some(case.clone()),
+        let spelled = |case: &ParamKey| match self.constant(*case) {
+            Some(PayloadValue::KgenString(case) | PayloadValue::Str(case)) => Some(case.clone()),
             _ => None,
         };
         names
@@ -1598,8 +1597,8 @@ impl Checker<'_> {
     fn enum_case_payload(&self, ty: &Ty, index: usize) -> Result<Ty, TypeError> {
         self.sum_type_list(ty, "_union_case_types")?
             .and_then(|types| types.into_iter().nth(index))
-            .map(mojito_types::types::DependentType::resolve)
-            .map(|payload| self.subject_binder(self.asked(&payload), self.asked(ty)))
+            .map(|payload| AstType(resolve(self.ctx, payload)))
+            .map(|payload| self.subject_binder(payload, self.asked(ty)))
             .map(|payload| self.held_type(payload))
             .transpose()?
             .ok_or_else(|| {

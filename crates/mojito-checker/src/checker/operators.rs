@@ -8,7 +8,7 @@ use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
 };
 use mojito_dialect::kgen::param::domain::LiteralKind;
-use mojito_dialect::kgen::param::operator;
+use mojito_dialect::kgen::param::{PayloadNode, operator};
 use mojito_dialect::kgen::types::{SimdDtypeSlot, StringType};
 use mojito_dialect::lit::origin::{
     PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts, same_step,
@@ -515,7 +515,7 @@ impl Checker<'_> {
         let lt = self.infer(left)?;
         let rt = self.infer(right)?;
         if lt.is_bool(self.ctx) && rt.is_bool(self.ctx) {
-            self.record_constant_condition(left);
+            self.record_constant_condition(left)?;
             return Ok(AstType::bool(self.ctx));
         }
         let Some(span) = span else {
@@ -530,7 +530,7 @@ impl Checker<'_> {
         if self.condition_truthiness(lt, &context)? {
             self.record_truthiness(left, lt)?;
         }
-        self.record_folded_literal(left, lt);
+        self.record_folded_literal(left, lt)?;
         for (operand, operand_ty) in [(left, lt), (right, rt)] {
             self.copy_selected_place(operand, operand_ty, &context)?;
         }
@@ -543,18 +543,19 @@ impl Checker<'_> {
     /// Record operand `operand` as the literal its arithmetic folds to
     /// (`c - 3` of a `comptime c = 3`), as upstream's parser folds one, so its
     /// truth is a constant's.
-    fn record_folded_literal(&self, operand: &Expr, ty: AstType) {
+    fn record_folded_literal(&self, operand: &Expr, ty: AstType) -> Result<(), TypeError> {
         if !ty.is_int_literal(self.ctx)
             || !matches!(operand.kind, ExprKind::Infix(..) | ExprKind::Prefix(..))
             || !self.crosses_to_runtime()
         {
-            return;
+            return Ok(());
         }
         if let Ok(value) = self.compile_dependent_ct_expr(operand)
-            && value.as_constant().is_some()
+            && self.constant(value).is_some()
         {
-            self.record_param_read(operand.source_span(), value, None);
+            self.record_param_read(operand.source_span(), value, None)?;
         }
+        Ok(())
     }
 
     /// The type a right `SIMDLength` operand takes beside a left `lt`:
@@ -977,7 +978,7 @@ impl Checker<'_> {
         op: InfixOp,
         left: &Expr,
         right: &Expr,
-    ) {
+    ) -> Result<(), TypeError> {
         use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
         let folds = if self.crosses_to_runtime() {
             op.dunder()
@@ -986,8 +987,9 @@ impl Checker<'_> {
             matches!(op, Eq | Ne | Lt | Gt | Le | Ge)
         };
         if folds {
-            self.record_folded_simd_operation(expr, &[left, right], false);
+            self.record_folded_simd_operation(expr, &[left, right], false)?;
         }
+        Ok(())
     }
 
     /// Record the value of `expr`, the run-time prefix operator `op operand`
@@ -996,13 +998,19 @@ impl Checker<'_> {
     /// parameter operand, whose `comptime assert` the fold drops, as
     /// [`Self::record_folded_simd_operator`] folds an infix one. `+`'s fold
     /// is its operand, which may be an application.
-    pub(super) fn record_folded_simd_prefix(&self, expr: &Expr, op: PrefixOp, operand: &Expr) {
+    pub(super) fn record_folded_simd_prefix(
+        &self,
+        expr: &Expr,
+        op: PrefixOp,
+        operand: &Expr,
+    ) -> Result<(), TypeError> {
         if op != PrefixOp::Not
             && self.crosses_to_runtime()
             && self.spells_asserting_builtin(op.dunder())
         {
-            self.record_folded_simd_operation(expr, &[operand], op == PrefixOp::Pos);
+            self.record_folded_simd_operation(expr, &[operand], op == PrefixOp::Pos)?;
         }
+        Ok(())
     }
 
     /// Record at `span` the `comptime assert Self.length == 1, message` of
@@ -1196,10 +1204,10 @@ impl Checker<'_> {
         expr: &Expr,
         operands: &[&Expr],
         folds_to_operand: bool,
-    ) {
+    ) -> Result<(), TypeError> {
         let runtime = self.crosses_to_runtime();
         if runtime && self.reads_run_time_value(expr) {
-            return;
+            return Ok(());
         }
         // At run time whether the operation folds is a query: a build it
         // discards leaves no fact behind, a lifted operand among them, as
@@ -1211,8 +1219,9 @@ impl Checker<'_> {
         } else {
             self.folded_simd_operation(expr, operands, folds_to_operand, runtime)
         };
-        if let Some(value) = folded {
-            self.record_member_value(expr.source_span(), value);
+        match folded {
+            Some(value) => self.record_member_value(expr.source_span(), value),
+            None => Ok(()),
         }
     }
 
@@ -1224,7 +1233,7 @@ impl Checker<'_> {
         operands: &[&Expr],
         folds_to_operand: bool,
         runtime: bool,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         let _position = runtime.then(|| self.comptime_position());
         if runtime
             && !operands.iter().all(|operand| {
@@ -1238,16 +1247,15 @@ impl Checker<'_> {
         let vector = |operand: &Expr| {
             self.compile_dependent_ct_expr(operand)
                 .ok()
-                .and_then(|built| built.meta().as_value().cloned())
-                .is_some_and(|ty| {
-                    ty.is_simd() && !mojito_types::types::has_host_scalar_value(ty.kind())
-                })
+                .and_then(|built| self.value_type(built))
+                .is_some_and(|ty| ty.is_simd(self.ctx) && !ty.has_host_scalar_value(self.ctx))
         };
         if !operands.iter().any(|operand| vector(operand)) {
             return None;
         }
         self.compile_dependent_ct_expr(expr).ok().filter(|value| {
-            folds_to_operand || !(runtime && matches!(value.kind(), ParamKind::Apply { .. }))
+            folds_to_operand
+                || !(runtime && matches!(value.get(self.ctx).node, PayloadNode::Apply { .. }))
         })
     }
 

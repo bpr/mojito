@@ -10,6 +10,7 @@ use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at, uncast};
 use mojito_dialect::mojito::VariadicPackType;
 use mojito_dialect::types::PayloadTyArg;
+use mojito_types::param_expr::MetaTy;
 
 impl Checker<'_> {
     /// Check a `comptime for` over `iter` by upstream's iterator protocol:
@@ -30,7 +31,7 @@ impl Checker<'_> {
             let _position = self.comptime_position();
             self.comptime_iterator_protocol(source, iter)?
         };
-        let binder = comptime_iterator_binder(source, &iterator_ty);
+        let binder = self.comptime_iterator_binder(source, &iterator_ty);
         let reference = binder.as_decl_ref().cloned().ok_or_else(|| {
             TypeError::InvariantViolation("a comptime for iterator binder is no reference".into())
         })?;
@@ -76,12 +77,13 @@ impl Checker<'_> {
         }
         let level = self.param_depth().saturating_sub(1);
         if let Some(scope) = self.local_comptime_parameters.last_mut() {
-            scope.insert(var.to_string(), (level, element));
+            scope.insert(var.to_string(), (level, held(self.seam.key(&element))?));
         }
         // The iterator is a binder in scope, which a function lifted in the
         // body over the variable takes; no spelling names it.
+        let scoped = held(self.seam.key(&binder))?;
         self.edit_innermost_value_scope(|scope| {
-            scope.insert(key.clone(), binder);
+            scope.insert(key.clone(), scoped);
         });
         let iterator = self.type_handle(&iterator_ty)?;
         let index = Parameter::of_value(&reference, iterator.0);
@@ -97,6 +99,17 @@ impl Checker<'_> {
         self.pop_scope();
         *self.uninitialized.borrow_mut() = before;
         result
+    }
+
+    /// The compile-time binder of a `comptime for` iterator of type
+    /// `iterator`, upstream's mangled `iter` parameter: the loop's iterable
+    /// names it, as it names an element binder.
+    fn comptime_iterator_binder(&self, iter: &Expr, iterator: &Ty) -> ParamExpr {
+        self.param_context.decl_ref(
+            ParamId::new(&comptime_validation::comptime_for_owner(iter), 0),
+            "$iter",
+            MetaTy::value(iterator.clone()),
+        )
     }
 
     /// Type upstream's desugaring of a `comptime for` over `iter`: the
@@ -264,20 +277,9 @@ impl Checker<'_> {
     }
 }
 
-/// The compile-time binder of a `comptime for` iterator of type `iterator`,
-/// upstream's mangled `iter` parameter: the loop's iterable names it, as it
-/// names an element binder.
 /// The ordinal of a `comptime for`'s `__iter__()` call among the
 /// occurrences derived from its iterable, past every ordinal a
 /// construction spelled for the iterable derives (an alias application's
 /// is 0), so the call and the iterable's own construction are distinct
 /// occurrences with distinct facts.
 const ITERATOR_CALL_ORDINAL: u32 = u32::MAX - 66;
-
-fn comptime_iterator_binder(iter: &Expr, iterator: &Ty) -> ParamExpr {
-    value_binder_expr(
-        ParamId::new(&comptime_validation::comptime_for_owner(iter), 0),
-        "$iter",
-        MetaTy::value(iterator.clone()),
-    )
-}

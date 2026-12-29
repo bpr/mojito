@@ -256,6 +256,19 @@ pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
         || isa::<MetaListType>(ctx, ty))
 }
 
+/// The type a declaration spells for a value of the type `ty`. `None` for a
+/// type, a compile-time tuple or list, and a list of `!kgen.type`s, whose types
+/// no source spells.
+///
+/// `mojito_types::param_expr::MetaTy::value_ty` is the check's copy.
+pub fn spellable_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let spelled = match dyn_cast::<ParamListType>(ctx, ty) {
+        Some(list) => is_trait(ctx, list.0) || spellable_type(ctx, list.0).is_some(),
+        None => holds_value(ctx, ty),
+    };
+    spelled.then_some(ty)
+}
+
 /// Whether `ty` is a list of types, typed by a trait or not.
 pub fn is_type_list(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_type(ctx, list.0))
@@ -425,7 +438,7 @@ pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
 }
 
 /// The lane count a closed `SIMDLength` value is.
-pub(crate) fn length_value(value: &PayloadValue) -> Option<i64> {
+pub fn length_value(value: &PayloadValue) -> Option<i64> {
     match struct_field(value, LangItem::SimdLength)? {
         PayloadValue::Index(lanes) => Some(*lanes),
         _ => None,

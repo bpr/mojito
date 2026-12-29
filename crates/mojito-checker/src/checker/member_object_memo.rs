@@ -11,14 +11,14 @@ use super::{Checker, StorageStrictness};
 use mojito_ast::ast::Expr;
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
-use mojito_types::param_expr::ParamExpr;
+use mojito_dialect::kgen::param::ParamKey;
 
 /// The objects of the member reads being built, and the silent build of
 /// each one built so far, by expression and the positions it was built in.
 #[derive(Default)]
 pub(super) struct MemberObjectMemo {
     open: Vec<MemberObjectKey>,
-    built: Vec<(MemberObjectKey, Result<ParamExpr, TypeError>)>,
+    built: Vec<(MemberObjectKey, Result<ParamKey, TypeError>)>,
 }
 
 impl Checker<'_> {
@@ -40,7 +40,7 @@ impl Checker<'_> {
     }
 
     /// The kept silent build of `expr`, an open member read's object.
-    pub(super) fn built_member_object(&self, expr: &Expr) -> Option<Result<ParamExpr, TypeError>> {
+    pub(super) fn built_member_object(&self, expr: &Expr) -> Option<Result<ParamKey, TypeError>> {
         let memo = self.member_object_memo.borrow();
         if memo.open.is_empty() {
             return None;
@@ -55,7 +55,7 @@ impl Checker<'_> {
 
     /// Keep `built`, the silent build of `expr`, when `expr` is an open
     /// member read's object.
-    pub(super) fn keep_member_object(&self, expr: &Expr, built: &Result<ParamExpr, TypeError>) {
+    pub(super) fn keep_member_object(&self, expr: &Expr, built: &Result<ParamKey, TypeError>) {
         if self.member_object_memo.borrow().open.is_empty() {
             return;
         }

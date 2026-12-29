@@ -7,6 +7,7 @@
 //! one value or none spells it as a `Vec` of that length.
 
 use core::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
@@ -24,10 +25,15 @@ use mojito_types::ct::{CtLane, CtValue, KgenTarget};
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal_instance};
 
-use super::{ParamKey, ParamPayload, PayloadNode, domain, generator, import_key};
+use super::{
+    ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator, import_key,
+};
 use crate::display::source;
-use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
+use crate::kgen::types::{
+    DTypeType, DeferredType, ParamListType, StringType, TargetType, TypeType, VariantType,
+};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
+use crate::lit::origin::OriginKey;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
@@ -791,10 +797,37 @@ pub fn unsolved(ctx: &Context, ty: TypeHandle) -> ParamKey {
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
+/// A reference to the parameter `binder` of the type `ty`. One to a pack's
+/// list is spelled without the variadic star, so every reference to one binder
+/// prints alike whichever spelling built it.
+pub fn decl_ref(ctx: &Context, mut binder: PayloadBinder, ty: TypeHandle) -> ParamKey {
+    if isa::<ParamListType>(ctx, ty)
+        && let Some(name) = binder.name.strip_prefix('*')
+    {
+        binder.name = name.to_string();
+    }
+    let node = PayloadNode::DeclRef(binder);
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The origin attribute `origin` as a value of its parameter's `Origin` type
+/// `ty`.
+pub fn origin_value(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> ParamKey {
+    let (ty, node) = (domain::value_type(ctx, ty), PayloadNode::Origin(origin));
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// A new value of the type `ty` that nothing is known of, equal to no other.
+pub fn hole(ctx: &Context, kind: PayloadHole, ty: TypeHandle) -> ParamKey {
+    let token = NEXT_HOLE.fetch_add(1, Ordering::Relaxed);
+    let node = PayloadNode::Hole { kind, token };
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
 /// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
 /// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
 /// lane. Any other type leaves the value typed by itself.
-pub(super) fn typed_constant(
+pub fn typed_constant(
     ctx: &Context,
     value: PayloadValue,
     ty: TypeHandle,
@@ -806,6 +839,9 @@ pub(super) fn typed_constant(
     }
     constant_of(ctx, value)
 }
+
+/// The token of the next [`hole`].
+static NEXT_HOLE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the type `ty` of a parameter is parametric, a type a compile-time
 /// aggregate's holds among them.

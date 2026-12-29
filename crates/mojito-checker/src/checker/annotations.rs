@@ -2,10 +2,12 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::domain::dtype_value;
+use mojito_dialect::kgen::param::value::decl_ref;
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind};
-use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot};
-use mojito_dialect::lit::application::{dtype_slot, width_slot};
-use mojito_dialect::types::PayloadDtype;
+use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdWidthSlot};
+use mojito_dialect::lit::application::dtype_slot;
 use mojito_symbol::symbol::OverloadLookup;
 
 impl Checker<'_> {
@@ -42,11 +44,12 @@ impl Checker<'_> {
     /// The dtype a SIMD element-type argument names: a `DType.<name>` member,
     /// a `SIMD` type's or value's `dtype` (`Float64.dtype`, `x.dtype`), a
     /// `comptime` binding of one, or — symbolic while its declaration is a
-    /// template — a `[dt: DType]` parameter in scope, bare or as `Self.dt`.
+    /// template — a `[dt: DType]` parameter in scope, bare or as `Self.dt`:
+    /// the `DType` value it is.
     pub(super) fn dtype_from_arg(
         &self,
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<SimdDtype, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         if let mojito_ast::ast::ParamArg::Value(Expr {
             kind: ExprKind::Member { object, field },
             ..
@@ -57,7 +60,7 @@ impl Checker<'_> {
                 && (ns == LangItem::DType.linked() || ns == mojito_ast::ast::CONTEXTUAL_SENTINEL)
                 && let Some(dtype) = Dtype::from_name(field)
             {
-                return Ok(SimdDtype::Known(dtype));
+                return self.dtype_key(dtype);
             }
             if field == "dtype"
                 && let Some(dtype) = self.dtype_constant(object, field)
@@ -85,24 +88,14 @@ impl Checker<'_> {
         {
             let _lifting = self.lifting_position();
             match self.fold_ct_expr(expr) {
-                Ok(value)
-                    if let Some(dtype) = value
-                        .as_constant()
-                        .and_then(mojito_types::types::dtype_of_value) =>
-                {
-                    return Ok(SimdDtype::Known(dtype));
-                }
-                Ok(expr)
-                    if expr.as_constant().is_none() && expr.meta().is_value_of(&Ty::dtype()) =>
-                {
-                    return Ok(SimdDtype::Expr(expr));
-                }
+                Ok(value) if self.is_dtype_value(value) => return Ok(value),
                 _ => {
                     if let Some(application) = self
                         .lifted_application(expr)
-                        .filter(|application| application.meta().is_value_of(&Ty::dtype()))
+                        .and_then(|application| self.seam.key(&application).ok())
+                        .filter(|application| self.is_dtype_value(*application))
                     {
-                        return Ok(SimdDtype::Expr(application));
+                        return Ok(application);
                     }
                 }
             }
@@ -137,9 +130,9 @@ impl Checker<'_> {
     /// declaration is still a template. The binding table and the parameter
     /// scope agree here, so a `comptime d = dt` binding names the same lane
     /// its parameter does.
-    pub(super) fn dtype_named(&self, name: &str) -> Option<SimdDtype> {
+    pub(super) fn dtype_named(&self, name: &str) -> Option<ParamKey> {
         if let Some(dtype) = self.comptime_dtype(name) {
-            return Some(dtype.clone());
+            return Some(dtype);
         }
         if self.lookup_tparam(name).is_none()
             && let Some(dtype) = self
@@ -147,44 +140,45 @@ impl Checker<'_> {
                 .get(name)
                 .and_then(mojito_types::types::dtype_of_value)
         {
-            return Some(SimdDtype::Known(dtype));
+            return self.dtype_key(dtype).ok();
         }
-        self.value_parameter_in_scope(name)
-            .filter(|expr| expr.meta().is_value_of(&Ty::dtype()))
-            .map(SimdDtype::Expr)
+        self.value_parameter_in_scope(name).filter(|value| {
+            self.value_type(*value)
+                .is_some_and(|ty| ty.is_dtype(self.ctx))
+        })
     }
 
     /// The dtype a local or module `comptime` binding named `name` holds,
     /// innermost scope first.
-    pub(super) fn comptime_dtype(&self, name: &str) -> Option<&SimdDtype> {
+    pub(super) fn comptime_dtype(&self, name: &str) -> Option<ParamKey> {
         self.comptime_dtypes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name))
+            .find_map(|scope| scope.get(name).copied())
             .or_else(|| self.installed_comptime_dtype(name))
     }
 
     /// `SIMD[dtype, width]`, of slots that may still be symbolic.
     pub(super) fn simd_of(
         &self,
-        dtype: &SimdDtype,
-        width: &SimdWidth,
+        dtype: ParamKey,
+        width: &SimdWidthSlot,
     ) -> Result<AstType, TypeError> {
-        let dtype = match dtype {
-            SimdDtype::Known(dtype) => SimdDtypeSlot::Known(PayloadDtype(*dtype)),
-            SimdDtype::Expr(expr) => {
-                dtype_slot(self.ctx, held(self.seam.key(expr))?).map_err(param_error)?
-            }
-        };
-        let width = match width {
-            SimdWidth::Known(lanes) => SimdWidthSlot::Known(*lanes),
-            SimdWidth::Expr(length) => {
-                width_slot(self.ctx, held(self.seam.key(length))?).map_err(param_error)?
-            }
-        };
+        let dtype = dtype_slot(self.ctx, dtype).map_err(param_error)?;
         held(
-            AstType::vector(self.ctx, &dtype, &width)
+            AstType::vector(self.ctx, &dtype, width)
                 .ok_or_else(|| format!("no `{}` holds the lane", LangItem::Simd.name())),
+        )
+    }
+
+    /// Whether `value` is a `DType`: a constant one, or an expression of one.
+    fn is_dtype_value(&self, value: ParamKey) -> bool {
+        self.constant(value).map_or_else(
+            || {
+                self.value_type(value)
+                    .is_some_and(|ty| ty.is_dtype(self.ctx))
+            },
+            |value| dtype_value(value).is_some(),
         )
     }
 
@@ -332,9 +326,11 @@ pub(super) fn trait_param_existential_binder(trait_param: &ParamRef) -> ParamRef
     }
 }
 
-/// The reference to the value binder `id` spelled `name`, of the type `meta`.
-pub(super) fn value_binder_expr(id: ParamId, name: &str, meta: MetaTy) -> ParamExpr {
-    ParamContext::shared().decl_ref(id, name.trim_start_matches('*'), meta)
+/// The reference to the value binder `binder` of the type `ty`.
+pub(super) fn binder_read(ctx: &Context, binder: &ParamRef, ty: TypeHandle) -> ParamKey {
+    let mut binder = PayloadBinder::from_ref(binder);
+    binder.name = binder.name.trim_start_matches('*').to_string();
+    decl_ref(ctx, binder, ty)
 }
 
 /// The declaration that owns a name's parameter binders: the template, so a

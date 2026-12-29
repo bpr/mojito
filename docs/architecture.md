@@ -306,14 +306,12 @@ value.
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
 struct's application, an associated type, a dependent type's resolution, and an
-MLIR type each resolve to an `AstType`, built with the dialects' constructors and
-in the canonical form the elaborator reads (`lit::application`). A row that
-declares one pairs it with its `Ty` (`Checker::table_row`). An argument is
-bound as the attribute the application holds, a `PayloadTyArg`
-(`kgen/argument.rs`), as upstream's `ParamInf` binds each parameter to a
-`TypedAttr`. It is made of a `ParamExpr` only where the resolver folds one
-(`Checker::value_argument`). A function symbol's arguments are still `TyArg`s,
-since a `CtValue` holds the symbol.
+MLIR type each resolve to an `AstType`, built with the dialects' constructors
+and in the canonical form the elaborator reads (`lit::application`). A row that
+declares one pairs it with its `Ty` (`Checker::table_row`). An argument is bound
+as the attribute the application holds, a `PayloadTyArg` (`kgen/argument.rs`),
+as upstream's `ParamInf` binds each parameter to a `TypedAttr`. A function
+symbol's arguments are still `TyArg`s, since a `CtValue` holds the symbol.
 
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one
@@ -329,14 +327,21 @@ what the scope assumes of it, or by the one rule of its shape that the
 elaborator also asks (`mojito_dialect::conformance`). A caller still over a `Ty`
 asks through `Checker::asked`.
 
+A compile-time expression compiles to a `ParamKey`, the attribute upstream's
+parameter emitter gives (`Checker::{compile_dependent_ct_expr, fold_ct_expr}`),
+and each scope, alias, struct member, and generator body holds one, a table's
+row and a package's as a `TableParam`. The builder asks the check's declarations
+of a query as it builds it (`Checker::get_and_fold`, upstream's `getAndFold`).
+What applies a callable, answers a reflection, or records a fact is still over a
+`ParamExpr`, and `Checker::applied_key` is the key of what it built.
+
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
-(`checker/overload_support.rs`) ask what a type is of its handle as well. The
-operands a clause compiles to are still `ParamExpr`s, and `Checker::value_type`
-gives the handle of an operand's type. So does the check of compile-time code
-(`checker/{comptime_validation, comptime_iteration, builtin_fold,
-reflection}.rs`, `checker/method_calls/mlir_op.rs`), and the registration of a
-declaration (`checker.rs`, `checker/declarations.rs`), which reads a parameter
-list from its generator through `DeclaredParams`.
+(`checker/overload_support.rs`) ask what a type is of its handle as well, and
+`Checker::value_type` gives the handle of an operand's type. So does the check
+of compile-time code (`checker/{comptime_validation, comptime_iteration,
+builtin_fold, reflection}.rs`, `checker/method_calls/mlir_op.rs`), and the
+registration of a declaration (`checker.rs`, `checker/declarations.rs`), which
+reads a parameter list from its generator through `DeclaredParams`.
 
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position
@@ -1973,7 +1978,7 @@ bundled `llvm_intrinsic` spreads `args.get_loaded_kgen_pack()`, which
 `variadic_ptr_map` and `variadic_ptrremove_map` parameter expressions over
 `_kgen_element_types`, itself a `kgen.rebind` of the element list, which the
 loaded tuple sees through to the pack (`Checker::param_list_tuple`,
-`ParamExpr::rebound_list`); the elaborator discharges the `rebind`
+`kgen::param::list::rebound_list`); the elaborator discharges the `rebind`
 (`types_agree`), passing each element of the root `kgen.struct_create` as its
 `!kgen.pointer` (`mojito_dialect::transforms::rebinds::discharge_rebinds`), and
 expands the load into one `kgen.struct_extract`, `mojito.pointer_convert`, and
@@ -2054,7 +2059,7 @@ through its parameter constant (`EnclosingBinders::callable`), which the
 elaborator closes to the bound function's symbol (`CtValue::Str` at the
 function type, read as `Const::Function`); the constant owns nothing, so no
 drop ends it. A pack of callables is a value pack: its list binder binds each
-bound function's symbol, typed at the element by `ParamContext::constant_as`, a
+bound function's symbol, typed at the element by `constant_as`, a
 body reads an element through the `ParameterList`'s `__getitem__` like any
 pack's, and a call through one (`fs[i]()`) is spelled as the invocation of that
 subscript (`Checker::infer_pack_element_call`). The static list (the
@@ -2541,8 +2546,9 @@ second expression tree.
   `ClosingBinders` is keyed by binder identity alone, and `inline-parametric`
   keeps a test's `Bool` value over a callee pack it binds; the elaborator
   decides the query over the closed list (`Specializer::decides`).
-- `param_expr::fold` is the one implementation of compile-time scalar
-  operators; the checker, the elaborator, and native monomorphization call it.
+- `param_expr::fold` holds the scalar and lane arithmetic of the compile-time
+  operators. The checker folds through the attribute's own operators over it
+  (`kgen::param::scalar`), as the elaborator does.
 - Two operands of a commutative operator are ordered by their structure
   (`param_expr::order`), never by their printed text. The parameter attribute
   orders by the same walk (`mojito_dialect::kgen::param::order`). It builds and

@@ -12,6 +12,7 @@ use std::ops::Deref;
 use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::ConstraintKey;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType};
@@ -206,6 +207,29 @@ impl TableParams {
 impl PartialEq for TableParams {
     fn eq(&self, other: &Self) -> bool {
         self.0.0 == other.0.0
+    }
+}
+
+/// A compile-time value a declaration holds (a struct's member, an alias's
+/// body), a node of the check's context.
+///
+/// In a package's records it is its entry in the dialects' section. Two are
+/// equal when they are the same node, which one parameter spelled two ways is
+/// not ([`mojito_dialect::kgen::param::order::same`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TableParam(#[serde(with = "mojito_dialect::bytecode::recorded")] ParamKey);
+
+impl TableParam {
+    /// The value itself.
+    #[must_use]
+    pub const fn key(self) -> ParamKey {
+        self.0
+    }
+}
+
+impl From<ParamKey> for TableParam {
+    fn from(value: ParamKey) -> Self {
+        Self(value)
     }
 }
 

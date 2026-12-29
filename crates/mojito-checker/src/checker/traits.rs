@@ -13,8 +13,13 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::declaration::{StructConformance, Witness, WitnessTable};
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
-use mojito_dialect::kgen::param::generator::{body_of, same_signature};
-use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
+use mojito_dialect::kgen::param::domain::spellable_type;
+use mojito_dialect::kgen::param::generator::{
+    body_of, generator_constant, generator_type, same_signature, signature_of,
+};
+use mojito_dialect::kgen::param::type_value::{as_type, resolve};
+use mojito_dialect::kgen::param::value::is_symbolic;
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadLifecycle, PayloadNode, PayloadPackQuery, order,
 };
@@ -186,9 +191,8 @@ impl Checker<'_> {
             return None;
         }
         let reference = self.value_parameter_in_scope(name)?;
-        let metatype = self.seam.handle(reference.meta().as_value()?).ok()?;
-        let ty = metatype.metatype_traits(self.ctx)?;
-        let CtValue::Trait(traits) = reference.as_constant()? else {
+        let ty = self.value_type(reference)?.metatype_traits(self.ctx)?;
+        let PayloadValue::Trait(traits) = self.constant(reference)? else {
             return None;
         };
         Some(TraitValue {
@@ -230,10 +234,8 @@ impl Checker<'_> {
                     })?
             }
         };
-        let metatype = held(self.seam.ty(AstType::trait_metatype(self.ctx, declared)))?;
-        let constant = self
-            .param_context
-            .constant_as(CtValue::Trait(found.traits), &metatype)
+        let metatype = AstType::trait_metatype(self.ctx, declared);
+        let constant = constant_as(self.ctx, &PayloadValue::Trait(found.traits), metatype.0)
             .map_err(super::annotations::param_error)?;
         self.local_comptime_parameters
             .last_mut()
@@ -431,7 +433,7 @@ impl Checker<'_> {
                 && member.params.is_empty()
                 && let Some(default) = &member.default
             {
-                self.check_requirement_default(&member.name, default, declared.ty())?;
+                self.check_requirement_default(&member.name, default, declared.handle())?;
             }
             if !constraints.is_empty()
                 && let Some(previous) =
@@ -2371,7 +2373,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(&self.seam, decls, body, expected.handle())? {
+                    if !generator_witnesses(&self.seam, decls, body.key(), expected.handle()) {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -2464,7 +2466,7 @@ impl Checker<'_> {
                     member: member.clone(),
                 }
             })?;
-            if !self.ct_member_satisfies(got, req, self_ty, conformance_assumption) {
+            if !self.ct_member_satisfies(got.key(), req, self_ty, conformance_assumption) {
                 return Err(TypeError::TraitComptimeMemberMismatch {
                     struct_name: name.to_string(),
                     trait_name: tr.to_string(),
@@ -2696,7 +2698,7 @@ impl Checker<'_> {
 
     pub(super) fn ct_member_satisfies(
         &self,
-        value: &ParamExpr,
+        value: ParamKey,
         req: &CtMemberReq,
         self_ty: &Ty,
         conformance_assumption: Option<ConstraintKey>,
@@ -2711,17 +2713,15 @@ impl Checker<'_> {
                         || (self.seam.ty(actual)).is_ok_and(|actual| {
                             self.converts_by_origins(self.asked(&actual), expected.handle())
                         })
-                }) || value
-                    .as_constant()
-                    .cloned()
-                    .and_then(|constant| constant.materialize_as(expected.ty()))
+                }) || self
+                    .constant(value)
+                    .and_then(|constant| materialized(self.ctx, constant, expected.handle().0))
                     .is_some()
             }
             CtMemberReq::Type { bounds, .. } => {
-                let Some(ty) = value.as_type() else {
+                let Some(ty) = as_type(self.ctx, value).map(AstType) else {
                     return false;
                 };
-                let ty = self.asked(ty);
                 bounds.iter().all(|bound| {
                     self.conforms_to_under_assumption(ty, bound, conformance_assumption)
                 })
@@ -2865,13 +2865,11 @@ impl Checker<'_> {
     /// The value type of a folded compile-time expression: a constant's
     /// ([`Self::ct_value_ty`]), or a symbolic value's own, a type pack's
     /// raw list included.
-    pub(super) fn param_expr_ty(&self, value: &ParamExpr, self_ty: AstType) -> Option<AstType> {
-        match value.as_constant() {
-            Some(constant) => self.ct_value_ty(constant, self_ty),
-            None => value
-                .meta()
-                .value_ty()
-                .map(|ty| self.asked(&ty))
+    pub(super) fn param_expr_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
+        match self.constant(value) {
+            Some(constant) => self.ct_value_ty(&self.seam.constant(constant).ok()?, self_ty),
+            None => spellable_type(self.ctx, value.get(self.ctx).ty)
+                .map(AstType)
                 .or_else(|| self.type_pack_list_ty(value)),
         }
     }
@@ -3216,7 +3214,7 @@ impl Checker<'_> {
                     .associated
                     .iter()
                     .filter_map(|(member, value)| {
-                        Some((member.clone(), self.asked(value.as_type()?)))
+                        Some((member.clone(), AstType(as_type(self.ctx, value.key())?)))
                     })
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
@@ -3231,12 +3229,13 @@ impl Checker<'_> {
                     .associated
                     .iter()
                     .filter(|(_, value)| {
-                        value.as_type().is_none()
-                            && value.as_constant().is_none_or(|constant| {
-                                !mojito_types::types::ct_value_is_symbolic(constant)
-                            })
+                        as_type(self.ctx, value.key()).is_none()
+                            && (self.constant(value.key()))
+                                .is_none_or(|constant| !is_symbolic(self.ctx, constant, false))
                     })
-                    .map(|(member, value)| (member.clone(), value.clone()))
+                    .filter_map(|(member, value)| {
+                        Some((member.clone(), self.seam.param(value.key()).ok()?))
+                    })
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -3486,12 +3485,12 @@ impl Checker<'_> {
             .into_iter()
             .reduce(|left, right| self.stated(ConstraintPayload::Or(left, right)));
         if let Some(hook) = hook {
-            let holds = match hook.as_bool() {
+            let holds = match self.constant(hook.key()).and_then(PayloadValue::as_bool) {
                 Some(true) => capability,
                 Some(false) => None,
                 None => match capability {
                     Some(capability) => {
-                        let holds = self.holding(hook).ok()?;
+                        let holds = self.holding(hook.key());
                         Some(if is_always(self.ctx, capability) {
                             holds
                         } else {
@@ -3551,7 +3550,7 @@ impl Checker<'_> {
             Some(_) => (name, args),
             None => match mojito_symbol::symbol::demangle_specialization(name) {
                 Some((template, values)) if self.structs.contains_key(template) => {
-                    let baked = |value| self.constant_argument(value);
+                    let baked = |value| self.constant_argument(self.imported_value(&value)?);
                     let Ok(values) = values.into_iter().map(baked).collect::<Result<Vec<_>, _>>()
                     else {
                         return Conformance::Refuted;
@@ -4064,8 +4063,10 @@ impl Checker<'_> {
                 .get(mojito_types::types::trivial_hook_name(kind))
             {
                 return self
-                    .struct_member_at(info, &applied.args, hook)
-                    .is_ok_and(|value| value.as_bool() == Some(true));
+                    .struct_member_at(info, &applied.args, hook.key())
+                    .is_ok_and(|value| {
+                        self.constant(value).and_then(PayloadValue::as_bool) == Some(true)
+                    });
             }
             // Fields are stored at the declaration's parameters;
             // recurse at this instantiation's arguments so a generic
@@ -5104,39 +5105,39 @@ fn is_lifecycle_trait(name: &str) -> bool {
 fn generator_witnesses(
     seam: &Seam<'_>,
     params: &TableParams,
-    body: &ParamExpr,
+    body: ParamKey,
     expected: AstType,
-) -> Result<bool, TypeError> {
+) -> bool {
     let ctx = seam.ctx();
-    let actual = mojito_types::ct::GeneratorValue {
-        params: held(seam.declared(params.handle()))?,
-        body: body.clone(),
-    }
-    .ty();
-    let Ok(actual) = seam.handle(&actual) else {
-        return Ok(false);
+    let params = params.generator(ctx);
+    let constant = generator_constant(ctx, &params, body).ok();
+    let Some(PayloadValue::Generator { ty: actual, .. }) =
+        constant.and_then(|constant| constant.get(ctx).node.as_constant())
+    else {
+        return false;
     };
-    let Some(value) = body.as_constant() else {
-        return Ok(actual.generator_converts(ctx, expected));
+    // A requirement's parameters are its own by position, and so must these be.
+    let Some(actual) = signature_of(ctx, *actual) else {
+        return false;
+    };
+    let actual = AstType(generator_type(ctx, actual));
+    let Some(value) = body.get(ctx).node.as_constant() else {
+        return actual.generator_converts(ctx, expected);
     };
     let Some((required, actual)) = (expected.value_generator(ctx)).zip(actual.value_generator(ctx))
     else {
-        return Ok(false);
+        return false;
     };
     let Ok(result) = mojito_dialect::kgen::param::generator::yielded(ctx, required.body) else {
-        return Ok(false);
+        return false;
     };
-    let params = params.generator(ctx);
     let result = rebind_generator_result(
         ctx,
         result,
         &DeclaredParams::new(ctx, &required),
         &DeclaredParams::new(ctx, &params),
     );
-    Ok(same_signature(ctx, &required, &actual)
-        && (value.clone())
-            .materialize_as(&held(seam.ty(AstType(result)))?)
-            .is_some())
+    same_signature(ctx, &required, &actual) && materialized(ctx, value, result).is_some()
 }
 
 /// The outer checker scope saved while a struct's members resolve at the

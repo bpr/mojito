@@ -31,7 +31,7 @@ use declarations::*;
 use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{
-    AstType, Seam, SignatureTypes, TableClauses, TableParams, TableType,
+    AstType, Seam, SignatureTypes, TableClauses, TableParam, TableParams, TableType,
 };
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
@@ -39,16 +39,21 @@ use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarati
 use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::domain::known_dtype;
+use mojito_dialect::kgen::param::boolean::bool_constant;
+use mojito_dialect::kgen::param::domain::{holds_value, known_dtype};
+use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::{same_argument, same_origin, same_type};
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::scalar::integer_value;
+use mojito_dialect::kgen::param::type_value::type_shape;
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, import_value};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType, PassingKind,
     PayloadOperand, PogDefault, VariadicKind,
 };
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
+    FuncType, GeneratorType, NeverType, ParamListType, ParamType, ParamTypeBody, SimdWidthSlot,
+    TypeType,
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
@@ -59,10 +64,13 @@ use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mangling::contract_target;
 use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::type_facts::casts_to_scalar;
-use mojito_dialect::types::PayloadTyArg;
+use mojito_dialect::types::{PayloadTyArg, isa};
+use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::ScalarKind;
-use mojito_types::types::VariantIndex;
+use mojito_types::types::{
+    ScalarKind, SimdDtype, SimdWidth, Ty, VariantIndex, array_element, array_type, contains_infer,
+    dict_elements, list_element, tuple_elements, tuple_type as nominal_tuple_type,
+};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -91,14 +99,9 @@ use mojito_ast::call::{
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{
-    HoleKind, MetaTy, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef,
-};
-use mojito_types::types::{
-    SimdDtype, SimdWidth, Ty, array_element, array_type, contains_infer, dict_elements,
-    list_element, simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
-};
+use mojito_types::param_expr::{ParamContext, ParamError, ParamExpr, ParamId, ParamOp, ParamRef};
 use pliron::context::Context;
+use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
@@ -555,7 +558,7 @@ pub struct Checker<'c> {
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
     pack_element_views: RefCell<HashMap<String, TableType>>,
-    /// The context the checker builds types and parameter expressions in.
+    /// The context the check's rules over a `ParamExpr` build theirs in.
     param_context: ParamContext,
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
@@ -589,10 +592,10 @@ pub struct Checker<'c> {
     /// bindings over the binders of the template body being checked, each
     /// beside the parameter-scope depth it was bound at: a compile-time
     /// position reads the expression, as it reads a value parameter.
-    local_comptime_parameters: Vec<HashMap<String, (usize, ParamExpr)>>,
+    local_comptime_parameters: Vec<HashMap<String, (usize, ParamKey)>>,
     /// The declared type of each function-local `comptime` binding of a
     /// raw parameter list, scoped as `local_comptime_parameters` is:
-    /// `MetaTy::ParamList` keeps no element trait, so this keeps
+    /// a list of types keeps no element trait, so this keeps
     /// `KGENParamList[AnyType]` and `KGENParamList[!kgen.type]` apart.
     local_comptime_list_types: Vec<HashMap<String, TableType>>,
     /// Per-scope function-local `comptime NAME = <display>` bindings over
@@ -806,12 +809,13 @@ pub struct Checker<'c> {
     /// f(A)`, `comptime S = size_of[T]()`), as the symbolic application the
     /// pin keeps through the check (decision D3,
     /// `docs/notes/ctfe-request-path.md`).
-    comptime_applied: declaration_table::DeclarationTable<'c, ParamExpr>,
+    comptime_applied: declaration_table::DeclarationTable<'c, TableParam>,
     /// Dtypes declared by `comptime NAME = <dtype>`, for SIMD element-type
     /// arguments, one map per lexical scope: a binding is visible to the
-    /// rest of its block. A binding of a `[dt: DType]` parameter keys a lane
-    /// symbolically, so a template body may name its own dtype through one.
-    comptime_dtypes: Vec<HashMap<String, SimdDtype>>,
+    /// rest of its block. Each is the `DType` value it was bound to: a constant,
+    /// or a `[dt: DType]` parameter, which keys a lane symbolically, so a
+    /// template body may name its own dtype through one.
+    comptime_dtypes: Vec<HashMap<String, ParamKey>>,
     /// Generic top-level type aliases declared by `comptime NAME[params] = Type`,
     /// expanded per application during type resolution. See [`ComptimeAlias`].
     comptime_aliases: declaration_table::DeclarationTable<'c, ComptimeAlias>,
@@ -1172,20 +1176,64 @@ impl<'c> Checker<'c> {
         ty.map(|ty| self.type_handle(ty)).transpose()
     }
 
-    /// The type `ty` as a compile-time value ([`ParamContext::type_shape`]).
-    fn shape(&self, ty: AstType) -> Result<ParamExpr, TypeError> {
-        (self.held_type(ty)).map(|ty| self.param_context.type_shape(ty))
+    /// The type `ty` as a compile-time value.
+    fn shape(&self, ty: AstType) -> ParamKey {
+        type_shape(self.ctx, ty.0, TypeType::get(self.ctx).into())
     }
 
     /// The compile-time value `value` as an argument of an application
-    /// ([`Seam::value_argument`]).
-    fn value_argument(&self, value: &ParamExpr) -> Result<PayloadTyArg, TypeError> {
-        held(self.seam.value_argument(value))
+    /// ([`PayloadTyArg::value`]).
+    fn value_argument(&self, value: ParamKey) -> PayloadTyArg {
+        PayloadTyArg::value(self.ctx, value)
     }
 
     /// The constant or placeholder `value` as an argument of an application.
-    fn constant_argument(&self, value: CtValue) -> Result<PayloadTyArg, TypeError> {
-        self.value_argument(&self.param_context.value_argument(value))
+    fn constant_argument(&self, value: PayloadValue) -> Result<PayloadTyArg, TypeError> {
+        PayloadTyArg::constant(self.ctx, value).map_err(param_error)
+    }
+
+    /// The function `symbol` as an argument of an application.
+    fn symbol_argument(
+        &self,
+        symbol: mojito_types::ct::FuncSymbolRef,
+    ) -> Result<PayloadTyArg, TypeError> {
+        self.constant_argument(self.imported_value(&CtValue::FuncSymbol(symbol))?)
+    }
+
+    /// The constant the compile-time value `value` is. `None` for an
+    /// expression.
+    fn constant(&self, value: ParamKey) -> Option<&'c PayloadValue> {
+        value.get(self.ctx).node.as_constant()
+    }
+
+    /// The integer the closed compile-time value `value` is.
+    fn constant_int(&self, value: ParamKey) -> Option<i64> {
+        self.constant(closed_value(self.ctx, value)?)
+            .and_then(integer_value)
+            .and_then(|value| value.to_i64())
+    }
+
+    /// The constant `value`, which a declaration table holds, as a
+    /// compile-time value.
+    fn table_constant(&self, value: &CtValue) -> Result<ParamKey, TypeError> {
+        constant_of(self.ctx, self.imported_value(value)?).map_err(param_error)
+    }
+
+    /// `value`, which a declaration table or a callable's facts hold, as the
+    /// dialects hold it.
+    fn imported_value(&self, value: &CtValue) -> Result<PayloadValue, TypeError> {
+        held(import_value(self.ctx, value).map_err(|error| error.disp(self.ctx).to_string()))
+    }
+
+    /// `applied`, what a rule still over a `ParamExpr` built, as the dialects
+    /// hold it.
+    fn applied_key(&self, applied: Option<ParamExpr>) -> Option<ParamKey> {
+        self.seam.key(&applied?).ok()
+    }
+
+    /// The `DType` value of the known `dtype`.
+    fn dtype_key(&self, dtype: Dtype) -> Result<ParamKey, TypeError> {
+        self.table_constant(&mojito_types::types::dtype_value(dtype))
     }
 
     /// The origins of `instance`, an instance of a struct, when there is one,
@@ -1231,13 +1279,27 @@ impl<'c> Checker<'c> {
     }
 
     /// The type of the compile-time value `value`. `None` for a type, a list,
-    /// or a tuple, whose meta-type is no value's.
-    fn value_type(&self, value: &ParamExpr) -> Option<AstType> {
-        value.meta().as_value().map(|ty| self.asked(ty))
+    /// or a tuple, whose type is no value's.
+    fn value_type(&self, value: ParamKey) -> Option<AstType> {
+        let ty = value.get(self.ctx).ty;
+        holds_value(self.ctx, ty).then_some(AstType(ty))
+    }
+
+    /// Whether `value` is a raw parameter list.
+    fn is_raw_list(&self, value: ParamKey) -> bool {
+        isa::<ParamListType>(self.ctx, value.get(self.ctx).ty)
+    }
+
+    /// Whether `value` is an integer: an `Int`, a `UInt`, or an integer
+    /// literal.
+    fn is_integer_value(&self, value: ParamKey) -> bool {
+        self.value_type(value).is_some_and(|ty| {
+            ty.is_int(self.ctx) || ty.is_uint(self.ctx) || ty.is_int_literal(self.ctx)
+        })
     }
 
     /// Whether `value` is a compile-time value of a `T`.
-    fn is_value_of<T: pliron::r#type::Type>(&self, value: &ParamExpr) -> bool {
+    fn is_value_of<T: pliron::r#type::Type>(&self, value: ParamKey) -> bool {
         self.value_type(value)
             .is_some_and(|ty| ty.isa::<T>(self.ctx))
     }
@@ -3184,11 +3246,14 @@ impl<'c> Checker<'c> {
         let probing = self.probing_literal.replace(true);
         let value = self.probe(|| self.fold_ct_expr(expression));
         self.probing_literal.set(probing);
-        value
-            .ok()?
-            .as_constant()
-            .filter(|value| matches!(value, CtValue::IntLiteral(_) | CtValue::FloatLiteral(_)))
-            .cloned()
+        self.constant(value.ok()?)
+            .filter(|value| {
+                matches!(
+                    value,
+                    PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
+                )
+            })
+            .and_then(|value| self.seam.constant(value).ok())
     }
 
     /// Whether the numeric literal `value` converts to `target`. An integer
@@ -3403,7 +3468,7 @@ impl<'c> Checker<'c> {
     fn expect_bool(&self, expr: &Expr, context: &str) -> Result<(), TypeError> {
         let ty = self.infer(expr)?;
         let tested = self.condition_truthiness(ty, context)?;
-        if self.record_constant_condition(expr) {
+        if self.record_constant_condition(expr)? {
             return Ok(());
         }
         if tested {
@@ -3414,14 +3479,15 @@ impl<'c> Checker<'c> {
 
     /// Record condition `expr` as the `Bool` constant it always is
     /// ([`Self::constant_condition`]). Whether it is one.
-    fn record_constant_condition(&self, expr: &Expr) -> bool {
+    fn record_constant_condition(&self, expr: &Expr) -> Result<bool, TypeError> {
         let Some(value) = self.constant_condition(expr) else {
-            return false;
+            return Ok(false);
         };
         let span = expr.source_span();
-        self.record_param_read(span.clone(), self.param_context.boolean(value), None);
+        let value = bool_constant(self.ctx, BoolDomain::Bool, value);
+        self.record_param_read(span.clone(), value, None)?;
         self.record_at(span).ty = Some(AstType::bool(self.ctx));
-        true
+        Ok(true)
     }
 
     /// Record truthiness test `operand`, of type `ty` other than `Bool`, as
@@ -3580,12 +3646,12 @@ struct ParamScopes {
     types: Vec<HashMap<String, TableType>>,
     /// Value parameters by bare name: the typed references a dependent
     /// parameter expression resolves its names to.
-    values: Vec<HashMap<String, ParamExpr>>,
+    values: Vec<HashMap<String, ParamKey>>,
     /// Variadic packs by bare name, type packs (`*Ts`) and value packs
     /// (`*values: T`) alike: the parameter-list references a pack element
     /// indexes. A value pack is here and a raw parameter list (`values:
     /// KGENParamList[T]`), whose references share its meta-type, is not.
-    packs: Vec<HashMap<String, ParamExpr>>,
+    packs: Vec<HashMap<String, ParamKey>>,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -4113,7 +4179,7 @@ struct StructInfo {
     field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
     /// Associated compile-time facts declared by `comptime NAME = ...` in the
     /// struct body. These live on the type, not on runtime instances.
-    associated: struct_types::MemberMap<ParamExpr>,
+    associated: struct_types::MemberMap<TableParam>,
     /// The declared type of each `associated` value whose annotation names
     /// one (`comptime _types: KGENParamListType[AnyType] = ...`), or the
     /// raw-list type of an unannotated list body (`comptime _cases =
@@ -4593,7 +4659,7 @@ struct ComptimeAlias {
     /// A predicate alias's body as the `Bool` value over its own binders:
     /// the body of the generator the alias read unapplied is
     /// ([`Checker::alias_generator`]). `None` for any other alias.
-    predicate_value: Option<ParamExpr>,
+    predicate_value: Option<TableParam>,
     /// The struct whose generator the alias names unapplied (`comptime
     /// StringSlice = StringSpan`): an application of the alias is that
     /// struct's application, as at the pin, where the alias's value is the
@@ -4662,7 +4728,7 @@ struct SelectedConversion {
 enum AliasBody {
     Type(TableType),
     Predicate(#[serde(with = "mojito_dialect::bytecode::recorded")] ConstraintKey),
-    Value(ParamExpr),
+    Value(TableParam),
     /// A parametric struct's generator with no type the alias's own
     /// parameters can template (`comptime S = Span`, whose open parameters
     /// include an origin): every read is the struct's
@@ -4693,7 +4759,10 @@ enum MemberTemplate {
     /// A value body (`comptime get[idx: Int]: Int = Self.values[idx]`) over
     /// the member's classified binders, which an application binds like a
     /// module alias's.
-    Value { decls: TableParams, body: ParamExpr },
+    Value {
+        decls: TableParams,
+        body: TableParam,
+    },
 }
 
 /// A parameterized `comptime` member a struct defines: a type
@@ -4726,15 +4795,15 @@ impl ParameterizedMember {
     /// The member read unapplied as the generator its declaration is,
     /// upstream's `#kgen.gen` over its whole declared list: a value
     /// member's body, or a type member's template as a type-valued body.
-    fn generator_view(&self) -> (&TableParams, ParamExpr) {
+    fn generator_view(&self, ctx: &Context) -> (&TableParams, ParamKey) {
         match &self.template {
-            MemberTemplate::Value { decls, body } => (decls, body.clone()),
+            MemberTemplate::Value { decls, body } => (decls, body.key()),
             MemberTemplate::Type {
                 declared, template, ..
-            } => (
-                declared,
-                ParamContext::shared().type_shape(template.ty().clone()),
-            ),
+            } => {
+                let kind = TypeType::get(ctx).into();
+                (declared, type_shape(ctx, template.handle().0, kind))
+            }
         }
     }
 
@@ -4804,11 +4873,11 @@ impl ParameterizedMember {
         seam: &Seam<'_>,
         name: &str,
     ) -> Result<mojito_dialect::declaration::ParameterizedAssociatedValue, TypeError> {
-        let (params, body) = self.generator_view();
+        let (params, body) = self.generator_view(seam.ctx());
         Ok(mojito_dialect::declaration::ParameterizedAssociatedValue {
             name: name.to_string(),
             params: held(seam.declared(params.handle()))?,
-            body,
+            body: held(seam.param(body))?,
         })
     }
 }
@@ -5543,13 +5612,14 @@ mod dependent_callable_signature_tests {
     use super::*;
     use mojito_ast::ast::ParamKind;
     use mojito_checked::ast_type::{SpelledArgument, SpelledContract};
+    use mojito_dialect::kgen::param::list::select;
+    use mojito_dialect::kgen::param::operator::infix;
+    use mojito_dialect::kgen::param::type_value::resolve;
     use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 
     /// `def[binder: Int](var element: (Int, Bool)[binder + offset]) thin`, its
     /// one parameter of the kind `role`.
     fn indexed_callable(ctx: &Context, binder: &str, offset: i64, role: ParamKind) -> AstType {
-        let seam = Seam::new(ctx);
-        let context = ParamContext::shared();
         // Each contract owns its binder: alpha-equivalence must come from the
         // signature slots, not from two declarations sharing an identity.
         let declared = ParamRef {
@@ -5558,23 +5628,13 @@ mod dependent_callable_signature_tests {
         };
         let mut list = ParamList::new(ctx);
         list.declare(Parameter::of_value(&declared, AstType::int(ctx).0));
-        let reference = value_binder_expr(declared.id, binder, MetaTy::value(Ty::int()));
-        let index = context
-            .infix(
-                InfixOp::Add,
-                &reference,
-                &context
-                    .constant(CtValue::Int(offset))
-                    .expect("an Int is a constant"),
-            )
-            .expect("Int + Int builds");
-        let element = seam
-            .handle(&mojito_types::types::DependentType::resolve(
-                context
-                    .select(vec![Ty::int(), Ty::bool()], &index)
-                    .expect("an Int index selects"),
-            ))
-            .expect("the type imports");
+        let reference = binder_read(ctx, &declared, AstType::int(ctx).0);
+        let offset = constant_of(ctx, PayloadValue::Int(offset)).expect("an Int is a constant");
+        let index = infix(ctx, InfixOp::Add, reference, offset).expect("Int + Int builds");
+        let elements = [AstType::int(ctx), AstType::bool(ctx)].map(|ty| ty.0);
+        let kind = TypeType::get(ctx).into();
+        let element = select(ctx, &elements, index, kind).expect("an Int index selects");
+        let element = AstType(resolve(ctx, element));
         let mut types = SignatureTypes {
             result: Some(AstType::none(ctx)),
             ..SignatureTypes::default()

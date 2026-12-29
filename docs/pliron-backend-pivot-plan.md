@@ -1322,7 +1322,7 @@ package's checked syntax.
 | W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
 | W7.18 | R3583 (landed 2026-12-29) | The checker builds and folds `ParamExpr`s. Landed with what a use binds a value parameter to a `ParamKey`, and with one `ParameterEvaluator` for the types and values of a use. The rest is W7.18b to W7.18d. What was found is below. | `generics/`, `generics.rs`, `origins/subst.rs`, and `origins/references.rs` name no `ParamExpr`. | W7.14e |
 | W7.18b | R3776 (landed 2026-12-29) | A `where` clause is a `GenericConstraint` the checker proves. Landed with the algebra of a clause in `kgen/constraint.rs`, and with the `Checker` a `ParameterEvaluationContext`. What was found is below. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
-| W7.18c | R3777 | The checker compiles a parameter expression to a `ParamExpr`. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
+| W7.18c | R3777 (landed 2026-12-29) | The checker compiles a parameter expression to a `ParamExpr`. Landed with one builder that gives a `ParamKey`, and with every scope, alias, member, and package row holding one. What was found is below. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
 | W7.18d | R3778 | The checker applies, reflects, and records `ParamExpr`s. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
@@ -2734,6 +2734,25 @@ package's checked syntax.
     dialect section (`TableClauses`).
   - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs sampled
     print what they did. The library builds in the 8.9 seconds it took.
+- What R3777 (W7.18c) found, on 2026-12-29:
+  - A query is asked of the check's declarations where it is built
+    (`Checker::get_and_fold`), as upstream's `getAndFold` asks its context.
+  - What applies a callable is still over `ParamExpr` (R3778), so an operator's
+    application, a display, and a reflection convert at that edge, and a
+    conversion can fail, so what records one gives a `Result`.
+  - The dialects' `fold_invert` took an exact literal alone, and `~X` over a
+    module's `comptime X: Int` then folded to nothing. The folds of the two
+    forms are compared by `scalar_folds_agree_with_the_checks`, which had left
+    that one out.
+  - The type of a generator constant names its parameters by declaration
+    (`generator_constant`), and a trait's requirement names its own by position,
+    so a member's generator is closed (`generator_type`) before the two compare.
+  - A read already recorded is found by comparing the fact's `ParamExpr`, since
+    two keys can be one parameter.
+  - The bodies of builtins the check folds (`FoldedBody`) are keys as well, and
+    the package format is 380.
+  - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs sampled
+    print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

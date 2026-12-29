@@ -1474,59 +1474,31 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3777 The checker compiles a parameter expression to a `ParamExpr`**
-
-  Slice W7.18c of `docs/pliron-backend-pivot-plan.md`.
-  - A query (a member of a parameter's type, a conformance, a struct's fields)
-    is built and then asked of the checker's context at once, as upstream's
-    `getAndFold` does. Give the `Checker` one function for that.
-  - Sites in `constraints.rs`: the scopes and value aliases
-    (`closed_module_constant` to `self_origin_value`), the compiler (`fold_ct`
-    to `ct_param`), the `__mlir_attr` bracket (`mlir_bracket_attribute` to
-    `display_element`), and the members (`struct_member_generator`,
-    `struct_member_at`, `struct_parameter_at`). `apply_parametric_value`,
-    `bind_generator`, and `pack_list_reference` convert at both ends until then.
-  - Sites in `checker.rs`: `ParamScopes`, `StructInfo::associated`,
-    `ComptimeAlias`, `AliasBody`, `MemberTemplate`, and `comptime_applied`.
-  - Other sites: `param_lists.rs` (`param_read`, `value_scope`, `pack_scope`,
-    `self_pack`), `annotations.rs`, `origins/binders.rs` (`origin_projection`,
-    `origin_generator`), and `origins/construct.rs` (`mutability_binder_named`,
-    `mutability_binder_read`, which convert what a scope holds).
-  - `interface.rs` writes a struct's members and an alias's body as package
-    rows. They become `ParamKey`s of the package's type section, and
-    `PACKAGE_FORMAT` goes up by one.
-  - `mojito-dialect` still needs public forms of `bool_of_i1` and its inverse,
-    `scalar_from_storage`, and `typed_constant`.
-  - Done when no scope or declaration table holds a `ParamExpr`, and
-    `constraints.rs` and `annotations.rs` do not name it.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3778 The checker applies, reflects, and records `ParamExpr`s**
 
-  Slice W7.18d of `docs/pliron-backend-pivot-plan.md`.
-  - Sites in `comptime_validation.rs`: its 107 mentions, most of them the
-    compile-time call (`own_parameter_arguments`, `folded_builtin_call`,
-    `implicit_parameter_application`) and what a body records.
-  - Sites in `type_resolution.rs`: the literal and `SIMD` slots, and
-    `simd_length_of_lanes` in `converted_member_argument`.
+  Slice W7.18d of `docs/pliron-backend-pivot-plan.md`. What compiles an
+  expression, and every scope and table, holds `ParamKey`s already.
+  - Sites in `comptime_validation.rs`, most of them the compile-time call:
+    `called_application`, `operator_application`, `selected_call`,
+    `folded_builtin_call`, `own_parameter_arguments`, `named_application`,
+    `lifted_application`, `implicit_parameter_application`,
+    `display_application`, `display_sequence`, and `binders_in_scope`.
   - `reflection.rs` answers through `QueryEvaluationContext::reflection`.
-  - Sites in `builtin_fold.rs`: `folded_statements`, `bind_struct_slots`,
-    `builtin_value`, and `builtin_operand`.
-  - Sites in `method_calls/`: `atomic_ops.rs`, `llvm_intrinsic.rs`, `mlir_op.rs`,
-    `pointer_ops.rs`, `pop_array_ops.rs`, and `pop_ops.rs`.
-  - Smaller sites: `indexing.rs`, `inference.rs`, `initializer_list.rs`,
-    `member_object_memo.rs`, `operators.rs`, `patterns.rs`, `statements.rs`,
-    `comptime_iteration.rs`, `body_carry.rs`, `origins/actuals.rs`
-    (`record_param_read`), and `origins/clause.rs` (`cast_mutability`).
-  - Sites in `checker.rs`: `shape`, `value_argument`, `constant_argument`,
-    `value_type`, `is_value_of`, and `param_context`, which goes.
+  - Sites in `method_calls/`: `atomic_ops.rs`, `llvm_intrinsic.rs`,
+    `pointer_ops.rs`, `pop_array_ops.rs`, and `pop_ops.rs`, which read an op's
+    attributes.
+  - Smaller sites: `comptime_iteration.rs`, `inference.rs` (`variant_index`),
+    `initializer_list.rs` (`pack_index_expression`), and `type_resolution.rs`
+    (`applied_display_argument`).
+  - Sites in `checker.rs`: the memos `built_operands`, `folded_builtin_calls`,
+    `lifted_displays`, and `lifted_expressions`, and `applied_key` and
+    `param_context`, which go.
   - A fact that still holds a `ParamExpr` (R3585) is converted where it is
     recorded.
   - Done when no file of `mojito-checker` names `ParamExpr`, `ParamContext`, or
     `MetaTy`, or `param_expr`'s `ParamKind`, but to convert a fact or a lowered
     declaration.
-  - Depends on R3777 (W7.18c).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**

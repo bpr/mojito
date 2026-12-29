@@ -265,8 +265,8 @@ impl Checker<'_> {
         let names = self.sum_type_list(ty, "_sum_case_names")?.map(|names| {
             names
                 .iter()
-                .map(|name| match name.as_constant() {
-                    Some(CtValue::KgenString(name) | CtValue::Str(name)) => name.clone(),
+                .map(|name| match self.constant(*name) {
+                    Some(PayloadValue::KgenString(name) | PayloadValue::Str(name)) => name.clone(),
                     _ => "?".to_string(),
                 })
                 .collect()
@@ -281,10 +281,8 @@ impl Checker<'_> {
                 .transpose()?,
             None => None,
         };
-        let exhaustive = flag.and_then(|flag| match flag.as_constant() {
-            Some(CtValue::Bool(exhaustive)) => Some(*exhaustive),
-            _ => None,
-        });
+        let exhaustive =
+            (flag.and_then(|flag| self.constant(flag))).and_then(PayloadValue::as_bool);
         Ok(Some(Constructors { names, exhaustive }))
     }
 }

@@ -473,9 +473,10 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_param_read(
         &self,
         span: SourceSpan,
-        value: mojito_types::param_expr::ParamExpr,
+        value: ParamKey,
         literal_target: Option<AstType>,
-    ) {
+    ) -> Result<(), TypeError> {
+        let value = held(self.seam.param(value))?;
         let mut record = self.record_at(span);
         record.materialized_temporary = None;
         // The parameter read is the occurrence's one operation record.
@@ -485,6 +486,7 @@ impl Checker<'_> {
             value,
             literal_target,
         }));
+        Ok(())
     }
 
     /// Whether the check compiled `expr` to its parameter value: a

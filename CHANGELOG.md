@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker compiles a compile-time expression to the attribute the dialects
+  hold (R3777), as upstream's parser does, where it built a Rust `ParamExpr`.
+  Its scopes, aliases, struct members, and the bodies of the builtins it folds
+  hold that attribute too, and the package format is 380. A query, such as a
+  member of a parameter's type, is asked of the declarations as it is built.
+  `mojito_dialect::kgen::param::scalar::fold_invert` folds every integer and
+  `Bool`, where it folded an exact literal alone. No program's output changes.
+
 - The checker compiles, compares, and proves a `where` clause as the constraint
   the dialects hold (R3776), as upstream's parser does, where it held a
   `GenericConstraint`. The scope's assumptions are the dialects' parameters too,

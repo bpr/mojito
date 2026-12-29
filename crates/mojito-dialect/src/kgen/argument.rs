@@ -25,12 +25,9 @@ use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
 /// The attribute a value argument holds for `key` ([`PayloadTyArg::value`]).
 pub fn argument_key(ctx: &Context, key: ParamKey) -> ParamKey {
-    match &key.get(ctx).node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
-            type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())
-        }
-        _ => key,
-    }
+    type_value::as_type(ctx, key).map_or(key, |ty| {
+        type_value::type_shape(ctx, ty, TypeType::get(ctx).into())
+    })
 }
 
 /// The constructors of an argument.
@@ -164,10 +161,7 @@ impl PayloadTyArg {
 
     /// The type a value argument holds, closed or not.
     pub fn as_type_value(&self, ctx: &Context) -> Option<TypeHandle> {
-        match self.as_key()?.get(ctx).node {
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(ty),
-            _ => None,
-        }
+        type_value::as_type(ctx, self.as_key()?)
     }
 
     /// The `Bool` a value argument is.

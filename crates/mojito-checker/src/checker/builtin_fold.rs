@@ -16,10 +16,15 @@ use super::demand::{Demand, DemandDriver};
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
+use mojito_dialect::kgen::param::conversion::materialized;
+use mojito_dialect::kgen::param::domain::value_type;
+use mojito_dialect::kgen::param::struct_value::{apply, construction, field, struct_value};
+use mojito_dialect::kgen::param::value::typed_constant;
+use mojito_dialect::kgen::param::{PayloadField, PayloadNode};
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::StructType;
 use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
-use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
+use mojito_types::param_expr::{ParamKind, ParamOp};
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
@@ -203,21 +208,21 @@ impl Checker<'_> {
     /// (`checked[-1](x)`) stays a call, which the instance judges, and so does
     /// one whose value is of a numeric literal type (`(12).__neg__()`), whose
     /// recorded value the emitter does not materialize.
-    pub(super) fn record_folded_builtin_call(&self, expr: &Expr) {
+    pub(super) fn record_folded_builtin_call(&self, expr: &Expr) -> Result<(), TypeError> {
         if !self.crosses_to_runtime() {
-            return;
+            return Ok(());
         }
         let spelling = match &expr.kind {
             ExprKind::Call { name, .. } => name.as_str(),
             ExprKind::MethodCall { method, .. } => method.as_str(),
             ExprKind::Invoke { callee, .. } => match &callee.kind {
                 ExprKind::Member { field, .. } => field.as_str(),
-                _ => return,
+                _ => return Ok(()),
             },
-            _ => return,
+            _ => return Ok(()),
         };
         if !self.spells_asserting_builtin(spelling) || self.reads_run_time_value(expr) {
-            return;
+            return Ok(());
         }
         let span = expr.source_span();
         let cached = self.folded_builtin_calls.borrow().get(&span).cloned();
@@ -233,8 +238,8 @@ impl Checker<'_> {
                     .flatten()
                     .filter(|value| {
                         !matches!(value.kind(), ParamKind::Apply { .. })
-                            && !self
-                                .value_type(value)
+                            && !(self.applied_key(Some(value.clone())))
+                                .and_then(|value| self.value_type(value))
                                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
                     })
             };
@@ -244,8 +249,9 @@ impl Checker<'_> {
                 .insert(span.clone(), folded.clone());
             folded
         });
-        if let Some(value) = folded {
-            self.record_member_value(span, value);
+        match folded {
+            Some(value) => self.record_member_value(span, held(self.seam.key(&value))?),
+            None => Ok(()),
         }
     }
 
@@ -614,7 +620,7 @@ impl Checker<'_> {
             Ok(checker.probe_mut(|checker| checker.folded_builtin_body(declaration)))
         })?;
         let unfolded = self.unfolded_builtin_symbols();
-        let Some(body) = folded.filter(|body| !applies_any(body, &unfolded)) else {
+        let Some(body) = folded.filter(|body| !applies_any(self.ctx, body, &unfolded)) else {
             return Ok(false);
         };
         if let Some(entry) = self.applicable_entry(declaration) {
@@ -1156,7 +1162,7 @@ impl Checker<'_> {
             };
             checker
                 .folded_statements(declaration.body, level, &result)
-                .map(FoldedBody::Value)
+                .map(|value| FoldedBody::Value(value.into()))
         })
         .flatten()
     }
@@ -1184,23 +1190,32 @@ impl Checker<'_> {
         }
         let fields = self.declared_fields(declaration)?;
         for slot in receivers {
-            let operand = self.param_read(slot).ok()?;
+            let operand = self.param_read(slot);
             let read = fields
                 .iter()
-                .map(|(field, field_ty)| {
-                    let value = self
-                        .param_context
-                        .field(&operand, field, MetaTy::value(field_ty.clone()))
-                        .ok()?;
-                    Some((field.clone(), value))
+                .map(|(name, ty)| {
+                    Some(PayloadField {
+                        name: name.clone(),
+                        value: self.folded_field(operand, name, ty)?,
+                    })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            let value = self.param_context.construction(&read, &operand);
+            let value = construction(self.ctx, read, operand);
             self.local_comptime_parameters
                 .last_mut()?
                 .insert(slot.pog.name.clone(), (level, value));
         }
         Some(())
+    }
+
+    /// The field `name`, of type `ty`, of the struct value `base`.
+    fn folded_field(&self, base: ParamKey, name: &str, ty: &Ty) -> Option<ParamKey> {
+        field(self.ctx, base, name, self.folded_kind(ty)?).ok()
+    }
+
+    /// The type a node whose value is a `ty` has.
+    fn folded_kind(&self, ty: &Ty) -> Option<TypeHandle> {
+        Some(value_type(self.ctx, self.type_handle(ty).ok()?.0))
     }
 
     /// The instance an initializer `declaration` constructs and its fields,
@@ -1294,7 +1309,7 @@ impl Checker<'_> {
     /// `comptime assert` is never judged. A returned initializer list
     /// (`return {}`) is typed against `result`, as the body's check types
     /// it, and folds as the construction that typing spells.
-    fn folded_statements(&mut self, body: &[Stmt], level: usize, result: &Ty) -> Option<ParamExpr> {
+    fn folded_statements(&mut self, body: &[Stmt], level: usize, result: &Ty) -> Option<ParamKey> {
         if self.asked(result).isa::<NoneType>(self.ctx)
             && !matches!(
                 body.last().map(|last| &last.kind),
@@ -1306,7 +1321,7 @@ impl Checker<'_> {
                     self.folded_leading_statement(statement, level)?;
                 }
             }
-            return self.param_context.constant(CtValue::None).ok();
+            return self.ct_param(PayloadValue::None).ok();
         }
         let (last, leading) = body.split_last()?;
         for statement in leading {
@@ -1321,8 +1336,8 @@ impl Checker<'_> {
                 let construction = self.display_construction(value, instance)?.ok()?;
                 self.infer_initializer_list(value, construction.clone(), instance, true)
                     .ok()?;
-                self.applied_call(&construction)
-                    .filter(|value| value.meta().is_value_of(result))
+                self.applied_key(self.applied_call(&construction))
+                    .filter(|value| self.is_folded_value_of(*value, result))
             }
             _ => self.builtin_value(value, result),
         }
@@ -1340,34 +1355,35 @@ impl Checker<'_> {
         &mut self,
         declaration: &ApplicableDeclaration<'_>,
         level: usize,
-    ) -> Option<Vec<(String, ParamExpr)>> {
+    ) -> Option<Vec<(String, TableParam)>> {
         let self_ty = self.self_type()?.clone();
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = self.listed_symbol(declaration)?;
         let declared_slots = self.registered_slots(declaration, Some(&self_ty))?;
         let declared_slots = declared_slots.generator(self.ctx);
         let declared_slots = DeclaredParams::new(self.ctx, &declared_slots);
-        let mut slots: Vec<ParamExpr> = (declared_slots.params().iter())
+        let mut slots: Vec<ParamKey> = (declared_slots.params().iter())
             .map(|slot| match slot.decl {
-                DeclExtra::Type { .. } => self.shape(self.type_parameter(slot)?).ok(),
-                DeclExtra::Value { .. } => self.param_read(slot).ok(),
+                DeclExtra::Type { .. } => Some(self.shape(self.type_parameter(slot)?)),
+                DeclExtra::Value { .. } => Some(self.param_read(slot)),
                 DeclExtra::Origin { .. } => None,
             })
             .collect::<Option<_>>()?;
         if !self.enclosing_type_params.is_empty() {
-            slots.insert(0, self.param_context.type_shape(self_ty));
+            slots.insert(0, self.shape(self.type_handle(&self_ty).ok()?));
         }
-        let spelling =
-            self.param_context
-                .apply(&symbol, &slots, MetaTy::value(constructed.clone()));
-        let mut stored: Vec<Option<ParamExpr>> = vec![None; declared.len()];
+        let spelling = apply(self.ctx, &symbol, slots, self.folded_kind(&constructed)?);
+        let mut stored: Vec<Option<ParamKey>> = vec![None; declared.len()];
         for statement in declaration.body {
-            let so_far: Vec<(String, ParamExpr)> = declared
+            let so_far: Vec<_> = declared
                 .iter()
                 .zip(&stored)
-                .filter_map(|((name, _), value)| Some((name.clone(), value.clone()?)))
+                .filter_map(|((name, _), value)| {
+                    let (name, value) = (name.clone(), (*value)?);
+                    Some(PayloadField { name, value })
+                })
                 .collect();
-            let this = self.param_context.struct_value(&so_far, &spelling);
+            let this = struct_value(self.ctx, &so_far, spelling);
             self.local_comptime_parameters
                 .last_mut()?
                 .insert("self".to_string(), (level, this));
@@ -1376,11 +1392,7 @@ impl Checker<'_> {
             {
                 let whole = self.builtin_value(value, &constructed)?;
                 for ((field, field_ty), slot) in declared.iter().zip(&mut stored) {
-                    *slot = Some(
-                        self.param_context
-                            .field(&whole, field, MetaTy::value(field_ty.clone()))
-                            .ok()?,
-                    );
+                    *slot = Some(self.folded_field(whole, field, field_ty)?);
                 }
                 continue;
             }
@@ -1400,7 +1412,7 @@ impl Checker<'_> {
         declared
             .into_iter()
             .zip(stored)
-            .map(|((name, _), value)| Some((name, value?)))
+            .map(|((name, _), value)| Some((name, value?.into())))
             .collect()
     }
 
@@ -1452,39 +1464,43 @@ impl Checker<'_> {
     /// `@implicit` initializer, as the returned `pop.simd.and` storage of
     /// `Bool.__and__` becomes its `Bool`; a conversion whose initializer
     /// has not folded yet folds nothing, and the body waits for it.
-    fn builtin_value(&self, value: &Expr, ty: &Ty) -> Option<ParamExpr> {
-        let vector = mojito_types::types::storage_value_ty(ty);
+    fn builtin_value(&self, value: &Expr, ty: &Ty) -> Option<ParamKey> {
+        let ctx = self.ctx;
+        let vector = self.type_handle(&mojito_types::types::storage_value_ty(ty));
         let value = self.builtin_operand(value)?;
-        let value = match value.as_constant() {
-            Some(closed) => self
-                .param_context
-                .typed_constant(closed.clone().materialize_as(&vector)?, ty)
-                .ok()?,
-            None => match value.meta().as_value() {
-                Some(found) if found != ty => self
-                    .implicit_parameter_application(self.asked(found), self.asked(ty), |_| {
-                        Some(value.clone())
-                    })
+        let value = match self.constant(value) {
+            Some(closed) => {
+                let closed = materialized(ctx, closed, vector.ok()?.0)?;
+                typed_constant(ctx, closed, self.folded_kind(ty)?).ok()?
+            }
+            None if !self.is_folded_value_of(value, ty) => {
+                let (found, declared) = (self.value_type(value)?, self.type_handle(ty).ok()?);
+                let argument = self.seam.param(value).ok()?;
+                let converted = self
+                    .implicit_parameter_application(found, declared, |_| Some(argument))
                     .ok()
-                    .flatten()
-                    .filter(|converted| !matches!(converted.kind(), ParamKind::Apply { .. }))?,
-                _ => value,
-            },
+                    .flatten();
+                self.applied_key(converted).filter(|converted| {
+                    !matches!(converted.get(ctx).node, PayloadNode::Apply { .. })
+                })?
+            }
+            None => value,
         };
-        value
-            .meta()
-            .as_value()
-            .is_some_and(|found| found == ty)
-            .then_some(value)
+        self.is_folded_value_of(value, ty).then_some(value)
+    }
+
+    /// Whether `value` is a compile-time value of the type `ty`.
+    fn is_folded_value_of(&self, value: ParamKey, ty: &Ty) -> bool {
+        (self.folded_kind(ty)).is_some_and(|ty| same_type(self.ctx, value.get(self.ctx).ty, ty))
     }
 
     /// The parameter expression of a builtin body's operand, built as a
     /// type argument is.
-    fn builtin_operand(&self, expr: &Expr) -> Option<ParamExpr> {
+    fn builtin_operand(&self, expr: &Expr) -> Option<ParamKey> {
         let _lifting = self.lifting_position();
         self.compile_dependent_ct_expr(expr)
             .ok()
-            .filter(|built| matches!(built.meta(), MetaTy::Value(_)))
+            .filter(|built| self.value_type(*built).is_some())
     }
 }
 
@@ -1878,18 +1894,18 @@ fn returns(body: &[Stmt]) -> bool {
 }
 
 /// Whether `body` applies any callable of `symbols`.
-fn applies_any(body: &FoldedBody, symbols: &HashSet<String>) -> bool {
-    let mut applies = false;
-    let mut visit = |expr: &ParamExpr| {
-        expr.visit(&mut |node| {
-            applies |= matches!(node.kind(), ParamKind::Apply { function, .. } if symbols.contains(function.as_str()));
-        });
-    };
-    match body {
-        FoldedBody::Value(value) => visit(value),
-        FoldedBody::Fields(fields) => fields.iter().for_each(|(_, value)| visit(value)),
+fn applies_any(ctx: &Context, body: &FoldedBody, symbols: &HashSet<String>) -> bool {
+    fn applies(ctx: &Context, value: ParamKey, symbols: &HashSet<String>) -> bool {
+        let node = &value.get(ctx).node;
+        matches!(node, PayloadNode::Apply { function, .. } if symbols.contains(function))
+            || (node.operands().into_iter()).any(|operand| applies(ctx, operand, symbols))
     }
-    applies
+    match body {
+        FoldedBody::Value(value) => applies(ctx, value.key(), symbols),
+        FoldedBody::Fields(fields) => {
+            (fields.iter()).any(|(_, value)| applies(ctx, value.key(), symbols))
+        }
+    }
 }
 
 /// The op name, `_type=` attribute, and operand of a typed one-operand

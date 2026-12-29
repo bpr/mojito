@@ -15,7 +15,7 @@ use mojito_common::literal::IntLiteral;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{LIST_LENGTH_FUNCTION, ParamError, ParamOp};
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, simd_length_ty};
 
 use super::boolean::bool_constant;
 use super::domain::{
@@ -25,11 +25,12 @@ use super::domain::{
 use super::operator::{closed_value, get, node};
 use super::proposition::conforms;
 use super::scalar::integer_value;
-use super::struct_value::{apply, field, int_of_index};
+use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{resolve, type_expr, type_shape};
 use super::value::{PayloadValue, constant, constant_of, type_of};
 use super::{
-    ParamAttr, ParamKey, ParamPayload, PayloadNode, PayloadPackQuery, order, spelled_param,
+    ParamAttr, ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackQuery, order,
+    spelled_param,
 };
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
@@ -67,7 +68,9 @@ pub fn length(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
         }
         PayloadNode::ListTabulate { count, .. } => Ok(*count),
         PayloadNode::ListLiteral { elements } => count(elements.len()),
-        PayloadNode::Op { .. } if let Some(rebound) = rebound(ctx, list) => length(ctx, rebound),
+        PayloadNode::Op { .. } if let Some(rebound) = rebound_list(ctx, list) => {
+            length(ctx, rebound)
+        }
         PayloadNode::ListConcat { lists } => {
             let lengths = lists
                 .iter()
@@ -189,7 +192,7 @@ pub fn list_get(
             None => value,
         });
     }
-    if let Some(rebound) = rebound(ctx, list) {
+    if let Some(rebound) = rebound_list(ctx, list) {
         return list_get(ctx, rebound, index, declared, context);
     }
     match &payload.node {
@@ -384,7 +387,7 @@ pub fn concat(ctx: &Context, lists: &[ParamKey]) -> Result<ParamKey, ParamError>
             PayloadNode::DeclRef(_)
             | PayloadNode::ListTabulate { .. }
             | PayloadNode::ListLiteral { .. } => flat.push(list),
-            _ if rebound(ctx, list).is_some() => flat.push(list),
+            _ if rebound_list(ctx, list).is_some() => flat.push(list),
             _ => {
                 return Err(ParamError::TypeMismatch {
                     operation: "parameter list concatenation".to_string(),
@@ -452,7 +455,7 @@ pub fn elements(
             }
             Ok(Some(joined))
         }
-        _ => rebound(ctx, list).map_or(Ok(None), |rebound| elements(ctx, rebound, context)),
+        _ => rebound_list(ctx, list).map_or(Ok(None), |rebound| elements(ctx, rebound, context)),
     }
 }
 
@@ -548,17 +551,51 @@ pub fn pack_query(
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
+/// The list a `kgen.rebind` of one list of types to another retypes: the
+/// same types, so its length is the operand's.
+pub fn rebound_list(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
+    let payload = list.get(ctx);
+    let PayloadNode::Op { op, operands } = &payload.node else {
+        return None;
+    };
+    let [_, operand] = operands.as_slice() else {
+        return None;
+    };
+    let ty = operand.get(ctx).ty;
+    (op.0 == ParamOp::Rebind
+        && is_type_list(ctx, payload.ty)
+        && (is_type_list(ctx, ty) || is_list_of(ctx, ty, payload.ty)))
+    .then_some(*operand)
+}
+
 /// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
-pub(crate) fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
+pub fn lane_count(ctx: &Context, length: ParamKey) -> Result<ParamKey, ParamError> {
     int_of_index(
         ctx,
         field(ctx, length, MLIR_VALUE_FIELD, IndexType::get(ctx).into())?,
     )
 }
 
+/// The `SIMDLength` upstream's implicit `SIMDLength.__init__(Int)`, the
+/// overload `conversion`, converts the lane count `lanes` to: the struct
+/// value of its one `index` field, spelled by that application.
+pub fn length_of_lanes(
+    ctx: &Context,
+    conversion: &str,
+    lanes: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let length = closed_type(ctx, &simd_length_ty());
+    let spelling = apply(ctx, conversion, vec![lanes], length);
+    let field = PayloadField {
+        name: MLIR_VALUE_FIELD.to_string(),
+        value: get(ctx, ParamOp::CastToBuiltin, &[lanes])?,
+    };
+    Ok(struct_value(ctx, &[field], spelling))
+}
+
 /// The size slot of a `!pop.array` holding the `index` `size`: a count once
 /// it is closed.
-pub(crate) fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamError> {
+pub fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamError> {
     let known = closed_value(ctx, size)
         .and_then(|closed| closed.get(ctx).node.as_constant().and_then(integer_value));
     match known.and_then(|known| known.to_i64()) {
@@ -572,23 +609,6 @@ pub(crate) fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot,
 /// The integer the constant `key` is.
 fn known(ctx: &Context, key: ParamKey) -> Option<IntLiteral> {
     key.get(ctx).node.as_constant().and_then(integer_value)
-}
-
-/// The list a `kgen.rebind` of one list of types to another retypes: the
-/// same types, so its length is the operand's.
-fn rebound(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
-    let payload = list.get(ctx);
-    let PayloadNode::Op { op, operands } = &payload.node else {
-        return None;
-    };
-    let [_, operand] = operands.as_slice() else {
-        return None;
-    };
-    let ty = operand.get(ctx).ty;
-    (op.0 == ParamOp::Rebind
-        && is_type_list(ctx, payload.ty)
-        && (is_type_list(ctx, ty) || is_list_of(ctx, ty, payload.ty)))
-    .then_some(*operand)
 }
 
 /// The item at `position`, `None` outside `items`.

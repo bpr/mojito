@@ -17,7 +17,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
-use mojito_types::mlir::{binary_lane, cast_lane, splat_lane, unary_lane};
+use mojito_types::mlir::{binary_lane, cast_lane, splat_lane};
 use mojito_types::param_expr::ParamOp;
 
 use crate::call_contract::{CalleeResults, CalleeSignature};
@@ -29,7 +29,8 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::scalar::{
-    fold_infix, fold_invert, fold_neg, host_scalar, lane_vector, vector,
+    fold_infix, fold_invert, fold_neg, host_scalar, lane_vector, lanes_constant, unary_constant,
+    vector,
 };
 use crate::kgen::param::value::{PayloadValue, PayloadValueField};
 use crate::kgen::types::{FuncType, GeneratorType};
@@ -590,45 +591,10 @@ fn binary_constant(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Op
     lanes_constant(left, dtype, &lanes)
 }
 
-/// The operator `op` over a constant of a lane type, by its evaluator
-/// ([`mojito_types::mlir::unary_lane`]); `None` where the evaluator
-/// computes no lane.
-fn unary_constant(op: PrefixOp, value: &PayloadValue) -> Option<PayloadValue> {
-    let (dtype, lanes) = value.lanes()?;
-    let lanes = lanes
-        .iter()
-        .map(|lane| unary_lane(op, dtype, lane.lane()).ok())
-        .map(|lane| lane.map(CtLane::of_lane))
-        .collect::<Option<Vec<_>>>()?;
-    lanes_constant(value, dtype, &lanes)
-}
-
 /// Whether `value` is an integer zero: every lane of it the integer `0`.
 fn integer_zero(value: &PayloadValue) -> bool {
     value.lanes().is_some_and(|(_, lanes)| {
         !lanes.is_empty() && lanes.iter().all(|lane| *lane == CtLane::Int(0))
-    })
-}
-
-/// The constant `lanes` computed over operands shaped as `operand` is: a
-/// vector of them, its dtype `dtype` or, for a comparison's `bool` lanes,
-/// `bool`, or the host scalar of `operand`'s kind holding the one lane, a
-/// comparison's a `Bool`.
-fn lanes_constant(operand: &PayloadValue, dtype: Dtype, lanes: &[CtLane]) -> Option<PayloadValue> {
-    let dtype = match lanes.first() {
-        Some(CtLane::Bool(_)) => Dtype::Bool,
-        _ => dtype,
-    };
-    if matches!(operand, PayloadValue::Simd { .. }) {
-        return Some(vector(dtype, lanes));
-    }
-    Some(match (operand, lanes) {
-        (_, [CtLane::Bool(lane)]) => PayloadValue::Bool(*lane),
-        (PayloadValue::Int(_), [CtLane::Int(lane)]) => PayloadValue::Int(*lane as i64),
-        (PayloadValue::Index(_), [CtLane::Int(lane)]) => PayloadValue::Index(*lane as i64),
-        (PayloadValue::UInt(_), [CtLane::Int(lane)]) => PayloadValue::UInt(*lane as u64),
-        (PayloadValue::Float(_), [CtLane::Float(bits)]) => PayloadValue::Float(*bits),
-        _ => return None,
     })
 }
 

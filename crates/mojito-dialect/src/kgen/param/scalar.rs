@@ -8,10 +8,10 @@
 
 use pliron::context::Context;
 
-use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, lane_compare};
-use mojito_types::mlir::{SimdReduction, cast_lane};
+use mojito_types::mlir::{SimdReduction, cast_lane, unary_lane};
 use mojito_types::param_expr::fold::{
     fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs, fold_uint,
     machine_float, machine_int, machine_uint, neg_lane,
@@ -178,41 +178,112 @@ pub fn fold_neg(value: &PayloadValue) -> Result<PayloadValue, ParamError> {
     }
 }
 
-/// Fold unary `~` over an exact integer literal, `-value - 1`.
+/// Fold unary `~` over one constant: an integer's two's-complement inversion,
+/// which an exact literal takes as `-value - 1`, or a `Bool`'s negation.
 pub fn fold_invert(value: &PayloadValue) -> Result<PayloadValue, ParamError> {
     match value {
         PayloadValue::IntLiteral(digits) => {
             let inverted = literal(digits)?.neg().sub(&IntLiteral::from(1_i64));
             Ok(PayloadValue::IntLiteral(inverted.to_string()))
         }
-        _ => Err(unsupported("unary '~' expects a comptime integer value")),
+        value => unary_constant(PrefixOp::Invert, value).ok_or_else(|| {
+            unsupported(match value {
+                PayloadValue::Simd { .. } => "unary '~' expects integer or bool SIMD lanes",
+                _ => "unary '~' expects a comptime integer value",
+            })
+        }),
     }
 }
 
-/// Fold the source comparison `==`, `<`, or `<=` to a `Bool`.
+/// The operator `op` over a constant of a lane type, by its evaluator
+/// ([`unary_lane`]); `None` where the evaluator
+/// computes no lane.
+pub fn unary_constant(op: PrefixOp, value: &PayloadValue) -> Option<PayloadValue> {
+    let (dtype, lanes) = value.lanes()?;
+    let lanes = lanes
+        .iter()
+        .map(|lane| unary_lane(op, dtype, lane.lane()).ok())
+        .map(|lane| lane.map(CtLane::of_lane))
+        .collect::<Option<Vec<_>>>()?;
+    lanes_constant(value, dtype, &lanes)
+}
+
+/// The constant `lanes` computed over operands shaped as `operand` is.
+///
+/// It is a vector of them, its dtype `dtype` or, for a comparison's `bool`
+/// lanes, `bool`, or the host scalar of `operand`'s kind holding the one lane,
+/// a comparison's a `Bool`.
+pub fn lanes_constant(
+    operand: &PayloadValue,
+    dtype: Dtype,
+    lanes: &[CtLane],
+) -> Option<PayloadValue> {
+    let dtype = match lanes.first() {
+        Some(CtLane::Bool(_)) => Dtype::Bool,
+        _ => dtype,
+    };
+    if matches!(operand, PayloadValue::Simd { .. }) {
+        return Some(vector(dtype, lanes));
+    }
+    Some(match (operand, lanes) {
+        (_, [CtLane::Bool(lane)]) => PayloadValue::Bool(*lane),
+        (PayloadValue::Int(_), [CtLane::Int(lane)]) => PayloadValue::Int(*lane as i64),
+        (PayloadValue::Index(_), [CtLane::Int(lane)]) => PayloadValue::Index(*lane as i64),
+        (PayloadValue::UInt(_), [CtLane::Int(lane)]) => PayloadValue::UInt(*lane as u64),
+        (PayloadValue::Float(_), [CtLane::Float(bits)]) => PayloadValue::Float(*bits),
+        _ => return None,
+    })
+}
+
+/// Fold the operator `left op right` as source spells it, a comparison to a
+/// `Bool`.
 ///
 /// [`fold_infix`] compares two vectors lane by lane, and the dunder reads
 /// its mask as a `Bool`: `==` when every lane holds, and an ordered operator
 /// when any lane does, as a folded call drops its `comptime assert` that the
-/// operands be scalars.
+/// operands be scalars. `!=` is `not ==` over every operand kind, so a NaN
+/// makes it hold.
+pub fn fold_source_operator(
+    ctx: &Context,
+    op: InfixOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Result<PayloadValue, ParamError> {
+    use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
+    let reduction = match op {
+        Ne => {
+            return match fold_source_operator(ctx, Eq, left, right)? {
+                PayloadValue::Bool(equal) => Ok(PayloadValue::Bool(!equal)),
+                _ => Err(unsupported("a comparison expects a 'Bool'")),
+            };
+        }
+        Eq => ParamOp::SimdReduceAnd,
+        Lt | Gt | Le | Ge => ParamOp::SimdReduceOr,
+        _ => return fold_infix(ctx, op, left, right),
+    };
+    match fold_infix(ctx, op, left, right)? {
+        mask @ PayloadValue::Simd { .. } => {
+            fold_mask_reduction(reduction, &mask).map(PayloadValue::Bool)
+        }
+        value => Ok(value),
+    }
+}
+
+/// Fold the comparison `==`, `<`, or `<=` to a `Bool`
+/// ([`fold_source_operator`]).
 pub fn fold_comparison(
     ctx: &Context,
     op: ParamOp,
     left: &PayloadValue,
     right: &PayloadValue,
 ) -> Result<PayloadValue, ParamError> {
-    let (infix, reduction) = match op {
-        ParamOp::Eq => (InfixOp::Eq, ParamOp::SimdReduceAnd),
-        ParamOp::Lt => (InfixOp::Lt, ParamOp::SimdReduceOr),
-        ParamOp::Le => (InfixOp::Le, ParamOp::SimdReduceOr),
+    let infix = match op {
+        ParamOp::Eq => InfixOp::Eq,
+        ParamOp::Lt => InfixOp::Lt,
+        ParamOp::Le => InfixOp::Le,
         _ => return Err(unsupported("unsupported compile-time comparison")),
     };
-    match fold_infix(ctx, infix, left, right)? {
-        mask @ PayloadValue::Simd { .. } => {
-            fold_mask_reduction(reduction, &mask).map(PayloadValue::Bool)
-        }
-        value => Ok(value),
-    }
+    fold_source_operator(ctx, infix, left, right)
 }
 
 /// Whether the source comparison `left op right` holds, as [`fold_comparison`]

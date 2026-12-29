@@ -13,7 +13,7 @@ use pliron::uniqued_any::Uniqued;
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::CONTRACT_BINDER_OWNER;
 
-use super::domain::{is_type, spelled, value_type};
+use super::domain::{is_type, spellable_type, spelled, value_type};
 use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_value::{resolve, type_member};
@@ -181,6 +181,24 @@ pub fn bind_params(
         args: args.to_vec(),
     };
     Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+}
+
+/// The constant generator over the parameters `list` declares whose body is
+/// `body`, upstream's `#kgen.gen`. It yields its body's type, a type-valued
+/// body's `AnyType`.
+pub fn generator_constant(
+    ctx: &Context,
+    list: &GeneratorType,
+    body: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let yielded = spellable_type(ctx, body.get(ctx).ty)
+        .unwrap_or_else(|| TraitType::get(ctx, vec!["AnyType".to_string()]).into());
+    let ty = GeneratorType {
+        body: body_of(ctx, yielded)?,
+        ..list.clone()
+    };
+    let ty = declared_type(ctx, ty);
+    constant_of(ctx, PayloadValue::Generator { ty, body })
 }
 
 /// The generator type of `signature`, which owns its parameters.

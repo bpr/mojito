@@ -322,10 +322,13 @@ impl Checker<'_> {
             }
         };
         let built = self.compile_dependent_ct_expr(object)?;
-        let typed = built
-            .meta()
-            .as_value()
-            .is_some_and(|ty| ScalarKind::of(ty.kind()) == Some(kind));
+        let typed = self.value_type(built).is_some_and(|ty| {
+            if kind == ScalarKind::Bool {
+                ty.is_bool(self.ctx)
+            } else {
+                ty.is_int(self.ctx)
+            }
+        });
         if !typed {
             return Err(TypeError::BadCall {
                 func: name.to_string(),
@@ -335,7 +338,7 @@ impl Checker<'_> {
                 ),
             });
         }
-        Ok(built)
+        held(self.seam.param(built))
     }
 
     /// A volatile access must stay one access in program order, which

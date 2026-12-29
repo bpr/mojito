@@ -12,6 +12,8 @@ use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::timing;
+use mojito_dialect::kgen::param::domain::is_type;
+use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
@@ -603,8 +605,8 @@ impl Checker<'_> {
             self.comptime_literals.remove(name);
             self.module_values.remove(name);
             std::sync::Arc::make_mut(&mut self.program_constants).withdraw(name);
-            let ty = applied.meta().as_value().map(|ty| self.asked(ty));
-            self.comptime_applied.insert(name.clone(), applied);
+            let ty = self.value_type(applied);
+            self.comptime_applied.insert(name.clone(), applied.into());
             ty
         } else if let Some(folded) = self.program_constants.own(name) {
             Some(if self.annotates_int(ty.as_ref()) {
@@ -613,8 +615,8 @@ impl Checker<'_> {
                 self.asked(&Ty::int_literal_of(folded))
             })
         } else if let Some(applied) = self.applied_constant_expr(value) {
-            let ty = applied.meta().as_value().map(|ty| self.asked(ty));
-            self.comptime_applied.insert(name.clone(), applied);
+            let ty = self.value_type(applied);
+            self.comptime_applied.insert(name.clone(), applied.into());
             ty
         } else if super::traits::literal_default(value) && self.annotates_string(ty.as_ref()) {
             // A `String` annotation converts the literal at the
@@ -628,7 +630,7 @@ impl Checker<'_> {
         } else if let Some(folded) = self
             .fold_ct_expr(value)
             .ok()
-            .and_then(|folded| folded.as_constant().cloned())
+            .and_then(|folded| self.seam.constant(self.constant(folded)?).ok())
         {
             if super::constraints::is_module_constant_attribute(&folded) {
                 self.module_values.insert(name.clone(), folded);
@@ -661,7 +663,7 @@ impl Checker<'_> {
         let built = self.fold_ct_expr(value);
         if built
             .as_ref()
-            .is_ok_and(|folded| folded.as_constant().is_some())
+            .is_ok_and(|folded| self.constant(*folded).is_some())
         {
             return None;
         }
@@ -673,9 +675,9 @@ impl Checker<'_> {
             .filter(|ty| !ty.is_metatype(self.ctx))
             .and_then(|ty| self.comptime_binding_ty(ty, name).ok())?;
         if let Ok(built) = built
-            && built.meta().as_value().is_some()
+            && self.value_type(built).is_some()
         {
-            self.comptime_applied.insert(name.clone(), built);
+            self.comptime_applied.insert(name.clone(), built.into());
         }
         Some(ty)
     }
@@ -779,7 +781,7 @@ impl Checker<'_> {
                 || !matches!(self.partially_bound_generator(type_params, value), Ok(None));
             if !hoists {
                 match self.evaluating(|| self.compile_dependent_ct_expr(value)) {
-                    Ok(built) if built.meta().is_type() => {}
+                    Ok(built) if is_type(self.ctx, built.get(self.ctx).ty) => {}
                     Ok(_) => return Ok(()),
                     Err(built) => {
                         return self
@@ -1223,7 +1225,7 @@ impl Checker<'_> {
                 })?;
                 element.instantiated_args = self.declared_call_arguments(
                     &accessor.declared,
-                    &[self.constant_argument(CtValue::Int(index))?],
+                    &[self.constant_argument(PayloadValue::Int(index))?],
                     &HashMap::new(),
                     receiver.as_ref(),
                 );
@@ -2191,10 +2193,11 @@ impl Checker<'_> {
                     match self
                         .compile_dependent_ct_expr(value)
                         .ok()
-                        .as_ref()
-                        .and_then(ParamExpr::as_constant)
+                        .and_then(|value| self.constant(value))
                     {
-                        Some(CtValue::IntLiteral(literal)) => Ok(literal.clone()),
+                        Some(PayloadValue::IntLiteral(literal)) => {
+                            int_literal(literal).map_err(|_| ())
+                        }
                         _ => Err(()),
                     }
                 };
@@ -2268,6 +2271,7 @@ impl Checker<'_> {
                 // A binding of an application holds it as its attribute,
                 // which every read materializes.
                 if let Some(application) = self.local_comptime_application(name) {
+                    let application = held(self.seam.param(application))?;
                     self.record_at(stmt.source_span()).comptime_value = Some(Box::new(application));
                 }
                 if !at_module
@@ -3899,10 +3903,7 @@ impl Checker<'_> {
         let of_known_list = || {
             ty.pack_element(self.ctx).is_some_and(|(list, _)| {
                 matches!(list.get(self.ctx).node, PayloadNode::TypeMember { .. })
-                    || self
-                        .seam
-                        .param(list)
-                        .is_ok_and(|list| self.pack_in_scope(&list))
+                    || self.pack_in_scope(list)
             })
         };
         !AstType(expression.ty).isa::<TraitType>(self.ctx)
@@ -4953,8 +4954,8 @@ impl Checker<'_> {
             }
             // A `Bool` annotation admits a proposition as well as a value.
             if let Some(declared) = &declared {
-                return match self.lower_parametric_value(&params, value, Some(declared.ty())) {
-                    Ok(body) => Ok(AliasBody::Value(body)),
+                return match self.lower_parametric_value(&params, value, Some(declared.handle())) {
+                    Ok(body) => Ok(AliasBody::Value(body.into())),
                     Err(error) => match self.compile_predicate_alias_body(&params, value) {
                         Ok(constraint) if declared.ty().kind().is_bool() => {
                             Ok(AliasBody::Predicate(constraint))
@@ -4983,7 +4984,7 @@ impl Checker<'_> {
                 Err(predicate_error) => predicate_error,
             };
             let value_error = match self.lower_parametric_value(&params, value, None) {
-                Ok(body) => return Ok(AliasBody::Value(body)),
+                Ok(body) => return Ok(AliasBody::Value(body.into())),
                 Err(value_error) => value_error,
             };
             // A body that did not evaluate (`Ts.length` may build only as a
@@ -5009,7 +5010,7 @@ impl Checker<'_> {
         let predicate_value = matches!(body, AliasBody::Predicate(_))
             .then(|| {
                 self.evaluating(|| {
-                    self.lower_parametric_value(&params, value, Some(&Ty::bool()))
+                    self.lower_parametric_value(&params, value, Some(AstType::bool(self.ctx)))
                         .ok()
                 })
             })
@@ -5029,7 +5030,7 @@ impl Checker<'_> {
                             .map(|default| (param.name.clone(), default))
                     })
                     .collect(),
-                predicate_value,
+                predicate_value: predicate_value.map(TableParam::from),
                 generator: generator_struct,
             },
         );

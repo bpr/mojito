@@ -14,7 +14,7 @@ use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder, truth};
-use mojito_dialect::kgen::param::domain::{bool_domain, holds_value};
+use mojito_dialect::kgen::param::domain::{bool_domain, dtype_value, holds_value};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
@@ -331,10 +331,10 @@ impl Checker<'_> {
             for name in unresolved {
                 scope.insert(
                     name.to_string(),
-                    ParamContext::shared().decl_ref(
-                        ParamRef::unbound(name).id,
-                        name,
-                        MetaTy::Value(Ty::bool()),
+                    binder_read(
+                        self.ctx,
+                        &ParamRef::unbound(name),
+                        AstType::bool(self.ctx).0,
                     ),
                 );
             }
@@ -1850,12 +1850,10 @@ impl Checker<'_> {
                     mojito_ast::ast::ParamArg::Named { .. } => continue,
                 },
             };
-            if self.fold_ct_expr(expression).is_ok_and(|value| {
-                value
-                    .as_constant()
-                    .and_then(mojito_types::types::dtype_of_value)
-                    .is_some()
-            }) {
+            if self
+                .fold_ct_expr(expression)
+                .is_ok_and(|value| self.constant(value).and_then(dtype_value).is_some())
+            {
                 // Its value was solved already; inference only records how
                 // it lowers.
                 let _ = self.infer(expression);
@@ -2296,8 +2294,7 @@ impl Checker<'_> {
         }
         match value {
             ParamArg::Value(expression) if expression.identifier() != Some("_") => {
-                let value = self.compile_dependent_ct_expr(expression).ok()?;
-                self.seam.key(&value).ok()
+                self.compile_dependent_ct_expr(expression).ok()
             }
             _ => None,
         }

@@ -685,7 +685,7 @@ pub(super) struct DeclarationInterface {
     #[serde(with = "keyless")]
     module_values: Vec<(String, CtValue)>,
     #[serde(with = "keyless")]
-    comptime_applied: Vec<(String, ParamExpr)>,
+    comptime_applied: Vec<(String, TableParam)>,
     #[serde(with = "keyless")]
     folded_builtins: Vec<(String, comptime_validation::FoldedBuiltin)>,
     #[serde(with = "keyless")]
@@ -702,9 +702,9 @@ pub(super) struct DeclarationInterface {
     /// Its module-scope compile-time facts, as the scope-0 entries of the
     /// checker's per-scope tables.
     #[serde(with = "keyless")]
-    comptime_dtypes: Vec<(String, SimdDtype)>,
+    comptime_dtypes: Vec<(String, TableParam)>,
     #[serde(with = "keyless")]
-    comptime_parameters: Vec<(String, (usize, ParamExpr))>,
+    comptime_parameters: Vec<(String, (usize, TableParam))>,
     #[serde(with = "keyless")]
     comptime_values: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
@@ -819,10 +819,13 @@ impl<'c> Checker<'c> {
         };
         macro_rules! export_map {
             ($source:expr, $builtin:expr, $table:expr, $field:ident) => {
+                export_map!($source, $builtin, $table, $field, Clone::clone)
+            };
+            ($source:expr, $builtin:expr, $table:expr, $field:ident, $row:expr) => {
                 for (name, value) in $source.iter() {
                     if let Some(declaration) = place(name, $builtin.contains_key(name)) {
                         let (record, keys) = declarations.entry(declaration).or_default();
-                        record.$field.push((name.clone(), value.clone()));
+                        record.$field.push((name.clone(), $row(value)));
                         keys.push(($table, name.clone()));
                     }
                 }
@@ -842,10 +845,10 @@ impl<'c> Checker<'c> {
             };
         }
         macro_rules! export_module_scope {
-            ($source:expr, $builtin:expr, $table:expr, $field:ident) => {
+            ($source:expr, $builtin:expr, $table:expr, $field:ident, $row:expr) => {
                 let source = module_scope(&$source);
                 let builtin_scope = module_scope(&$builtin);
-                export_map!(source, builtin_scope, $table, $field);
+                export_map!(source, builtin_scope, $table, $field, $row);
             };
         }
         export_map!(self.structs, builtin.structs, Table::Structs, structs);
@@ -926,19 +929,22 @@ impl<'c> Checker<'c> {
             self.comptime_dtypes,
             builtin.comptime_dtypes,
             Table::ComptimeDtypes,
-            comptime_dtypes
+            comptime_dtypes,
+            |dtype: &ParamKey| TableParam::from(*dtype)
         );
         export_module_scope!(
             self.local_comptime_parameters,
             builtin.local_comptime_parameters,
             Table::ComptimeParameters,
-            comptime_parameters
+            comptime_parameters,
+            |(level, applied): &(usize, ParamKey)| (*level, TableParam::from(*applied))
         );
         export_module_scope!(
             self.local_comptime_values,
             builtin.local_comptime_values,
             Table::ComptimeValues,
-            comptime_values
+            comptime_values,
+            Clone::clone
         );
         let scope = module_scope(&self.scopes);
         let mutable = module_scope(&self.mutable_scopes);
@@ -1054,18 +1060,20 @@ impl<'c> Checker<'c> {
     }
 
     /// The dtype the installed module `comptime` binding `name` holds.
-    pub(super) fn installed_comptime_dtype(&self, name: &str) -> Option<&SimdDtype> {
+    pub(super) fn installed_comptime_dtype(&self, name: &str) -> Option<ParamKey> {
         self.installed_fact(Table::ComptimeDtypes, name, |record| {
             &record.comptime_dtypes
         })
+        .map(|dtype| dtype.key())
     }
 
     /// The application an installed module constant the check lifted
     /// denotes, beside its scope level.
-    pub(super) fn installed_comptime_parameter(&self, name: &str) -> Option<&(usize, ParamExpr)> {
+    pub(super) fn installed_comptime_parameter(&self, name: &str) -> Option<(usize, ParamKey)> {
         self.installed_fact(Table::ComptimeParameters, name, |record| {
             &record.comptime_parameters
         })
+        .map(|(level, applied)| (*level, applied.key()))
     }
 
     /// The defining expression of an installed module compile-time value.

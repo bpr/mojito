@@ -12,11 +12,20 @@ use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
-use mojito_dialect::kgen::param::boolean::{self, bool_constant, truth};
+use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
+use mojito_dialect::kgen::param::domain::{
+    is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
+};
+use mojito_dialect::kgen::param::generator::generator_converts;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
+use mojito_dialect::kgen::param::struct_value::struct_value;
+use mojito_dialect::kgen::param::target::current_target;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, operator, proposition};
+use mojito_dialect::kgen::param::value::typed_constant;
+use mojito_dialect::kgen::param::{
+    PayloadBinder, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator, proposition,
+};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
@@ -32,6 +41,7 @@ use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::domain::BoolDomain;
+use mojito_types::param_expr::{MetaTy, ParamKind};
 use pliron::builtin::types::IntegerType;
 
 /// A local `comptime` binding of a display the elaborator evaluates per
@@ -43,7 +53,7 @@ pub(in crate::checker) struct BoundDisplay {
     /// What the binding denotes in a type or a parameter argument: the
     /// application of the function the emitter lifts for the display to the
     /// binders in scope, a list of the display's elements.
-    sequence: ParamExpr,
+    sequence: ParamKey,
     /// Whether a subscript reads an element by position, as a list
     /// display's does.
     positional: bool,
@@ -54,24 +64,18 @@ impl BoundDisplay {
     /// (`L[0]`), for a display a subscript indexes by position.
     pub(in crate::checker) fn element(
         &self,
-        context: &ParamContext,
-        index: &ParamExpr,
-    ) -> Option<Result<ParamExpr, TypeError>> {
+        ctx: &Context,
+        index: ParamKey,
+    ) -> Option<Result<ParamKey, TypeError>> {
         self.positional.then(|| {
-            context
-                .list_get(&self.sequence, index)
+            list::list_get(ctx, self.sequence, index, None, None)
                 .map_err(super::annotations::param_error)
         })
     }
 
     /// The parameter expression of the binding's length (`len(L)`).
-    pub(in crate::checker) fn length(
-        &self,
-        context: &ParamContext,
-    ) -> Result<ParamExpr, TypeError> {
-        context
-            .list_length(&self.sequence)
-            .map_err(super::annotations::param_error)
+    pub(in crate::checker) fn length(&self, ctx: &Context) -> Result<ParamKey, TypeError> {
+        list::length(ctx, self.sequence).map_err(super::annotations::param_error)
     }
 }
 
@@ -285,10 +289,10 @@ pub(in crate::checker) enum BuiltinAssertions {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::checker) enum FoldedBody {
     /// A function's or static method's result.
-    Value(ParamExpr),
+    Value(TableParam),
     /// The fields an `__init__` stores, in declaration order: a call is the
-    /// struct value over them ([`mojito_types::param_expr::ParamContext::struct_value`]).
-    Fields(Vec<(String, ParamExpr)>),
+    /// struct value over them ([`struct_value`]).
+    Fields(Vec<(String, TableParam)>),
 }
 
 impl ApplicableFunction {
@@ -696,7 +700,7 @@ impl Checker<'_> {
             ListedDefault::Spelled(default) => spells_constant(default)
                 .then(|| self.compile_dependent_ct_expr(default).ok())
                 .flatten()
-                .and_then(|value| value.as_constant().cloned()),
+                .and_then(|value| self.seam.constant(self.constant(value)?).ok()),
         };
         let equal = |left: &ListedDefault, right: &ListedDefault| {
             constant(left).is_some_and(|left| constant(right) == Some(left))
@@ -998,10 +1002,9 @@ impl Checker<'_> {
 /// The rejection of a raw parameter list (`KGENParamList[T]`, a pack's
 /// `vs.values`) read as a runtime value, which the pin materializes and
 /// Mojito does not.
-pub(super) fn raw_list_runtime_read(meta: &mojito_types::param_expr::MetaTy) -> TypeError {
-    let spelled = meta
-        .value_ty()
-        .map_or_else(|| meta.to_string(), |ty| ty.to_string());
+pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeError {
+    let spelled = spellable_type(ctx, list)
+        .map_or_else(|| spelled(ctx, list), |list| spelled_type(ctx, list));
     TypeError::Unsupported(format!(
         "a raw parameter list ('{spelled}') read at run time is not supported; \
          read it through 'ParameterList[...]'"
@@ -1071,21 +1074,21 @@ pub(super) fn mlir_attribute(seam: &Seam<'_>, text: &str) -> Result<(CtValue, As
 
 /// [`mlir_attribute`] as a parameter expression, beside its type: KGEN's
 /// `#kgen.param.expr<current_target>` is the compilation target's
-/// application ([`ParamContext::current_target`]), which the elaborator
+/// application ([`current_target`]), which the elaborator
 /// answers, and any other attribute is the constant it spells.
 pub(super) fn mlir_attribute_expr(
-    context: &ParamContext,
     seam: &Seam<'_>,
     text: &str,
-) -> Result<(ParamExpr, Ty), TypeError> {
+) -> Result<(ParamKey, AstType), TypeError> {
+    let ctx = seam.ctx();
     let shape: String = text.split_whitespace().collect();
     if shape == "#kgen.param.expr<current_target>:!kgen.target" {
-        let target = AstType(TargetType::get(seam.ctx()).into());
-        return Ok((context.current_target(), held(seam.ty(target))?));
+        return Ok((current_target(ctx), AstType(TargetType::get(ctx).into())));
     }
     let (value, ty) = mlir_attribute(seam, text)?;
-    let ty = held(seam.ty(ty))?;
-    Ok((context.typed_constant(value, &ty).map_err(param_error)?, ty))
+    let value = held(import_value(ctx, &value).map_err(|error| error.disp(ctx).to_string()))?;
+    let value = typed_constant(ctx, value, ty.0).map_err(param_error)?;
+    Ok((value, ty))
 }
 
 /// The rejection of an untyped `__mlir_attr` read at run time outside a
@@ -1519,7 +1522,9 @@ impl Checker<'_> {
                 )));
             }
             let _lifting = self.lifting_position();
-            self.compile_dependent_ct_expr(written).or_else(|error| {
+            let compiled = (self.compile_dependent_ct_expr(written))
+                .and_then(|value| held(self.seam.param(value)));
+            compiled.or_else(|error| {
                 self.lifted_application(written)
                     .or_else(|| self.requested_message(written, self.held_type(ty).ok()?))
                     .ok_or(error)
@@ -1835,7 +1840,7 @@ impl Checker<'_> {
                     self.compile_dependent_ct_expr(cond)
                 }
                 .ok()
-                .filter(|value| *value.meta() == mojito_types::param_expr::MetaTy::bool())
+                .filter(|value| self.is_bool_value(*value))
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
                         "a {} that compiles to no `Bool` parameter value",
@@ -1844,7 +1849,7 @@ impl Checker<'_> {
                 })?;
                 Ok(CompiledCondition {
                     constraint: self.fold_closed_constraint(constraint),
-                    value: held(self.seam.key(&value))?,
+                    value,
                 })
             }
             Err(constraint_error) => match self.expect_evaluated_bool(cond, test) {
@@ -1883,26 +1888,20 @@ impl Checker<'_> {
         let tested = ty;
         let integer =
             tested.is_int(self.ctx) || tested.is_uint(self.ctx) || tested.is_int_literal(self.ctx);
-        let truth = |expression: ParamExpr| {
-            let value = held(self.seam.key(&expression))?;
-            Ok::<_, TypeError>(CompiledCondition {
-                constraint: self.stated(ConstraintPayload::Eq(
-                    super::constraints::read_operand(self.ctx, value),
-                    PayloadOperand::Value(PayloadValue::Bool(true)),
-                )),
-                value,
-            })
+        let truth = |value: ParamKey| CompiledCondition {
+            constraint: self.stated(ConstraintPayload::Eq(
+                super::constraints::read_operand(self.ctx, value),
+                PayloadOperand::Value(PayloadValue::Bool(true)),
+            )),
+            value,
         };
         let condition = match tested {
             tested if tested.is_bool(self.ctx) => structural()
-                .or_else(|| self.lifted_application(cond))
-                .map(truth)
-                .transpose()?,
+                .or_else(|| self.applied_key(self.lifted_application(cond)))
+                .map(truth),
             // `Int.__bool__` is `x != 0`.
-            _ if integer && let Some(expression) = structural() => {
-                let value = held(self.seam.key(&expression))?;
-                let zero = self.constant_argument(CtValue::IntLiteral(0.into()))?;
-                let zero = self.bound_key(&zero).map_err(param_error)?;
+            _ if integer && let Some(value) = structural() => {
+                let zero = self.ct_param(PayloadValue::IntLiteral("0".to_string()))?;
                 Some(CompiledCondition {
                     value: operator::infix(self.ctx, InfixOp::Ne, value, zero)
                         .map_err(param_error)?,
@@ -1912,7 +1911,7 @@ impl Checker<'_> {
                     )),
                 })
             }
-            _ => self.converted_condition(cond).map(truth).transpose()?,
+            _ => self.applied_key(self.converted_condition(cond)).map(truth),
         }
         .ok_or_else(|| {
             TypeError::Unsupported(format!(
@@ -2371,7 +2370,16 @@ impl Checker<'_> {
     /// from the expression's node. A lifted function's application is recorded
     /// only where the function is lifted ([`Self::lifted_application`]): the
     /// emitter lifts it from the node that carries it.
-    pub(super) fn record_compiled_expression(&self, expr: &Expr, expression: &ParamExpr) {
+    pub(super) fn record_compiled_expression(&self, expr: &Expr, expression: ParamKey) {
+        let scalar = self
+            .value_type(expression)
+            .is_some_and(|ty| ty.is_int(self.ctx) || ty.is_bool(self.ctx));
+        if self.outside_bodies() || !scalar || self.constant(expression).is_some() {
+            return;
+        }
+        let Ok(expression) = self.seam.param(expression) else {
+            return;
+        };
         if let mojito_types::param_expr::ParamKind::Apply { function, .. } = expression.kind()
             && mojito_symbol::symbol::lifted_owner(function).is_some()
         {
@@ -2391,16 +2399,11 @@ impl Checker<'_> {
                     if !is_stub(function)
             );
         });
-        let scalar = self
-            .value_type(expression)
-            .is_some_and(|ty| ty.is_int(self.ctx) || ty.is_bool(self.ctx));
-
-        if self.outside_bodies() || !applies || !scalar || expression.as_constant().is_some() {
-            return;
+        if applies {
+            self.lifted_expressions
+                .borrow_mut()
+                .insert(expr.source_span(), expression);
         }
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(expr.source_span(), expression.clone());
     }
 
     /// The application a call of a module function, a static method, or a
@@ -2495,13 +2498,16 @@ impl Checker<'_> {
     /// exponential in its depth.
     pub(super) fn with_built_operands<R>(
         &self,
-        operands: &[(&Expr, &ParamExpr)],
+        operands: &[(&Expr, ParamKey)],
         apply: impl FnOnce() -> R,
     ) -> R {
         let mark = self.built_operands.borrow().len();
-        let entries: Vec<_> = operands
-            .iter()
-            .map(|(operand, built)| (self.built_operand_key(operand), (*built).clone()))
+        // An operand no `ParamExpr` stands for is built again.
+        let entries: Vec<_> = (operands.iter())
+            .filter_map(|(operand, built)| {
+                let built = self.seam.param(*built).ok()?;
+                Some((self.built_operand_key(operand), built))
+            })
             .collect();
         self.built_operands.borrow_mut().extend(entries);
         let result = apply();
@@ -2731,17 +2737,17 @@ impl Checker<'_> {
     pub(super) fn converted_parameter_value(
         &self,
         expr: &Expr,
-        compiled: &ParamExpr,
+        compiled: ParamKey,
         ty: AstType,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         if let Some(applied) = self.display_application(expr, Some(ty)) {
-            return applied.ok();
+            return self.applied_key(applied.ok());
         }
         let found = self.value_type(compiled)?;
         // A compile-time string is the `String` it materializes to.
         if self.converts_by_origins(found, ty)
             || ty.is_nominal_string(self.ctx)
-                && matches!(compiled.as_constant(), Some(CtValue::Str(_)))
+                && matches!(self.constant(compiled), Some(PayloadValue::Str(_)))
         {
             return None;
         }
@@ -2752,9 +2758,9 @@ impl Checker<'_> {
             let _position = self.comptime_position();
             self.infer(expr).unwrap_or(found)
         };
-        self.implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot))
-            .ok()
-            .flatten()
+        let converted = self
+            .implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot));
+        self.applied_key(converted.ok().flatten())
     }
 
     /// The lane count a compile-time `SIMDLength` `value` of type `found`
@@ -2766,11 +2772,10 @@ impl Checker<'_> {
         &self,
         found: AstType,
         ty: AstType,
-        value: &ParamExpr,
-    ) -> Option<Result<ParamExpr, TypeError>> {
-        (found.is_simd_length(self.ctx) && ty.is_int(self.ctx)).then(|| {
-            mojito_types::types::simd_length_image(&self.param_context, value).map_err(param_error)
-        })
+        value: ParamKey,
+    ) -> Option<Result<ParamKey, TypeError>> {
+        (found.is_simd_length(self.ctx) && ty.is_int(self.ctx))
+            .then(|| list::lane_count(self.ctx, value).map_err(param_error))
     }
 
     /// Whether `expr` calls a `raises` callable a compile-time call would
@@ -3053,6 +3058,7 @@ impl Checker<'_> {
                         }) =>
             {
                 let materialized = mojito_types::types::default_literal(&literal);
+                let receiver = self.seam.key(&receiver).ok()?;
                 let converted = self.applied_value(receiver, self.asked(&materialized))?;
                 (Some(materialized), Some(converted))
             }
@@ -3772,9 +3778,8 @@ impl Checker<'_> {
         let Ok(declared) = declared else {
             return BuiltinFold::Unbound;
         };
-        let replaced = |expr: &ParamExpr| {
-            let body = self.seam.key(expr).ok()?;
-            let folded = bindings.rebound_param(self.ctx, body).ok()?;
+        let replaced = |body: &TableParam| {
+            let folded = bindings.rebound_param(self.ctx, body.key()).ok()?;
             let folded = self.seam.param(folded).ok()?;
             let rebound = declared.as_ref().is_some_and(|(params, instance_args)| {
                 self.reads_rebound_binder(&folded, params, instance_args)
@@ -3817,7 +3822,8 @@ impl Checker<'_> {
         }
         let receiver = self.built_operand(object).or_else(|| {
             let _lifting = self.lifting_position();
-            self.compile_dependent_ct_expr(object).ok()
+            let receiver = self.compile_dependent_ct_expr(object).ok()?;
+            self.seam.param(receiver).ok()
         })?;
         let instance = receiver.meta().as_value()?.clone();
         // A numeric literal is its declared struct's application, whose
@@ -3900,19 +3906,18 @@ impl Checker<'_> {
     /// initializer list is the construction its run-time typing spelled
     /// for the slot (`{1, 2}` at a `Box`), and an operand already built
     /// ([`Self::with_built_operands`]) is not built again.
-    fn compiled_call_argument(&self, argument: &Expr) -> Option<ParamExpr> {
+    fn compiled_call_argument(&self, argument: &Expr) -> Option<ParamKey> {
         let spelled = self.spelled_construction(argument);
         if spelled.is_none()
             && let Some(built) = self.built_operand(argument)
         {
-            return Some(built);
+            return self.applied_key(Some(built));
         }
         let _lifting = self.lifting_position();
-        if let Some(pack) = self.pack_visible_binder(argument) {
-            return Some(pack);
-        }
-        self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
-            .ok()
+        self.pack_visible_binder(argument).or_else(|| {
+            self.compile_dependent_ct_expr(spelled.as_ref().unwrap_or(argument))
+                .ok()
+        })
     }
 
     /// The parameter expressions of a callable's own compile-time arguments
@@ -3929,7 +3934,7 @@ impl Checker<'_> {
             .map(|(param, argument)| {
                 Some(match (param.decl, argument) {
                     (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                        self.shape(AstType(*ty)).ok()?
+                        self.seam.param(self.shape(AstType(*ty))).ok()?
                     }
                     // A type pack its collector bound is its element list.
                     (DeclExtra::Type { .. }, PayloadTyArg::Val(_))
@@ -4012,9 +4017,9 @@ impl Checker<'_> {
     /// `@implicit` constructor, as the run-time argument does, so `L(4) + 1`
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
-    pub(super) fn applied_value(&self, value: ParamExpr, ty: AstType) -> Option<ParamExpr> {
-        match value.as_constant() {
-            Some(closed) => self.applied_closed(closed.clone(), ty),
+    pub(super) fn applied_value(&self, value: ParamKey, ty: AstType) -> Option<ParamExpr> {
+        match self.constant(value) {
+            Some(closed) => self.applied_closed(self.seam.constant(closed).ok()?, ty),
             None => self.applied_residual(value, ty),
         }
     }
@@ -4051,30 +4056,29 @@ impl Checker<'_> {
 
     /// [`Self::applied_value`] of the value argument `argument`.
     fn applied_value_argument(&self, argument: &PayloadTyArg, ty: AstType) -> Option<ParamExpr> {
-        let value = self.seam.param(argument.as_key()?).ok()?;
-        match value.spelled_value() {
+        let key = argument.as_key()?;
+        match self.seam.param(key).ok()?.spelled_value() {
             Some(closed) => self.applied_closed(closed.into_owned(), ty),
-            None => self.applied_residual(value, ty),
+            None => self.applied_residual(key, ty),
         }
     }
 
     /// [`Self::applied_value`] of a residual, a string parameter's
     /// application at a string `ty` included.
-    fn applied_residual(&self, value: ParamExpr, ty: AstType) -> Option<ParamExpr> {
+    fn applied_residual(&self, value: ParamKey, ty: AstType) -> Option<ParamExpr> {
         let argument = self
-            .string_parameter_application(&value, ty)
+            .string_parameter_application(value, ty)
             .unwrap_or(value);
-        if argument.meta().is_value_of(&self.held_type(ty).ok()?) {
-            return Some(argument);
+        let found = argument.get(self.ctx).ty;
+        if same_type(self.ctx, found, value_type(self.ctx, ty.0)) {
+            return self.seam.param(argument).ok();
         }
-        let source = argument
-            .meta()
-            .value_ty()
-            .and_then(|source| self.seam.handle(&source).ok())
-            .or_else(|| self.type_pack_list_ty(&argument))
+        let source = spellable_type(self.ctx, found)
+            .map(AstType)
+            .or_else(|| self.type_pack_list_ty(argument))
             .filter(|source| !source.is_equal_canon(self.ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| {
-            self.applied_residual(argument.clone(), slot)
+            self.applied_residual(argument, slot)
         })
         .ok()
         .flatten()
@@ -4244,7 +4248,7 @@ impl Checker<'_> {
                 continue;
             }
             let denoted = match self.display_named(name) {
-                Some(display) => Some(display.sequence.clone()),
+                Some(display) => Some(display.sequence),
                 None => self.value_parameter_in_scope(name),
             };
             match denoted {
@@ -4254,7 +4258,7 @@ impl Checker<'_> {
                     // but a bare type binder (a `reflect[T]` query's
                     // subject) is the binder it reads.
                     let mut typed = false;
-                    denoted.visit(&mut |node| {
+                    self.seam.param(denoted).ok()?.visit(&mut |node| {
                         for embedded in node.embedded_types() {
                             typed |= !self.read_type_binder(embedded, &mut read);
                         }
@@ -4359,7 +4363,7 @@ impl Checker<'_> {
     /// closes both.
     pub(super) fn edit_innermost_value_scope(
         &self,
-        edit: impl FnOnce(&mut HashMap<String, ParamExpr>),
+        edit: impl FnOnce(&mut HashMap<String, ParamKey>),
     ) {
         let mut scopes = self.param_scopes.borrow_mut();
         let level = scopes.types.len().checked_sub(1);
@@ -4400,7 +4404,7 @@ impl Checker<'_> {
         name: &str,
         value: &Expr,
         scope: ConstantScope<'_>,
-    ) -> Result<Option<ParamExpr>, TypeError> {
+    ) -> Result<Option<ParamKey>, TypeError> {
         // A closed module constant is the attribute its declaration folded
         // to, which every read denotes, and a type-valued one is an alias:
         // neither requests anything.
@@ -4408,16 +4412,19 @@ impl Checker<'_> {
             && (self.closed_module_attribute(value).is_some()
                 || self
                     .compile_dependent_ct_expr(value)
-                    .is_ok_and(|built| built.meta().is_type()))
+                    .is_ok_and(|built| is_type(self.ctx, built.get(self.ctx).ty)))
         {
             return Ok(None);
         }
         if let Some(expression) = self.comptime_value_expression(value) {
             return Ok(Some(expression));
         }
-        Ok(self
-            .requested_binding(value, scope)?
-            .map(|application| self.module_lifted_application(name, value, application)))
+        self.requested_binding(value, scope)?
+            .map(|application| {
+                let application = self.module_lifted_application(name, value, application);
+                held(self.seam.key(&application))
+            })
+            .transpose()
     }
 
     /// Bind a local `comptime NAME = value` over the binders of the template
@@ -4462,7 +4469,7 @@ impl Checker<'_> {
         let built = self
             .evaluating(|| self.compile_dependent_ct_expr(value))
             .ok()?;
-        Some(self.metatype_conversion(self.value_type(&built)?, &bounds))
+        Some(self.metatype_conversion(self.value_type(built)?, &bounds))
     }
 
     /// The rejection of a parameterized body that evaluates to a value
@@ -4477,7 +4484,7 @@ impl Checker<'_> {
         bounds: &[String],
     ) -> Option<TypeError> {
         let built = self.lower_parametric_value(params, value, None).ok()?;
-        Some(self.metatype_conversion(self.value_type(&built)?, bounds))
+        Some(self.metatype_conversion(self.value_type(built)?, bounds))
     }
 
     /// The rejection of the type `ty` bound where a value of `expected` is
@@ -4592,10 +4599,10 @@ impl Checker<'_> {
                 return Ok(true);
             }
             if let Ok(folded) = self.fold_ct_expr(value)
-                && let Some(generator @ CtValue::Generator(_)) = folded.as_constant()
+                && let Some(generator @ PayloadValue::Generator { .. }) = self.constant(folded)
             {
-                self.module_values
-                    .insert(name.to_string(), generator.clone());
+                let generator = held(self.seam.constant(generator))?;
+                self.module_values.insert(name.to_string(), generator);
                 return Ok(true);
             }
         }
@@ -4605,17 +4612,14 @@ impl Checker<'_> {
         if !self.function_bases.is_empty()
             && let Ok(generator) = self.compile_dependent_ct_expr(value)
             && self
-                .value_type(&generator)
+                .value_type(generator)
                 .is_some_and(|ty| ty.value_generator(self.ctx).is_some())
         {
             if let Some(annotation) = annotation {
                 let expected = self
                     .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-                let found = generator.meta().to_string();
-                if !generator
-                    .meta()
-                    .is_generator_of(&MetaTy::value(self.held_type(expected)?))
-                {
+                let found = self.spelled_kind(generator);
+                if !generator_converts(self.ctx, generator.get(self.ctx).ty, expected.0) {
                     return Err(TypeError::TypeMismatch {
                         expected: expected.display(self.printer()).to_string(),
                         found,
@@ -4640,10 +4644,11 @@ impl Checker<'_> {
         if let Some(symbol) = self.annotated_function_value(annotation, value) {
             let symbol = symbol?;
             if self.function_bases.is_empty() {
-                if let Some(folded) = symbol.as_constant()
+                if let Some(folded) = self.constant(symbol)
                     && !self.has_module_constant_entry(name)
                 {
-                    self.module_values.insert(name.to_string(), folded.clone());
+                    let folded = held(self.seam.constant(folded))?;
+                    self.module_values.insert(name.to_string(), folded);
                 }
             } else {
                 let level = self.param_depth().saturating_sub(1);
@@ -4704,21 +4709,21 @@ impl Checker<'_> {
         let denoted = self
             .comptime_value_expression(value)
             .filter(|_| !self.subscripts_application(value));
-        if let Some(expression) = denoted.clone() {
+        if let Some(expression) = denoted {
             // An annotation names the parameter expression's own type: no
             // conversion applies to one.
-            if let (Some(annotation), Some(found)) = (annotation, self.value_type(&expression)) {
+            if let (Some(annotation), Some(found)) = (annotation, self.value_type(expression)) {
                 let expected = self
                     .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
                 // A `SIMDLength` in an `Int` binding binds its lane count,
                 // as an `Int` parameter slot does, and every read
                 // materializes that count.
-                if let Some(lanes) = self.simd_length_lanes(found, expected, &expression) {
+                if let Some(lanes) = self.simd_length_lanes(found, expected, expression) {
                     let lanes = lanes?;
                     self.declare_immutable(name, expected)?;
                     self.record_statement_binding(stmt, name);
                     self.record_at(stmt.source_span()).comptime_value =
-                        Some(Box::new(lanes.clone()));
+                        Some(Box::new(held(self.seam.param(lanes))?));
                     if let Some(scope) = self.local_comptime_parameters.last_mut() {
                         scope.insert(name.to_string(), (level, lanes));
                     }
@@ -4741,19 +4746,13 @@ impl Checker<'_> {
             // compile-time data with no runtime form: the binding is its
             // parameter expression alone, which every read names.
             let raw_list = self.value_pack_named(value).is_none()
-                && expression.as_decl_ref().is_some()
-                && matches!(
-                    expression.meta(),
-                    mojito_types::param_expr::MetaTy::ParamList(_)
-                );
+                && reads_binder(self.ctx, expression)
+                && self.is_raw_list(expression);
             let expression = self.alias_value(value, expression);
             // The binding is typed by its initializer, typed where a
             // compile-time position reads it (a call's result type), or by
             // its annotation, as upstream types an alias.
-            let list_ty = if matches!(
-                expression.meta(),
-                mojito_types::param_expr::MetaTy::ParamList(_)
-            ) {
+            let list_ty = if self.is_raw_list(expression) {
                 let found = {
                     let _position = self.comptime_position();
                     self.evaluating(|| self.infer(value)).ok()
@@ -4801,7 +4800,7 @@ impl Checker<'_> {
         let expression = match denoted {
             Some(_) => None,
             None => match self.requested_binding(value, ConstantScope::Local)? {
-                Some(requested) => Some(requested),
+                Some(requested) => Some(held(self.seam.key(&requested))?),
                 None => self.closed_constant_expression(value).and_then(|closed| {
                     let Some(annotation) = annotation else {
                         return Some(closed);
@@ -4810,12 +4809,12 @@ impl Checker<'_> {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_closed(closed.as_constant()?.clone(), expected)
+                        .applied_closed(self.seam.constant(self.constant(closed)?).ok()?, expected)
                         .filter(|held| held.as_constant().is_some())?;
                     self.lifted_expressions
                         .borrow_mut()
                         .insert(value.source_span(), held.clone());
-                    Some(held)
+                    self.applied_key(Some(held))
                 }),
             },
         };
@@ -4837,14 +4836,14 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
         value: &Expr,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         // A trait (`comptime C: Hooks = …`) names no struct to convert to.
         let expected = self
             .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
             .ok()
             .filter(|expected| expected.non_pointer_struct(self.ctx).is_some())?;
         let compiled = self.compile_dependent_ct_expr(value).ok()?;
-        self.converted_parameter_value(value, &compiled, expected)
+        self.converted_parameter_value(value, compiled, expected)
     }
 
     /// The conversion of a value of type `found` to the metatype of types
@@ -5094,10 +5093,7 @@ impl Checker<'_> {
             if self.local_comptime_application(name).is_some()
                 || (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {
-                        matches!(
-                            expression.kind(),
-                            mojito_types::param_expr::ParamKind::Apply { .. }
-                        )
+                        matches!(expression.get(self.ctx).node, PayloadNode::Apply { .. })
                     }))))
     }
 
@@ -5111,7 +5107,10 @@ impl Checker<'_> {
             || names_read(value).iter().any(|name| {
                 (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {
-                        !expression.as_constant().is_some_and(is_scalar_attribute)
+                        !self
+                            .constant(expression)
+                            .and_then(|constant| self.seam.constant(constant).ok())
+                            .is_some_and(|constant| is_scalar_attribute(&constant))
                     }))
                     || self.display_named(name).is_some()
             })
@@ -5125,10 +5124,7 @@ impl Checker<'_> {
         names_read(value).iter().any(|name| {
             self.binding_scope(name) == Some(0)
                 && self.module_constant_value(name).is_some_and(|expression| {
-                    matches!(
-                        expression.kind(),
-                        mojito_types::param_expr::ParamKind::Apply { .. }
-                    )
+                    matches!(expression.get(self.ctx).node, PayloadNode::Apply { .. })
                 })
         })
     }
@@ -5174,7 +5170,7 @@ impl Checker<'_> {
     /// is one expression. `None` for a constant, a value that denotes
     /// nothing, or a list display, which is bound by the function lifted
     /// for it at its annotation ([`Self::requested_binding`]).
-    fn comptime_value_expression(&self, value: &Expr) -> Option<ParamExpr> {
+    fn comptime_value_expression(&self, value: &Expr) -> Option<ParamKey> {
         if matches!(value.kind, ExprKind::ListLit(_)) {
             return None;
         }
@@ -5182,9 +5178,9 @@ impl Checker<'_> {
         let expression = self
             .compile_dependent_ct_expr(value)
             .ok()
-            .or_else(|| self.lifted_application(value))
-            .filter(|expression| expression.as_constant().is_none())?;
-        self.record_compiled_expression(value, &expression);
+            .or_else(|| self.applied_key(self.lifted_application(value)))
+            .filter(|expression| self.constant(*expression).is_none())?;
+        self.record_compiled_expression(value, expression);
         Some(expression)
     }
 
@@ -5195,32 +5191,33 @@ impl Checker<'_> {
     /// then never solved through the construction the alias hides
     /// (`comptime L = SIMDLength(n)` does not solve `w` of `SIMDLength(w)`).
     /// Any other expression is held as it is.
-    fn alias_value(&self, value: &Expr, expression: ParamExpr) -> ParamExpr {
-        let mojito_types::param_expr::ParamKind::StructValue { fields, .. } = expression.kind()
-        else {
+    fn alias_value(&self, value: &Expr, expression: ParamKey) -> ParamKey {
+        let PayloadNode::StructValue { fields, .. } = &expression.get(self.ctx).node else {
             return expression;
         };
-        let Some(alias) = expression
-            .meta()
-            .as_value()
-            .and_then(|ty| self.named_application(value, &names_read(value), ty.clone()))
+        let alias = self
+            .value_type(expression)
+            .and_then(|ty| self.held_type(ty).ok())
+            .and_then(|ty| self.named_application(value, &names_read(value), ty));
+        let Some((alias, spelling)) =
+            alias.and_then(|alias| Some((alias.clone(), self.applied_key(Some(alias))?)))
         else {
             return expression;
         };
         self.lifted_expressions
             .borrow_mut()
-            .insert(value.source_span(), alias.clone());
-        self.param_context.struct_value(fields, &alias)
+            .insert(value.source_span(), alias);
+        struct_value(self.ctx, fields, spelling)
     }
 
     /// The constant value a closed local `comptime` binding builds to
     /// (`"Lo"`, `2.5`, `n > 2` over a closed `n`). `None` for a type, and
     /// for an expression the builder does not fold.
-    fn closed_constant_expression(&self, value: &Expr) -> Option<ParamExpr> {
+    fn closed_constant_expression(&self, value: &Expr) -> Option<ParamKey> {
         self.compile_dependent_ct_expr(value)
             .ok()
             .filter(|expression| {
-                expression.as_constant().is_some() && expression.meta().as_value().is_some()
+                self.constant(*expression).is_some() && self.value_type(*expression).is_some()
             })
     }
 
@@ -5301,10 +5298,11 @@ impl Checker<'_> {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
         })?;
         let sequence = self.display_sequence(owner, element);
-        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(sequence.clone()));
+        let held_sequence = held(self.seam.key(&sequence))?;
+        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(sequence));
         Ok(BoundDisplay {
             ty,
-            sequence,
+            sequence: held_sequence,
             positional: matches!(value.kind, ExprKind::ListLit(_)),
         })
     }
@@ -5363,7 +5361,7 @@ impl Checker<'_> {
                 }
                 DeclExtra::Origin { .. } => false,
             })
-            .filter_map(|param| self.param_read(param).ok())
+            .filter_map(|param| self.seam.param(self.param_read(param)).ok())
             .collect();
         let scopes = self.param_scopes.borrow();
         for (level, types) in scopes.types.iter().enumerate() {
@@ -5374,7 +5372,7 @@ impl Checker<'_> {
                 .map(|binder| {
                     packs
                         .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
-                        .cloned()
+                        .and_then(|list| self.seam.param(*list).ok())
                         .unwrap_or_else(|| {
                             self.param_context
                                 .decl_ref(binder.id, &binder.name, MetaTy::Type)
@@ -5388,8 +5386,8 @@ impl Checker<'_> {
             let mut lists: Vec<ParamExpr> = packs
                 .into_iter()
                 .flat_map(HashMap::values)
-                .filter(|list| !list.meta().is_type_list())
-                .cloned()
+                .filter(|list| !is_type_list(self.ctx, list.get(self.ctx).ty))
+                .filter_map(|list| self.seam.param(*list).ok())
                 .collect();
             lists.sort();
             binders.extend(lists);
@@ -5401,8 +5399,8 @@ impl Checker<'_> {
                 .get(level)
                 .into_iter()
                 .flat_map(HashMap::values)
-                .filter(|value| value.as_decl_ref().is_some() && !self.denotes_origin(value))
-                .cloned()
+                .filter(|value| reads_binder(self.ctx, **value) && !self.denotes_origin(**value))
+                .filter_map(|value| self.seam.param(*value).ok())
                 .collect();
             values.sort();
             binders.extend(values);
@@ -5469,11 +5467,14 @@ impl Checker<'_> {
             .local_comptime_parameters
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name))
+            .find_map(|scope| scope.get(name).copied())
             .or_else(|| self.installed_comptime_parameter(name))
-            .and_then(|(_, expression)| match expression.meta() {
-                mojito_types::param_expr::MetaTy::ParamList(_) => self.lookup(name),
-                meta => meta.as_value().map(|ty| self.asked(ty)),
+            .and_then(|(_, expression)| {
+                if self.is_raw_list(expression) {
+                    self.lookup(name)
+                } else {
+                    self.value_type(expression)
+                }
             })
             .filter(|ty| {
                 let ctx = self.ctx;
@@ -5603,7 +5604,7 @@ impl Checker<'_> {
                 // A symbolic element is the template's construction,
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
-                if element.is_symbolic(self.ctx) && reference.as_decl_ref().is_some() {
+                if element.is_symbolic(self.ctx) && reads_binder(self.ctx, reference) {
                     self.record_default_construction(span, &spelled, &self.held_type(element)?)?;
                 }
                 Ok(element)
@@ -5654,7 +5655,7 @@ impl Checker<'_> {
             self.compile_dependent_ct_expr(operand).ok()
         };
         compiled
-            .map(|expression| self.record_compiled_expression(operand, &expression))
+            .map(|expression| self.record_compiled_expression(operand, expression))
             .is_some()
     }
 
@@ -5702,7 +5703,7 @@ impl Checker<'_> {
     /// The parameter-list reference of the variadic pack a spread names: a
     /// pack of an enclosing `def` or method first, then the enclosing
     /// struct's own.
-    pub(super) fn pack_reference(&self, pack: &str) -> Option<ParamExpr> {
+    pub(super) fn pack_reference(&self, pack: &str) -> Option<ParamKey> {
         let bare = pack.trim_start_matches('*');
         self.type_pack_in_scope(bare)
             .or_else(|| self.self_pack(bare))
@@ -5710,13 +5711,11 @@ impl Checker<'_> {
 
     /// Whether `list` is the parameter-list reference of a variadic pack in
     /// scope ([`Self::pack_reference`] of its spelling).
-    pub(super) fn pack_in_scope(&self, list: &ParamExpr) -> bool {
-        list.as_decl_ref().is_some_and(|reference| {
-            self.pack_reference(&reference.name).is_some_and(|found| {
-                found
-                    .as_decl_ref()
-                    .is_some_and(|found| found.id == reference.id)
-            })
+    pub(super) fn pack_in_scope(&self, list: ParamKey) -> bool {
+        read_binder(self.ctx, list).is_some_and(|reference| {
+            self.pack_reference(&reference.name)
+                .and_then(|found| read_binder(self.ctx, found))
+                .is_some_and(|found| found.param_id() == reference.param_id())
         })
     }
 
@@ -5724,7 +5723,7 @@ impl Checker<'_> {
     /// it: a list of the pack's bound used as a type
     /// (`KGENParamList[AnyType]`), or of the trait-valued binder bounding it
     /// (`*Ts: Tr` lists `Tr`). `None` when `pack` names no type pack.
-    pub(super) fn type_pack_list_ty(&self, pack: &ParamExpr) -> Option<AstType> {
+    pub(super) fn type_pack_list_ty(&self, pack: ParamKey) -> Option<AstType> {
         let trait_value = self.type_pack_trait(pack)?;
         let element = match (
             trait_value.as_constant(self.ctx),
@@ -5743,7 +5742,7 @@ impl Checker<'_> {
     /// argument of its visible binder's declared `TypeList[Tr, Ts.values]`,
     /// with a trait-valued binder of the enclosing struct read as the
     /// instance binds it. `None` when `pack` names no type pack.
-    pub(super) fn type_pack_trait(&self, pack: &ParamExpr) -> Option<PayloadTyArg> {
+    pub(super) fn type_pack_trait(&self, pack: ParamKey) -> Option<PayloadTyArg> {
         let declared = self.type_pack_declared(pack)?;
         let trait_value = {
             let applied = declared.non_simd_struct(self.ctx)?;
@@ -5755,12 +5754,8 @@ impl Checker<'_> {
         };
         let in_scope = self
             .value_parameter_in_scope(&trait_binder.name)
-            .and_then(|reference| {
-                reference
-                    .as_decl_ref()
-                    .map(|found| is_declared_by(trait_binder, &found.id))
-            })
-            .unwrap_or(false);
+            .and_then(|reference| read_binder(self.ctx, reference))
+            .is_some_and(|found| is_declared_by(trait_binder, &found.param_id()));
         // The instance's binding of the binder: a residual, or a closed
         // value that binds; a placeholder binds no trait.
         match (!in_scope)
@@ -5782,9 +5777,9 @@ impl Checker<'_> {
     /// parameter is one: its visible binder's declared `TypeList[Tr,
     /// Ts.values]`, its `Trait` argument as [`Self::type_pack_trait`] reads
     /// it. `None` when `pack` names no type pack.
-    pub(super) fn type_pack_type_list(&self, pack: &ParamExpr) -> Option<AstType> {
+    pub(super) fn type_pack_type_list(&self, pack: ParamKey) -> Option<AstType> {
         let trait_value = self.type_pack_trait(pack)?;
-        let values = self.value_argument(pack).ok()?;
+        let values = self.value_argument(pack);
         Some(self.applied(LangItem::TypeList.linked(), vec![trait_value, values]))
     }
 
@@ -5793,13 +5788,14 @@ impl Checker<'_> {
     /// applied at the index.
     pub(super) fn type_pack_element(
         &self,
-        pack: &ParamExpr,
-        index: &ParamExpr,
+        pack: ParamKey,
+        index: ParamKey,
     ) -> Result<AstType, TypeError> {
-        let type_list = self
-            .type_pack_type_list(pack)
-            .ok_or_else(|| TypeError::InvariantViolation(format!("'{pack}' is not a type pack")))?;
-        let index = self.value_argument(index)?;
+        let type_list = self.type_pack_type_list(pack).ok_or_else(|| {
+            let pack = self.printer().source(pack);
+            TypeError::InvariantViolation(format!("'{pack}' is not a type pack"))
+        })?;
+        let index = self.value_argument(index);
         self.associated_type_from_base(type_list, "__getitem_param__", &[index])
     }
 
@@ -5807,7 +5803,7 @@ impl Checker<'_> {
     /// parameter: a bare `Ts` of an enclosing `def` or method, or the
     /// enclosing struct's `Self.Ts`. The counterpart of
     /// [`Self::value_pack_named`].
-    pub(super) fn type_pack_named(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn type_pack_named(&self, expr: &Expr) -> Option<ParamKey> {
         match &expr.kind {
             // A signature binds no local: there the name is the binder alone.
             ExprKind::Identifier(name) if !self.binds(name) || self.is_value_parameter(name) => {
@@ -5827,7 +5823,7 @@ impl Checker<'_> {
     /// element of: the pack itself (`Ts`, `Self.Ts`) or its `TypeList`
     /// member spelled out (`Self.Ts.__getitem_param__`), which `Ts[i]` is
     /// sugar for upstream.
-    pub(super) fn type_pack_subscripted(&self, object: &Expr) -> Option<ParamExpr> {
+    pub(super) fn type_pack_subscripted(&self, object: &Expr) -> Option<ParamKey> {
         match &object.kind {
             ExprKind::Member {
                 object: list,
@@ -5841,7 +5837,7 @@ impl Checker<'_> {
     /// still a parameter: a `def`'s own `*values: Int`, whose local is its
     /// visible `ParameterList` binder and which no other local shadows, or
     /// the enclosing struct's `Self.values`.
-    pub(super) fn value_pack_named(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn value_pack_named(&self, expr: &Expr) -> Option<ParamKey> {
         if let ExprKind::Member { object, field } = &expr.kind
             && matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
         {
@@ -5860,12 +5856,12 @@ impl Checker<'_> {
     /// The raw parameter list a bare name denotes when it is no runtime
     /// binding and no pack: a `values: KGENParamList[T]` parameter, or a
     /// local `comptime raw = vs.values`.
-    pub(super) fn raw_list_named(&self, name: &str) -> Option<ParamExpr> {
+    pub(super) fn raw_list_named(&self, name: &str) -> Option<ParamKey> {
         if self.binds(name) || self.value_pack_in_scope(name).is_some() {
             return None;
         }
         self.value_parameter_in_scope(name)
-            .filter(|raw| matches!(raw.meta(), mojito_types::param_expr::MetaTy::ParamList(_)))
+            .filter(|raw| self.is_raw_list(*raw))
     }
 
     /// A call through an element of the value pack `name` (`fs[i]()` over
@@ -6008,7 +6004,7 @@ impl Checker<'_> {
 
     /// The value pack a bracket argument spreads whole: `*vs` of a `def`'s
     /// or method's own value pack, or `*Self.vs` of the enclosing struct's.
-    pub(super) fn value_pack_spread(&self, argument: &ParamArg) -> Option<ParamExpr> {
+    pub(super) fn value_pack_spread(&self, argument: &ParamArg) -> Option<ParamKey> {
         let operand = argument.spread_operand()?;
         match (&operand.kind, operand.self_member()) {
             (_, Some(field)) => self.self_value_pack(field),
@@ -6024,12 +6020,12 @@ impl Checker<'_> {
     /// The enclosing struct's pack visible binder named `field` (`Self.vs`,
     /// `Self.Ts`): `vs: ParameterList[T, vs.values]` or `Ts: TypeList[Tr,
     /// Ts.values]`.
-    pub(super) fn self_pack_visible(&self, field: &str) -> Option<ParamExpr> {
+    pub(super) fn self_pack_visible(&self, field: &str) -> Option<ParamKey> {
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         (params.params().iter())
             .find(|param| param.pack_list(self.ctx).is_some() && param.keyword() == field)
-            .and_then(|param| self.param_read(param).ok())
+            .map(|param| self.param_read(param))
     }
 
     /// The type of the enclosing struct's type pack named `pack`, its list
@@ -6045,7 +6041,7 @@ impl Checker<'_> {
     /// `ParameterList[T, vs.values]` value, as upstream passes the pack
     /// itself (`len[TypeList[Ts.values]](Ts)`). `None` for any other
     /// argument.
-    pub(super) fn pack_visible_binder(&self, argument: &Expr) -> Option<ParamExpr> {
+    pub(super) fn pack_visible_binder(&self, argument: &Expr) -> Option<ParamKey> {
         match &argument.kind {
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
                 self.self_pack_visible(field)
@@ -6062,7 +6058,7 @@ impl Checker<'_> {
 
     /// The enclosing struct's own value pack `Self.<field>`, as the
     /// parameter-list reference its binder declares.
-    pub(super) fn self_value_pack(&self, field: &str) -> Option<ParamExpr> {
+    pub(super) fn self_value_pack(&self, field: &str) -> Option<ParamKey> {
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         (params.params().iter())
@@ -6072,7 +6068,7 @@ impl Checker<'_> {
                     && param.keyword() == field
                     && !param.is_visible_type_pack(self.ctx)
             })
-            .find_map(|param| self.param_read(params.list_of(self.ctx, param)?).ok())
+            .find_map(|param| Some(self.param_read(params.list_of(self.ctx, param)?)))
     }
 
     /// Record a query of a pack that is still a parameter, read as a runtime
@@ -6081,12 +6077,14 @@ impl Checker<'_> {
     pub(super) fn record_pack_query_value(
         &self,
         span: SourceSpan,
-        pack: &ParamExpr,
-        query: mojito_types::param_expr::PackQuery,
-    ) {
-        if pack.as_decl_ref().is_some() {
-            self.record_param_read(span, self.param_context.pack_query(pack, query), None);
+        pack: ParamKey,
+        query: PayloadPackQuery,
+    ) -> Result<(), TypeError> {
+        if reads_binder(self.ctx, pack) {
+            let value = list::pack_query(self.ctx, pack, query, None);
+            self.record_param_read(span, value, None)?;
         }
+        Ok(())
     }
 
     /// Record the `Bool` a `TypeList` proposition over a pack that is still
@@ -6095,12 +6093,12 @@ impl Checker<'_> {
     pub(super) fn record_pack_proposition_value(
         &self,
         span: SourceSpan,
-        pack: &ParamExpr,
+        pack: ParamKey,
         proposition: ConstraintKey,
     ) -> Result<(), TypeError> {
-        if pack.as_decl_ref().is_some() {
+        if reads_binder(self.ctx, pack) {
             let value = self.pack_proposition_value(proposition)?;
-            self.record_param_read(span, value, None);
+            self.record_param_read(span, value, None)?;
         }
         Ok(())
     }
@@ -6131,7 +6129,7 @@ impl Checker<'_> {
                 found: "a runtime value".to_string(),
                 context: "variadic-pack index".to_string(),
             })?;
-        self.type_pack_element(&list, &index)
+        self.type_pack_element(list, index)
     }
 
     /// Whether a spread's operand (`*args`, `*args^`) is a binding of a pack
@@ -6592,30 +6590,28 @@ impl Checker<'_> {
     /// is what its capabilities are read from.
     pub(super) fn opaque_element(&self, ty: AstType) -> Option<AstType> {
         let read = ty.expression(self.ctx)?;
-        let element = self.seam.param(read).ok()?;
-        let reflected = |node: &ParamExpr| {
-            matches!(
-                node.kind(),
-                mojito_types::param_expr::ParamKind::Reflect { .. }
-            )
-        };
-        let list = match element.kind() {
-            ParamKind::ListGet { list, .. } => Some(list),
+        let reflected =
+            |node: ParamKey| matches!(node.get(self.ctx).node, PayloadNode::Reflect { .. });
+        let list = match &read.get(self.ctx).node {
+            PayloadNode::ListGet { list, .. } => Some(*list),
             _ => None,
         };
-        let pack = list.and_then(ParamExpr::as_decl_ref);
+        let pack = list.and_then(|list| read_binder(self.ctx, list));
         let member_traits = list
             .and_then(|list| self.member_list_traits(list))
-            .or_else(|| self.generator_result_traits(&element))
-            .or_else(|| element.meta().type_traits().map(<[String]>::to_vec));
+            .or_else(|| self.generator_result_traits(read))
+            .or_else(|| {
+                let composed = AstType(read.get(self.ctx).ty).dyn_cast::<TraitType>(self.ctx);
+                composed.map(|composed| composed.0.clone())
+            });
         if pack.is_none()
             && member_traits.is_none()
-            && !reflected(&element)
+            && !reflected(read)
             && !list.is_some_and(reflected)
         {
             return None;
         }
-        let pack_name = pack.map(|reference| reference.name.to_string());
+        let pack_name = pack.map(|reference| reference.name.clone());
         let declared = pack_name.as_deref().and_then(|pack| {
             self.lookup_tparam(&format!("*{pack}"))
                 .or_else(|| self.self_type_pack(pack))
@@ -6624,7 +6620,7 @@ impl Checker<'_> {
             .and_then(|declared| declared.type_binder_bounds(self.ctx))
             .or(member_traits)
             .unwrap_or_default();
-        let spelled = element.to_string();
+        let spelled = held(self.seam.param(read)).ok()?.to_string();
         for known in self.assumptions.borrow().iter().flatten() {
             let guaranteed = match &known.get(self.ctx).node {
                 PayloadNode::Conforms {
@@ -6633,7 +6629,7 @@ impl Checker<'_> {
                 } if same(self.ctx, *subject, read) => Some(trait_name.clone()),
                 _ => self
                     .binder_fact(*known)
-                    .filter(|(id, _)| pack.is_some_and(|reference| &reference.id == id))
+                    .filter(|(id, _)| pack.is_some_and(|reference| reference.param_id() == *id))
                     .map(|(_, trait_name)| trait_name),
             };
             if let Some(guaranteed) = guaranteed
@@ -6648,7 +6644,7 @@ impl Checker<'_> {
         let mut views = self.pack_element_views.borrow_mut();
         let name = match (views.get(&spelled), pack) {
             (Some(viewed), Some(reference)) if !viewed.handle().is_equal_canon(self.ctx, ty) => {
-                format!("{}.{spelled}", reference.id.owner)
+                format!("{}.{spelled}", reference.owner)
             }
             _ => spelled,
         };
@@ -6710,9 +6706,9 @@ impl Checker<'_> {
     /// The declared type of the visible binder (`Ts: TypeList[Tr,
     /// Ts.values]`) of the type pack whose list binder `pack` references:
     /// an open declaration's, innermost first, else the enclosing struct's.
-    fn type_pack_declared(&self, pack: &ParamExpr) -> Option<AstType> {
-        let list = pack.as_decl_ref()?;
-        if !pack.meta().is_type_list() {
+    fn type_pack_declared(&self, pack: ParamKey) -> Option<AstType> {
+        let list = read_binder(self.ctx, pack)?.param_id();
+        if !is_type_list(self.ctx, pack.get(self.ctx).ty) {
             return None;
         }
         let names_list = |ty: &AstType| {
@@ -6720,7 +6716,7 @@ impl Checker<'_> {
                 applied.symbol == LangItem::TypeList.linked()
                     && matches!(applied.args.as_slice(), [_, PayloadTyArg::Val(named)]
                         if matches!(&named.get(self.ctx).node, PayloadNode::DeclRef(named)
-                            if is_declared_by(named, &list.id)))
+                            if is_declared_by(named, &list)))
             })
         };
         self.param_scopes
@@ -6730,8 +6726,8 @@ impl Checker<'_> {
             .take(self.param_depth())
             .rev()
             .flat_map(HashMap::values)
-            .filter(|visible| visible.as_decl_ref().is_some())
-            .filter_map(|visible| self.value_type(visible))
+            .filter(|visible| reads_binder(self.ctx, **visible))
+            .filter_map(|visible| self.value_type(*visible))
             .find(names_list)
             .or_else(|| {
                 let params = self.self_params.generator(self.ctx);
@@ -6739,7 +6735,7 @@ impl Checker<'_> {
                 (params.params().iter())
                     .find(|param| {
                         (param.pack_list(self.ctx))
-                            .is_some_and(|named| is_declared_by(&named, &list.id))
+                            .is_some_and(|named| is_declared_by(&named, &list))
                     })
                     .map(|param| AstType(param.input))
             })
@@ -6835,19 +6831,19 @@ impl Checker<'_> {
     /// The element traits of the raw list a bound's value member is declared
     /// as (`comptime _types: _MLIR.KGENParamListType[Copyable]` read as
     /// `T._types`); `None` when `list` reads no such member.
-    fn member_list_traits(&self, list: &ParamExpr) -> Option<Vec<String>> {
-        let mojito_types::param_expr::ParamKind::TypeMember {
+    fn member_list_traits(&self, list: ParamKey) -> Option<Vec<String>> {
+        let PayloadNode::TypeMember {
             subject,
             name,
             args,
-        } = list.kind()
+        } = &list.get(self.ctx).node
         else {
             return None;
         };
-        let mojito_types::param_expr::ParamKind::TypeShape(subject) = subject.kind() else {
+        let PayloadNode::TypeShape(subject) = &subject.get(self.ctx).node else {
             return None;
         };
-        let subject = self.asked(subject);
+        let subject = AstType(*subject);
         subject.type_binder(self.ctx)?;
         let bounds = self.refined_bound(subject)?;
         let declared = args
@@ -6863,22 +6859,25 @@ impl Checker<'_> {
     /// The traits a type generator's application that is still a parameter
     /// (`G[Int]` over `G: __generator_type[T: AnyType] Copyable`) yields a type
     /// of: its generator type's result. `None` for any other node.
-    fn generator_result_traits(&self, expr: &ParamExpr) -> Option<Vec<String>> {
-        let ParamKind::BindParams { generator, args } = expr.kind() else {
+    fn generator_result_traits(&self, expr: ParamKey) -> Option<Vec<String>> {
+        let PayloadNode::BindParams { generator, args } = &expr.get(self.ctx).node else {
             return None;
         };
         let body = self
-            .value_type(generator)?
+            .value_type(*generator)?
             .value_generator(self.ctx)
             .map(|generator| AstType(generator.body))?;
         body.dyn_cast::<TraitType>(self.ctx)
-            .filter(|_| args.iter().all(Option::is_some))
+            .filter(|_| {
+                args.iter()
+                    .all(|slot| matches!(slot, PayloadSlot::Bound(_)))
+            })
             .map(|composed| composed.0.clone())
     }
 
     /// Whether the binder reference `value` is an origin binder's: its type is
     /// an `Origin` value or an origin literal.
-    fn denotes_origin(&self, value: &ParamExpr) -> bool {
+    fn denotes_origin(&self, value: ParamKey) -> bool {
         self.value_type(value).is_some_and(|ty| {
             ty.isa::<OriginType>(self.ctx)
                 || ty.isa::<OriginSetType>(self.ctx)

@@ -6,6 +6,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
+use mojito_types::mlir::{CmpPredicate, SimdReduction};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::param_expr::{ParamError, ParamOp};
 
@@ -16,7 +17,7 @@ use super::operator::{arithmetic_domain, node, polynomial_node};
 use super::polynomial::{Polynomial, ZeroTerms, is_total};
 use super::struct_value::storage_owner;
 use super::value::{PayloadLane, PayloadValue, constant_of, typed_constant};
-use super::{ParamKey, PayloadNode, order, scalar};
+use super::{ParamKey, PayloadNode, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::types::PayloadDtype;
 
@@ -89,6 +90,47 @@ pub fn comparison(
         vec![left, right]
     };
     Ok(node(ctx, domain_type(ctx, BoolDomain::Bool), op, operands))
+}
+
+/// ``__mlir_op.`pop.cmp`[pred=p](left, right)`` over two `!kgen.simd`
+/// storages, a lane compare.
+///
+/// `gt` and `ge` are the `lt` and `le` of the swapped operands. The unsigned
+/// predicates, which only `index.cmp` names, are refused.
+pub fn simd_cmp(
+    ctx: &Context,
+    predicate: CmpPredicate,
+    left: ParamKey,
+    right: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let (op, operands) = match predicate {
+        CmpPredicate::Eq => (ParamOp::SimdCmpEq, [left, right]),
+        CmpPredicate::Ne => (ParamOp::SimdCmpNe, [left, right]),
+        CmpPredicate::Lt => (ParamOp::SimdCmpLt, [left, right]),
+        CmpPredicate::Le => (ParamOp::SimdCmpLe, [left, right]),
+        CmpPredicate::Gt => (ParamOp::SimdCmpLt, [right, left]),
+        CmpPredicate::Ge => (ParamOp::SimdCmpLe, [right, left]),
+        CmpPredicate::Ult | CmpPredicate::Ule | CmpPredicate::Ugt | CmpPredicate::Uge => {
+            return Err(ParamError::Unsupported(
+                "'pop.cmp' takes no unsigned 'index.cmp' predicate".to_string(),
+            ));
+        }
+    };
+    operator::get(ctx, op, &operands)
+}
+
+/// ``__mlir_op.`pop.simd.reduce_and`(mask)`` or `reduce_or` over a `bool`
+/// mask's storage.
+pub fn simd_reduce(
+    ctx: &Context,
+    reduction: SimdReduction,
+    mask: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let op = match reduction {
+        SimdReduction::And => ParamOp::SimdReduceAnd,
+        SimdReduction::Or => ParamOp::SimdReduceOr,
+    };
+    operator::get(ctx, op, &[mask])
 }
 
 /// A lane compare over two `!kgen.simd` storages: the mask once both are

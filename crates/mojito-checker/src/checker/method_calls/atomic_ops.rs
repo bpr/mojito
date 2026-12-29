@@ -245,11 +245,11 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !self.is_value_of::<DeferredType>(&built) {
+        if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match built.as_constant() {
-            Some(CtValue::MlirAttr(closed)) if AtomicOrdering::parse(closed).is_none() => {
+        match self.constant(built) {
+            Some(PayloadValue::MlirAttr(closed)) if AtomicOrdering::parse(closed).is_none() => {
                 Err(TypeError::BadCall {
                     func: name.to_string(),
                     reason: format!(
@@ -257,7 +257,7 @@ impl Checker<'_> {
                     ),
                 })
             }
-            _ => Ok(built),
+            _ => held(self.seam.param(built)),
         }
     }
 
@@ -280,10 +280,10 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !self.is_value_of::<StringType>(&built) {
+        if !self.is_value_of::<StringType>(built) {
             return Err(rejected());
         }
-        Ok(built)
+        held(self.seam.param(built))
     }
 }
 

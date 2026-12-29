@@ -11,14 +11,23 @@ use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_dialect::kgen::declared_params::holds_place;
-use mojito_dialect::kgen::param::conversion::constant_as;
-use mojito_dialect::kgen::param::generator::body_of;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, list, order};
-use mojito_dialect::kgen::parameter_evaluator::parameter_references;
+use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
+use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
+use mojito_dialect::kgen::param::domain::{length_value, spellable_type, value_type};
+use mojito_dialect::kgen::param::generator::{
+    body_of, generator_constant, generator_converts, signature_of,
+};
+use mojito_dialect::kgen::param::struct_value::{apply, scalar_from_storage};
+use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::value::hole;
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadHole, PayloadNode, list, order};
+use mojito_dialect::kgen::parameter_evaluator::{folded, parameter_references};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
-use mojito_dialect::kgen::types::{FuncType, ParamType, ParamTypeBody, SimdDtypeSlot};
-use mojito_dialect::lit::application::{application, declared_application};
+use mojito_dialect::kgen::types::{
+    FuncType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
+};
+use mojito_dialect::lit::application::{application, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, binder_origin, cast_parts, mut_cast, pointer_parts,
     root_and_path, uncast,
@@ -27,7 +36,7 @@ use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::pop::types::ArraySizeSlot;
-use mojito_dialect::types::PayloadAddressSpace;
+use mojito_dialect::types::{PayloadAddressSpace, isa};
 use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// Current Mojo treats a bare `def(...)` in a general type position (struct
@@ -678,9 +687,9 @@ impl Checker<'_> {
         // upstream's `#kgen.bind_params`), is a compile-time reference, in
         // a signature as in a body, where no run-time binding names it.
         if let Ok(binder) = self.fold_ct_expr(expr)
-            && (binder.as_decl_ref().is_some()
-                || matches!(binder.kind(), ParamKind::BindParams { .. }))
-            && let Some(actual) = self.value_type(&binder)
+            && (reads_binder(self.ctx, binder)
+                || matches!(binder.get(self.ctx).node, PayloadNode::BindParams { .. }))
+            && let Some(actual) = self.value_type(binder)
         {
             if !self.value_coerces(actual, ty) {
                 return Err(TypeError::TypeMismatch {
@@ -689,7 +698,7 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return self.value_argument(&binder);
+            return Ok(self.value_argument(binder));
         }
         let actual = self.infer_toward(expr, Some(ty))?;
         // A capture-free generic lambda is its generator's symbol with its
@@ -708,7 +717,7 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return self.constant_argument(CtValue::FuncSymbol(symbol));
+            return self.symbol_argument(symbol);
         }
         // A closure's storage is a run-time value, and so is a capturing
         // lambda's closure, as at the pin.
@@ -746,7 +755,7 @@ impl Checker<'_> {
         }
         let symbolic = ty.callable(self.ctx).is_some();
         if symbolic && let Some(symbol) = self.nested_callable_symbol(expr) {
-            return self.constant_argument(CtValue::FuncSymbol(symbol));
+            return self.symbol_argument(symbol);
         }
         if let ExprKind::Identifier(local) = &expr.kind
             && self.is_local_binding(local)
@@ -759,7 +768,7 @@ impl Checker<'_> {
             }
         }
         if symbolic && let Some((_, symbol)) = self.callable_value_symbol(expr, ty)? {
-            return self.constant_argument(CtValue::FuncSymbol(symbol));
+            return self.symbol_argument(symbol);
         }
         Ok(self.deferred_argument(param))
     }
@@ -783,18 +792,16 @@ impl Checker<'_> {
             ParamArg::Value(expr) => expr.clone(),
         };
         let generator = self.compile_dependent_ct_expr(&expr)?;
-        if !generator
-            .meta()
-            .is_generator_of(&MetaTy::value(self.held_type(expected)?))
-        {
+        let found = generator.get(self.ctx).ty;
+        if !generator_converts(self.ctx, found, expected.0) {
             return Err(TypeError::ParamValueType {
                 callee: super::generics::binder_callee(&param.param_id()),
                 param: param.pog.name.clone(),
                 expected: self.spelled_type(expected),
-                found: generator.meta().to_string(),
+                found: self.spelled_kind(generator),
             });
         }
-        self.value_argument(&self.converted_generator(generator, expected)?)
+        Ok(self.value_argument(self.converted_generator(generator, expected)?))
     }
 
     /// A constant generator converted to the generator type `expected`, as
@@ -802,36 +809,26 @@ impl Checker<'_> {
     /// (`One[a: Int] = 1`) takes the expected result type (`Int`).
     fn converted_generator(
         &self,
-        generator: ParamExpr,
+        generator: ParamKey,
         expected: AstType,
-    ) -> Result<ParamExpr, TypeError> {
-        let expected = expected
-            .value_generator(self.ctx)
-            .map(|generator| self.held_type(generator.body))
-            .transpose()?;
-        let (Some(CtValue::Generator(value)), Some(expected)) = (generator.as_constant(), expected)
+    ) -> Result<ParamKey, TypeError> {
+        let ctx = self.ctx;
+        let (Some(PayloadValue::Generator { ty, body }), Some(expected)) =
+            (self.constant(generator), expected.value_generator(ctx))
         else {
             return Ok(generator);
         };
-        let Some(body) = value
-            .body
-            .as_constant()
-            .filter(|_| !value.body.meta().is_value_of(&expected))
+        let expected = expected.body;
+        let Some(constant) =
+            (self.constant(*body)).filter(|_| !order::same_type(ctx, body.get(ctx).ty, expected))
         else {
             return Ok(generator);
         };
-        let context = &self.param_context;
-        let body = context
-            .constant_as(body.clone(), &expected)
-            .map_err(param_error)?;
-        context
-            .constant(CtValue::Generator(Box::new(
-                mojito_types::ct::GeneratorValue {
-                    params: value.params.clone(),
-                    body,
-                },
-            )))
-            .map_err(param_error)
+        let Some(params) = signature_of(ctx, *ty) else {
+            return Ok(generator);
+        };
+        let body = constant_as(ctx, constant, expected).map_err(param_error)?;
+        generator_constant(ctx, &params, body).map_err(param_error)
     }
 
     /// Upstream's generator type `__generator_type[params] result`
@@ -874,7 +871,7 @@ impl Checker<'_> {
                 if self.lookup_tparam(name).is_none()
                     && let Some(binder) = self.trait_valued_binder(name) =>
             {
-                self.denoted_by(&binder)
+                Ok(self.denoted_by(binder))
             }
             // A trait or an `&` composition of traits is the trait value
             // used as a type, as upstream's `AnyTrait` value of `&` is.
@@ -1270,7 +1267,7 @@ impl Checker<'_> {
         }
         let (elements, element) = self.dependent_type_sequence(base)?;
         let index = self.compile_dependent_ct_expr(index)?;
-        self.resolve_dependent_index(&elements, &index, &element)
+        self.resolve_dependent_index(&elements, index, element)
     }
 
     /// Resolve a parameterized associated-type application `base.name[args]`.
@@ -1336,7 +1333,7 @@ impl Checker<'_> {
                         .any(|declared| declared.pog.name == param.name && declared.is_value()) =>
                 {
                     self.fold_ct_expr(value)
-                        .and_then(|value| self.value_argument(&value))
+                        .map(|value| self.value_argument(value))
                 }
                 (mojito_ast::ast::ParamArg::Value(value), _)
                     if origin
@@ -1612,7 +1609,7 @@ impl Checker<'_> {
             }
         };
         if is_value_parameter(param) {
-            return self.value_argument(&self.fold_ct_expr(arg)?);
+            return Ok(self.value_argument(self.fold_ct_expr(arg)?));
         }
         // A `!kgen.type` binder takes a trait as a type
         // (`_MLIR.KGENParamListType[Tr]`).
@@ -1627,8 +1624,8 @@ impl Checker<'_> {
         let ty = match &arg.kind {
             ExprKind::Identifier(_) => self.emit_expr_type(arg)?,
             ExprKind::Member { .. } if self.may_denote_type(arg) => self.emit_expr_type(arg)?,
-            _ => match self.fold_ct_expr(arg)?.as_type() {
-                Some(ty) => return Ok(PayloadTyArg::Ty(self.type_handle(ty)?.0)),
+            _ => match as_type(self.ctx, self.fold_ct_expr(arg)?) {
+                Some(ty) => return Ok(PayloadTyArg::Ty(ty)),
                 None => {
                     return Err(TypeError::TypeMismatch {
                         expected: "a type".to_string(),
@@ -1756,13 +1753,11 @@ impl Checker<'_> {
                 let width = self.mlir_index_operand(length)?;
                 let dtype = mojito_types::types::mlir_value_operand(dtype)
                     .ok_or_else(|| mlir_operand_mismatch("!kgen.dtype", LangItem::DType.name()))?;
-                let vector =
-                    self.simd_of(&self.dtype_from_arg(&dtype)?, &positive_width(width)?)?;
+                let vector = self.simd_of(self.dtype_from_arg(&dtype)?, &positive_width(width)?)?;
                 Ok(vector.simd_storage(self.ctx).unwrap_or(vector))
             }
             ("!kgen.simd<{},address>", [length]) => {
                 let width = positive_width(self.mlir_index_operand(length)?)?;
-                let width = held(self.seam.width(&width))?;
                 Ok(AstType::lanes(self.ctx, width, SimdDtypeSlot::Address))
             }
             ("!kgen.struct<{}>", [elements]) => self.mlir_param_pack_struct(elements),
@@ -1833,12 +1828,7 @@ impl Checker<'_> {
             ));
         };
         let size = self.compile_dependent_ct_expr(size)?;
-        match mojito_types::types::ArraySize::of(size).map_err(param_error)? {
-            mojito_types::types::ArraySize::Known(size) => Ok(ArraySizeSlot::Known(size)),
-            mojito_types::types::ArraySize::Expr(size) => {
-                held(self.seam.key(&size)).map(ArraySizeSlot::Expr)
-            }
-        }
+        list::array_size(self.ctx, size).map_err(param_error)
     }
 
     /// The literal struct `!kgen.struct<~Ts.values>` of a type
@@ -1874,14 +1864,14 @@ impl Checker<'_> {
             return Err(unsupported_mlir_type());
         };
         let list = self.compile_dependent_ct_expr(expr)?;
-        if !matches!(list.meta(), MetaTy::ParamList(_)) {
+        if !isa::<ParamListType>(self.ctx, list.get(self.ctx).ty) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list of types".to_string(),
-                found: list.meta().to_string(),
+                found: self.spelled_kind(list),
                 context: "the list operand of a '!kgen.struct<:param_list<type>>'".to_string(),
             });
         }
-        self.param_list_tuple(&list, expr)
+        self.param_list_tuple(list, expr)
     }
 
     /// The reference pack `!lit.ref.pack<:param_list<Trait> Ts.values,
@@ -1956,9 +1946,8 @@ impl Checker<'_> {
         {
             return self.address_space_arg(&ParamArg::Value((**object).clone()));
         }
-        self.slot_value(&operand)?
-            .as_constant()
-            .and_then(mojito_types::types::known_simd_length)
+        self.constant(self.slot_value(&operand)?)
+            .and_then(length_value)
             .and_then(|space| u32::try_from(space).ok())
             .map(mojito_types::types::AddressSpaceSlot::Known)
             .ok_or_else(not_index)
@@ -2034,14 +2023,17 @@ impl Checker<'_> {
     /// `_mlir_value`, as the length the slot holds. An `Int`'s
     /// `_mlir_value` is a scalar `!kgen.simd`, never an index, as at the
     /// pin.
-    fn mlir_index_operand(&self, arg: &mojito_ast::ast::ParamArg) -> Result<SimdWidth, TypeError> {
+    fn mlir_index_operand(
+        &self,
+        arg: &mojito_ast::ast::ParamArg,
+    ) -> Result<SimdWidthSlot, TypeError> {
         let not_index = || mlir_operand_mismatch("index", LangItem::SimdLength.name());
         let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
         let length = self.slot_value(&operand)?;
-        if !(self.value_type(&length)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
+        if !(self.value_type(length)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
             return Err(not_index());
         }
-        SimdWidth::of_length(&self.param_context, length).map_err(param_error)
+        width_slot(self.ctx, length).map_err(param_error)
     }
 
     /// The `!kgen.scalar<bool>` mutability operand of a `!lit.origin`, a
@@ -2059,25 +2051,24 @@ impl Checker<'_> {
         } else {
             let storage = self.slot_value(arg)?;
             let stored = AstType::scalar_storage(self.ctx, Dtype::Bool);
-            if !(self.value_type(&storage)).is_some_and(|ty| ty.is_equal_canon(self.ctx, stored)) {
+            if !(self.value_type(storage)).is_some_and(|ty| ty.is_equal_canon(self.ctx, stored)) {
                 return Err(not_bool());
             }
             // Only a `ref` argument's implicit `x_is_mut` is read as a raw
             // mutability (`ParamRef::mutability_meta`).
-            if storage.as_constant().is_none()
-                && !storage
-                    .as_decl_ref()
+            if self.constant(storage).is_none()
+                && !read_binder(self.ctx, storage)
                     .is_some_and(|binder| mojito_ast::ast::is_ref_mutability_binder(&binder.name))
             {
+                let storage = self.printer().source(storage);
                 return Err(TypeError::Unsupported(format!(
                     "a raw `!kgen.scalar<bool>` parameter as an origin's mutability \
                      ('{storage}'); declare it 'Bool'"
                 )));
             }
-            self.param_context
-                .scalar_from_storage(&storage)
-                .map_err(param_error)?
+            scalar_from_storage(self.ctx, storage).map_err(param_error)?
         };
+        let mutability = held(self.seam.param(mutability))?;
         match mojito_types::types::LitOriginMut::of(mutability).map_err(|_| not_bool())? {
             mojito_types::types::LitOriginMut::Known(mutable) => Ok(OriginMutSlot::Known(mutable)),
             mojito_types::types::LitOriginMut::Expr(read) => {
@@ -2099,10 +2090,10 @@ impl Checker<'_> {
         let trait_binder = |name: &str| {
             self.value_parameter_in_scope(name)
                 .filter(|reference| {
-                    self.value_type(reference)
+                    self.value_type(*reference)
                         .is_some_and(|ty| ty.metatype_traits(self.ctx).is_some())
                 })
-                .map(|reference| self.denoted_by(&reference))
+                .map(|reference| self.denoted_by(reference))
         };
         let expr = match arg {
             ParamArg::Named { value, .. } => return self.trait_type_arg(value),
@@ -2112,7 +2103,7 @@ impl Checker<'_> {
             return Some(value.map(|value| AstType::trait_type(self.ctx, value.traits)));
         }
         if let ExprKind::Identifier(name) = &expr.kind {
-            return trait_binder(name);
+            return trait_binder(name).map(Ok);
         }
         // The enclosing struct's own trait-valued binder (`Self.Trait`).
         let param = expr.self_member()?;
@@ -2269,8 +2260,8 @@ impl Checker<'_> {
     /// its declared trait set, as the one compile-time builder reads it.
     fn trait_valued_argument(&self, argument: &Expr) -> Option<(ParamRef, Vec<String>)> {
         let built = self.compile_dependent_ct_expr(argument).ok()?;
-        let declared = self.value_type(&built)?.metatype_traits(self.ctx)?;
-        Some((built.as_decl_ref()?.clone(), declared))
+        let declared = self.value_type(built)?.metatype_traits(self.ctx)?;
+        Some((read_binder(self.ctx, built)?.reference().ok()?, declared))
     }
 
     /// Resolve a struct application's explicit compile-time arguments over
@@ -2628,7 +2619,7 @@ impl Checker<'_> {
     pub(super) fn dependent_type_sequence(
         &self,
         projection: &Expr,
-    ) -> Result<(Vec<AstType>, MetaTy), TypeError> {
+    ) -> Result<(Vec<AstType>, TypeHandle), TypeError> {
         let ExprKind::Member {
             object,
             field: name,
@@ -2659,14 +2650,11 @@ impl Checker<'_> {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let list = params.type_pack_list(self.ctx, name)?;
-                match self.param_read(list).ok()?.meta() {
-                    MetaTy::ParamList(element) if element.type_traits().is_some() => {
-                        Some((**element).clone())
-                    }
-                    _ => None,
-                }
+                AstType(self.param_read(list).get(self.ctx).ty)
+                    .param_list_element(self.ctx)
+                    .filter(|element| element.isa::<TraitType>(self.ctx))
             })
-            .unwrap_or(MetaTy::Type);
+            .map_or_else(|| TypeType::get(self.ctx).into(), |element| element.0);
         if name == "Ts"
             && let Some(elements) = base_ty.tuple_elements(self.ctx)
         {
@@ -2678,7 +2666,9 @@ impl Checker<'_> {
             .get(struct_name)
             .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info.associated.get(name).ok_or_else(absent)?;
-        let Some(CtValue::Tuple(values) | CtValue::List(values)) = value.as_constant() else {
+        let Some(PayloadValue::Tuple(values) | PayloadValue::List(values)) =
+            self.constant(value.key())
+        else {
             return Err(absent());
         };
         let params = info.params.generator(self.ctx);
@@ -2687,8 +2677,8 @@ impl Checker<'_> {
         let elements = values
             .iter()
             .map(|value| match value {
-                CtValue::Type(ty) => {
-                    let ty = substitution.rebound_type(self.ctx, self.type_handle(ty)?);
+                PayloadValue::Type(ty) => {
+                    let ty = substitution.rebound_type(self.ctx, AstType(*ty));
                     Ok(self.resolve_assoc_ty(ty))
                 }
                 _ => Err(TypeError::NotComptime(format!(
@@ -2702,18 +2692,16 @@ impl Checker<'_> {
 
     /// The type at `index` of `elements`: one of them when the index is
     /// closed, and otherwise the selection itself, for a later specialization
-    /// to make. The selection is typed `meta`.
+    /// to make. The selection is typed `kind`.
     pub(super) fn resolve_dependent_index(
         &self,
         elements: &[AstType],
-        index: &ParamExpr,
-        meta: &MetaTy,
+        index: ParamKey,
+        kind: TypeHandle,
     ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
         // Selecting a type needs the index's value, so it is evaluated.
-        let index = self.param_context.fold(index).map_err(param_error)?;
-        let index = held(self.seam.key(&index))?;
-        let kind = held(self.seam.meta_type(meta))?;
+        let index = folded(ctx, index).map_err(param_error)?;
         let elements: Vec<_> = elements.iter().map(|element| element.0).collect();
         list::select(ctx, &elements, index, kind)
             .map(|selected| AstType::denoted(ctx, selected))
@@ -2855,7 +2843,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let ty = self.type_handle(value.as_type().ok_or_else(absent)?)?;
+        let ty = AstType(as_type(self.ctx, value.key()).ok_or_else(absent)?);
         // The member's type names the struct's own parameters of
         // every kind; the instance binds them all at once.
         Ok(self.resolve_assoc_ty(self.substitute_at_instance(ty, info, targs)))
@@ -3150,9 +3138,9 @@ impl Checker<'_> {
             return Ok(value.clone());
         }
         let lanes = (AstType(param.input).is_simd_length(self.ctx))
-            .then(|| self.seam.bound_value(value))
+            .then(|| value.bound_value(self.ctx))
             .flatten()
-            .filter(|lanes| lanes.meta().is_integer());
+            .filter(|lanes| self.is_integer_value(*lanes));
         let Some(lanes) = lanes else {
             let converted = (value.as_constant(self.ctx))
                 .and_then(|value| constant_as(self.ctx, value, param.input).ok());
@@ -3161,10 +3149,11 @@ impl Checker<'_> {
                 |converted| PayloadTyArg::value(self.ctx, converted),
             ));
         };
-        let length = self.simd_length_of_lanes(&lanes).ok_or_else(|| {
+        let length = self.simd_length_of_lanes(lanes).ok_or_else(|| {
+            let lanes = self.printer().source(lanes);
             TypeError::InvariantViolation(format!("'{lanes}' does not convert to a SIMDLength"))
         })?;
-        self.value_argument(&length)
+        Ok(self.value_argument(length))
     }
 
     /// `ty` with its member reads on concrete subjects closed, as a binder
@@ -3260,8 +3249,8 @@ impl Checker<'_> {
                     ParamArg::Value(expression) => {
                         let (ty, meta) = self
                             .denoted_typed_type(expression, &format!("type parameter '{name}'"))?;
-                        if let Some(traits) = meta.type_traits() {
-                            self.check_trait_typed_argument(param, &bounds, traits)?;
+                        if let Some(meta) = AstType(meta).dyn_cast::<TraitType>(self.ctx) {
+                            self.check_trait_typed_argument(param, &bounds, &meta.0)?;
                             return Ok(PayloadTyArg::Ty(ty.0).into());
                         }
                         ty
@@ -3356,9 +3345,9 @@ impl Checker<'_> {
                         }
                         None => match self.fold_ct_expr(expr) {
                             Ok(value) if constructed => {
-                                match value
-                                    .as_constant()
-                                    .and_then(|closed| self.aggregate_application(closed, slot))
+                                match (self.constant(value))
+                                    .and_then(|closed| self.seam.constant(closed).ok())
+                                    .and_then(|closed| self.aggregate_application(&closed, slot))
                                 {
                                     Some(aggregate) => {
                                         return self.applied_display_argument(&applied(aggregate)?);
@@ -3371,37 +3360,38 @@ impl Checker<'_> {
                                 .lifted_application(expr)
                                 .filter(|expression| expression.as_constant().is_none())
                             {
-                                Some(expression) => expression,
+                                Some(expression) => held(self.seam.key(&expression))?,
                                 None => return Err(self.unevaluated_argument(error, expr)),
                             },
                         },
                     };
-                    let open = value.as_constant().is_none();
+                    let open = self.constant(value).is_none();
                     let value = open
-                        .then(|| self.string_parameter_application(&value, slot))
+                        .then(|| self.string_parameter_application(value, slot))
                         .flatten()
                         .unwrap_or(value);
-                    let open = value.as_constant().is_none();
-                    if open && value.as_type().is_none() {
-                        self.record_compiled_expression(expr, &value);
+                    let open = self.constant(value).is_none();
+                    if open && as_type(self.ctx, value).is_none() {
+                        self.record_compiled_expression(expr, value);
                     }
                     // A struct over an applied module constant is its own
                     // type at the pin (`Buf[f(7)]` is not `Buf[8]`), which no
                     // instance below the waist can be named by yet.
                     if self.structs.contains_key(param.id().0)
                         && open
-                        && value.require_constant().is_ok()
+                        && closed_value(self.ctx, value).is_some()
                     {
                         return Err(TypeError::Unsupported(format!(
                             "a module constant that applies a function cannot be a struct \
-                             argument yet: '{value}'"
+                             argument yet: '{}'",
+                            self.printer().source(value)
                         )));
                     }
                     // A type bound to a value slot is its metatype there, which
                     // converts to no value type, as at the pin: even the slot's
                     // own type (`Box[Int]` over `n: Int`) is `AnyStruct[Int]`.
-                    if let Some(bound) = value.as_type()
-                        && let Some(error) = self.type_value_mismatch(self.asked(bound), slot)
+                    if let Some(bound) = as_type(self.ctx, value)
+                        && let Some(error) = self.type_value_mismatch(AstType(bound), slot)
                     {
                         let (expected, found) = match error {
                             TypeError::MetatypeConversion { found, expected } => (expected, found),
@@ -3419,14 +3409,14 @@ impl Checker<'_> {
                     }
                     let actual = self
                         .member_value_type(expr)
-                        .or_else(|| self.argument_value_ty(&value, slot))
+                        .or_else(|| self.argument_value_ty(value, slot))
                         .ok_or_else(|| TypeError::TypeMismatch {
                             expected: self.elided_type(slot),
                             found: "a non-materializable compile-time value".to_string(),
                             context: format!("value parameter '{name}'"),
                         })?;
                     let listed = slot.param_list_element(self.ctx);
-                    let argument = self.value_argument(&value)?;
+                    let argument = self.value_argument(value);
                     if actual.param_list_element(self.ctx).is_some()
                         && listed.is_some_and(|ty| ty.trait_type_bound(self.ctx).is_some())
                     {
@@ -3436,25 +3426,25 @@ impl Checker<'_> {
                         // The list binds as its slot's type, so an open list
                         // of plain types is a list of the slot's trait.
                         if open {
-                            let slot = MetaTy::value(self.held_type(slot)?);
-                            let typed = self.param_context.list_at(&value, &slot);
-                            if typed != value {
-                                return self.value_argument(&typed).map(BoundArgument::attribute);
+                            let slot = value_type(self.ctx, slot.0);
+                            let typed = list::list_at(self.ctx, value, slot);
+                            if !order::same(self.ctx, typed, value) {
+                                return Ok(BoundArgument::attribute(self.value_argument(typed)));
                             }
                         }
                     } else if let Some(lanes) = self.simd_length_lanes(
                         actual,
                         slot,
-                        &self.seam.bound_value(&argument).ok_or_else(|| {
-                            param_error(mojito_types::param_expr::ParamError::NotConstant(
+                        argument.bound_value(self.ctx).ok_or_else(|| {
+                            param_error(ParamError::NotConstant(
                                 self.printer().source(&argument).to_string(),
                             ))
                         })?,
                     ) {
                         let lanes = lanes?;
-                        let lanes = lanes.as_i64().map_or_else(
-                            || self.value_argument(&lanes),
-                            |lanes| self.constant_argument(CtValue::Int(lanes)),
+                        let lanes = self.constant_int(lanes).map_or_else(
+                            || Ok(self.value_argument(lanes)),
+                            |lanes| self.constant_argument(PayloadValue::Int(lanes)),
                         );
                         return lanes.map(BoundArgument::attribute);
                     } else if !self.converts_by_origins(actual, slot)
@@ -3472,7 +3462,7 @@ impl Checker<'_> {
                         // An annotated constant (`comptime T: StaticString =
                         // "x"`) whose value folds to a literal converts from
                         // that literal, as its binding did.
-                        let source = match self.argument_source_type(expr, &value, actual) {
+                        let source = match self.argument_source_type(expr, value, actual) {
                             declared if self.converts_by_origins(declared, slot) => actual,
                             declared => declared,
                         };
@@ -3492,15 +3482,13 @@ impl Checker<'_> {
                         self.record_literal_materializations(expr, source, parameter)?;
                         // The converted value is the constructor's call node,
                         // never the argument expression's run-time value.
-                        return self
-                            .value_argument(&application)
-                            .map(BoundArgument::attribute);
+                        return self.applied_display_argument(&application);
                     }
                     self.record_literal_materializations(expr, actual, slot)?;
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
-                    let closed_value_list = matches!(value.as_constant(), Some(CtValue::Tuple(elements))
-                        if !elements.iter().any(|element| matches!(element, CtValue::Type(_))));
+                    let closed_value_list = matches!(self.constant(value), Some(PayloadValue::Tuple(elements))
+                        if !elements.iter().any(|element| matches!(element, PayloadValue::Type(_))));
                     let attribute = argument.is_compile_time_only(self.ctx)
                         || (closed_value_list && listed.is_some());
                     let bound = |value| BoundArgument { value, attribute };
@@ -3509,11 +3497,9 @@ impl Checker<'_> {
                     if open {
                         return Ok(bound(argument));
                     }
-                    let ty = self.held_type(slot)?;
-                    if let Some(value) = value
-                        .as_constant()
-                        .cloned()
-                        .and_then(|closed| closed.materialize_as(&ty))
+                    if let Some(value) = self
+                        .constant(value)
+                        .and_then(|closed| materialized(self.ctx, closed, slot.0))
                     {
                         return self.constant_argument(value).map(bound);
                     }
@@ -3528,7 +3514,7 @@ impl Checker<'_> {
                         found: self.printer().source(&argument).to_string(),
                         context: format!("value parameter '{name}'"),
                     })?;
-                    self.value_argument(&application).map(bound)
+                    held(self.seam.value_argument(&application)).map(bound)
                 }
                 ParamArg::Named { value, .. } => self.resolve_param_arg(param, value),
             },
@@ -4091,10 +4077,10 @@ impl Checker<'_> {
             other => other,
         };
         let found = self.slot_value(value)?;
-        mojito_types::types::AddressSpaceSlot::of(found.clone()).map_err(|_| {
+        mojito_types::types::AddressSpaceSlot::of(held(self.seam.param(found))?).map_err(|_| {
             TypeError::TypeMismatch {
                 expected: LangItem::AddressSpace.linked().to_string(),
-                found: found.to_string(),
+                found: self.printer().source(found).to_string(),
                 context: "a pointer's address space".to_string(),
             }
         })
@@ -4155,37 +4141,33 @@ impl Checker<'_> {
     /// operand's (`VariadicPack._kgen_element_types`).
     pub(super) fn param_list_tuple(
         &self,
-        list: &ParamExpr,
+        list: ParamKey,
         site: &Expr,
     ) -> Result<AstType, TypeError> {
         use mojito_ast::ast::ParamArg;
-        let values = held(self.seam.key(list))?;
-        if let Some(elements) = list::elements(self.ctx, values, None).map_err(param_error)? {
+        if let Some(elements) = list::elements(self.ctx, list, None).map_err(param_error)? {
             let elements = (elements.into_iter())
                 .map(|element| AstType::denoted(self.ctx, element))
                 .collect();
             return Ok(AstType::storage_of(self.ctx, elements));
         }
-        let pack = list
-            .rebound_list()
-            .unwrap_or(list)
-            .as_decl_ref()
-            .and_then(|reference| {
-                let name = reference.name.trim_start_matches('*');
-                let at = |kind| Expr::new(kind, site.span);
-                let own = at(ExprKind::Member {
-                    object: Box::new(at(ExprKind::Identifier("Self".to_string()))),
-                    field: name.to_string(),
-                });
-                let bare = at(ExprKind::Identifier(name.to_string()));
-                [
-                    ParamArg::Value(at(ExprKind::Spread(Box::new(own)))),
-                    ParamArg::Value(at(ExprKind::Spread(Box::new(bare)))),
-                ]
-                .iter()
-                .find_map(|pack| self.pack_spread_argument(pack).and_then(Result::ok))
+        let operand = list::rebound_list(self.ctx, list).unwrap_or(list);
+        let pack = read_binder(self.ctx, operand).and_then(|reference| {
+            let name = reference.name.trim_start_matches('*');
+            let at = |kind| Expr::new(kind, site.span);
+            let own = at(ExprKind::Member {
+                object: Box::new(at(ExprKind::Identifier("Self".to_string()))),
+                field: name.to_string(),
             });
-        let element = pack.unwrap_or_else(|| AstType::param(self.ctx, ParamTypeBody::Expr(values)));
+            let bare = at(ExprKind::Identifier(name.to_string()));
+            [
+                ParamArg::Value(at(ExprKind::Spread(Box::new(own)))),
+                ParamArg::Value(at(ExprKind::Spread(Box::new(bare)))),
+            ]
+            .iter()
+            .find_map(|pack| self.pack_spread_argument(pack).and_then(Result::ok))
+        });
+        let element = pack.unwrap_or_else(|| AstType::param(self.ctx, ParamTypeBody::Expr(list)));
         Ok(AstType::storage_of(self.ctx, vec![element]))
     }
 
@@ -4214,7 +4196,6 @@ impl Checker<'_> {
                         "a spread type argument takes a pack or a type list".to_string(),
                     )
                 })?;
-                let list = held(self.seam.key(&list))?;
                 match list::elements(self.ctx, list, None).map_err(param_error)? {
                     Some(elements) => elems.extend(
                         (elements.into_iter()).map(|element| AstType::denoted(self.ctx, element)),
@@ -4367,11 +4348,10 @@ impl Checker<'_> {
     /// attribute ([`bracket_attribute`]). `None` for any other argument.
     pub(super) fn string_parameter_application(
         &self,
-        application: &ParamExpr,
+        application: ParamKey,
         ty: AstType,
-    ) -> Option<ParamExpr> {
-        let mojito_types::param_expr::ParamKind::Apply { function, args } = application.kind()
-        else {
+    ) -> Option<ParamKey> {
+        let PayloadNode::Apply { function, args } = &application.get(self.ctx).node else {
             return None;
         };
         let computes_string = self.value_type(application).is_some_and(|computed| {
@@ -4385,8 +4365,8 @@ impl Checker<'_> {
         if !ty.is_string_literal(self.ctx) || !computes_string {
             return None;
         }
-        let ty = self.held_type(ty).ok()?;
-        Some(self.param_context.apply(function, args, MetaTy::value(ty)))
+        let ty = value_type(self.ctx, ty.0);
+        Some(apply(self.ctx, function, args.clone(), ty))
     }
 
     /// Resolve the argument of a trait-valued parameter whose type is
@@ -4445,29 +4425,29 @@ impl Checker<'_> {
                 },
             },
         };
-        match self.param_expr_ty(&value, AstType::error(self.ctx)) {
+        match self.param_expr_ty(value, AstType::error(self.ctx)) {
             Some(ty) if let Some(traits) = ty.metatype_traits(self.ctx) => {
                 if self.traits_satisfy(&traits, bound) {
-                    self.value_argument(&value)
+                    Ok(self.value_argument(value))
                 } else {
                     Err(mismatch(self.spelled_type(ty)))
                 }
             }
-            found => Err(mismatch(match (value.as_constant(), found) {
-                (Some(CtValue::IntLiteral(literal)), _) => {
+            found => Err(mismatch(match (self.constant(value), found) {
+                (Some(PayloadValue::IntLiteral(literal)), _) => {
                     format!("{}[{literal}]", ScalarKind::IntLiteral.name())
                 }
                 // A type's value is its metatype.
-                (Some(CtValue::Type(ty)), _) => {
-                    let ty = self.type_handle(ty)?;
+                (Some(PayloadValue::Type(ty)), _) => {
+                    let ty = AstType(*ty);
                     ty.type_binder_bounds(self.ctx).map_or_else(
                         || format!("AnyStruct[{}]", self.spelled_type(ty)),
                         |bounds| self.binder_metatype(&bounds),
                     )
                 }
                 (_, Some(ty)) => self.spelled_type(ty),
-                (Some(constant), None) => constant.to_string(),
-                (None, None) => value.to_string(),
+                (Some(constant), None) => self.printer().source(constant).to_string(),
+                (None, None) => self.printer().source(value).to_string(),
             })),
         }
     }
@@ -4816,7 +4796,7 @@ impl Checker<'_> {
     fn positional_simd_dims(
         &self,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(SimdDtype, SimdWidth, BracketAttributes), TypeError> {
+    ) -> Result<(ParamKey, SimdWidthSlot, BracketAttributes), TypeError> {
         if args.len() != 2 {
             return Err(TypeError::WrongTypeArgCount {
                 name: LangItem::Simd.name().to_string(),
@@ -4829,18 +4809,14 @@ impl Checker<'_> {
             &args[1],
             mojito_ast::ast::ParamArg::Value(Expr { kind: ExprKind::Identifier(name), .. }) if name == "_"
         ) {
-            (SimdWidth::inferred(&self.param_context), None)
+            let length = value_type(self.ctx, AstType::simd_length(self.ctx).0);
+            let inferred = hole(self.ctx, PayloadHole::Unbound, length);
+            (SimdWidthSlot::Expr(inferred), None)
         } else {
             self.simd_width(&args[1])?
         };
-        let dtype_argument = match &dtype {
-            SimdDtype::Known(dtype) => {
-                self.constant_argument(mojito_types::types::dtype_value(*dtype))?
-            }
-            SimdDtype::Expr(expr) => self.value_argument(expr)?,
-        };
         let attributes = vec![
-            bracket_attribute(self.ctx, &args[0], &dtype_argument),
+            bracket_attribute(self.ctx, &args[0], &self.value_argument(dtype)),
             width_attribute,
         ];
         Ok((dtype, width, attributes))
@@ -4855,7 +4831,7 @@ impl Checker<'_> {
         let (dtype, width, attributes) = self.positional_simd_dims(args)?;
         let attributes =
             DeclaredAttributes::of_builtin(LangItem::Simd.linked(), SIMD_PARAMS, args, attributes)?;
-        Ok((self.simd_of(&dtype, &width)?, attributes))
+        Ok((self.simd_of(dtype, &width)?, attributes))
     }
 
     /// Evaluate a SIMD width argument to the `SIMDLength` its slot holds:
@@ -4866,37 +4842,35 @@ impl Checker<'_> {
     pub(super) fn simd_width(
         &self,
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<(SimdWidth, Option<PayloadTyArg>), TypeError> {
+    ) -> Result<(SimdWidthSlot, Option<PayloadTyArg>), TypeError> {
         let value = self.slot_value(arg)?;
-        let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(&value)?);
-        let length = match value.as_constant() {
-            None if (self.value_type(&value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) => {
-                value
+        let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(value));
+        let unfit = || TypeError::BadSimdWidth(self.printer().source(value).to_string());
+        let length = match self.constant(value) {
+            None if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) => value,
+            None if self.is_integer_value(value) => {
+                self.simd_length_of_lanes(value).ok_or_else(unfit)?
             }
-            None if value.meta().is_integer() => self
-                .simd_length_of_lanes(&value)
-                .ok_or_else(|| TypeError::BadSimdWidth(value.to_string()))?,
-            None => return Err(TypeError::BadSimdWidth(value.to_string())),
-            Some(CtValue::Struct { .. }) => value,
+            None => return Err(unfit()),
+            Some(PayloadValue::Struct { .. }) => value,
             Some(count) => {
-                let width = mojito_types::param_expr::fold::integer_value(count)
+                let width = integer_value(count)
                     .and_then(|width| width.to_i64())
-                    .ok_or_else(|| TypeError::BadSimdWidth(count.to_string()))?;
-                return Ok((positive_width(SimdWidth::Known(width))?, attribute));
+                    .ok_or_else(unfit)?;
+                return Ok((positive_width(SimdWidthSlot::Known(width))?, attribute));
             }
         };
-        let width = SimdWidth::of_length(&self.param_context, length).map_err(param_error)?;
+        let width = width_slot(self.ctx, length).map_err(param_error)?;
         Ok((positive_width(width)?, attribute))
     }
 
     /// The `SIMDLength` parameter a width slot holds: its length, or the
     /// closed `SIMDLength(k)` of a known count.
-    pub(super) fn simd_length_parameter(&self, width: &SimdWidth) -> Option<ParamExpr> {
+    pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> Option<ParamKey> {
         match width {
-            SimdWidth::Expr(length) => Some(length.clone()),
-            SimdWidth::Known(count) => self
-                .param_context
-                .constant(mojito_types::types::simd_length_value(*count))
+            SimdWidthSlot::Expr(length) => Some(*length),
+            SimdWidthSlot::Known(count) => self
+                .table_constant(&mojito_types::types::simd_length_value(*count))
                 .ok(),
         }
     }
@@ -4906,24 +4880,20 @@ impl Checker<'_> {
     /// `SIMDLength(n)` and four lanes the closed `SIMDLength(4)`. A program
     /// checked without the bundled library declares no `SIMDLength`, and
     /// its width is that constructor's folded body, the same value.
-    pub(super) fn simd_length_of_lanes(&self, lanes: &ParamExpr) -> Option<ParamExpr> {
-        let by_symbol = || {
-            mojito_types::types::simd_length_converted(
-                &self.param_context,
-                LangMethod::SimdLengthFromInt.symbol(),
-                lanes,
-            )
-            .ok()
-        };
+    pub(super) fn simd_length_of_lanes(&self, lanes: ParamKey) -> Option<ParamKey> {
+        let by_symbol =
+            || list::length_of_lanes(self.ctx, LangMethod::SimdLengthFromInt.symbol(), lanes).ok();
         if !self.declares_lang_struct(LangItem::SimdLength) {
             return by_symbol();
         }
         // A field type resolved before the bundled `SIMDLength`'s
         // initializers are checked applies the same constructor by symbol.
         let length = AstType::simd_length(self.ctx);
-        self.implicit_parameter_application(AstType::int(self.ctx), length, |_| Some(lanes.clone()))
+        let argument = self.seam.param(lanes).ok();
+        self.implicit_parameter_application(AstType::int(self.ctx), length, |_| argument)
             .ok()
             .flatten()
+            .and_then(|length| self.applied_key(Some(length)))
             .or_else(by_symbol)
     }
 
@@ -4954,12 +4924,14 @@ impl Checker<'_> {
     /// The value an index-valued bracket argument evaluates to: a
     /// compile-time value, or — while its declaration is a template — an
     /// expression over value parameters in scope.
-    fn slot_value(&self, arg: &mojito_ast::ast::ParamArg) -> Result<ParamExpr, TypeError> {
+    fn slot_value(&self, arg: &mojito_ast::ast::ParamArg) -> Result<ParamKey, TypeError> {
         match arg {
             mojito_ast::ast::ParamArg::Value(expr) => {
                 let _lifting = self.lifting_position();
-                self.fold_ct_expr(expr)
-                    .or_else(|error| self.lifted_application(expr).ok_or(error))
+                self.fold_ct_expr(expr).or_else(|error| {
+                    let applied = self.applied_key(self.lifted_application(expr));
+                    applied.ok_or(error)
+                })
             }
             mojito_ast::ast::ParamArg::Named { .. } => {
                 Err(TypeError::BadSimdWidth("a named argument".to_string()))
@@ -4990,10 +4962,10 @@ impl Checker<'_> {
     /// parameter of the type `position`.
     pub(super) fn argument_value_ty(
         &self,
-        argument: &ParamExpr,
+        argument: ParamKey,
         position: AstType,
     ) -> Option<AstType> {
-        match argument.spelled_value() {
+        match self.seam.param(argument).ok()?.spelled_value() {
             Some(value) => self.ct_value_ty(&value, position),
             None => self.param_expr_ty(argument, position),
         }
@@ -5004,8 +4976,8 @@ impl Checker<'_> {
     /// constructor its run-time type selects (a literal its `IntLiteral`
     /// one), and a binder a signature reads is no variable there, of the
     /// type it binds whatever a module declaration shares its name.
-    fn argument_source_type(&self, expr: &Expr, value: &ParamExpr, actual: AstType) -> AstType {
-        if value.as_decl_ref().is_some() {
+    fn argument_source_type(&self, expr: &Expr, value: ParamKey, actual: AstType) -> AstType {
+        if reads_binder(self.ctx, value) {
             return actual;
         }
         // The argument is typed only to read its type off: the call's
@@ -5024,10 +4996,9 @@ impl Checker<'_> {
         if let Some(ty) = self
             .compile_dependent_ct_expr(expr)
             .ok()
-            .and_then(|built| built.meta().value_ty())
-            .and_then(|ty| self.type_handle(&ty).ok())
+            .and_then(|built| spellable_type(self.ctx, built.get(self.ctx).ty))
         {
-            return Some(ty);
+            return Some(AstType(ty));
         }
         let ExprKind::Identifier(name) = &expr.kind else {
             return None;
@@ -5074,12 +5045,12 @@ impl Checker<'_> {
     /// its literal constructor's application: the parameter value the emitter
     /// reads, never the display's run-time value.
     fn applied_display_argument(&self, applied: &ParamExpr) -> Result<BoundArgument, TypeError> {
-        self.value_argument(applied).map(BoundArgument::attribute)
+        held(self.seam.value_argument(applied)).map(BoundArgument::attribute)
     }
 
     /// The type the parameter expression `expr` denotes.
-    pub(super) fn denoted_by(&self, expr: &ParamExpr) -> Result<AstType, TypeError> {
-        held(self.seam.key(expr)).map(|key| AstType::denoted(self.ctx, key))
+    pub(super) fn denoted_by(&self, expr: ParamKey) -> AstType {
+        AstType::denoted(self.ctx, expr)
     }
 }
 
@@ -5192,9 +5163,9 @@ fn mlir_operand_mismatch(expected: &str, holder: &str) -> TypeError {
 /// instantiation's to check. A length need not be a power of two: the pin
 /// admits `SIMD[DType.float32, 3]` and rejects only a value of it that survives to
 /// an elaborated instance, which the `kgen-verifier` pass refuses.
-fn positive_width(width: SimdWidth) -> Result<SimdWidth, TypeError> {
+fn positive_width(width: SimdWidthSlot) -> Result<SimdWidthSlot, TypeError> {
     match width {
-        SimdWidth::Known(w) if w < 1 => Err(TypeError::BadSimdWidth(w.to_string())),
+        SimdWidthSlot::Known(w) if w < 1 => Err(TypeError::BadSimdWidth(w.to_string())),
         width => Ok(width),
     }
 }

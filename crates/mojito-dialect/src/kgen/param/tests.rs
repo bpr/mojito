@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 use std::hash::Hasher;
 
-use crate::kgen::utils;
+use crate::kgen::{self, utils};
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
@@ -717,6 +717,13 @@ fn scalar_folds_agree_with_the_checks() {
                     &format!("{left:?} {op:?} {right:?}"),
                 );
             }
+            for op in [InfixOp::Ne, InfixOp::Gt, InfixOp::Ge, InfixOp::BitXor] {
+                agree(
+                    fold::fold_comparison(op, left, right),
+                    scalar::fold_source_operator(&ctx, op, left_payload, right_payload),
+                    &format!("{left:?} {op:?} {right:?}"),
+                );
+            }
             for op in LANE_COMPARES {
                 agree(
                     fold::fold_lane_compare(op, left, right),
@@ -731,6 +738,11 @@ fn scalar_folds_agree_with_the_checks() {
             fold::fold_neg(value),
             scalar::fold_neg(payload),
             &format!("-{value:?}"),
+        );
+        agree(
+            fold::fold_invert(value),
+            scalar::fold_invert(payload),
+            &format!("~{value:?}"),
         );
         for op in REDUCTIONS {
             agree(
@@ -1078,6 +1090,124 @@ fn mask_reductions_fold_as_the_checks_do() {
         }
     }
     assert!(folded > 300, "{folded} folds compared");
+}
+
+/// The operations a builtin body names build one parameter in both forms, or
+/// one error: a comparison by its predicate, a reduction, a scalar and its
+/// storage, and a lane count.
+#[test]
+fn named_operations_fold_as_the_checks_do() {
+    use mojito_types::mlir::{CmpPredicate, SimdReduction};
+    use mojito_types::types::simd_length_image;
+    let params = ParamContext::shared();
+    let ctx = context();
+    let mut exprs = value_operands(&params);
+    exprs.extend(integer_operands(&params));
+    let bit = params.decl_ref(ParamId::new("g", 40), "bit", MetaTy::value(Ty::i1()));
+    exprs.push(params.bool_of_i1(&bit).expect("a `Bool`"));
+    exprs.push(bit);
+    exprs.push(params.constant(CtValue::Bool(true)).expect("constant"));
+    exprs.push(value_binder(&params, 41, "lanes", simd_length_ty()));
+    let operands = keyed(&ctx, exprs);
+    let predicates = [
+        CmpPredicate::Eq,
+        CmpPredicate::Ne,
+        CmpPredicate::Lt,
+        CmpPredicate::Le,
+        CmpPredicate::Gt,
+        CmpPredicate::Ge,
+        CmpPredicate::Ult,
+        CmpPredicate::Ule,
+        CmpPredicate::Ugt,
+        CmpPredicate::Uge,
+    ];
+    let mut folded = 0;
+    let mut one = |what: &str,
+                   operand: &ParamExpr,
+                   checked: std::result::Result<ParamExpr, ParamError>,
+                   built: std::result::Result<ParamKey, ParamError>| {
+        folded += usize::from(checked.is_ok());
+        assert_one(&ctx, checked, built, || format!("{what} of {operand:?}"));
+    };
+    for (expr, key) in &operands {
+        let key = *key;
+        let built = struct_value::bool_of_i1(&ctx, key);
+        one("bool_of_i1", expr, params.bool_of_i1(expr), built);
+        let built = struct_value::i1_of_bool(&ctx, key);
+        one("i1_of_bool", expr, params.i1_of_bool(expr), built);
+        let built = struct_value::scalar_from_storage(&ctx, key);
+        one("storage", expr, params.scalar_from_storage(expr), built);
+        let built = list::lane_count(&ctx, key);
+        one("lanes", expr, simd_length_image(&params, expr), built);
+        for reduction in [SimdReduction::And, SimdReduction::Or] {
+            let built = comparison::simd_reduce(&ctx, reduction, key);
+            one(
+                "reduction",
+                expr,
+                params.simd_reduce(reduction, expr),
+                built,
+            );
+        }
+        for (other, other_key) in &operands {
+            for predicate in predicates {
+                let built = comparison::simd_cmp(&ctx, predicate, key, *other_key);
+                let checked = params.simd_cmp(predicate, expr, other);
+                one("comparison", expr, checked, built);
+            }
+        }
+    }
+    assert!(folded > 100, "{folded} folds compared");
+}
+
+/// A constant generator is one parameter in both forms, or one error, over a
+/// body of every type.
+#[test]
+fn generator_constants_are_built_as_the_checks_are() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let mut exprs = every_operand(&params);
+    exprs.extend(samples(&params));
+    let list = kgen::func::import_generator(
+        &ctx,
+        &[int_decl("Twice", 0, "y")],
+        kgen::types::NoneType::get(&ctx).into(),
+    )
+    .expect("imports");
+    let list = generator::signature_of(&ctx, list).expect("a list");
+    for (body, key) in keyed(&ctx, exprs) {
+        let checked = params.constant(CtValue::Generator(Box::new(GeneratorValue {
+            params: vec![int_decl("Twice", 0, "y")],
+            body: body.clone(),
+        })));
+        let built = generator::generator_constant(&ctx, &list, key);
+        assert_one(&ctx, checked, built, || format!("over {body:?}"));
+    }
+}
+
+/// A reference to a parameter is one in both forms, a pack's list spelled
+/// without its star, and no two holes are one.
+#[test]
+fn references_and_holes_are_built_as_the_checks_are() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let id = ParamId::new("f", 0);
+    for (name, meta) in [
+        ("n", MetaTy::int()),
+        ("*Ts", MetaTy::type_list()),
+        ("*n", MetaTy::int()),
+    ] {
+        let checked = params.decl_ref(id.clone(), name, meta.clone());
+        let binder = PayloadBinder::from_ref(&ParamRef {
+            id: id.clone(),
+            name: name.into(),
+        });
+        let ty = import_meta(&ctx, &meta).expect("imports");
+        let built = value::decl_ref(&ctx, binder, ty);
+        assert_eq!(import_param(&ctx, &checked).expect("imports").0, built);
+    }
+    let ty = import_meta(&ctx, &MetaTy::int()).expect("imports");
+    let hole = || value::hole(&ctx, PayloadHole::Unknown, ty);
+    assert!(!order::same(&ctx, hole(), hole()));
 }
 
 /// A conditional is one parameter in both forms, or one error, over every

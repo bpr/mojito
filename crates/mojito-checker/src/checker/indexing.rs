@@ -5,11 +5,17 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::kgen::param::domain::spellable_type;
+use mojito_dialect::kgen::param::list;
+use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::value::int_literal;
+use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
+use mojito_dialect::lit::application::dtype_slot;
 use mojito_dialect::lit::origin::{
     binder_origin, binder_projection, place_owner, places, root_and_path,
 };
 use mojito_dialect::mojito::IndexType;
+use mojito_dialect::types::isa;
 
 /// A nominal subscript as an assignment target, as upstream's
 /// `emitGetterSetterAccess` forms it.
@@ -1431,8 +1437,8 @@ impl Checker<'_> {
                 // vs.values]` or `TypeList[Tr, Ts.values]` binder. An origin
                 // binder reads alike, as a value of its `Origin` type.
                 Some(read) => {
-                    let ty = self.value_type(&read);
-                    self.record_member_value(span, read);
+                    let ty = self.value_type(read);
+                    self.record_member_value(span, read)?;
                     ty.ok_or_else(|| TypeError::UnknownSelfParam(field.to_string()))
                 }
                 _ => self
@@ -1444,17 +1450,15 @@ impl Checker<'_> {
             && base == "__mlir_attr"
             && !self.binds(base)
         {
-            let (value, ty) = super::comptime_validation::mlir_attribute_expr(
-                &self.param_context,
-                &self.seam,
-                field,
-            )?;
-            return self.read_attribute(span, value, self.type_handle(&ty)?);
+            let (value, ty) = super::comptime_validation::mlir_attribute_expr(&self.seam, field)?;
+            return self.read_attribute(span, value, ty);
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
             self.record_mlir_op(
                 span,
-                mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
+                mojito_checked::checked::MlirOpKind::DtypeConstant {
+                    dtype: self.recorded_dtype(dtype?)?,
+                },
             );
             return Ok(AstType::dtype(self.ctx));
         }
@@ -1471,8 +1475,8 @@ impl Checker<'_> {
             && self.type_pack_named(object).is_none()
             && let Some(list) = self.type_list_operand(object)?
         {
-            let value = self.param_context.list_length(&list).map_err(param_error)?;
-            self.record_param_read(span, value, None);
+            let value = list::length(self.ctx, list).map_err(param_error)?;
+            self.record_param_read(span, value, None)?;
             return Ok(AstType::int(self.ctx));
         }
         if let Some(read) = self.read_type_member(span.clone(), object, field) {
@@ -1491,10 +1495,9 @@ impl Checker<'_> {
             && let Some(value) = self.struct_value_field(object, field)
         {
             let value = value?;
-            if let Some(ty) = value.meta().as_value() {
-                let ty = self.type_handle(ty)?;
+            if let Some(ty) = self.value_type(value) {
                 self.consume_parameter_read(object);
-                self.record_param_read(span, value, None);
+                self.record_param_read(span, value, None)?;
                 return Ok(ty);
             }
         }
@@ -1555,11 +1558,13 @@ impl Checker<'_> {
         // `v.dtype` is upstream's lane-dtype parameter, the slot itself.
         if field == "dtype"
             && obj_ty.is_simd(self.ctx)
-            && let Some(dtype) = simd_dtype(&self.held_type(obj_ty)?)
+            && let Some(dtype) = self.vector_dtype(obj_ty)
         {
             self.record_mlir_op(
                 span,
-                mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
+                mojito_checked::checked::MlirOpKind::DtypeConstant {
+                    dtype: self.recorded_dtype(dtype?)?,
+                },
             );
             return Ok(AstType::dtype(self.ctx));
         }
@@ -1596,17 +1601,19 @@ impl Checker<'_> {
             if let Some(value) = self.struct_value_member(info, targs, field) {
                 let value = value?;
                 let ty = self
-                    .value_type(&value)
+                    .value_type(value)
                     .or_else(|| self.declared_member_value_ty(info, targs, field))
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!("member '{field}' is not a value"))
                     })?;
                 if names_place(object) {
-                    self.record_member_value(span, value);
+                    self.record_member_value(span, value)?;
                 } else {
                     self.record_mlir_op(
                         span,
-                        mojito_checked::checked::MlirOpKind::ParamMember { value },
+                        mojito_checked::checked::MlirOpKind::ParamMember {
+                            value: held(self.seam.param(value))?,
+                        },
                     );
                 }
                 return Ok(ty);
@@ -1697,16 +1704,14 @@ impl Checker<'_> {
         };
         // A raw parameter list (`vs.values`) is typed where a compile-time
         // position reads it, and has no runtime form.
-        if let mojito_types::param_expr::MetaTy::ParamList(_) = value.meta()
-            && self.crosses_to_runtime()
-        {
+        let ty = value.get(self.ctx).ty;
+        if isa::<ParamListType>(self.ctx, ty) && self.crosses_to_runtime() {
             return Some(Err(super::comptime_validation::raw_list_runtime_read(
-                value.meta(),
+                self.ctx, ty,
             )));
         }
-        let ty = value.meta().value_ty()?;
-        self.record_member_value(span, value);
-        Some(self.type_handle(&ty))
+        let ty = AstType(spellable_type(self.ctx, ty)?);
+        Some(self.record_member_value(span, value).map(|()| ty))
     }
 
     /// A generic alias or a struct's parameterized `comptime` member applied
@@ -1721,15 +1726,15 @@ impl Checker<'_> {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
         };
-        let Some(ty) = value.meta().as_value().cloned() else {
+        let Some(ty) = self.value_type(value) else {
             return Some(Err(TypeError::TypeMismatch {
                 expected: "a value".to_string(),
-                found: value.meta().to_string(),
+                found: self.spelled_kind(value),
                 context: "a compile-time application read as a runtime value".to_string(),
             }));
         };
-        self.record_member_value(expr.source_span(), value);
-        Some(self.type_handle(&ty))
+        let recorded = self.record_member_value(expr.source_span(), value);
+        Some(recorded.map(|()| ty))
     }
 
     /// Record `value` as the type member value read at `span`.
@@ -1741,7 +1746,7 @@ impl Checker<'_> {
     pub(super) fn read_attribute(
         &self,
         span: SourceSpan,
-        value: ParamExpr,
+        value: ParamKey,
         ty: AstType,
     ) -> Result<AstType, TypeError> {
         if ty.isa::<DeferredType>(self.ctx)
@@ -1750,7 +1755,7 @@ impl Checker<'_> {
         {
             return Err(super::comptime_validation::kgen_deferred_runtime_read());
         }
-        self.record_member_value(span, value);
+        self.record_member_value(span, value)?;
         Ok(ty)
     }
 
@@ -1765,31 +1770,34 @@ impl Checker<'_> {
         let value = self.compile_dependent_ct_expr(expr)?;
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
-            super::comptime_validation::mlir_attribute_expr(&self.param_context, &self.seam, &text)?
-                .1
+            super::comptime_validation::mlir_attribute_expr(&self.seam, &text)?.1
         } else {
-            value
-                .meta()
-                .value_ty()
+            spellable_type(self.ctx, value.get(self.ctx).ty)
+                .map(AstType)
                 .ok_or_else(|| TypeError::TypeMismatch {
                     expected: "a value".to_string(),
-                    found: value.meta().to_string(),
+                    found: self.spelled_kind(value),
                     context: format!("the attribute '__mlir_attr[`{text}`]'"),
                 })?
         };
-        self.read_attribute(expr.source_span(), value, self.type_handle(&ty)?)
+        self.read_attribute(expr.source_span(), value, ty)
     }
 
     /// Record `value` as the member read at `span`. A read re-inferred
     /// keeps the conversion its use already applied to the literal.
-    pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamExpr) {
+    pub(super) fn record_member_value(
+        &self,
+        span: SourceSpan,
+        value: ParamKey,
+    ) -> Result<(), TypeError> {
+        let recorded = held(self.seam.param(value))?;
         let literal_target = self.fact(&span, |facts| {
             facts
                 .param_constant()
-                .filter(|(recorded, _)| **recorded == value)
+                .filter(|(held, _)| **held == recorded)
                 .and_then(|(_, literal_target)| literal_target)
         });
-        self.record_param_read(span, value, literal_target);
+        self.record_param_read(span, value, literal_target)
     }
 
     /// A dtype constant read as a value: the `dtype` of a `SIMD` type operand
@@ -1803,20 +1811,19 @@ impl Checker<'_> {
     /// read's type, or `None` when `ty` is no SIMD type.
     fn simd_length_read(&self, span: SourceSpan, ty: AstType) -> Option<AstType> {
         let length = self.simd_length_of(ty)?;
-        let read = self.type_handle(length.meta().as_value()?).ok()?;
+        let read = self.value_type(length)?;
+        let value = self.seam.param(length).ok()?;
         self.record_mlir_op(
             span,
-            mojito_checked::checked::MlirOpKind::ParamMember { value: length },
+            mojito_checked::checked::MlirOpKind::ParamMember { value },
         );
         Some(read)
     }
 
     /// The `SIMDLength` a SIMD type's width slot holds. `None` when `ty` is no
     /// SIMD type.
-    fn simd_length_of(&self, ty: AstType) -> Option<ParamExpr> {
-        ty.simd_slots(self.ctx)?;
-        let (_, width) = simd_slots(self.held_type(ty).ok()?.kind())?;
-        self.simd_length_parameter(&width)
+    fn simd_length_of(&self, ty: AstType) -> Option<ParamKey> {
+        self.simd_length_parameter(&ty.simd_slots(self.ctx)?.width)
     }
 
     /// Whether `field` read through a value of type `ty` is a parameter of
@@ -1828,7 +1835,7 @@ impl Checker<'_> {
             "dtype" if ty.is_simd(self.ctx) => true,
             "length" if ty.simd_slots(self.ctx).is_some() => self
                 .simd_length_of(ty)
-                .is_some_and(|length| length.meta().as_value().is_some()),
+                .is_some_and(|length| self.value_type(length).is_some()),
             _ => ty
                 .non_pointer_struct(self.ctx)
                 .and_then(|applied| self.structs.get(applied.symbol.as_str()))
@@ -1842,11 +1849,11 @@ impl Checker<'_> {
 
     /// The enclosing struct's value parameter, or pack, that `Self.<field>`
     /// reads, or its origin parameter ([`Self::self_origin_value`]).
-    fn self_value_read(&self, field: &str) -> Option<ParamExpr> {
+    fn self_value_read(&self, field: &str) -> Option<ParamKey> {
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         match (params.params().iter()).find(|param| param.pog.name == field) {
-            Some(param) if param.is_value() => self.param_read(param).ok(),
+            Some(param) if param.is_value() => Some(self.param_read(param)),
             Some(_) => None,
             None => (self.self_pack_visible(field)).or_else(|| self.self_origin_value(field)),
         }
@@ -1856,13 +1863,11 @@ impl Checker<'_> {
         &self,
         object: &Expr,
         field: &str,
-    ) -> Option<Result<SimdDtype, TypeError>> {
+    ) -> Option<Result<ParamKey, TypeError>> {
         if field == "dtype"
             && let Some(dtype) = self
                 .member_type_operand(object)
-                .and_then(|ty| self.held_type(ty).ok())
-                .as_ref()
-                .and_then(simd_dtype)
+                .and_then(|ty| self.vector_dtype(ty))
         {
             return Some(dtype);
         }
@@ -1882,11 +1887,11 @@ impl Checker<'_> {
         }
         Some(
             mojito_ast::ast::Dtype::from_name(field)
-                .map(SimdDtype::Known)
                 .ok_or_else(|| TypeError::NoSuchField {
                     object_type: LangItem::DType.name().to_string(),
                     field: field.to_string(),
-                }),
+                })
+                .and_then(|dtype| self.dtype_key(dtype)),
         )
     }
 
@@ -2009,22 +2014,37 @@ impl Checker<'_> {
     }
 }
 
-/// The lane dtype a `SIMD` type exposes as `dtype`, `Int`, `UInt`, and
-/// `Float64` included. `None` for any other type: a `Bool` or a literal
-/// type has no `dtype`.
-pub(super) fn simd_dtype(ty: &Ty) -> Option<Result<SimdDtype, TypeError>> {
-    ty.as_simd().map(|(dtype, _)| Ok(dtype))
-}
-
 impl Checker<'_> {
+    /// The lane dtype a `SIMD` type exposes as `dtype`, `Int`, `UInt`, and
+    /// `Float64` included. `None` for any other type: a `Bool` or a literal
+    /// type has no `dtype`.
+    pub(super) fn vector_dtype(&self, ty: AstType) -> Option<Result<ParamKey, TypeError>> {
+        let vector = ty.simd_slots(self.ctx).filter(|_| ty.is_simd(self.ctx))?;
+        match vector.dtype {
+            SimdDtypeSlot::Known(dtype) => Some(self.dtype_key(dtype.0)),
+            SimdDtypeSlot::Expr(dtype) => Some(Ok(dtype)),
+            SimdDtypeSlot::Address => None,
+        }
+    }
+
+    /// The `DType` value `dtype` as a checked fact holds it.
+    fn recorded_dtype(&self, dtype: ParamKey) -> Result<SimdDtype, TypeError> {
+        match dtype_slot(self.ctx, dtype).map_err(param_error)? {
+            SimdDtypeSlot::Known(dtype) => Ok(SimdDtype::Known(dtype.0)),
+            SimdDtypeSlot::Address | SimdDtypeSlot::Expr(_) => {
+                Ok(SimdDtype::Expr(held(self.seam.param(dtype))?))
+            }
+        }
+    }
+
     /// The integer a tuple index folds to by the one builder: a literal, an
     /// `Int`, an alias, a `comptime` constant, or an inline-builtin call.
     /// `None` for an index that reads a run-time value or folds to a
     /// symbolic or non-integer value.
     pub(super) fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
-        match self.compile_dependent_ct_expr(index).ok()?.as_constant()? {
-            CtValue::IntLiteral(value) => Some(value.clone()),
-            CtValue::Int(value) => Some((*value).into()),
+        match self.constant(self.compile_dependent_ct_expr(index).ok()?)? {
+            PayloadValue::IntLiteral(digits) => int_literal(digits).ok(),
+            PayloadValue::Int(value) => Some((*value).into()),
             _ => None,
         }
     }
@@ -2048,7 +2068,7 @@ impl Checker<'_> {
             .get(applied.symbol.as_str())?
             .associated
             .get(field)
-            .is_some_and(|member| member.as_type().is_some())
+            .is_some_and(|member| as_type(self.ctx, member.key()).is_some())
             .then(|| self.associated_type_from_base(base_ty, field, &[]))
     }
 

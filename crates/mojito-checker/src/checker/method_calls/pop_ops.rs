@@ -263,7 +263,7 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        let Some((size, element)) = self.value_type(&built).and_then(|ty| {
+        let Some((size, element)) = self.value_type(built).and_then(|ty| {
             let array = ty.dyn_cast::<ArrayType>(self.ctx)?;
             Some((array.size.clone(), AstType(array.element)))
         }) else {
@@ -277,11 +277,11 @@ impl Checker<'_> {
         {
             return Err(not_indices());
         }
-        let mask = match built.as_constant() {
-            Some(value) => mojito_types::types::LaneMask::Known(
-                mojito_types::types::LaneMask::attribute_lanes(value).ok_or_else(not_indices)?,
-            ),
-            None => mojito_types::types::LaneMask::Attribute(built),
+        let mask = match self.constant(built) {
+            Some(value) => {
+                mojito_types::types::LaneMask::Known(value.mask_lanes().ok_or_else(not_indices)?)
+            }
+            None => mojito_types::types::LaneMask::Attribute(held(self.seam.param(built))?),
         };
         Ok((mask, count))
     }
@@ -379,16 +379,16 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !self.is_value_of::<DeferredType>(&built) {
+        if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match built.as_constant() {
-            Some(CtValue::MlirAttr(attribute)) if !is_fastmath_attribute(attribute) => {
+        match self.constant(built) {
+            Some(PayloadValue::MlirAttr(attribute)) if !is_fastmath_attribute(attribute) => {
                 Err(invalid(format!(
                     "Invalid attribute `fastmathFlags` in property conversion: {attribute}"
                 )))
             }
-            _ => Ok(built),
+            _ => held(self.seam.param(built)),
         }
     }
 

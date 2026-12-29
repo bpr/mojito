@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::PayloadPackQuery;
 
 impl Checker<'_> {
     /// Type a call the receiver's type answers without a declared signature:
@@ -58,11 +59,7 @@ impl Checker<'_> {
             && param_args.is_empty()
             && let Some(pack) = self.collector_pack(object)
         {
-            self.record_pack_query_value(
-                span.clone(),
-                &pack,
-                mojito_types::param_expr::PackQuery::Length,
-            );
+            self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length)?;
             return Ok(Some(AstType::int(self.ctx)));
         }
         // A heterogeneous pack that is still a parameter answers its length;
@@ -76,11 +73,7 @@ impl Checker<'_> {
                 // Upstream's `__len__` forwards to the static
                 // `Self.Ts.length`: the call reads no runtime value.
                 if let Some(pack) = self.collector_pack(object) {
-                    self.record_pack_query_value(
-                        span.clone(),
-                        &pack,
-                        mojito_types::param_expr::PackQuery::Length,
-                    );
+                    self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length)?;
                 }
                 return Ok(Some(AstType::int(self.ctx)));
             }

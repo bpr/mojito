@@ -9,6 +9,8 @@ use mojito_ast::ast::KwArg;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::order::same;
+use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::pog::DeclExtra;
 
 impl Checker<'_> {
@@ -252,9 +254,9 @@ impl Checker<'_> {
                 && let PayloadNode::DeclRef(reference) = &list.get(self.ctx).node =>
             {
                 let pack = reference.name.trim_start_matches('*').to_string();
-                let index = held(self.seam.param(index))?;
-                let index = pack_index_expression(&index, expression.span)
-                    .or_else(|| self.comptime_alias_spelling(&index, expression.span))
+                let spelled = held(self.seam.param(index))?;
+                let index = pack_index_expression(&spelled, expression.span)
+                    .or_else(|| self.comptime_alias_spelling(index, expression.span))
                     .ok_or_else(unspellable)?;
                 let own = declares_type_pack(self.ctx, &self.self_params, &pack);
                 let callee = if own {
@@ -1038,7 +1040,7 @@ impl Checker<'_> {
             || info
                 .associated
                 .get(field)
-                .is_none_or(|member| member.as_type().is_none())
+                .is_none_or(|member| as_type(self.ctx, member.key()).is_none())
         {
             return None;
         }
@@ -1428,7 +1430,7 @@ impl Checker<'_> {
     /// its element), spelled as a read of it.
     fn comptime_alias_spelling(
         &self,
-        index: &mojito_types::param_expr::ParamExpr,
+        index: ParamKey,
         span: mojito_common::token::Span,
     ) -> Option<Expr> {
         self.local_comptime_parameters
@@ -1437,7 +1439,7 @@ impl Checker<'_> {
             .find_map(|scope| {
                 scope
                     .iter()
-                    .find_map(|(name, (_, expression))| (expression == index).then_some(name))
+                    .find_map(|(name, (_, held))| same(self.ctx, *held, index).then_some(name))
             })
             .map(|name| Expr::new(ExprKind::Identifier(name.clone()), span))
     }

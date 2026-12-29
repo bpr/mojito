@@ -118,7 +118,7 @@ impl Checker<'_> {
                     });
                 };
                 let value = self.conformance_query(subject, traits)?;
-                self.record_member_value(span, value);
+                self.record_member_value(span, value)?;
                 Ok(AstType::bool(self.ctx))
             }
             _ if !kwargs.is_empty() => Err(TypeError::BadCall {

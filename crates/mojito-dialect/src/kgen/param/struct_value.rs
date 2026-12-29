@@ -13,7 +13,7 @@ use mojito_types::ct::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
 
-use super::boolean::image;
+use super::boolean::{domain_type, image};
 use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
 use super::operator::{arithmetic, closed_value, get, machine_type, map_polynomial};
 use super::polynomial::{Polynomial, ZeroTerms};
@@ -271,8 +271,42 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
 
 /// The `Int` whose `_mlir_value` is the storage cast from the `index` `operand`.
 pub fn int_of_index(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
-    let storage = get(ctx, ParamOp::CastFromBuiltin, &[operand])?;
-    create(ctx, IntDomain::Int, storage, None)
+    scalar_from_storage(ctx, get(ctx, ParamOp::CastFromBuiltin, &[operand])?)
+}
+
+/// The `Bool` whose `_mlir_value` is the storage cast from the `i1` `operand`,
+/// `Bool.__init__(out self, value: i1)` folded.
+pub fn bool_of_i1(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
+    scalar_from_storage(ctx, get(ctx, ParamOp::CastFromBuiltin, &[operand])?)
+}
+
+/// The `i1` the `Bool` `operand` is, `Bool.__mlir_i1__` folded.
+pub fn i1_of_bool(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
+    let ty = domain_type(ctx, BoolDomain::Storage);
+    let storage = field(ctx, operand, MLIR_VALUE_FIELD, ty)?;
+    get(ctx, ParamOp::CastToBuiltin, &[storage])
+}
+
+/// The `Int`, `UInt`, or `Bool` created from `storage`, a value of its
+/// `!kgen.scalar` storage: a scalar's own `_mlir_value` is that scalar, and a
+/// sum of storages the sum of the scalars created from them.
+pub fn scalar_from_storage(ctx: &Context, storage: ParamKey) -> Result<ParamKey, ParamError> {
+    let ty = storage.get(ctx).ty;
+    if bool_domain(ctx, ty) == Some(BoolDomain::Storage) {
+        return image(ctx, BoolDomain::Storage, storage, None);
+    }
+    let scalar = match int_domain(ctx, ty) {
+        Some(IntDomain::IntStorage) => IntDomain::Int,
+        Some(IntDomain::UIntStorage) => IntDomain::UInt,
+        _ => {
+            return Err(ParamError::TypeMismatch {
+                operation: "struct value".to_string(),
+                expected: "an `Int`'s or a `UInt`'s storage".to_string(),
+                found: spelled(ctx, ty),
+            });
+        }
+    };
+    create(ctx, scalar, storage, None)
 }
 
 /// The compile-time application of `function` to `args`, which nothing

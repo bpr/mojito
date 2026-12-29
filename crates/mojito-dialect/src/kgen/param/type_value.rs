@@ -44,6 +44,15 @@ pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
     }
 }
 
+/// The type the parameter `key` holds, closed or not: a type constant's or a
+/// shape's. `None` for a value, and for an expression that computes a type.
+pub fn as_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
+    match key.get(ctx).node {
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(ty),
+        _ => None,
+    }
+}
+
 /// The parameter whose type value `ty` is, the inverse of [`resolve`]: a
 /// `!kgen.param`'s own, and any other type's [`type_shape`].
 pub fn type_expr(ctx: &Context, ty: TypeHandle) -> ParamKey {

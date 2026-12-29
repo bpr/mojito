@@ -99,7 +99,7 @@ pub fn bool_at(ctx: &Context, value: ParamKey, to: TypeHandle) -> Result<ParamKe
 
 /// `value` as a value of the declared type `ty`: an exact literal converted,
 /// and a value `ty` already holds as it is.
-fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<PayloadValue> {
+pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<PayloadValue> {
     use PayloadValue as Value;
     let vector = vector(ctx, ty).and_then(|vector| known(ctx, &vector));
     let literal = literal_slot(ctx, ty).map(|(kind, _)| kind);

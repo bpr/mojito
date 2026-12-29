@@ -7,6 +7,9 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::domain::spellable_type;
+use mojito_dialect::kgen::param::list;
+use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
 use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
@@ -531,7 +534,7 @@ impl Checker<'_> {
             {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
-            self.record_folded_builtin_call(expr);
+            self.record_folded_builtin_call(expr)?;
             self.record_at(expr.source_span()).ty = Some(found);
             self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
@@ -769,7 +772,7 @@ impl Checker<'_> {
                     && let Some(pack) = self.type_pack_named(object)
                     && let Some(proposition) = self.compile_typelist_proposition(expr)?
                 {
-                    self.record_pack_proposition_value(expr.source_span(), &pack, proposition)?;
+                    self.record_pack_proposition_value(expr.source_span(), pack, proposition)?;
                     return Ok(AstType::bool(self.ctx));
                 }
                 if let ExprKind::Member { object, field } = &callee.kind
@@ -1011,13 +1014,14 @@ impl Checker<'_> {
                     .or_else(|| self.module_constant_value(name))
                     .or_else(|| self.local_comptime_application(name))
                 {
+                    let read = held(self.seam.param(value))?;
                     let recorded = self.has_fact(&expr.source_span(), |facts| {
                         facts
                             .param_constant()
-                            .is_some_and(|(recorded, _)| *recorded == value)
+                            .is_some_and(|(recorded, _)| *recorded == read)
                     });
                     if !recorded {
-                        self.record_param_read(expr.source_span(), value, None);
+                        self.record_param_read(expr.source_span(), value, None)?;
                     }
                 }
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
@@ -1027,11 +1031,11 @@ impl Checker<'_> {
                 {
                     if self.crosses_to_runtime() {
                         return Err(super::comptime_validation::raw_list_runtime_read(
-                            &mojito_types::param_expr::MetaTy::value(self.held_type(ty)?),
+                            self.ctx, ty.0,
                         ));
                     }
                     if let Some(value) = self.value_parameter_in_scope(name) {
-                        self.record_param_read(expr.source_span(), value, None);
+                        self.record_param_read(expr.source_span(), value, None)?;
                     }
                 }
                 if self.lookup_overloads(name).is_some() {
@@ -1048,10 +1052,13 @@ impl Checker<'_> {
                             // list as the value it is; it has no runtime form.
                             Some(raw) if !self.crosses_to_runtime() => self
                                 .local_comptime_list_type(name)
-                                .or_else(|| raw.meta().value_ty().map(|ty| self.asked(&ty)))
+                                .or_else(|| {
+                                    spellable_type(self.ctx, raw.get(self.ctx).ty).map(AstType)
+                                })
                                 .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
                             Some(raw) => Err(super::comptime_validation::raw_list_runtime_read(
-                                raw.meta(),
+                                self.ctx,
+                                raw.get(self.ctx).ty,
                             )),
                             None => self
                                 .infer_type_list_binding_read(expr, name)
@@ -1080,7 +1087,7 @@ impl Checker<'_> {
             }
             ExprKind::Prefix(op, operand) => {
                 let ty = self.infer_prefix(&expr.source_span(), *op, operand)?;
-                self.record_folded_simd_prefix(expr, *op, operand);
+                self.record_folded_simd_prefix(expr, *op, operand)?;
                 Ok(ty)
             }
             // A `&` composition of traits is a trait read as a value.
@@ -1089,7 +1096,7 @@ impl Checker<'_> {
             }
             ExprKind::Infix(op, left, right) => {
                 let ty = self.infer_infix(Some(expr.source_span()), *op, left, right)?;
-                self.record_folded_simd_operator(expr, *op, left, right);
+                self.record_folded_simd_operator(expr, *op, left, right)?;
                 Ok(ty)
             }
             ExprKind::Call {
@@ -2260,31 +2267,27 @@ impl Checker<'_> {
         index: &Expr,
     ) -> Result<AstType, TypeError> {
         let case = self.compile_dependent_ct_expr(index)?;
-        let (index, payload) =
-            if let Some(known) = case.as_i64().and_then(|case| usize::try_from(case).ok()) {
-                (
-                    VariantIndex::Known(known),
-                    alternatives.get(known).copied().ok_or_else(|| {
-                        TypeError::InvariantViolation(format!(
-                            "enum case {known} is out of range for {} case(s)",
-                            alternatives.len()
-                        ))
-                    })?,
-                )
-            } else {
-                let selected = self
-                    .param_context
-                    .select_as(
-                        self.held_types(alternatives.clone())?,
-                        &case,
-                        &MetaTy::Trait(self.held_type(self.binder_trait_type(&[]))?),
-                    )
-                    .map_err(param_error)?;
-                (
-                    VariantIndex::Expr(case),
-                    self.type_handle(&mojito_types::types::DependentType::resolve(selected))?,
-                )
-            };
+        let (index, payload) = if let Some(known) =
+            (self.constant_int(case)).and_then(|case| usize::try_from(case).ok())
+        {
+            (
+                VariantIndex::Known(known),
+                alternatives.get(known).copied().ok_or_else(|| {
+                    TypeError::InvariantViolation(format!(
+                        "enum case {known} is out of range for {} case(s)",
+                        alternatives.len()
+                    ))
+                })?,
+            )
+        } else {
+            let types: Vec<TypeHandle> = alternatives.iter().map(|ty| ty.0).collect();
+            let bound = self.binder_trait_type(&[]).0;
+            let selected = list::select(self.ctx, &types, case, bound).map_err(param_error)?;
+            (
+                VariantIndex::Expr(held(self.seam.param(case))?),
+                AstType(resolve(self.ctx, selected)),
+            )
+        };
         self.record_variant_op(
             expr.source_span(),
             mojito_checked::checked::VariantOp::Project {
@@ -2593,9 +2596,9 @@ impl Checker<'_> {
             return None;
         }
         let value = self.value_parameter_in_scope(name)?;
-        let ty = value.meta().value_ty()?;
-        self.record_param_read(expr.source_span(), value, None);
-        Some(self.type_handle(&ty))
+        let ty = AstType(spellable_type(self.ctx, value.get(self.ctx).ty)?);
+        let recorded = self.record_param_read(expr.source_span(), value, None);
+        Some(recorded.map(|()| ty))
     }
 
     /// `found`, unless `value` is a run-time call returning `!kgen.deferred`

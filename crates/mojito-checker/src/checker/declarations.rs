@@ -21,7 +21,9 @@ use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, OptionalBinder, OptionalNumber,
     OptionalType, PogDefault, VariadicKind,
 };
-use mojito_dialect::kgen::types::{DeferredType, FuncType, NoneType, ParamType, ParamTypeBody};
+use mojito_dialect::kgen::types::{
+    DeferredType, FuncType, NoneType, ParamListType, ParamType, ParamTypeBody,
+};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, binder_projection, owner_origin, root_and_path,
     untracked,
@@ -29,7 +31,7 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
 };
-use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
@@ -960,8 +962,8 @@ impl Checker<'_> {
             {
                 let earlier = list.params(self.ctx);
                 let types = self.table_scope(self.type_scope(&earlier))?;
-                let values = self.value_scope(&earlier)?;
-                let packs = self.pack_scope(&earlier)?;
+                let values = self.value_scope(&earlier);
+                let packs = self.pack_scope(&earlier);
                 // The list's own level is the innermost open one; a value or
                 // pack level past it is dead ([`Self::pop_param_scope`]).
                 let mut scopes = self.param_scopes.borrow_mut();
@@ -1544,8 +1546,9 @@ impl Checker<'_> {
             return Some((sibling.reference(), bound));
         }
         let parameter = self.trait_valued_binder(name)?;
-        let bound = self.value_type(&parameter)?.metatype_traits(self.ctx)?;
-        Some((parameter.as_decl_ref()?.clone(), bound))
+        let bound = self.value_type(parameter)?.metatype_traits(self.ctx)?;
+        let reference = read_binder(self.ctx, parameter)?.reference();
+        Some((reference.ok()?, bound))
     }
 
     /// The value parameter `tp` classifies to once its type is `ty`.
@@ -1582,15 +1585,15 @@ impl Checker<'_> {
                     let expr = rooted.as_ref().unwrap_or(expr);
                     let compiled = self.compile_dependent_ct_expr(expr)?;
                     Ok::<_, TypeError>(
-                        self.converted_parameter_value(expr, &compiled, ty)
+                        self.converted_parameter_value(expr, compiled, ty)
                             .unwrap_or(compiled),
                     )
                 })
                 .transpose()?,
         };
         let mut value = Parameter::of_value(binder, ty.0).passed(passing(tp));
-        if let Some(default) = &default {
-            value.pog.default = PogDefault::Value(held(self.seam.key(default))?);
+        if let Some(default) = default {
+            value.pog.default = PogDefault::Value(default);
         }
         if tp.name.starts_with('*') {
             value.pog.variadic = VariadicKind::PosVararg;
@@ -1680,27 +1683,24 @@ impl Checker<'_> {
         id: &ParamId,
         bound: &[String],
         expr: &Expr,
-    ) -> Result<ParamExpr, TypeError> {
-        let metatype =
-            |traits: Vec<String>| self.held_type(AstType::trait_metatype(self.ctx, traits));
-        let expected = metatype(bound.to_vec())?;
+    ) -> Result<ParamKey, TypeError> {
+        let metatype = |traits: Vec<String>| AstType::trait_metatype(self.ctx, traits);
+        let expected = metatype(bound.to_vec());
         let mismatch = |found: String| TypeError::ParamValueType {
             callee: super::generics::binder_callee(id),
             param: tp.name.clone(),
-            expected: expected.to_string(),
+            expected: self.spelled_type(expected),
             found,
         };
         let Some(value) = self.trait_value(expr) else {
             let value = self.compile_dependent_ct_expr(expr)?;
-            return Err(mismatch(value.meta().to_string()));
+            return Err(mismatch(self.spelled_kind(value)));
         };
         let value = value?;
         if !self.traits_satisfy(&value.ty, bound) {
-            return Err(mismatch(metatype(value.ty)?.to_string()));
+            return Err(mismatch(self.spelled_type(metatype(value.ty))));
         }
-        self.param_context
-            .constant_as(CtValue::Trait(value.traits), &expected)
-            .map_err(param_error)
+        constant_as(self.ctx, &PayloadValue::Trait(value.traits), expected.0).map_err(param_error)
     }
 
     /// Lower a callable contract with its own `def[...]` binders. They open
@@ -1842,7 +1842,7 @@ impl Checker<'_> {
                 }
             }
             return Ok(made(CallableDefaultPayload::If {
-                condition: held(self.seam.key(&condition))?,
+                condition,
                 then_value: self.compile_callable_default(then_branch, expected, earlier)?,
                 else_value: self.compile_callable_default(else_branch, expected, earlier)?,
             }));
@@ -5249,7 +5249,6 @@ impl Checker<'_> {
         let list = self.type_list_operand(operand)?.ok_or_else(|| {
             TypeError::Unsupported("a spread type argument takes a pack or a type list".to_string())
         })?;
-        let list = held(self.seam.key(&list))?;
         let types = match list::elements(self.ctx, list, None).map_err(param_error)? {
             Some(elements) => elements
                 .into_iter()
@@ -5471,8 +5470,7 @@ impl Checker<'_> {
         self.solve_binders_from_values(params, &mut subst, |index, declared| {
             value_solutions
                 .get(&params.params()[index].param_id())
-                .and_then(|value| self.seam.param(value).ok())
-                .and_then(|value| self.argument_value_ty(&value, declared))
+                .and_then(|value| self.argument_value_ty(value, declared))
         })?;
         unify_through_callable_bounds(self, params, &mut subst)?;
         let mut inferred_packs: HashMap<String, Vec<TypeHandle>> = HashMap::new();
@@ -6070,12 +6068,10 @@ impl Checker<'_> {
             return spread.ok().map(|(element, _)| element);
         }
         match self.value_pack_spread(argument) {
-            Some(pack) => match pack.meta() {
-                mojito_types::param_expr::MetaTy::ParamList(element) => {
-                    self.seam.handle(element.as_value()?).ok()
-                }
-                _ => None,
-            },
+            Some(pack) => dyn_cast::<ParamListType>(self.ctx, pack.get(self.ctx).ty)
+                .map(|list| list.0)
+                .filter(|element| holds_value(self.ctx, *element))
+                .map(AstType),
             None => self.param_arg_value_ty(argument, declared),
         }
     }
@@ -6111,7 +6107,7 @@ impl Checker<'_> {
                 .or_else(|| {
                     self.fold_ct_expr(expr)
                         .ok()
-                        .and_then(|value| self.param_expr_ty(&value, declared))
+                        .and_then(|value| self.param_expr_ty(value, declared))
                 })
                 .or_else(|| self.infer(expr).ok()),
             mojito_ast::ast::ParamArg::Named { value, .. } => {
@@ -6748,7 +6744,7 @@ impl Checker<'_> {
                             .then(|| argument.clone())
                     })
                     .collect();
-                let count = self.constant_argument(CtValue::Int(count as i64))?;
+                let count = self.constant_argument(PayloadValue::Int(count as i64))?;
                 let counted: Vec<PayloadTyArg> = mask
                     .iter()
                     .map(|slot| match slot {
@@ -7613,7 +7609,7 @@ impl Checker<'_> {
                     && type_list.is_none()
                     && let Some(list) = self
                         .value_pack_spread(argument)
-                        .map(|pack| self.value_argument(&pack))
+                        .map(|pack| Ok(self.value_argument(pack)))
                         .or_else(|| {
                             self.parameter_list_spread(argument)
                                 .map(|spread| spread.map(|(_, raw)| raw))

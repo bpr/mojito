@@ -299,7 +299,7 @@ impl Checker<'_> {
         let params = info.params.generator(self.ctx);
         let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
             .and_then(|(_, param)| origin_number(param))?;
-        let applied = self.type_handle(value.meta().as_value()?).ok()?;
+        let applied = self.value_type(value.key())?;
         let applied = applied.dyn_cast::<StructType>(self.ctx)?;
         if applied.symbol != LangItem::Origin.linked() {
             return None;
@@ -358,7 +358,7 @@ impl Checker<'_> {
         let (declared, body) = self.origin_generator(expr)?;
         let params = declared.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let applied = self.type_handle(body.meta().as_value()?).ok()?;
+        let applied = self.value_type(body)?;
         let applied = applied.non_pointer_struct(self.ctx)?;
         let (binder, path) = applied.args.iter().find_map(|argument| {
             let (root, path) = root_and_path(self.ctx, argument.as_origin()?);
@@ -439,20 +439,17 @@ impl Checker<'_> {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
         };
-        let applied = match (value.meta().as_value())
-            .map(|ty| self.type_handle(ty))
-            .transpose()
-        {
-            Ok(applied) => applied,
-            Err(error) => return Some(Err(error)),
-        };
-        let origin = applied
+        let origin = self
+            .value_type(value)
             .and_then(|ty| ty.non_pointer_struct(self.ctx))
             .filter(|applied| self.is_library_origin(&applied.symbol))
             .and_then(|applied| applied.args.iter().find_map(PayloadTyArg::as_origin));
         let unbound = || TypeError::TypeMismatch {
             expected: "an applied 'Origin' value".to_string(),
-            found: format!("'{value}', whose origin the application leaves unbound"),
+            found: format!(
+                "'{}', whose origin the application leaves unbound",
+                self.printer().source(value)
+            ),
             context: "explicit origin argument".to_string(),
         };
         Some(match origin {
@@ -1193,7 +1190,7 @@ impl Checker<'_> {
     /// The declared binders and value of the `Origin`-valued comptime alias
     /// or struct member `expr` applies (`Elem[...]`, `H[Int]._InteriorOrigin
     /// [...]`). `None` when `expr` applies no such generator.
-    fn origin_generator(&self, expr: &Expr) -> Option<(TableParams, ParamExpr)> {
+    fn origin_generator(&self, expr: &Expr) -> Option<(TableParams, ParamKey)> {
         let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &expr.kind
         else {
             return None;
@@ -1221,11 +1218,10 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        body.meta()
-            .as_value()
-            .and_then(|ty| ty.kind().as_non_pointer_struct())
-            .is_some_and(|(head, _)| self.is_library_origin(head))
-            .then(|| (decls.clone(), body.clone()))
+        self.value_type(body.key())
+            .and_then(|ty| ty.non_pointer_struct(self.ctx))
+            .is_some_and(|applied| self.is_library_origin(&applied.symbol))
+            .then(|| (decls.clone(), body.key()))
     }
 
     /// [`Self::named_origin_value`] under `bindings`, the arguments an
@@ -1610,14 +1606,14 @@ impl Checker<'_> {
 
     /// The step into the owned interior the compile-time `tag` names.
     fn interior_step(&self, tag: &Expr) -> Result<PayloadSeg, TypeError> {
-        PayloadTag::of(self.ctx, held(self.seam.key(&self.fold_ct_expr(tag)?))?)
+        PayloadTag::of(self.ctx, self.fold_ct_expr(tag)?)
             .map(PayloadSeg::Interior)
             .map_err(crate::checker::annotations::param_error)
     }
 
     /// The step into the element the compile-time `index` names.
     fn element_step(&self, index: &Expr) -> Result<PayloadSeg, TypeError> {
-        PayloadIndex::of(self.ctx, held(self.seam.key(&self.fold_ct_expr(index)?))?)
+        PayloadIndex::of(self.ctx, self.fold_ct_expr(index)?)
             .map(PayloadSeg::Element)
             .map_err(crate::checker::annotations::param_error)
     }

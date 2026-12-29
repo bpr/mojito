@@ -57,8 +57,8 @@ impl Checker<'_> {
     }
 
     /// A use of the parameter `param`'s value ([`DeclaredParam::read`]).
-    pub(super) fn param_read(&self, param: &DeclaredParam<'_>) -> Result<ParamExpr, TypeError> {
-        held(self.seam.param(param.read(self.ctx)))
+    pub(super) fn param_read(&self, param: &DeclaredParam<'_>) -> ParamKey {
+        param.read(self.ctx)
     }
 
     /// The type of the value parameter `param`, or the trait of a type one.
@@ -112,17 +112,11 @@ impl Checker<'_> {
     }
 
     /// The value a value parameter bound to `argument` takes, or the error
-    /// [`ParamContext::constant`] gives where it has none.
+    /// [`constant_of`] gives where it has none.
     pub(super) fn bound_key(&self, argument: &PayloadTyArg) -> Result<ParamKey, ParamError> {
         argument
             .bound_value(self.ctx)
             .ok_or_else(|| ParamError::NotConstant(self.printer().source(argument).to_string()))
-    }
-
-    /// [`Self::bound_key`], as the check's rules over a `ParamExpr` read it.
-    pub(super) fn bound_expr(&self, argument: &PayloadTyArg) -> Result<ParamExpr, ParamError> {
-        self.bound_key(argument)
-            .and_then(|value| self.seam.param(value).map_err(ParamError::Unsupported))
     }
 
     /// The mutability the `Bool` parameter `binder` decides.
@@ -151,10 +145,7 @@ impl Checker<'_> {
     /// upstream's is. A pack, one of callables among them, is its visible
     /// parameter (`vs: ParameterList[T, vs.values]`, `Ts: TypeList[Tr,
     /// Ts.values]`), whose list [`Self::pack_scope`] maps the same name to.
-    pub(super) fn value_scope(
-        &self,
-        params: &DeclaredParams<'_>,
-    ) -> Result<HashMap<String, ParamExpr>, TypeError> {
+    pub(super) fn value_scope(&self, params: &DeclaredParams<'_>) -> HashMap<String, ParamKey> {
         let ctx = self.ctx;
         let unplaced = |param: &DeclaredParam<'_>| {
             param.is_variadic() && param.is_callable(ctx) && param.pack_list(ctx).is_none()
@@ -162,23 +153,20 @@ impl Checker<'_> {
         (params.params().iter())
             .filter(|param| !matches!(param.decl, DeclExtra::Type { .. }))
             .filter(|param| !param.is_pack_list() && !unplaced(param))
-            .map(|param| Ok((spelled(param), self.param_read(param)?)))
+            .map(|param| (spelled(param), self.param_read(param)))
             .collect()
     }
 
     /// The variadic packs a declaration's own parameters open, type and value
     /// packs alike, each as the reference to its list an element of the pack
     /// indexes: what upstream types a `TypeList` or a `ParameterList`.
-    pub(super) fn pack_scope(
-        &self,
-        params: &DeclaredParams<'_>,
-    ) -> Result<HashMap<String, ParamExpr>, TypeError> {
+    pub(super) fn pack_scope(&self, params: &DeclaredParams<'_>) -> HashMap<String, ParamKey> {
         let ctx = self.ctx;
         (params.params().iter())
             .filter(|param| param.is_variadic() && !param.is_pack_list())
             .map(|param| {
                 let list = params.list_of(ctx, param).unwrap_or(param);
-                Ok((spelled(param), self.param_read(list)?))
+                (spelled(param), self.param_read(list))
             })
             .collect()
     }
@@ -187,12 +175,9 @@ impl Checker<'_> {
 impl Checker<'_> {
     /// The list of the pack `name` of the struct whose members are being
     /// checked, as [`Self::pack_scope`] holds it.
-    pub(super) fn self_pack(&self, name: &str) -> Option<ParamExpr> {
+    pub(super) fn self_pack(&self, name: &str) -> Option<ParamKey> {
         let params = self.self_params.generator(self.ctx);
-        (self
-            .pack_scope(&DeclaredParams::new(self.ctx, &params))
-            .ok()?)
-        .remove(name)
+        (self.pack_scope(&DeclaredParams::new(self.ctx, &params))).remove(name)
     }
 }
 

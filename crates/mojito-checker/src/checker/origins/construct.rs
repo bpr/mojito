@@ -14,9 +14,8 @@ use mojito_dialect::kgen::param::boolean::{
     as_bool, bool_constant, mutability_read, read_binder, truth,
 };
 use mojito_dialect::kgen::param::conversion::bool_at;
-use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::param::value::unsolved;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OwnerId, PayloadSeg, binder_origin, binder_projection, cast_parts,
@@ -1355,7 +1354,6 @@ impl Checker<'_> {
                 .map(|param| PayloadBinder::from_ref(&param.reference()))
         };
         self.value_parameter_in_scope(name)
-            .and_then(|read| self.seam.key(&read).ok())
             .and_then(|read| read_binder(self.ctx, read))
             .filter(|binder| !binder.is_unbound())
             .cloned()
@@ -1389,7 +1387,6 @@ impl Checker<'_> {
     pub(in crate::checker) fn mutability_binder_read(&self, binder: &ParamRef) -> Option<ParamKey> {
         self.own_struct_binder_read(binder).or_else(|| {
             let read = self.value_parameter_in_scope(&binder.name)?;
-            let read = self.seam.key(&read).ok()?;
             read_binder(self.ctx, read)
                 .is_some_and(|read| is_declared_by(read, &binder.id))
                 .then_some(read)

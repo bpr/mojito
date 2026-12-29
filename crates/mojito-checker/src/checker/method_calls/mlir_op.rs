@@ -18,6 +18,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::list::pointer_remove;
+use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::types::{PointerType, StringType, StructType as LiteralStructType};
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_dialect::mojito::IndexType;
@@ -288,11 +290,8 @@ impl Checker<'_> {
             .ok_or_else(not_pointers)?;
         let loaded = match elements.as_slice() {
             [spread] if let Some(list) = spread.list_spread(ctx) => {
-                let pointees = self
-                    .param_context
-                    .list_pointer_remove(&held(self.seam.param(list))?)
-                    .map_err(|_| not_pointers())?;
-                self.param_list_tuple(&pointees, operand)?
+                let pointees = pointer_remove(ctx, list).map_err(|_| not_pointers())?;
+                self.param_list_tuple(pointees, operand)?
             }
             _ => {
                 let pointees = elements
@@ -419,7 +418,7 @@ impl Checker<'_> {
         };
         let built = self.compile_dependent_ct_expr(index)?;
         if !self
-            .value_type(&built)
+            .value_type(built)
             .is_some_and(|ty| ty.is_int(self.ctx) || ty.is_int_literal(self.ctx))
         {
             return Err(invalid("attribute 'index' takes a compile-time 'Int'"));
@@ -434,7 +433,9 @@ impl Checker<'_> {
         };
         self.record_mlir_op(
             span.clone(),
-            mojito_checked::checked::MlirOpKind::StructExtract { index: built },
+            mojito_checked::checked::MlirOpKind::StructExtract {
+                index: held(self.seam.param(built))?,
+            },
         );
         Ok(result)
     }
@@ -528,7 +529,7 @@ impl Checker<'_> {
             )));
         }
         let built = self.compile_dependent_ct_expr(count)?;
-        if !self.value_type(&built).is_some_and(|ty| ty.is_int(ctx)) {
+        if !self.value_type(built).is_some_and(|ty| ty.is_int(ctx)) {
             return Err(invalid(
                 "attribute 'inlineCount' takes a compile-time 'Int'",
             ));
@@ -536,7 +537,7 @@ impl Checker<'_> {
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::SourceLoc {
-                inline_count: built,
+                inline_count: held(self.seam.param(built))?,
             },
         );
         Ok(result)
@@ -604,17 +605,18 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(value)?
         };
-        let element = value.meta().as_value().cloned().ok_or_else(|| {
+        let element = self.value_type(value).ok_or_else(|| {
             invalid(format!(
                 "attribute 'value' must be a compile-time value, but got '{}'",
-                value.meta()
+                self.spelled_kind(value)
             ))
         })?;
         self.record_mlir_op(
             span.clone(),
-            mojito_checked::checked::MlirOpKind::GlobalConstant { value },
+            mojito_checked::checked::MlirOpKind::GlobalConstant {
+                value: held(self.seam.param(value))?,
+            },
         );
-        let element = self.type_handle(&element)?;
         let space = PayloadAddressSpace::Known(0);
         Ok(AstType(PointerType::get(self.ctx, element.0, space).into()))
     }
@@ -648,11 +650,8 @@ impl Checker<'_> {
         if !args.is_empty() || !kwargs.is_empty() {
             return Err(invalid("op requires zero operands".to_string()));
         }
-        let value = self
-            .param_context
-            .constant(CtValue::Index(op.value()))
-            .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-        self.record_param_read(span.clone(), value, None);
+        let value = self.ct_param(PayloadValue::Index(op.value()))?;
+        self.record_param_read(span.clone(), value, None)?;
         Ok(AstType::index(self.ctx))
     }
 
@@ -716,10 +715,9 @@ impl Checker<'_> {
         }
         match self.compile_dependent_ct_expr(operand) {
             Ok(string) => {
-                let value = self
-                    .param_context
-                    .op(op, &[string])
+                let value = operator::get(self.ctx, op, &[string])
                     .map_err(|error| TypeError::Unsupported(error.to_string()))?;
+                let value = held(self.seam.param(value))?;
                 self.record_at(span.clone()).operation = Some(Box::new(
                     mojito_checked::checked::DecidedOp::ParamConstant {
                         value,
