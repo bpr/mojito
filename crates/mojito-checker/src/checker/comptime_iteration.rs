@@ -6,11 +6,12 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::value::decl_ref;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at, uncast};
 use mojito_dialect::mojito::VariadicPackType;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::param_expr::MetaTy;
 
 impl Checker<'_> {
     /// Check a `comptime for` over `iter` by upstream's iterator protocol:
@@ -31,45 +32,42 @@ impl Checker<'_> {
             let _position = self.comptime_position();
             self.comptime_iterator_protocol(source, iter)?
         };
-        let binder = self.comptime_iterator_binder(source, &iterator_ty);
-        let reference = binder.as_decl_ref().cloned().ok_or_else(|| {
-            TypeError::InvariantViolation("a comptime for iterator binder is no reference".into())
-        })?;
-        let key = reference.id.owner.to_string();
-        let iterator_shape = self.param_context.type_shape(iterator_ty.clone());
-        let stub = |item: LangItem, meta| {
-            self.param_context.apply(
-                item.linked(),
-                &[iterator_shape.clone(), binder.clone()],
-                meta,
-            )
+        // Upstream's mangled `iter` parameter: the loop's iterable names it, as
+        // it names an element binder.
+        let binder = PayloadBinder {
+            owner: comptime_validation::comptime_for_owner(source),
+            slot: 0,
+            name: "$iter".to_string(),
         };
-        let has_next = stub(
-            LangItem::ParamforHasNext,
-            mojito_types::param_expr::MetaTy::value(Ty::bool()),
-        );
-        let next_iter = stub(
-            LangItem::ParamforNextIter,
-            mojito_types::param_expr::MetaTy::value(iterator_ty.clone()),
-        );
-        let element = stub(
-            LangItem::ParamforNextValue,
-            mojito_types::param_expr::MetaTy::value(element_ty.clone()),
-        );
+        let reference = held(
+            binder
+                .reference()
+                .map_err(|error| error.disp(self.ctx).to_string()),
+        )?;
+        let key = binder.owner.clone();
+        let iterator = decl_ref(self.ctx, binder, value_type(self.ctx, iterator_ty.0));
+        let stub = |item: LangItem, ty| {
+            let arguments = vec![self.shape(iterator_ty), iterator];
+            self.callable_application(item.linked(), arguments, ty)
+        };
+        let has_next = stub(LangItem::ParamforHasNext, AstType::bool(self.ctx));
+        let next_iter = stub(LangItem::ParamforNextIter, iterator_ty);
+        let element = stub(LangItem::ParamforNextValue, element_ty);
         let initial = self
-            .named_application(iter, &names_read(iter), iterator_ty.clone())
+            .named_application(iter, &names_read(iter), iterator_ty)
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a comptime for iterator names no function".into())
             })?;
-        self.record_spelled_construction(source, call, self.type_handle(&iterator_ty)?)?;
-        self.record_at(source.source_span()).comptime_iteration =
-            Some(Box::new(mojito_checked::checked::ComptimeIteration {
-                binder: reference.clone(),
-                initial,
-                has_next,
-                next_iter,
-                next_value: element.clone(),
-            }));
+        self.record_spelled_construction(source, call, iterator_ty)?;
+        let recorded = |value| held(self.seam.param(value));
+        let iteration = mojito_checked::checked::ComptimeIteration {
+            binder: reference.clone(),
+            initial: recorded(initial)?,
+            has_next: recorded(has_next)?,
+            next_iter: recorded(next_iter)?,
+            next_value: recorded(element)?,
+        };
+        self.record_at(source.source_span()).comptime_iteration = Some(Box::new(iteration));
         let before = self.uninitialized.borrow().clone();
         self.push_scope();
         if let Some(bindings) = self.compile_time_bindings.last_mut() {
@@ -77,39 +75,24 @@ impl Checker<'_> {
         }
         let level = self.param_depth().saturating_sub(1);
         if let Some(scope) = self.local_comptime_parameters.last_mut() {
-            scope.insert(var.to_string(), (level, held(self.seam.key(&element))?));
+            scope.insert(var.to_string(), (level, element));
         }
         // The iterator is a binder in scope, which a function lifted in the
         // body over the variable takes; no spelling names it.
-        let scoped = held(self.seam.key(&binder))?;
         self.edit_innermost_value_scope(|scope| {
-            scope.insert(key.clone(), scoped);
+            scope.insert(key.clone(), iterator);
         });
-        let iterator = self.type_handle(&iterator_ty)?;
-        let index = Parameter::of_value(&reference, iterator.0);
-        let result = self
-            .declare_immutable(var, self.type_handle(&element_ty)?)
-            .and_then(|()| {
-                self.record_statement_binding(stmt, var);
-                self.in_comptime_loop(index, |checker| checker.check_block(body, ret, true))
-            });
+        let index = Parameter::of_value(&reference, iterator_ty.0);
+        let result = self.declare_immutable(var, element_ty).and_then(|()| {
+            self.record_statement_binding(stmt, var);
+            self.in_comptime_loop(index, |checker| checker.check_block(body, ret, true))
+        });
         self.edit_innermost_value_scope(|scope| {
             scope.remove(&key);
         });
         self.pop_scope();
         *self.uninitialized.borrow_mut() = before;
         result
-    }
-
-    /// The compile-time binder of a `comptime for` iterator of type
-    /// `iterator`, upstream's mangled `iter` parameter: the loop's iterable
-    /// names it, as it names an element binder.
-    fn comptime_iterator_binder(&self, iter: &Expr, iterator: &Ty) -> ParamExpr {
-        self.param_context.decl_ref(
-            ParamId::new(&comptime_validation::comptime_for_owner(iter), 0),
-            "$iter",
-            MetaTy::value(iterator.clone()),
-        )
     }
 
     /// Type upstream's desugaring of a `comptime for` over `iter`: the
@@ -125,7 +108,7 @@ impl Checker<'_> {
         &self,
         source: &Expr,
         iter: &Expr,
-    ) -> Result<(Expr, Ty, Ty), TypeError> {
+    ) -> Result<(Expr, AstType, AstType), TypeError> {
         let ty = self.infer(iter)?;
         let iterable = ty;
         // A homogeneous variadic is upstream's `VariadicList`, which
@@ -175,14 +158,13 @@ impl Checker<'_> {
             let (root, _) = root_and_path(self.ctx, uncast(self.ctx, origin));
             place_owner(self.ctx, root).map(|_| storage)
         });
-        let iterator_ty = self.held_type(iterator)?;
         let known = self
             .comptime_iterator_elements
             .borrow()
             .get(&iterator.0)
             .copied();
         if let Some(element) = known {
-            return Ok((call, iterator_ty, self.held_type(element)?));
+            return Ok((call, iterator, element));
         }
         let entry = LangItem::ParamforNextValue;
         if !self.binds(entry.linked()) {
@@ -223,7 +205,7 @@ impl Checker<'_> {
         self.comptime_iterator_elements
             .borrow_mut()
             .insert(iterator.0, element_ty);
-        Ok((call, iterator_ty, self.held_type(element_ty)?))
+        Ok((call, iterator, element_ty))
     }
 
     /// The iterable a not-iterable rejection names: a compile-time tuple

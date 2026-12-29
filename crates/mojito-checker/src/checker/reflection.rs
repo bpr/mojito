@@ -1,6 +1,6 @@
 //! Reflection under the checker, the one answerer above `native::mono`: a
 //! `reflect[T]` query is answered from the struct table when its subject is a
-//! registered struct whose fields have resolved, and as a `ParamKind::Reflect`
+//! registered struct whose fields have resolved, and as a `PayloadNode::Reflect`
 //! node when the subject is still a parameter or is a struct whose own member
 //! reads it while its fields resolve, so a body reading a reflection handle
 //! validates with its parameters symbolic. The emitter carries a node as the
@@ -13,15 +13,18 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ReflectedFieldStep;
-use mojito_dialect::kgen::param::PayloadReflect;
-use mojito_dialect::kgen::param::list::list_get;
-use mojito_dialect::kgen::param::type_value::reflection_value;
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::list::{known_types, list_get, select};
+use mojito_dialect::kgen::param::struct_value::field as struct_field;
+use mojito_dialect::kgen::param::type_value::{as_type, reflect, reflection_value};
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode, PayloadReflect, PayloadTypeName};
+use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::lit::origin::static_at;
 use mojito_dialect::lit::types::{StructType, TraitType};
 use mojito_dialect::reflected_names::reflected_type_name;
-use mojito_types::param_expr::{MetaTy, ParamKind, ReflectQuery, TypeNameForm};
+use mojito_types::ct::LITERAL_VALUE_MEMBER;
+use mojito_types::param_expr::ParamError;
 
 impl Checker<'_> {
     /// The type of a reflection read in a value position: a count, an index,
@@ -53,41 +56,25 @@ impl Checker<'_> {
                 match self.reflection_query_of(expr)? {
                     Some((subject, query)) => {
                         let value = self.eval_reflection(subject, query.clone())?;
-                        let names = (query == ReflectQuery::FieldNames)
-                            .then(|| self.reflected_names_array_ty(&value))
-                            .transpose()?
+                        let names = (query == PayloadReflect::FieldNames)
+                            .then(|| self.reflected_names_array_ty(value))
                             .flatten();
                         let ty = match names {
                             Some(ty) => ty,
-                            None => self.reflection_value_ty(subject, &query, &value)?,
+                            None => self.reflection_value_ty(subject, &query, value)?,
                         };
-                        self.record_reflection_value(expr, &value)?;
+                        self.record_reflection_value(expr, value)?;
                         Ok(Some(ty))
                     }
                     None => Ok(None),
                 }
             }
             ExprKind::Index { object, index } => match self.reflection_list(object)? {
-                Some((ReflectQuery::FieldNames, list)) => {
-                    self.reject_bound_list_crossing(object, &list)?;
+                Some((PayloadReflect::FieldNames, list)) => {
+                    self.reject_bound_list_crossing(object, list)?;
                     let index = self.reflection_index(index)?;
-                    // An element is the `StaticString` of the field's
-                    // name, as upstream's list of `StaticString`s holds.
-                    let list = self.expr_param(held(self.seam.key(&list))?)?;
-                    let list = held(self.seam.param(list))?;
-                    let string = self.held_type(StringType::get(self.ctx))?;
-                    let name = self
-                        .param_context
-                        .list_get(&list, &index)
-                        .and_then(|element| {
-                            self.param_context.field(
-                                &element,
-                                mojito_types::ct::LITERAL_VALUE_MEMBER,
-                                mojito_types::param_expr::MetaTy::value(string),
-                            )
-                        });
-                    let name = self.static_string_of(name.map_err(param_error)?)?;
-                    self.record_reflection_value(expr, &self.param_context.argument_node(name))?;
+                    let name = self.reflected_name_at(list, index)?;
+                    self.record_reflection_value(expr, name)?;
                     Ok(Some(self.static_string_ty()))
                 }
                 Some(_) => Err(TypeError::NotComptime(
@@ -122,9 +109,10 @@ impl Checker<'_> {
                 && kwargs.is_empty()
                 && let [ParamArg::Value(index)] = param_args.as_slice()
                 && let Some(bound) = self.local_comptime_value(name)
-                && let Some((ReflectQuery::FieldTypes, list)) = self.reflection_list(bound)? =>
+                && let Some((PayloadReflect::FieldTypes, list)) =
+                    self.reflection_list(bound)? =>
             {
-                let element = self.reflection_list_element(&list, index)?;
+                let element = self.reflection_list_element(list, index)?;
                 self.construct_dependent(expr.source_span(), element)
                     .map(Some)
             }
@@ -155,12 +143,12 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         subject: AstType,
-        form: TypeNameForm,
+        form: PayloadTypeName,
     ) -> Result<AstType, TypeError> {
-        let query = ReflectQuery::TypeName(form);
+        let query = PayloadReflect::TypeName(form);
         let value = self.eval_reflection(subject, query.clone())?;
-        let ty = self.reflection_value_ty(subject, &query, &value)?;
-        self.record_param_value(span, &value)?;
+        let ty = self.reflection_value_ty(subject, &query, value)?;
+        self.record_param_value(span, value)?;
         Ok(ty)
     }
 
@@ -176,14 +164,14 @@ impl Checker<'_> {
         operand: &Expr,
     ) -> Result<Option<AstType>, TypeError> {
         match self.reflection_list(operand)? {
-            Some((ReflectQuery::FieldNames, list)) => {
-                let ty = self.reflected_names_array_ty(&list)?.ok_or_else(|| {
+            Some((PayloadReflect::FieldNames, list)) => {
+                let ty = self.reflected_names_array_ty(list).ok_or_else(|| {
                     TypeError::NotComptime(
                         "materialize[...]() of a field-name list whose length is unknown"
                             .to_string(),
                     )
                 })?;
-                self.record_param_value(span.clone(), &list)?;
+                self.record_param_value(span.clone(), list)?;
                 Ok(Some(ty))
             }
             Some(_) => Err(TypeError::NotComptime(
@@ -196,7 +184,7 @@ impl Checker<'_> {
     /// The compile-time value of a reflection query, or of the length of a
     /// reflected list (`len(names)`, `names.length`), for the constant and
     /// dependent-expression evaluators. `None` when `expr` is neither.
-    pub(super) fn eval_reflection_expr(&self, expr: &Expr) -> Result<Option<ParamExpr>, TypeError> {
+    pub(super) fn eval_reflection_expr(&self, expr: &Expr) -> Result<Option<ParamKey>, TypeError> {
         if let Some((subject, query)) = self.reflection_query_of(expr)? {
             return self.eval_reflection(subject, query).map(Some);
         }
@@ -217,7 +205,7 @@ impl Checker<'_> {
         };
         Ok(self
             .reflection_list(measured)?
-            .and_then(|(_, list)| self.reflection_list_count(&list)))
+            .and_then(|(_, list)| self.reflection_list_count(list)))
     }
 
     /// The type a reflection handle chain denotes in a compile-time position
@@ -231,8 +219,8 @@ impl Checker<'_> {
             },
             ExprKind::Member { object, field } if field == "T" => self.reflection_handle(object),
             ExprKind::Index { object, index } => match self.reflection_list(object)? {
-                Some((ReflectQuery::FieldTypes, list)) => {
-                    self.reflection_list_element(&list, index).map(Some)
+                Some((PayloadReflect::FieldTypes, list)) => {
+                    self.reflection_list_element(list, index).map(Some)
                 }
                 _ => Ok(None),
             },
@@ -258,7 +246,7 @@ impl Checker<'_> {
     /// Answer a query: from the struct table for a registered struct (its
     /// arguments, symbolic or not, bind the field types), `SIMD` included,
     /// so a scalar answers from `SIMD`'s one `_mlir_value` field as at the
-    /// pin; `True` for `is_struct()` of any other closed type; and a `ParamKind::Reflect`
+    /// pin; `True` for `is_struct()` of any other closed type; and a [`PayloadNode::Reflect`]
     /// node for a subject that is still a parameter. A struct whose fields
     /// have yet to resolve has no table to answer from: a struct member's
     /// query is the node too, which mono folds, as upstream's member is
@@ -269,63 +257,64 @@ impl Checker<'_> {
     pub(super) fn eval_reflection(
         &self,
         subject: AstType,
-        query: ReflectQuery,
-    ) -> Result<ParamExpr, TypeError> {
-        let open = self.is_open_subject(subject) || subject.is_symbolic(self.ctx);
-        let shape = held(self.seam.param(self.shape(subject)))?;
-        let node = |query| self.param_context.reflect_query(&shape, query);
-        if matches!(query, ReflectQuery::TypeName(_)) {
-            let name = if open {
-                node(query)
-            } else {
-                let name = self.closed_reflection(subject, &query, None)?;
-                self.param_context
-                    .constant(held(self.seam.constant(&name))?)
-                    .map_err(param_error)?
-            };
-            return self
-                .static_string_of(name)
-                .map(|name| self.param_context.argument_node(name));
+        query: PayloadReflect,
+    ) -> Result<ParamKey, TypeError> {
+        let named = matches!(query, PayloadReflect::TypeName(_));
+        if !named
+            && self.self_ty.is_none()
+            && let Some((_, info)) = self.reflected_struct(subject)
+            && !info.fields_resolved()
+        {
+            info.fields.demand();
+            return Err(TypeError::NotComptime(format!(
+                "the fields of '{}' are not resolved yet",
+                self.spelled_type(subject)
+            )));
         }
-        let fields = match self.reflected_struct(subject) {
-            Some((_, info)) if !info.fields_resolved() => {
-                if self.self_ty.is_none() {
-                    info.fields.demand();
-                    return Err(TypeError::NotComptime(format!(
-                        "the fields of '{}' are not resolved yet",
-                        self.spelled_type(subject)
-                    )));
-                }
-                return Ok(self.param_context.argument_node(node(query)));
-            }
-            Some((applied, info)) => Some(self.fields_at(&applied, info)),
-            None if open => return Ok(self.param_context.argument_node(node(query))),
-            None => None,
-        };
-        let value = self.closed_reflection(subject, &query, fields.as_deref())?;
-        self.reflection_answer(&value)
+        let answer = self.get_and_fold(reflect(self.ctx, self.shape(subject), query))?;
+        if named {
+            return self.static_string_of(answer);
+        }
+        Ok(answer)
     }
 
-    /// The answer to `query` of the closed type `subject`, a struct of the
-    /// fields `fields`.
-    fn closed_reflection(
+    /// What the struct table answers to `query` of the type `subject`: `None`
+    /// while the type is a parameter, or a struct whose fields have yet to
+    /// resolve.
+    pub(super) fn reflection_answer(
         &self,
-        subject: AstType,
-        query: &ReflectQuery,
-        fields: Option<&[(String, TypeHandle)]>,
-    ) -> Result<PayloadValue, TypeError> {
+        subject: ParamKey,
+        query: &PayloadReflect,
+    ) -> Replaced<PayloadValue> {
+        let Some(subject) = as_type(self.ctx, subject).map(AstType) else {
+            return Ok(None);
+        };
+        let open = self.is_open_subject(subject) || subject.is_symbolic(self.ctx);
+        let fields = match self.reflected_struct(subject) {
+            _ if matches!(query, PayloadReflect::TypeName(_)) => {
+                if open {
+                    return Ok(None);
+                }
+                None
+            }
+            Some((_, info)) if !info.fields_resolved() => return Ok(None),
+            Some((applied, info)) => Some(self.fields_at(&applied, info)),
+            None if open => return Ok(None),
+            None => None,
+        };
         reflection_value(
             self.ctx,
             subject.0,
-            &PayloadReflect::from_query(query),
-            fields,
+            query,
+            fields.as_deref(),
             &|ty, form| {
                 reflected_type_name(self.ctx, ty, form, &|name| {
                     self.structs.get(name).map(|info| info.module.clone())
                 })
             },
         )
-        .map_err(|error| TypeError::NotComptime(error.to_string()))
+        .map(Some)
+        .map_err(ParamError::Reflect)
     }
 
     /// Whether the reflection subject `ty` is itself a parameter, `Self`, or
@@ -355,40 +344,10 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// The node a closed subject's answer is: a list of field types,
-    /// which may still hold a parameter (`Self.T`), is one type list
-    /// ([`ParamContext::type_list`]), as upstream's list over a parameter is
-    /// one attribute; any other answer its constant.
-    ///
-    /// [`ParamContext::type_list`]: mojito_types::param_expr::ParamContext::type_list
-    fn reflection_answer(&self, value: &PayloadValue) -> Result<ParamExpr, TypeError> {
-        let types = match value {
-            PayloadValue::Tuple(values) => values
-                .iter()
-                .map(|value| match value {
-                    PayloadValue::Type(ty) => Some(*ty),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>(),
-            _ => None,
-        };
-        let Some(types) = types else {
-            return held(self.seam.constant(value))
-                .map(|value| self.param_context.value_argument(value));
-        };
-        let types = types
-            .into_iter()
-            .map(|ty| self.held_type(ty))
-            .collect::<Result<_, _>>()?;
-        Ok(self
-            .param_context
-            .argument_node(self.param_context.type_list(types)))
-    }
-
     /// `StaticString(_kgen=name)`, the application of `StringSpan`'s
     /// `!kgen.string` initializer the elaborator applies once `name` is
     /// closed, as upstream's `name()` and `base_name()` construct one.
-    pub(super) fn static_string_of(&self, name: ParamExpr) -> Result<ParamExpr, TypeError> {
+    pub(super) fn static_string_of(&self, name: ParamKey) -> Result<ParamKey, TypeError> {
         let owner = LangItem::StringSpan.linked();
         let initializer = self
             .structs
@@ -406,15 +365,15 @@ impl Checker<'_> {
                     "reflect[T].name() needs StringSpan's '_kgen' initializer".to_string(),
                 )
             })?;
-        let static_string = self.held_type(self.static_string_ty())?;
-        Ok(self.param_context.apply(
+        let static_string = self.static_string_ty();
+        Ok(self.callable_application(
             &mojito_symbol::symbol::qualified_method_symbol(
                 owner,
                 "__init__",
                 initializer.overload.as_deref(),
             ),
-            &[self.param_context.type_shape(static_string.clone()), name],
-            mojito_types::param_expr::MetaTy::value(static_string),
+            vec![self.shape(static_string), name],
+            static_string,
         ))
     }
 
@@ -488,7 +447,7 @@ impl Checker<'_> {
         };
         let index = self.reflection_index(index)?;
         let (step, field_ty) = if let Some(fields) = self.reflected_fields(subject)?
-            && let Some(position) = index.as_i64()
+            && let Some(position) = self.constant_int(index)
         {
             let (name, ty) = usize::try_from(position)
                 .ok()
@@ -502,9 +461,9 @@ impl Checker<'_> {
                 })?;
             (ReflectedFieldStep::Named(name.clone()), AstType(*ty))
         } else {
-            let list = self.eval_reflection(subject, ReflectQuery::FieldTypes)?;
-            let ty = self.reflection_list_get(&list, &index)?;
-            (ReflectedFieldStep::At(index), ty)
+            let list = self.eval_reflection(subject, PayloadReflect::FieldTypes)?;
+            let ty = self.reflection_list_get(list, index)?;
+            (ReflectedFieldStep::At(held(self.seam.param(index))?), ty)
         };
         let actual = self.argument_reference_actual(argument)?;
         let referent = AstType(actual.referent);
@@ -554,7 +513,7 @@ impl Checker<'_> {
     fn reflection_query_of(
         &self,
         expr: &Expr,
-    ) -> Result<Option<(AstType, ReflectQuery)>, TypeError> {
+    ) -> Result<Option<(AstType, PayloadReflect)>, TypeError> {
         match &expr.kind {
             ExprKind::Identifier(name) => match self.local_comptime_value(name) {
                 Some(bound) => self.reflection_query_of(bound),
@@ -572,7 +531,7 @@ impl Checker<'_> {
                 let subject = self.type_param_argument(argument, "_unqualified_type_name")?;
                 Ok(Some((
                     subject,
-                    ReflectQuery::TypeName(TypeNameForm::Unqualified),
+                    PayloadReflect::TypeName(PayloadTypeName::Unqualified),
                 )))
             }
             ExprKind::MethodCall {
@@ -585,14 +544,14 @@ impl Checker<'_> {
                     return Ok(None);
                 };
                 let query = match method.as_str() {
-                    "is_struct" => ReflectQuery::IsStruct,
-                    "field_count" => ReflectQuery::FieldCount,
-                    "field_names" => ReflectQuery::FieldNames,
-                    "field_types" => ReflectQuery::FieldTypes,
-                    "name" => ReflectQuery::TypeName(TypeNameForm::Name {
+                    "is_struct" => PayloadReflect::IsStruct,
+                    "field_count" => PayloadReflect::FieldCount,
+                    "field_names" => PayloadReflect::FieldNames,
+                    "field_types" => PayloadReflect::FieldTypes,
+                    "name" => PayloadReflect::TypeName(PayloadTypeName::Name {
                         qualified_builtins: false,
                     }),
-                    "base_name" => ReflectQuery::TypeName(TypeNameForm::Base),
+                    "base_name" => PayloadReflect::TypeName(PayloadTypeName::Base),
                     _ => {
                         return Err(no_such_reflection_method(
                             &self.spelled_type(subject),
@@ -617,12 +576,12 @@ impl Checker<'_> {
                 match field.as_str() {
                     "field_index" => Ok(Some((
                         subject,
-                        ReflectQuery::FieldIndex(reflection_field_name(param_args)?),
+                        PayloadReflect::FieldIndex(reflection_field_name(param_args)?),
                     ))),
                     "field_type" => Err(removed_field_type()),
                     "name" => Ok(Some((
                         subject,
-                        ReflectQuery::TypeName(TypeNameForm::Name {
+                        PayloadReflect::TypeName(PayloadTypeName::Name {
                             qualified_builtins: self.qualified_builtins(param_args)?,
                         }),
                     ))),
@@ -707,8 +666,8 @@ impl Checker<'_> {
     ) -> Result<AstType, TypeError> {
         match selector {
             "field_at" => {
-                let list = self.eval_reflection(subject, ReflectQuery::FieldTypes)?;
-                self.reflection_list_element(&list, index)
+                let list = self.eval_reflection(subject, PayloadReflect::FieldTypes)?;
+                self.reflection_list_element(list, index)
             }
             "field" => {
                 let ExprKind::Str(name) = &index.kind else {
@@ -717,12 +676,12 @@ impl Checker<'_> {
                     ));
                 };
                 let answer =
-                    self.eval_reflection(subject, ReflectQuery::FieldNamed(name.clone()))?;
-                match answer.as_constant() {
-                    Some(CtValue::Type(ty)) => self.type_handle(ty),
-                    None => Ok(self.denoted_by(held(self.seam.key(&answer))?)),
+                    self.eval_reflection(subject, PayloadReflect::FieldNamed(name.clone()))?;
+                match self.constant(answer) {
+                    Some(PayloadValue::Type(_)) | None => Ok(self.denoted_by(answer)),
                     Some(_) => Err(TypeError::InvariantViolation(format!(
-                        "reflected field '{name}' answered '{answer}' rather than a type"
+                        "reflected field '{name}' answered '{}' rather than a type",
+                        self.printer().source(answer)
                     ))),
                 }
             }
@@ -774,9 +733,9 @@ impl Checker<'_> {
     pub(super) fn reflection_list(
         &self,
         expr: &Expr,
-    ) -> Result<Option<(ReflectQuery, ParamExpr)>, TypeError> {
+    ) -> Result<Option<(PayloadReflect, ParamKey)>, TypeError> {
         match self.reflection_query_of(expr)? {
-            Some((subject, query @ (ReflectQuery::FieldNames | ReflectQuery::FieldTypes))) => {
+            Some((subject, query @ (PayloadReflect::FieldNames | PayloadReflect::FieldTypes))) => {
                 let value = self.eval_reflection(subject, query.clone())?;
                 Ok(Some((query, value)))
             }
@@ -788,27 +747,36 @@ impl Checker<'_> {
     /// index already compiled.
     pub(super) fn reflection_list_get(
         &self,
-        list: &ParamExpr,
-        index: &ParamExpr,
+        list: ParamKey,
+        index: ParamKey,
     ) -> Result<AstType, TypeError> {
         // A generic struct's own fields at its parameters are types no
         // constant holds: the element is their selection, typed `AnyType`
         // as the pin's `_field_types_of[T]` is a
         // `!kgen.param_list<AnyType>`.
-        if let Some(types) = list.type_list_elements() {
+        let element = if let Some(types) = known_types(self.ctx, list, None) {
             let any_type = TraitType::get(self.ctx, vec!["AnyType".to_string()]);
-            let any_type = MetaTy::Trait(self.held_type(any_type)?);
-            return self
-                .param_context
-                .select_as(types, index, &any_type)
-                .map_err(param_error)
-                .and_then(|element| held(self.seam.key(&element)))
-                .map(|element| self.denoted_by(element));
-        }
-        let (list, index) = (held(self.seam.key(list))?, held(self.seam.key(index))?);
-        list_get(self.ctx, self.expr_param(list)?, index, None, None)
+            select(self.ctx, &types, index, any_type.into())
+        } else {
+            list_get(self.ctx, list, index, None, None)
+        };
+        element
             .map_err(param_error)
             .map(|element| self.denoted_by(element))
+    }
+
+    /// Element `index` of a reflected field-name list: the `StaticString` of
+    /// the field's name, as upstream's list of `StaticString`s holds.
+    pub(super) fn reflected_name_at(
+        &self,
+        list: ParamKey,
+        index: ParamKey,
+    ) -> Result<ParamKey, TypeError> {
+        let string = StringType::get(self.ctx).into();
+        let name = list_get(self.ctx, list, index, None, None)
+            .and_then(|element| struct_field(self.ctx, element, LITERAL_VALUE_MEMBER, string))
+            .map_err(param_error)?;
+        self.static_string_of(name)
     }
 
     /// The length of a `field_names()` or `field_types()` list read at
@@ -822,11 +790,11 @@ impl Checker<'_> {
         let Some((query, value)) = self.reflection_list(list)? else {
             return Ok(None);
         };
-        if query == ReflectQuery::FieldNames {
-            self.reject_bound_list_crossing(list, &value)?;
+        if query == PayloadReflect::FieldNames {
+            self.reject_bound_list_crossing(list, value)?;
         }
-        if let Some(count) = self.reflection_list_count(&value) {
-            self.record_reflection_value(expr, &count)?;
+        if let Some(count) = self.reflection_list_count(value) {
+            self.record_reflection_value(expr, count)?;
         }
         Ok(Some(AstType::int(self.ctx)))
     }
@@ -836,13 +804,14 @@ impl Checker<'_> {
     /// not implicitly copyable, as the pin rejects any compile-time `Array`
     /// read at runtime. A query spelled in place is a runtime call, and a
     /// compile-time position reads the binding where it stands.
-    fn reject_bound_list_crossing(&self, list: &Expr, value: &ParamExpr) -> Result<(), TypeError> {
+    fn reject_bound_list_crossing(&self, list: &Expr, value: ParamKey) -> Result<(), TypeError> {
         if !matches!(list.kind, ExprKind::Identifier(_)) || !self.crosses_to_runtime() {
             return Ok(());
         }
-        let length = self
-            .reflection_list_count(value)
-            .map_or_else(|| "_".to_string(), |count| count.to_string());
+        let length = self.reflection_list_count(value).map_or_else(
+            || "_".to_string(),
+            |count| self.printer().source(count).to_string(),
+        );
         Err(TypeError::ComptimeCrossing(format!(
             "{}[{}, {}({length})]",
             LangItem::Array.name(),
@@ -853,19 +822,12 @@ impl Checker<'_> {
 
     /// The element count of a reflected list value: a list's length when
     /// it is known, a symbolic one's field count query.
-    fn reflection_list_count(&self, list: &ParamExpr) -> Option<ParamExpr> {
-        if let ParamKind::Reflect { subject, .. } = list.kind() {
-            return Some(
-                self.param_context.argument_node(
-                    self.param_context
-                        .reflect_query(subject, ReflectQuery::FieldCount),
-                ),
-            );
+    fn reflection_list_count(&self, list: ParamKey) -> Option<ParamKey> {
+        if let PayloadNode::Reflect { subject, .. } = &list.get(self.ctx).node {
+            return Some(reflect(self.ctx, *subject, PayloadReflect::FieldCount));
         }
-        list.value_list_elements().map(|elements| {
-            self.param_context
-                .value_argument(CtValue::Int(elements.len() as i64))
-        })
+        let elements = self.value_argument(list).value_list_elements(self.ctx)?;
+        constant_of(self.ctx, PayloadValue::Int(elements.len() as i64)).ok()
     }
 
     /// Record the answer to a query read as a runtime value at `expr`, as the
@@ -873,23 +835,17 @@ impl Checker<'_> {
     /// that is still a parameter per instance. A closed answer reaches here
     /// where its subject was not (`reflect[Self].field_count()` in a generic
     /// struct's method), so the crossing pass could not fold it.
-    fn record_reflection_value(&self, expr: &Expr, value: &ParamExpr) -> Result<(), TypeError> {
+    fn record_reflection_value(&self, expr: &Expr, value: ParamKey) -> Result<(), TypeError> {
         self.record_param_value(expr.source_span(), value)
     }
 
     /// The runtime `Array` a field-name list materializes as: `String`
     /// elements, sized by the list's count.
-    fn reflected_names_array_ty(&self, list: &ParamExpr) -> Result<Option<AstType>, TypeError> {
-        self.reflection_list_count(list)
-            .map(|count| {
-                let element = self.applied(LangItem::String.linked(), Vec::new());
-                let arguments = vec![
-                    PayloadTyArg::Ty(element.0),
-                    held(self.seam.value_argument(&count))?,
-                ];
-                Ok(self.applied(LangItem::Array.linked(), arguments))
-            })
-            .transpose()
+    fn reflected_names_array_ty(&self, list: ParamKey) -> Option<AstType> {
+        let count = self.reflection_list_count(list)?;
+        let element = self.applied(LangItem::String.linked(), Vec::new());
+        let arguments = vec![PayloadTyArg::Ty(element.0), self.value_argument(count)];
+        Some(self.applied(LangItem::Array.linked(), arguments))
     }
 
     /// The runtime type of a scalar query's answer: an `Int`, a `Bool`; a
@@ -897,17 +853,18 @@ impl Checker<'_> {
     fn reflection_value_ty(
         &self,
         subject: AstType,
-        query: &ReflectQuery,
-        value: &ParamExpr,
+        query: &PayloadReflect,
+        value: ParamKey,
     ) -> Result<AstType, TypeError> {
-        match value.as_constant() {
-            Some(CtValue::Int(_) | CtValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
-            Some(CtValue::Bool(_)) => Ok(AstType::bool(self.ctx)),
-            None if let Some(ty) = value.meta().as_value() => self.type_handle(ty),
+        match self.constant(value) {
+            Some(PayloadValue::Int(_) | PayloadValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
+            Some(PayloadValue::Bool(_)) => Ok(AstType::bool(self.ctx)),
+            None if let Some(ty) = self.value_type(value) => Ok(ty),
             _ => Err(TypeError::NotComptime(format!(
-                "'reflect[{}].{query}' is a compile-time list; bind it with 'comptime' \
+                "'reflect[{}].{}' is a compile-time list; bind it with 'comptime' \
                  and index it",
-                self.spelled_type(subject)
+                self.spelled_type(subject),
+                query.query()
             ))),
         }
     }
@@ -915,43 +872,37 @@ impl Checker<'_> {
     /// Record `value` as the parameter constant read at `span`. A read
     /// re-inferred keeps the temporary a borrow of it already materialized
     /// (`materialize[names]()[0]`).
-    fn record_param_value(&self, span: SourceSpan, value: &ParamExpr) -> Result<(), TypeError> {
-        if value.is_placeholder() {
+    fn record_param_value(&self, span: SourceSpan, value: ParamKey) -> Result<(), TypeError> {
+        if (self.constant(value)).is_some_and(|value| is_symbolic(self.ctx, value, false)) {
             return Ok(());
         }
         let mut record = self.record_at(span.clone());
         if let Some((recorded, literal_target)) = record.param_constant_mut() {
-            *recorded = value.clone();
+            *recorded = held(self.seam.param(value))?;
             *literal_target = None;
             return Ok(());
         }
         drop(record);
-        self.record_param_read(span, held(self.seam.key(value))?, None)
+        self.record_param_read(span, value, None)
     }
 
     /// Element `index` of a reflected field-type list: a closed list selects
     /// (a constant index folds to the field's type), a symbolic one is the
     /// dependent element, as a pack element is.
-    fn reflection_list_element(
-        &self,
-        list: &ParamExpr,
-        index: &Expr,
-    ) -> Result<AstType, TypeError> {
+    fn reflection_list_element(&self, list: ParamKey, index: &Expr) -> Result<AstType, TypeError> {
         let index = self.reflection_index(index)?;
-        self.reflection_list_get(list, &index)
+        self.reflection_list_get(list, index)
     }
 
     /// A compile-time `Int` index over the parameters and `comptime for`
     /// variables in scope.
-    fn reflection_index(&self, index: &Expr) -> Result<ParamExpr, TypeError> {
-        let index = self
-            .compile_dependent_ct_expr(index)
+    fn reflection_index(&self, index: &Expr) -> Result<ParamKey, TypeError> {
+        self.compile_dependent_ct_expr(index)
             .map_err(|_| TypeError::TypeMismatch {
                 expected: "a compile-time Int index".to_string(),
                 found: "a runtime value".to_string(),
                 context: "reflected field index".to_string(),
-            })?;
-        held(self.seam.param(index))
+            })
     }
 }
 

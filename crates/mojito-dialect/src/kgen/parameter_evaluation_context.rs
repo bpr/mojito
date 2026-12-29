@@ -33,7 +33,8 @@ use super::module::KgenModule;
 use super::param::boolean::bool_constant;
 use super::param::conversion::constant_as;
 use super::param::struct_value::struct_value;
-use super::param::value::{PayloadValue, constant_of};
+use super::param::type_value::type_shape;
+use super::param::value::{PayloadValue, constant_of, is_symbolic};
 use super::param::{
     ParamAttr, ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator,
 };
@@ -200,9 +201,7 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                 let Some(answer) = self.reflection else {
                     return Ok(None);
                 };
-                Ok(answer(*subject, query)?.map(|value| {
-                    typed(&value).unwrap_or_else(|_| ParamAttr::constant(ctx, payload.ty, value).0)
-                }))
+                Ok(answer(*subject, query)?.map(|value| reflected(ctx, payload.ty, value)))
             }
             PayloadNode::Conforms { .. }
             | PayloadNode::Trivial { .. }
@@ -240,6 +239,32 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
             _ => refolded(ctx, key),
         }
     }
+}
+
+/// The answer `value` to a reflection of the type `ty`.
+///
+/// It is a constant of that type, except over a field type that still names a
+/// parameter (a generic struct's own `Self.T`), which no constant holds: that
+/// is the type itself, or the list of them.
+fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+    if is_symbolic(ctx, &value, true) {
+        match &value {
+            PayloadValue::Type(field) => return type_shape(ctx, *field, ty),
+            PayloadValue::Tuple(fields) => {
+                let fields: Option<Vec<_>> = (fields.iter())
+                    .map(|field| match field {
+                        PayloadValue::Type(field) => Some(*field),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(fields) = fields {
+                    return list::type_list(ctx, &fields);
+                }
+            }
+            _ => {}
+        }
+    }
+    constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamAttr::constant(ctx, ty, value).0)
 }
 
 /// `key` through its folding constructor: the value of an operator a

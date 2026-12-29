@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3780**.
+Next free ID: **R3781**.
 
 ## Ordered Work
 
@@ -1473,33 +1473,6 @@ Track: `waist-w7c`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3778 The checker applies, reflects, and records `ParamExpr`s**
-
-  Slice W7.18d of `docs/pliron-backend-pivot-plan.md`. What compiles an
-  expression, and every scope and table, holds `ParamKey`s already.
-  - Sites in `comptime_validation.rs`, most of them the compile-time call:
-    `called_application`, `operator_application`, `selected_call`,
-    `folded_builtin_call`, `own_parameter_arguments`, `named_application`,
-    `lifted_application`, `implicit_parameter_application`,
-    `display_application`, `display_sequence`, and `binders_in_scope`.
-  - `reflection.rs` answers through `QueryEvaluationContext::reflection`.
-  - Sites in `method_calls/`: `atomic_ops.rs`, `llvm_intrinsic.rs`,
-    `pointer_ops.rs`, `pop_array_ops.rs`, and `pop_ops.rs`, which read an op's
-    attributes.
-  - Smaller sites: `comptime_iteration.rs`, `inference.rs` (`variant_index`),
-    `initializer_list.rs` (`pack_index_expression`), and `type_resolution.rs`
-    (`applied_display_argument`).
-  - Sites in `checker.rs`: the memos `built_operands`, `folded_builtin_calls`,
-    `lifted_displays`, and `lifted_expressions`, and `applied_key` and
-    `param_context`, which go.
-  - A fact that still holds a `ParamExpr` (R3585) is converted where it is
-    recorded.
-  - Done when no file of `mojito-checker` names `ParamExpr`, `ParamContext`, or
-    `MetaTy`, or `param_expr`'s `ParamKind`, but to convert a fact or a lowered
-    declaration.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
 
@@ -9028,13 +9001,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Since R1657 an element read (`names[i]`, `field_names()[i]`) is a
     `StaticString`, the `_kgen` application over the element's
     `!kgen.string`.
-  - The list is typed `ParamList(value(!kgen.string))` as upstream's
-    `#kgen.struct_field_names` is (`ReflectQuery::meta`), but still holds
+  - The list is typed `!kgen.param_list` of `!kgen.string` as upstream's
+    `#kgen.struct_field_names` is (`type_value::reflect`), but still holds
     string literal values (`reflection_value`), where upstream's elements
     are `!kgen.string`.
   - Probe: an element read in a generic body takes the `value` field of
-    a `!kgen.string`-typed node (`ParamContext::field` in the
-    `FieldNames` index arm of `reflection.rs`), which the closed list's
+    a `!kgen.string`-typed node (`Checker::reflected_name_at`,
+    `reflection.rs`), which the closed list's
     `StringLiteral` element answers once the elaborator binds `T`
     (`assets/ok/reflection_field_name_materialize.mojo`); upstream reads
     the element itself (found while landing R1861, 2026-11-06).
@@ -9042,11 +9015,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     N]`, and `reject_bound_list_crossing` spells it (`reflection.rs`).
   - Probe: `var a = materialize[names]()` then
     `_unqualified_type_name[type_of(a)]()` prints `Array[String, …]`.
-  - Probe: `reflect[Self].field_names()[i]` under a `comptime for` over `i`,
-    in a method of a generic struct, is rejected with "expects a parameter
-    list, found ComptimeTuple[…]", where the pin prints each name. The closed
-    list is a tuple of string literals, which no symbolic index reads
-    (`ParamContext::list_get`). Found while landing R3577 (2026-12-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15527,6 +15495,30 @@ follow-ups the landed producer stages filed come last.
     parameters too, and its callers' `instantiated_args` with them.
   - With it go `mojito.body`'s `removed_params` and
     `callee_removed_params`.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3780 A debug build refuses a generic struct's method whose
+  `comptime for` range reads the struct**
+
+  The method takes `self` and never reads it, so it has a clone without that
+  argument, and the verifier says the clone's body reads a struct parameter
+  recorded as removed.
+  - A release build runs the program, as only a debug build verifies after
+    each pass. Its clone keeps a struct parameter nothing reads.
+  - The range is lifted as a function of the method, `$comptime$f$c0`.
+    `ParameterReads::new` (`crates/mojito-dialect/src/parameter_reads.rs`)
+    lists the clone's own name, `f$REMOVED$ARG`, among the names a lifted
+    body may be of, so it takes `$comptime$f$c0` for another function's and
+    counts the arguments the clone passes it as reads.
+  - The lever is to list `removed_argument_generator(name)` there, as
+    `Census::is_owned` already does for the symbol it asks about. Trying it
+    made the probe below run.
+  - It changes what a clone's `mojito.body` records, so compare the corpus's
+    `emit-mir` before and after.
+  - Probe: in `struct Pair[T: AnyType]`, a method `def show(self)` whose body
+    is `comptime for i in range(reflect[Self].field_count()): print(i)`.
+  - Found while landing R3778 (2026-12-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -193,16 +193,16 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         op: AtomicOp,
-        ordering: ParamExpr,
-        failure_ordering: Option<ParamExpr>,
-        syncscope: Option<ParamExpr>,
+        ordering: ParamKey,
+        failure_ordering: Option<ParamKey>,
+        syncscope: Option<ParamKey>,
     ) -> Result<(), TypeError> {
-        let closed = |value: &ParamExpr| match value.as_constant() {
-            Some(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
+        let closed = |value: ParamKey| match self.constant(value) {
+            Some(PayloadValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
             _ => None,
         };
-        let failure = failure_ordering.as_ref().map(closed);
-        if let Some(success) = closed(&ordering)
+        let failure = failure_ordering.map(closed);
+        if let Some(success) = closed(ordering)
             && !matches!(failure, Some(None))
             && let Some(reason) = op.ordering_error(success, failure.flatten(), syncscope.is_some())
         {
@@ -211,13 +211,14 @@ impl Checker<'_> {
                 reason,
             });
         }
+        let attribute = |value| held(self.seam.param(value));
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::Atomic {
                 op,
-                ordering,
-                failure_ordering,
-                syncscope,
+                ordering: attribute(ordering)?,
+                failure_ordering: failure_ordering.map(attribute).transpose()?,
+                syncscope: syncscope.map(attribute).transpose()?,
             },
         );
         Ok(())
@@ -231,7 +232,7 @@ impl Checker<'_> {
         name: &str,
         attribute: &str,
         value: &ParamArg,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let rejected = || TypeError::BadCall {
             func: name.to_string(),
             reason: format!(
@@ -257,7 +258,7 @@ impl Checker<'_> {
                     ),
                 })
             }
-            _ => held(self.seam.param(built)),
+            _ => Ok(built),
         }
     }
 
@@ -268,7 +269,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         value: &ParamArg,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let rejected = || TypeError::BadCall {
             func: name.to_string(),
             reason: "attribute 'syncscope' takes a '!kgen.string'".to_string(),
@@ -283,7 +284,7 @@ impl Checker<'_> {
         if !self.is_value_of::<StringType>(built) {
             return Err(rejected());
         }
-        held(self.seam.param(built))
+        Ok(built)
     }
 }
 

@@ -6,6 +6,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::lit::origin::{OriginParamId, PayloadSeg, PayloadTag, root_and_path, union};
+use mojito_dialect::types::PayloadAddressSpace;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value
@@ -52,10 +53,7 @@ pub(in crate::checker) trait OriginDecls {
 
     /// The address space a `ref[...]` clause operand
     /// [`is_address_space_operand`] names ([`Checker::address_space_arg`]).
-    fn address_space(
-        &self,
-        expr: &Expr,
-    ) -> Result<mojito_types::types::AddressSpaceSlot, TypeError>;
+    fn address_space(&self, expr: &Expr) -> Result<PayloadAddressSpace, TypeError>;
 }
 
 /// A use of one of `std.origin`'s declared `Origin` comptime members whose
@@ -149,20 +147,14 @@ pub(in crate::checker) fn split_ref_clause<'s>(
     spec: &'s [Expr],
     list: &TableParams,
     values: &dyn OriginDecls,
-) -> Result<
-    (
-        std::borrow::Cow<'s, [Expr]>,
-        mojito_types::types::AddressSpaceSlot,
-    ),
-    TypeError,
-> {
+) -> Result<(std::borrow::Cow<'s, [Expr]>, PayloadAddressSpace), TypeError> {
     let params = list.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
     let mut spaces = spec
         .iter()
         .filter(|operand| is_address_space_operand(ctx, operand, &params));
     let address_space = match (spaces.next(), spaces.next()) {
-        (None, _) => mojito_types::types::AddressSpaceSlot::GENERIC,
+        (None, _) => PayloadAddressSpace::GENERIC,
         (Some(operand), None) => values.address_space(operand)?,
         (Some(_), Some(_)) => {
             return Err(TypeError::Unsupported(

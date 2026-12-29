@@ -332,8 +332,10 @@ parameter emitter gives (`Checker::{compile_dependent_ct_expr, fold_ct_expr}`),
 and each scope, alias, struct member, and generator body holds one, a table's
 row and a package's as a `TableParam`. The builder asks the check's declarations
 of a query as it builds it (`Checker::get_and_fold`, upstream's `getAndFold`).
-What applies a callable, answers a reflection, or records a fact is still over a
-`ParamExpr`, and `Checker::applied_key` is the key of what it built.
+The compile-time call of a callable is a key as well
+(`Checker::callable_application`), and so are a reflection and an op's
+attributes. A fact still holds a `ParamExpr` (R3585), converted where it is
+recorded.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and

@@ -5838,7 +5838,7 @@ impl Checker<'_> {
                 };
                 let value = (ParameterEvaluator::new().evaluated_param(self.ctx, *default)).ok()?;
                 let value = value.get(self.ctx).node.as_constant()?;
-                self.ct_value_ty(&self.seam.constant(value).ok()?, ty)
+                self.constant_value_ty(value, ty)
             }) else {
                 continue;
             };

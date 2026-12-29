@@ -10,6 +10,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ParamArg;
+use mojito_dialect::kgen::param::operator::infix;
 use mojito_dialect::kgen::types::{PointerType, StringType};
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::type_facts::same_space;
@@ -187,7 +188,7 @@ impl Checker<'_> {
         }
         if let Some(value) = attribute("isVolatile") {
             let volatile = self.memory_attribute(name, "isVolatile", "__mlir_i1__", value)?;
-            self.require_not_volatile(span, name, &volatile)?;
+            self.require_not_volatile(span, name, volatile)?;
         }
         // A load or store carrying an `ordering` is atomic.
         let syncscope = attribute("syncscope")
@@ -297,7 +298,7 @@ impl Checker<'_> {
         attribute: &str,
         method: &str,
         value: &ParamArg,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let kind = if method == "__mlir_i1__" {
             ScalarKind::Bool
         } else {
@@ -338,7 +339,7 @@ impl Checker<'_> {
                 ),
             });
         }
-        held(self.seam.param(built))
+        Ok(built)
     }
 
     /// A volatile access must stay one access in program order, which
@@ -348,20 +349,16 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        volatile: &ParamExpr,
+        volatile: ParamKey,
     ) -> Result<(), TypeError> {
         let message = format!("a volatile '{name}' is outside the subset");
-        match volatile.as_constant() {
-            Some(CtValue::Bool(false)) => Ok(()),
+        match self.constant(volatile) {
+            Some(PayloadValue::Bool(false)) => Ok(()),
             Some(_) => Err(TypeError::Unsupported(message)),
             None => {
-                let context = &self.param_context;
-                let value = context
-                    .constant(CtValue::Bool(false))
-                    .and_then(|absent| context.infix(InfixOp::Eq, volatile, &absent))
-                    .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-                self.record_instance_constraint(span, value, &message);
-                Ok(())
+                let absent = self.ct_param(PayloadValue::Bool(false))?;
+                let value = infix(self.ctx, InfixOp::Eq, volatile, absent).map_err(param_error)?;
+                self.record_instance_constraint(span, value, &message)
             }
         }
     }

@@ -62,6 +62,18 @@ pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, Param
     Ok(node(ctx, ty, op, vec![operand]))
 }
 
+/// The value the compile-time reference `key` holds: the operand of a
+/// `store_to_mem`, the constant a frozen reference stores, and any other
+/// parameter itself.
+pub fn referent(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+    if let Some(PayloadValue::StoreToMem(stored)) = key.get(ctx).node.as_constant()
+        && let [stored] = stored.as_slice()
+    {
+        return constant_of(ctx, stored.clone());
+    }
+    Ok(cast_operand(ctx, ParamOp::StoreToMem, key).unwrap_or(key))
+}
+
 /// The immutable reference to a `referent` in static memory.
 fn static_reference(ctx: &Context, referent: TypeHandle) -> pliron::result::Result<TypeHandle> {
     let origin = TypedOrigin::import(ctx, &Origin::Static, &Mutability::Immutable)?;

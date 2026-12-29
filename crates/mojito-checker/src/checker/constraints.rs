@@ -34,7 +34,7 @@ use mojito_dialect::kgen::param::value::{
 };
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadHole, PayloadLifecycle, PayloadNode, PayloadOp, PayloadPackPredicate,
-    PayloadPackQuery, PayloadSlot, operator, proposition, scalar,
+    PayloadPackQuery, PayloadReflect, PayloadSlot, operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -1128,7 +1128,7 @@ impl Checker<'_> {
                                         "the origin value '{name}' before 'Origin' is declared"
                                     ))
                                 })?;
-                            held(self.seam.key(&applied))
+                            Ok(applied)
                         })
                     },
                 ));
@@ -1278,7 +1278,7 @@ impl Checker<'_> {
     /// `value`, answered by the check's declarations when it is a query they
     /// decide (a member of a type, a conformance, a struct's fields): upstream's
     /// `getAndFold`, which asks its evaluation context of each query it builds.
-    fn get_and_fold(&self, value: ParamKey) -> Result<ParamKey, TypeError> {
+    pub(super) fn get_and_fold(&self, value: ParamKey) -> Result<ParamKey, TypeError> {
         let context: &dyn ParameterEvaluationContext = self;
         context
             .evaluate_expression(self.ctx, value)
@@ -1679,7 +1679,7 @@ impl Checker<'_> {
         if self.is_simd_length_value(operand) && target.is_int(self.ctx) {
             return list::lane_count(self.ctx, operand).map_err(param_error);
         }
-        let called = || self.applied_key(self.called_application(expr));
+        let called = || self.called_application(expr);
         match self.constant(operand) {
             None => same_type(self.ctx, operand.get(self.ctx).ty, target.0)
                 .then_some(operand)
@@ -2390,14 +2390,12 @@ impl Checker<'_> {
                 && self.names_vector_alias(name)
                 && let Some(applied) = self.called_application(expr) =>
             {
-                held(self.seam.key(&applied))
+                Ok(applied)
             }
             _ if let Some(frozen) = self.frozen_enum_case(expr) => self.ct_param(frozen?),
             // A tuple or list display is its literal constructor's
             // application at its natural type.
-            _ if let Some(applied) = self.display_application(expr, None) => {
-                applied.and_then(|applied| held(self.seam.key(&applied)))
-            }
+            _ if let Some(applied) = self.display_application(expr, None) => applied,
             // An element of the struct's own type pack, spelled `Self.Ts[0]`
             // or as its `TypeList` member `Self.Ts.__getitem_param__[0]`:
             // that `__getitem_param__`, at an index that may read an earlier
@@ -2421,21 +2419,12 @@ impl Checker<'_> {
             {
                 // A field type is the list's element type, which over a
                 // generic struct's own fields is their selection.
-                if query == mojito_types::param_expr::ReflectQuery::FieldTypes {
-                    let index = held(self.seam.param(build(index)?))?;
-                    let element = self.reflection_list_get(&list, &index)?;
+                let index = build(index)?;
+                if query == PayloadReflect::FieldTypes {
+                    let element = self.reflection_list_get(list, index)?;
                     return Ok(self.shape(element));
                 }
-                let list = self.expr_param(held(self.seam.key(&list))?)?;
-                let element =
-                    list_get(ctx, list, build(index)?, None, None).map_err(param_error)?;
-                if query != mojito_types::param_expr::ReflectQuery::FieldNames {
-                    return Ok(element);
-                }
-                let name = mojito_types::ct::LITERAL_VALUE_MEMBER;
-                let name = field(ctx, element, name, self.string_type()).map_err(param_error)?;
-                let name = held(self.seam.param(name))?;
-                held(self.seam.key(&self.static_string_of(name)?))
+                self.reflected_name_at(list, index)
             }
             // An element of a raw list a constant or a member denotes
             // (`l[i]` of a requested local, `Self.values[0]`):
@@ -2677,7 +2666,7 @@ impl Checker<'_> {
                 None,
                 self.bound_operator(expr).is_some(),
             )) {
-                Some((application, false)) => held(self.seam.key(&application)),
+                Some((application, false)) => Ok(application),
                 _ => boolean::not(self.ctx, built).map_err(param_error),
             };
         }
@@ -2777,9 +2766,7 @@ impl Checker<'_> {
                     })
                 });
                 return match applied {
-                    Some((application, unfolded)) if !unfolded || bools => {
-                        held(self.seam.key(&application))
-                    }
+                    Some((application, unfolded)) if !unfolded || bools => Ok(application),
                     _ => self.fold_infix(op, left_built, right_built),
                 };
             }
@@ -2918,7 +2905,7 @@ impl Checker<'_> {
             expr.span,
         );
         call.source.clone_from(&expr.source);
-        self.applied_key(self.called_application(&call))
+        self.called_application(&call)
     }
 
     /// The proposition a comparison `expr` of `left` and `right` states
@@ -2983,7 +2970,7 @@ impl Checker<'_> {
             .iter()
             .find_map(|(receiver, dunder, operand)| {
                 let call = dunder_call(expr, receiver, dunder, *operand, bound);
-                self.applied_key(self.called_application(&call))
+                self.called_application(&call)
             })
             .ok_or_else(|| {
                 TypeError::NotComptime(format!(
@@ -3525,7 +3512,7 @@ impl Checker<'_> {
         {
             return Ok(self.shape(pack?));
         }
-        if let Some(folded) = self.applied_key(self.folded_builtin_application(expr)) {
+        if let Some(folded) = self.folded_builtin_application(expr) {
             return Ok(folded);
         }
         // A scalar's storage: `n._mlir_value`, `Int(mlir_value=s)`, and the
@@ -3587,11 +3574,11 @@ impl Checker<'_> {
             }
             // A getter method's subscript is its application.
             return self
-                .applied_key(self.positioned_application(expr))
+                .positioned_application(expr)
                 .ok_or_else(|| TypeError::NotIndexable(self.spelled_type(value_ty)));
         }
         if let Some(value) = self.eval_reflection_expr(expr)? {
-            return self.expr_param(held(self.seam.key(&value))?);
+            return self.expr_param(value);
         }
         // A reflected field handle's `.T` (`reflect[P].field_at[1].T`,
         // `s.field["x"].T`, `f.T` over a bound handle) is the field's type.
@@ -3629,7 +3616,7 @@ impl Checker<'_> {
         if let Ok(Some(proposition)) = self.compile_typelist_proposition(expr) {
             return self.pack_proposition_value(proposition);
         }
-        if let Some(applied) = self.applied_key(self.positioned_application(expr)) {
+        if let Some(applied) = self.positioned_application(expr) {
             return Ok(applied);
         }
         // A subscript of a member that names no compile-time value is an
@@ -6213,7 +6200,7 @@ impl Checker<'_> {
             // A call of a builtin callable is its body's expression.
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
                 if let Some(expression) = self
-                    .applied_key(self.called_application(expr))
+                    .called_application(expr)
                     .filter(|expression| !is_construction(self.ctx, *expression)) =>
             {
                 constant_operand(self.ctx, expression)
@@ -6857,7 +6844,7 @@ impl Checker<'_> {
                 // body folded folds now, as upstream folds it where built;
                 // an operator atom inside any other operand stays unfolded.
                 if let PayloadNode::Apply { function, args } = &replaced.get(ctx).node
-                    && let Some(answer) = self.applied_builtin(function, args)
+                    && let Some(answer) = self.builtin_application_value(function, args)
                 {
                     return self.constant_argument(answer).ok();
                 }
@@ -6867,17 +6854,6 @@ impl Checker<'_> {
                 Some(value.as_type_value(ctx).map_or(value, PayloadTyArg::Ty))
             }
         }
-    }
-
-    /// [`Self::builtin_application_value`] of an application as the dialects
-    /// hold it.
-    fn applied_builtin(&self, function: &str, args: &[ParamKey]) -> Option<PayloadValue> {
-        let args = (args.iter())
-            .map(|argument| self.seam.param(*argument))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let answer = self.builtin_application_value(function, &args)?;
-        self.imported_value(&answer).ok()
     }
 
     /// Evaluate a `TypeList` per-element predicate against one concrete
@@ -7871,10 +7847,12 @@ fn argument_type(ctx: &Context, argument: &PayloadTyArg) -> Option<AstType> {
 }
 
 /// What only the check's declarations answer of a parameter, upstream's
-/// `ParserEvaluationContext`: whether a proposition over closed types holds.
+/// `ParserEvaluationContext`: whether a proposition over closed types holds, and
+/// a reflection of a declared type.
 impl ParameterEvaluationContext for Checker<'_> {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
         let queries = QueryEvaluationContext {
+            reflection: Some(&|subject, query| self.reflection_answer(subject, query)),
             proposition: Some(&|key| self.closed_proposition(key)),
             ..QueryEvaluationContext::default()
         };

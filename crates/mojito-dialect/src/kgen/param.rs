@@ -560,6 +560,17 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
     import_key(ctx, expr).map(ParamAttr)
 }
 
+/// Visit `key` and every parameter below it ([`PayloadNode::operands`]), each
+/// before its own. The parameters within its types are not visited
+/// ([`parameter_references`](super::parameter_evaluator::parameter_references)
+/// reads those).
+pub fn visit(ctx: &Context, key: ParamKey, visitor: &mut dyn FnMut(ParamKey)) {
+    visitor(key);
+    for operand in key.get(ctx).node.operands() {
+        visit(ctx, operand, visitor);
+    }
+}
+
 /// The one type `meta` is. Only `MetaTy::value`'s canonical spelling
 /// imports: a `Value` holding a type of types or a parameter list would
 /// share its type with `Type` or `ParamList`, so it is refused by name.

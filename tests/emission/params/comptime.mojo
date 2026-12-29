@@ -123,3 +123,17 @@ def name_operand[w: SIMDLength](x: SIMD[DType.int32, w]) -> Int:
 def materialized_root[n: Int]() -> Int:
     comptime t: Tuple[Int, Int] = {n, n * 2}
     return t[0] + t[1]
+
+
+struct Pair:
+    var x: Int
+    var y: Int
+
+
+# The names of a struct's fields are a list of `!kgen.string`, the type the
+# query has over a parameter, and no tuple of the literals' own types.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "field_names"
+# CHECK: kgen.param_constant {{.*}}Constant(Tuple[Str("x"), Str("y")])>, mojito_const_form: mojito.const_form <NameList(kgen.param_list <kgen.string >)>]
+def field_names():
+    var names = materialize[reflect[Pair].field_names()]()
+    print(len(names))

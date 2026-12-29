@@ -8,6 +8,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{DeclaredParam, OriginSpec};
+use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
     OriginParamId, PayloadIndex, PayloadSeg, PayloadTag, binder_origin, has_parametric_interior,
@@ -148,7 +150,7 @@ impl Checker<'_> {
         Ok(RefType {
             referent: referent.0,
             origin: TypedOrigin::new(self.ctx, origin, mutability),
-            address_space: held(self.seam.address_space(&address_space))?,
+            address_space,
         })
     }
 
@@ -420,8 +422,8 @@ impl Checker<'_> {
                 .map(mojito_dialect::kgen::declared_params::DeclaredParam::reference)
         })
         .map(|binder| {
-            let read = binder.mutability_read();
-            held(self.seam.key(&read)).map(OriginMutSlot::Expr)
+            let read = mutability_read(self.ctx, &PayloadBinder::from_ref(&binder));
+            OriginMutSlot::Expr(read)
         })
         .ok_or_else(|| {
             TypeError::Unsupported(
@@ -429,7 +431,7 @@ impl Checker<'_> {
                  a Bool literal nor a Bool binder in scope"
                     .to_string(),
             )
-        })?
+        })
     }
 }
 

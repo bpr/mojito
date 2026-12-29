@@ -20,8 +20,8 @@ use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::{
-    ADDRESS_SPACE_VALUE_FIELD, address_space_value, binds_pack_elementwise, dtype_value,
-    simd_length_ty, simd_length_value,
+    ADDRESS_SPACE_VALUE_FIELD, address_space_ty, address_space_value, binds_pack_elementwise,
+    dtype_value, simd_length_ty, simd_length_value,
 };
 
 use super::origin::{OriginKey, OriginPayload};
@@ -34,8 +34,8 @@ use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant_of, import_value, spelled_value};
-use crate::kgen::param::{ParamKey, PayloadNode};
+use crate::kgen::param::value::{PayloadValue, constant_of, hole, import_value, spelled_value};
+use crate::kgen::param::{ParamKey, PayloadHole, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::pop::memory::PointerStruct;
@@ -86,6 +86,24 @@ pub fn declared_application(
         }
     }
     application(ctx, symbol, args)
+}
+
+impl PayloadAddressSpace {
+    /// Upstream's `AddressSpace.generic`, every pointer's default.
+    pub const GENERIC: Self = Self::Known(0);
+
+    /// The `address_space=_` wildcard of an initialized local's annotation,
+    /// which the initializer's space solves.
+    pub fn inferred(ctx: &Context) -> Self {
+        let ty = closed_type(ctx, &address_space_ty());
+        Self::Expr(hole(ctx, PayloadHole::Unbound, ty))
+    }
+
+    /// Whether this is the [`Self::inferred`] wildcard.
+    pub fn is_inferred(&self, ctx: &Context) -> bool {
+        matches!(self, Self::Expr(space)
+            if matches!(space.get(ctx).node, PayloadNode::Hole { .. }))
+    }
 }
 
 /// `Scalar[dtype]`, the vector of one lane.

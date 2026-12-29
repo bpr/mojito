@@ -102,8 +102,8 @@ impl Checker<'_> {
                 )));
             }
         };
-        if let Some(intrinsic) = intrinsic.as_constant().and_then(|name| match name {
-            CtValue::KgenString(name) => LlvmIntrinsic::parse(name),
+        if let Some(known) = self.constant(intrinsic).and_then(|name| match name {
+            PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
             _ => None,
         }) && spread.is_none()
             && result.non_pointer_struct(self.ctx).is_none()
@@ -112,15 +112,15 @@ impl Checker<'_> {
                 .all(|ty| !ty.is_symbolic(self.ctx))
         {
             let signature = (self.held_type(result)?, self.held_types(operands)?);
-            if let Some(reason) = intrinsic.signature_error(&signature.0, &signature.1) {
+            if let Some(reason) = known.signature_error(&signature.0, &signature.1) {
                 return Err(invalid(reason));
             }
         }
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
-                intrinsic,
-                has_side_effect,
+                intrinsic: held(self.seam.param(intrinsic))?,
+                has_side_effect: held(self.seam.param(has_side_effect))?,
                 spread,
             },
         );
@@ -162,16 +162,14 @@ impl Checker<'_> {
         if !args.is_empty() || !kwargs.is_empty() {
             return Err(invalid("op requires zero operands".to_string()));
         }
-        let constant = |value| {
-            self.param_context
-                .constant(value)
-                .map_err(|error| TypeError::Unsupported(error.to_string()))
-        };
+        let constant = |value| held(self.seam.param(self.ct_param(value)?));
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
-                intrinsic: constant(CtValue::KgenString(LlvmIntrinsic::Trap.name().to_string()))?,
-                has_side_effect: constant(CtValue::Bool(true))?,
+                intrinsic: constant(PayloadValue::KgenString(
+                    LlvmIntrinsic::Trap.name().to_string(),
+                ))?,
+                has_side_effect: constant(PayloadValue::Bool(true))?,
                 spread: None,
             },
         );
@@ -183,7 +181,7 @@ impl Checker<'_> {
     fn llvm_intrinsic_name(
         &self,
         value: &mojito_ast::ast::ParamArg,
-    ) -> Result<mojito_types::param_expr::ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let rejected = || TypeError::BadCall {
             func: "pop.call_llvm_intrinsic".to_string(),
             reason: "op attribute 'intrin' failed to satisfy constraint: TypedAttr instance \
@@ -207,7 +205,7 @@ impl Checker<'_> {
                     LlvmIntrinsic::admitted_names()
                 )))
             }
-            Some(PayloadValue::KgenString(_)) | None => held(self.seam.param(built)),
+            Some(PayloadValue::KgenString(_)) | None => Ok(built),
             Some(_) => Err(rejected()),
         }
     }
@@ -217,7 +215,7 @@ impl Checker<'_> {
     fn llvm_intrinsic_side_effect(
         &self,
         value: &mojito_ast::ast::ParamArg,
-    ) -> Result<mojito_types::param_expr::ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let rejected = || TypeError::BadCall {
             func: "pop.call_llvm_intrinsic".to_string(),
             reason: "attribute 'hasSideEffects' takes a compile-time 'Bool.__mlir_i1__()'"
@@ -243,6 +241,6 @@ impl Checker<'_> {
         if !self.is_bool_value(built) {
             return Err(rejected());
         }
-        held(self.seam.param(built))
+        Ok(built)
     }
 }

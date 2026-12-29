@@ -1578,6 +1578,30 @@ fn list_lengths_are_counted_as_the_checks_do() {
     }
 }
 
+/// The value a reference holds, and the parameters below one, are the same in
+/// both forms.
+#[test]
+fn a_node_is_read_as_the_checks_is() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let mut stored = 0;
+    for (expr, key) in keyed(&ctx, every_operand(&params)) {
+        let checked = params.referent(&expr);
+        stored += usize::from(checked.as_ref().is_ok_and(|held| *held != expr));
+        assert_one(&ctx, checked, memory::referent(&ctx, key), || {
+            format!("{expr:?}")
+        });
+        let (mut exprs, mut keys) = (Vec::new(), Vec::new());
+        expr.visit(&mut |node| exprs.push(import_param(&ctx, node).expect("imports").0));
+        visit(&ctx, key, &mut |node| keys.push(node));
+        assert_eq!(exprs.len(), keys.len(), "{expr:?}");
+        for (checked, built) in exprs.into_iter().zip(keys) {
+            assert!(order::same(&ctx, checked, built), "{expr:?}");
+        }
+    }
+    assert!(stored > 0, "no reference was read");
+}
+
 /// The two forms of one fold: one parameter, or one error.
 fn assert_one(
     ctx: &Context,

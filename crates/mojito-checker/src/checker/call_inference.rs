@@ -158,7 +158,7 @@ impl Checker<'_> {
                 self.reflected_static_name(
                     span,
                     ty,
-                    mojito_types::param_expr::TypeNameForm::Unqualified,
+                    mojito_dialect::kgen::param::PayloadTypeName::Unqualified,
                 )
             }
             // The `with` desugar's liveness anchor: a named local kept

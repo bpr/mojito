@@ -76,9 +76,8 @@ impl Checker<'_> {
         }
         let address_space = origin
             .and_then(|spec| split_ref_clause(self.ctx, spec, &self.enclosing_params, self).ok())
-            .and_then(|(_, space)| self.seam.address_space(&space).ok())
-            .unwrap_or(PayloadAddressSpace::Known(0));
-        if address_space != PayloadAddressSpace::Known(0)
+            .map_or(PayloadAddressSpace::GENERIC, |(_, space)| space);
+        if address_space != PayloadAddressSpace::GENERIC
             && let Some(handle) = self
                 .binding_scope(name)
                 .and_then(|scope| self.reference_parameter_scopes[scope].get_mut(name))

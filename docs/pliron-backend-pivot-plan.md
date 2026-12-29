@@ -1323,7 +1323,7 @@ package's checked syntax.
 | W7.18 | R3583 (landed 2026-12-29) | The checker builds and folds `ParamExpr`s. Landed with what a use binds a value parameter to a `ParamKey`, and with one `ParameterEvaluator` for the types and values of a use. The rest is W7.18b to W7.18d. What was found is below. | `generics/`, `generics.rs`, `origins/subst.rs`, and `origins/references.rs` name no `ParamExpr`. | W7.14e |
 | W7.18b | R3776 (landed 2026-12-29) | A `where` clause is a `GenericConstraint` the checker proves. Landed with the algebra of a clause in `kgen/constraint.rs`, and with the `Checker` a `ParameterEvaluationContext`. What was found is below. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
 | W7.18c | R3777 (landed 2026-12-29) | The checker compiles a parameter expression to a `ParamExpr`. Landed with one builder that gives a `ParamKey`, and with every scope, alias, member, and package row holding one. What was found is below. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
-| W7.18d | R3778 | The checker applies, reflects, and records `ParamExpr`s. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
+| W7.18d | R3778 (landed 2026-12-29) | The checker applies, reflects, and records `ParamExpr`s. Landed with the compile-time call, the reflection queries, an op's attributes, and an address space over the dialects' forms. What was found is below. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20 |
@@ -2753,6 +2753,25 @@ package's checked syntax.
     the package format is 380.
   - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs sampled
     print what they did.
+- What R3778 (W7.18d) found, on 2026-12-29:
+  - The checker's own `ParamContext` was also what an address space was built
+    in, so a pointer's bracket and a `ref` clause hold a `PayloadAddressSpace`
+    now.
+  - A reflection is a node the `Checker` answers as an evaluation context, as
+    upstream's `ParserEvaluationContext` does. A struct whose fields have not
+    resolved answers nothing, so a member's query stays a node.
+  - The names of a type's fields were typed by their literals once the type was
+    closed. They are a list of `!kgen.string` now, as upstream types them, so an
+    index that is still a parameter reads one (a probe of R272). The type of
+    that constant is all that changes in `emit-mir`.
+  - The walk of a parameter's operands (`kgen::param::visit`) and the walk that
+    also enters the types a node embeds (`parameter_references`) are two. Which
+    binders a lifted function takes depends on the first.
+  - A fact is converted where it is recorded, so recording the lifted
+    applications can fail, and `into_carry` and `into_handoff` give a `Result`.
+  - No fact changed its type, and the package format stays 380.
+  - `check` over the 3,811 fixtures prints what it did. `emit-mir` over the 397
+    programs sampled differs in the type of the names alone.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -40,10 +40,11 @@ use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
-use mojito_dialect::kgen::param::domain::{holds_value, known_dtype};
+use mojito_dialect::kgen::param::domain::{holds_value, known_dtype, value_type};
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::{same_argument, same_origin, same_type};
 use mojito_dialect::kgen::param::scalar::integer_value;
+use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, import_value};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
@@ -51,6 +52,7 @@ use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType, PassingKind,
     PayloadOperand, PogDefault, VariadicKind,
 };
+use mojito_dialect::kgen::types::SimdType;
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, ParamListType, ParamType, ParamTypeBody, SimdWidthSlot,
     TypeType,
@@ -68,7 +70,7 @@ use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ScalarKind, SimdDtype, SimdWidth, Ty, VariantIndex, array_element, array_type, contains_infer,
+    ScalarKind, SimdDtype, Ty, VariantIndex, array_element, array_type, contains_infer,
     dict_elements, list_element, tuple_elements, tuple_type as nominal_tuple_type,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -99,7 +101,7 @@ use mojito_ast::call::{
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{ParamContext, ParamError, ParamExpr, ParamId, ParamOp, ParamRef};
+use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamOp, ParamRef};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
@@ -293,7 +295,7 @@ fn check_program_carrying(
                 callable,
             });
         }
-        previous = Some(checker.into_carry());
+        previous = Some(checker.into_carry()?);
     };
     // A package build exports its interfaces; an importer's check exports
     // nothing.
@@ -320,7 +322,7 @@ fn check_program_carrying(
         checker.conformance_facts()?
     };
     let _carry = timing::span("carry");
-    Ok(checker.into_handoff(explicit_destroy_types, conformances))
+    checker.into_handoff(explicit_destroy_types, conformances)
 }
 
 mod argument_memo;
@@ -558,8 +560,6 @@ pub struct Checker<'c> {
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
     pack_element_views: RefCell<HashMap<String, TableType>>,
-    /// The context the check's rules over a `ParamExpr` build theirs in.
-    param_context: ParamContext,
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
     /// Saved/restored around a (possibly nested) struct definition.
@@ -627,7 +627,7 @@ pub struct Checker<'c> {
     /// The operands an operator has already built, which its dunder's
     /// application reads as its receiver and argument rather than building
     /// them again ([`Self::with_built_operands`]).
-    built_operands: RefCell<Vec<(comptime_validation::BuiltOperandKey, ParamExpr)>>,
+    built_operands: RefCell<Vec<(comptime_validation::BuiltOperandKey, ParamKey)>>,
     /// The objects of the member reads being built, each built once
     /// ([`Self::with_member_object`]).
     member_object_memo: RefCell<member_object_memo::MemberObjectMemo>,
@@ -672,7 +672,7 @@ pub struct Checker<'c> {
     /// The parameter value each run-time call of an asserting builtin
     /// callable folds to, by the call's span, or `None` for one that stays
     /// a call ([`Checker::record_folded_builtin_call`]).
-    folded_builtin_calls: RefCell<HashMap<SourceSpan, Option<ParamExpr>>>,
+    folded_builtin_calls: RefCell<HashMap<SourceSpan, Option<ParamKey>>>,
     /// The module's builtin callables whose bodies have not folded, which
     /// a call applying one demands while builtin bodies fold.
     builtin_folds: builtin_fold::BuiltinFolds,
@@ -703,12 +703,12 @@ pub struct Checker<'c> {
     /// The sequence of each local display binding, by its owning
     /// declaration and identity, so that a binding checked again denotes
     /// the function it was first given.
-    lifted_displays: RefCell<HashMap<(String, OwnerId), ParamExpr>>,
+    lifted_displays: RefCell<HashMap<(String, OwnerId), ParamKey>>,
     /// The application each lifted expression of the executable check
     /// denotes, by the expression: the pass records them on the checked
     /// operations when it ends ([`Self::record_lifted_applications`]), after
     /// every inference of the expression has recorded its own.
-    lifted_expressions: RefCell<FactMap<SourceSpan, ParamExpr>>,
+    lifted_expressions: RefCell<FactMap<SourceSpan, ParamKey>>,
     /// The positional collectors declared `var *args`: forwarding one as a
     /// whole needs the `^`, and a read one cannot be transferred.
     owned_packs: HashSet<OwnerId>,
@@ -1225,10 +1225,15 @@ impl<'c> Checker<'c> {
         held(import_value(self.ctx, value).map_err(|error| error.disp(self.ctx).to_string()))
     }
 
-    /// `applied`, what a rule still over a `ParamExpr` built, as the dialects
-    /// hold it.
-    fn applied_key(&self, applied: Option<ParamExpr>) -> Option<ParamKey> {
-        self.seam.key(&applied?).ok()
+    /// The compile-time call of the function `symbol` over `arguments`, a value
+    /// of the type `ty`: upstream's `#pop.apply`.
+    fn callable_application(
+        &self,
+        symbol: &str,
+        arguments: Vec<ParamKey>,
+        ty: AstType,
+    ) -> ParamKey {
+        apply(self.ctx, symbol, arguments, value_type(self.ctx, ty.0))
     }
 
     /// The `DType` value of the known `dtype`.
@@ -1451,7 +1456,6 @@ impl<'c> Checker<'c> {
             traits: declaration_table::DeclarationTable::default(),
             param_scopes: RefCell::new(ParamScopes::default()),
             pack_element_views: RefCell::new(HashMap::new()),
-            param_context: ParamContext::shared(),
             self_params: TableParams::empty(ctx),
             assumptions: RefCell::new(Vec::new()),
             local_type_aliases: vec![HashMap::new()],
@@ -3152,7 +3156,7 @@ impl<'c> Checker<'c> {
         // Upstream's implicit `Bool` to `SIMD[DType.bool, n]` constructor,
         // which asserts one lane: the conversion is that constructor's call.
         if from.is_bool(self.ctx)
-            && let Some((_, width)) = self.held_type(to)?.as_simd()
+            && let Some(SimdType { width, .. }) = to.simd(self.ctx)
         {
             self.record_instance_assertion(
                 &expression.source_span(),

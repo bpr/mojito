@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker applies a compile-time callable, answers a reflection, and reads an
+  `__mlir_op`'s attributes over the attributes the dialects hold (R3778), as
+  upstream's parser does, where it built Rust `ParamExpr`s. A closed list of
+  field names is a list of `!kgen.string`, as it is upstream, so
+  `reflect[Self].field_names()[i]` under a `comptime for` reads each name in a
+  generic struct's method, which failed. The facts hold a `ParamExpr` until
+  R3585.
+
 - The checker compiles a compile-time expression to the attribute the dialects
   hold (R3777), as upstream's parser does, where it built a Rust `ParamExpr`.
   Its scopes, aliases, struct members, and the bodies of the builtins it folds

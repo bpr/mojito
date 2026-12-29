@@ -46,3 +46,17 @@ fn a_slot_reads_back_from_the_value_it_holds() {
         assert_eq!(address_space_slot(ctx, value).expect("a slot"), slot);
     }
 }
+
+#[test]
+fn the_wildcard_space_is_solved_by_no_other() {
+    let ctx = &context();
+    let wildcard = PayloadAddressSpace::inferred(ctx);
+    assert!(wildcard.is_inferred(ctx));
+    assert!(!PayloadAddressSpace::GENERIC.is_inferred(ctx));
+    assert_ne!(wildcard, PayloadAddressSpace::inferred(ctx));
+    let value = address_space_key(ctx, &wildcard).expect("an `AddressSpace`");
+    assert_eq!(address_space_slot(ctx, value).expect("a slot"), wildcard);
+    let checked = mojito_types::types::AddressSpaceSlot::inferred(&ParamContext::shared());
+    let imported = PayloadAddressSpace::import(ctx, &checked).expect("imports");
+    assert!(imported.is_inferred(ctx));
+}

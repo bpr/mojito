@@ -122,14 +122,18 @@ impl Checker<'_> {
         }
         self.pop_array_element(name, element)?;
         if let (Some(index), ArraySizeSlot::Known(size)) =
-            (index.as_ref().and_then(ParamExpr::as_i64), size)
+            (index.and_then(|index| self.constant_int(index)), size)
             && u64::try_from(index).map_or(true, |index| index >= size)
         {
             return Err(invalid(&format!("op array index out of bounds: {index}")));
         }
         let op = match (name, index) {
-            (POP_ARRAY_GET, Some(index)) => MlirOpKind::ArrayGet { index },
-            (POP_ARRAY_REPLACE, Some(index)) => MlirOpKind::ArrayReplace { index },
+            (POP_ARRAY_GET, Some(index)) => MlirOpKind::ArrayGet {
+                index: held(self.seam.param(index))?,
+            },
+            (POP_ARRAY_REPLACE, Some(index)) => MlirOpKind::ArrayReplace {
+                index: held(self.seam.param(index))?,
+            },
             _ => MlirOpKind::ArrayRepeat,
         };
         self.record_mlir_op(span.clone(), op);
@@ -224,7 +228,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         index: &mojito_ast::ast::ParamArg,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let not_index = || {
             TypeError::Unsupported(format!(
                 "'{name}' takes its 'index' attribute as a compile-time 'Int.__mlir_index__()'"
@@ -258,7 +262,7 @@ impl Checker<'_> {
         if !self.is_value_of::<IndexType>(built) {
             return Err(not_index());
         }
-        held(self.seam.param(built))
+        Ok(built)
     }
 
     /// The element rule of the `pop.array` ops: a register-passable

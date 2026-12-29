@@ -8,8 +8,8 @@ use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
 };
 use mojito_dialect::kgen::param::domain::LiteralKind;
-use mojito_dialect::kgen::param::{PayloadNode, operator};
-use mojito_dialect::kgen::types::{SimdDtypeSlot, StringType};
+use mojito_dialect::kgen::param::{PayloadNode, list, operator};
+use mojito_dialect::kgen::types::{SimdDtypeSlot, SimdWidthSlot, StringType};
 use mojito_dialect::lit::origin::{
     PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts, same_step,
     step, uncast,
@@ -1023,20 +1023,21 @@ impl Checker<'_> {
     pub(super) fn record_instance_assertion(
         &self,
         span: &SourceSpan,
-        width: &SimdWidth,
+        width: &SimdWidthSlot,
         message: &str,
     ) -> Result<(), TypeError> {
-        if matches!(width, SimdWidth::Known(1)) || self.comptime_positions.get() != 0 {
+        if matches!(width, SimdWidthSlot::Known(1)) || self.comptime_positions.get() != 0 {
             return Ok(());
         }
-        let context = &self.param_context;
-        let lanes = width.lanes(context).map_err(param_error)?;
-        let value = context
-            .constant(CtValue::Int(1))
-            .and_then(|one| context.infix(InfixOp::Eq, &lanes, &one))
-            .map_err(param_error)?;
-        self.record_instance_constraint(span, value, message);
-        Ok(())
+        let lanes = match width {
+            SimdWidthSlot::Known(width) => self.ct_param(PayloadValue::Int(*width))?,
+            SimdWidthSlot::Expr(length) => {
+                list::lane_count(self.ctx, *length).map_err(param_error)?
+            }
+        };
+        let one = self.ct_param(PayloadValue::Int(1))?;
+        let value = operator::infix(self.ctx, InfixOp::Eq, lanes, one).map_err(param_error)?;
+        self.record_instance_constraint(span, value, message)
     }
 
     /// Record at `span` the assertion whose `Bool` parameter value is
@@ -1045,15 +1046,16 @@ impl Checker<'_> {
     pub(super) fn record_instance_constraint(
         &self,
         span: &SourceSpan,
-        value: ParamExpr,
+        value: ParamKey,
         message: &str,
-    ) {
-        let assertion = (value, message.to_string());
+    ) -> Result<(), TypeError> {
+        let assertion = (held(self.seam.param(value))?, message.to_string());
         let mut record = self.record_at(span.clone());
         let assertions = record.instance_assertions.get_or_insert_with(Vec::new);
         if !assertions.contains(&assertion) {
             assertions.push(assertion);
         }
+        Ok(())
     }
 
     /// Type upstream's `__get_mvalue_as_litref(place)`: the `!lit.ref` of a

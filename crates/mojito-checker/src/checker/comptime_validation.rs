@@ -13,18 +13,21 @@ use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
+use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
     is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
 };
 use mojito_dialect::kgen::param::generator::generator_converts;
-use mojito_dialect::kgen::param::order::same;
+use mojito_dialect::kgen::param::memory::{load_from_mem, referent, store_to_mem};
+use mojito_dialect::kgen::param::order::{compare, same};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
-use mojito_dialect::kgen::param::struct_value::struct_value;
+use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::current_target;
-use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::typed_constant;
+use mojito_dialect::kgen::param::type_value::{as_type, resolve};
+use mojito_dialect::kgen::param::value::{decl_ref, typed_constant};
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator, proposition,
+    self, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator,
+    proposition,
 };
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
@@ -41,7 +44,6 @@ use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{MetaTy, ParamKind};
 use pliron::builtin::types::IntegerType;
 
 /// A local `comptime` binding of a display the elaborator evaluates per
@@ -87,9 +89,9 @@ impl BoundDisplay {
 pub(in crate::checker) struct LiftedApplication {
     owner: String,
     expression: Expr,
-    binders: Vec<ParamExpr>,
+    binders: Vec<ParamKey>,
     bindings: Vec<Option<OwnerId>>,
-    application: ParamExpr,
+    application: ParamKey,
 }
 
 /// Where a binder-free `comptime` binding is declared, which decides
@@ -208,7 +210,7 @@ pub(in crate::checker) struct ApplicableFunction {
     /// The enclosing binders a nested `def`'s generator is applied to
     /// before its own arguments, in the elaborator's order
     /// ([`NestedScope::binders`]); empty for a module declaration.
-    enclosing: Vec<ParamExpr>,
+    enclosing: Vec<ParamKey>,
     /// Whether it is a static method or an `__init__` of a generic struct,
     /// which is applied to the instance it is called on, or constructs,
     /// before any other argument.
@@ -876,12 +878,9 @@ impl Checker<'_> {
         else {
             return;
         };
-        let Ok(enclosing) = (enclosing.params(self.ctx).params().iter())
-            .map(|param| self.seam.param(param.read(self.ctx)))
-            .collect()
-        else {
-            return;
-        };
+        let enclosing = (enclosing.params(self.ctx).params().iter())
+            .map(|param| param.read(self.ctx))
+            .collect();
         let Some(binding) = self.lookup_owner(name) else {
             return;
         };
@@ -1493,11 +1492,8 @@ impl Checker<'_> {
     /// application of the function lifted for it, which the elaborator
     /// evaluates for an instance the assertion fails.
     fn check_assert_message(&self, message: &Expr) -> Result<(), TypeError> {
-        use mojito_types::ct::CtValue;
         let value = if let ExprKind::Str(text) = &message.kind {
-            self.param_context
-                .constant(CtValue::Str(text.clone()))
-                .map_err(|error| TypeError::InvariantViolation(error.to_string()))?
+            self.ct_param(PayloadValue::Str(text.clone()))?
         } else {
             self.reject_dynamic_condition(message, ComptimeTest::Assert)?;
             let _position = self.comptime_position();
@@ -1522,14 +1518,13 @@ impl Checker<'_> {
                 )));
             }
             let _lifting = self.lifting_position();
-            let compiled = (self.compile_dependent_ct_expr(written))
-                .and_then(|value| held(self.seam.param(value)));
-            compiled.or_else(|error| {
+            self.compile_dependent_ct_expr(written).or_else(|error| {
                 self.lifted_application(written)
-                    .or_else(|| self.requested_message(written, self.held_type(ty).ok()?))
+                    .or_else(|| self.requested_message(written, ty))
                     .ok_or(error)
             })?
         };
+        let value = held(self.seam.param(value))?;
         self.record_at(message.source_span()).comptime_value = Some(Box::new(value));
         Ok(())
     }
@@ -1540,14 +1535,14 @@ impl Checker<'_> {
     /// compile-time value whatever it constructs, as a local `comptime`
     /// binding's initializer is ([`Self::requested_binding`]). `None` when it
     /// reads a run-time value.
-    fn requested_message(&self, message: &Expr, ty: Ty) -> Option<ParamExpr> {
+    fn requested_message(&self, message: &Expr, ty: AstType) -> Option<ParamKey> {
         if !self.reads_compile_time_alone(message) {
             return None;
         }
         let application = self.named_application(message, &names_read(message), ty)?;
         self.lifted_expressions
             .borrow_mut()
-            .insert(message.source_span(), application.clone());
+            .insert(message.source_span(), application);
         Some(application)
     }
 
@@ -1897,7 +1892,7 @@ impl Checker<'_> {
         };
         let condition = match tested {
             tested if tested.is_bool(self.ctx) => structural()
-                .or_else(|| self.applied_key(self.lifted_application(cond)))
+                .or_else(|| self.lifted_application(cond))
                 .map(truth),
             // `Int.__bool__` is `x != 0`.
             _ if integer && let Some(value) = structural() => {
@@ -1911,7 +1906,7 @@ impl Checker<'_> {
                     )),
                 })
             }
-            _ => self.applied_key(self.converted_condition(cond)).map(truth),
+            _ => self.converted_condition(cond).map(truth),
         }
         .ok_or_else(|| {
             TypeError::Unsupported(format!(
@@ -1929,11 +1924,12 @@ impl Checker<'_> {
     /// the condition leaf `cond`, which the emitter lowers as the leaf's
     /// truthiness (`comptime if y >= 1.5:` over a `Float32`, `comptime if
     /// alias:` over an `Optional`).
-    fn converted_condition(&self, cond: &Expr) -> Option<ParamExpr> {
-        let application = self.named_application(cond, &names_read(cond), Ty::bool())?;
+    fn converted_condition(&self, cond: &Expr) -> Option<ParamKey> {
+        let truth = AstType::bool(self.ctx);
+        let application = self.named_application(cond, &names_read(cond), truth)?;
         self.lifted_expressions
             .borrow_mut()
-            .insert(cond.source_span(), application.clone());
+            .insert(cond.source_span(), application);
         Some(application)
     }
 
@@ -2280,7 +2276,7 @@ impl Checker<'_> {
 
     /// [`Self::lifted_application`] where the check stands in a lifting
     /// position ([`Self::lifting_position`]).
-    pub(super) fn positioned_application(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn positioned_application(&self, expr: &Expr) -> Option<ParamKey> {
         (self.lifting_positions.get() > 0)
             .then(|| self.lifted_application(expr))
             .flatten()
@@ -2305,7 +2301,7 @@ impl Checker<'_> {
     /// denote one application, as the pin identifies them by structure, and
     /// it is not the value it computes: `h(n)` is not `n * 2`, unless `h`
     /// is builtin. `None` for any other expression.
-    pub(super) fn lifted_application(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn lifted_application(&self, expr: &Expr) -> Option<ParamKey> {
         let (called, raising) = self.called_application_raising(expr);
         // A signature or a field type has no body to lift a function from,
         // and no compile-time argument calls a raising function.
@@ -2349,14 +2345,13 @@ impl Checker<'_> {
             return None;
         }
         let ty = if scalar { ty.default_literal(ctx) } else { ty };
-        let ty = self.held_type(ty).ok()?;
         let application = match called {
             Some(application) => application,
             None => self.named_application(expr, &names, ty)?,
         };
         self.lifted_expressions
             .borrow_mut()
-            .insert(expr.source_span(), application.clone());
+            .insert(expr.source_span(), application);
         Some(application)
     }
 
@@ -2377,10 +2372,7 @@ impl Checker<'_> {
         if self.outside_bodies() || !scalar || self.constant(expression).is_some() {
             return;
         }
-        let Ok(expression) = self.seam.param(expression) else {
-            return;
-        };
-        if let mojito_types::param_expr::ParamKind::Apply { function, .. } = expression.kind()
+        if let PayloadNode::Apply { function, .. } = &expression.get(self.ctx).node
             && mojito_symbol::symbol::lifted_owner(function).is_some()
         {
             return;
@@ -2392,11 +2384,10 @@ impl Checker<'_> {
                 .any(|item| function.starts_with(item.linked()))
         };
         let mut applies = false;
-        expression.visit(&mut |node| {
+        param::visit(self.ctx, expression, &mut |part| {
             applies |= matches!(
-                node.kind(),
-                mojito_types::param_expr::ParamKind::Apply { function, .. }
-                    if !is_stub(function)
+                &part.get(self.ctx).node,
+                PayloadNode::Apply { function, .. } if !is_stub(function)
             );
         });
         if applies {
@@ -2436,7 +2427,7 @@ impl Checker<'_> {
     /// `None` for a callee that is
     /// no such callable ([`applicable_functions`]), a call that selects no
     /// one overload, or an argument that denotes no parameter expression.
-    pub(super) fn called_application(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn called_application(&self, expr: &Expr) -> Option<ParamKey> {
         // A construction through a member alias (`Self._Mask(mlir_value=m)`)
         // constructs the instance the alias names, which no run-time typing
         // of the spelled call gives while a builtin body folds.
@@ -2464,7 +2455,7 @@ impl Checker<'_> {
     /// did not fold over the call's arguments
     /// ([`Self::fold_builtin_bodies`]). `None` for a call no compile-time
     /// call applies.
-    pub(super) fn operator_application(&self, expr: &Expr) -> Option<(ParamExpr, bool)> {
+    pub(super) fn operator_application(&self, expr: &Expr) -> Option<(ParamKey, bool)> {
         self.selected_call_folding(self.selected_application(expr)?)
     }
 
@@ -2502,12 +2493,8 @@ impl Checker<'_> {
         apply: impl FnOnce() -> R,
     ) -> R {
         let mark = self.built_operands.borrow().len();
-        // An operand no `ParamExpr` stands for is built again.
         let entries: Vec<_> = (operands.iter())
-            .filter_map(|(operand, built)| {
-                let built = self.seam.param(*built).ok()?;
-                Some((self.built_operand_key(operand), built))
-            })
+            .map(|(operand, built)| (self.built_operand_key(operand), *built))
             .collect();
         self.built_operands.borrow_mut().extend(entries);
         let result = apply();
@@ -2521,7 +2508,7 @@ impl Checker<'_> {
     /// folds an inline-builtin call where it builds it
     /// (`foldInlineBuiltinFunction`), whatever position spells the call.
     /// `None` for any other expression.
-    pub(super) fn folded_builtin_application(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn folded_builtin_application(&self, expr: &Expr) -> Option<ParamKey> {
         if !matches!(
             expr.kind,
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
@@ -2563,8 +2550,8 @@ impl Checker<'_> {
         &self,
         source: AstType,
         slot: AstType,
-        argument: impl FnOnce(AstType) -> Option<ParamExpr>,
-    ) -> Result<Option<ParamExpr>, TypeError> {
+        argument: impl FnOnce(AstType) -> Option<ParamKey>,
+    ) -> Result<Option<ParamKey>, TypeError> {
         let applied = slot.non_pointer_struct(self.ctx);
         let owner = match &applied {
             Some(applied) => applied.symbol.as_str(),
@@ -2610,8 +2597,7 @@ impl Checker<'_> {
         // A `ref` source is passed as the compile-time memory holding it.
         let by_reference = conversion.source_borrow.is_some();
         let argument = if by_reference {
-            self.param_context
-                .store_to_mem(&argument)
+            store_to_mem(self.ctx, argument)
                 .map_err(|error| TypeError::NotComptime(error.to_string()))?
         } else {
             argument
@@ -2646,7 +2632,7 @@ impl Checker<'_> {
         arguments.push(argument);
         Ok(self.selected_call(Selected {
             function,
-            instance: Some(self.held_type(instance)?),
+            instance: Some(instance),
             arguments,
             result: None,
             raises: false,
@@ -2668,7 +2654,7 @@ impl Checker<'_> {
         &self,
         display: &Expr,
         target: Option<AstType>,
-    ) -> Option<Result<ParamExpr, TypeError>> {
+    ) -> Option<Result<ParamKey, TypeError>> {
         let (ExprKind::ListLit(elements) | ExprKind::TupleLit(elements)) = &display.kind else {
             return None;
         };
@@ -2707,19 +2693,19 @@ impl Checker<'_> {
     /// converted to `target`. `None` for any other value.
     pub(super) fn aggregate_application(
         &self,
-        value: &CtValue,
+        value: &PayloadValue,
         target: AstType,
-    ) -> Option<Result<ParamExpr, TypeError>> {
+    ) -> Option<Result<ParamKey, TypeError>> {
         let (list, elements) = match value {
-            CtValue::Tuple(elements) => (false, elements),
-            CtValue::List(elements) => (true, elements),
+            PayloadValue::Tuple(elements) => (false, elements),
+            PayloadValue::List(elements) => (true, elements),
             _ => return None,
         };
-        let natural = self.asked(&self.aggregate_type(value)?);
+        let natural = self.aggregate_type(value)?;
         let element = |index: usize, ty: AstType| {
             let element = &elements[index];
             self.aggregate_application(element, ty).map_or_else(
-                || Ok(self.applied_closed(element.clone(), ty)),
+                || Ok(self.applied_closed(element, ty)),
                 |applied| applied.map(Some),
             )
         };
@@ -2741,7 +2727,7 @@ impl Checker<'_> {
         ty: AstType,
     ) -> Option<ParamKey> {
         if let Some(applied) = self.display_application(expr, Some(ty)) {
-            return self.applied_key(applied.ok());
+            return applied.ok();
         }
         let found = self.value_type(compiled)?;
         // A compile-time string is the `String` it materializes to.
@@ -2758,9 +2744,9 @@ impl Checker<'_> {
             let _position = self.comptime_position();
             self.infer(expr).unwrap_or(found)
         };
-        let converted = self
-            .implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot));
-        self.applied_key(converted.ok().flatten())
+        self.implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot))
+            .ok()
+            .flatten()
     }
 
     /// The lane count a compile-time `SIMDLength` `value` of type `found`
@@ -2789,7 +2775,7 @@ impl Checker<'_> {
     /// [`Self::called_application`], and whether `expr` calls a `raises`
     /// callable ([`Self::calls_raising_application`]): a plain call's
     /// overload is selected once for both, so its arguments compile once.
-    fn called_application_raising(&self, expr: &Expr) -> (Option<ParamExpr>, bool) {
+    fn called_application_raising(&self, expr: &Expr) -> (Option<ParamKey>, bool) {
         if self.type_member_construction(expr).is_some()
             || self.type_of_construction(expr).is_some()
         {
@@ -2935,7 +2921,7 @@ impl Checker<'_> {
     }
 
     /// The application of `expr` ([`Self::called_application`]).
-    pub(super) fn applied_call(&self, expr: &Expr) -> Option<ParamExpr> {
+    pub(super) fn applied_call(&self, expr: &Expr) -> Option<ParamKey> {
         self.selected_call(self.selected_application(expr)?)
     }
 
@@ -2973,7 +2959,7 @@ impl Checker<'_> {
                 let (_, instance, receiver) = self.applied_receiver(object, method)?;
                 // The pin's `Array` constant subscript is `__getitem_param__`,
                 // which the bundled `Array` lacks.
-                if self.instance_template(&instance).as_deref() == Some(LangItem::Array.linked()) {
+                if self.instance_template(instance).as_deref() == Some(LangItem::Array.linked()) {
                     return None;
                 }
                 index_args = match getter {
@@ -3003,7 +2989,7 @@ impl Checker<'_> {
                 name, args, kwargs, ..
             } if name == "Self" && !self.binds("Self") => {
                 self.self_struct_owner()?;
-                (Some(self.self_type()?.clone()), None, args, kwargs)
+                (Some(self.self_ty.as_ref()?.handle()), None, args, kwargs)
             }
             // A local of the name shadows the module function, but a
             // nested `def` that captures nothing is applied as its generator.
@@ -3051,26 +3037,19 @@ impl Checker<'_> {
         // (`10 % n` is `Int(10).__mod__(n)`), as `infer_operator_call` types it.
         let (instance, receiver) = match (instance, receiver) {
             (Some(literal), Some(receiver))
-                if self.asked(&literal).is_numeric_literal(self.ctx)
+                if literal.is_numeric_literal(self.ctx)
                     && mojito_symbol::symbol::split_method_symbol(&contract.target)
                         .is_some_and(|(owner, _)| {
-                            self.instance_template(&literal).as_deref() != Some(owner)
+                            self.instance_template(literal).as_deref() != Some(owner)
                         }) =>
             {
-                let materialized = mojito_types::types::default_literal(&literal);
-                let receiver = self.seam.key(&receiver).ok()?;
-                let converted = self.applied_value(receiver, self.asked(&materialized))?;
+                let materialized = literal.default_literal(self.ctx);
+                let converted = self.applied_value(receiver, materialized)?;
                 (Some(materialized), Some(converted))
             }
             pair => pair,
         };
-        self.contract_selection(
-            &contract,
-            instance.as_ref(),
-            receiver.as_ref(),
-            args,
-            kwargs,
-        )
+        self.contract_selection(&contract, instance, receiver, args, kwargs)
     }
 
     /// The contract the call check bound the call `expr` by: its node's
@@ -3123,8 +3102,8 @@ impl Checker<'_> {
     fn contract_selection(
         &self,
         contract: &mojito_checked::checked::CheckedCallContract,
-        instance: Option<&Ty>,
-        receiver: Option<&ParamExpr>,
+        instance: Option<AstType>,
+        receiver: Option<ParamKey>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Selected<'_>> {
@@ -3133,9 +3112,8 @@ impl Checker<'_> {
             return None;
         }
         let function = self.listed_callee(&contract.target)?;
-        let result_ty = self.held_type(contract.result_ty).ok()?;
         let instance = if function.constructs() {
-            Some(&result_ty)
+            Some(contract.result_ty)
         } else {
             instance
         };
@@ -3160,9 +3138,8 @@ impl Checker<'_> {
         }
         // A parameter typed by its struct's parameters (`v: Self.T`) is
         // typed at the instance, and by its own at the call's arguments.
-        let instance_struct = instance
-            .and_then(|instance| self.type_handle(instance).ok())
-            .and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
+        let instance_struct =
+            instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
         let owner = instance_struct.as_deref().and_then(|applied| {
             Some((
                 self.structs.get(template_name(&applied.symbol))?,
@@ -3179,9 +3156,9 @@ impl Checker<'_> {
         let mut arguments = self.own_parameter_arguments(&params, &own, resolve)?;
         if let Some(receiver) = receiver {
             arguments.push(if contract.receiver_requires_place {
-                self.param_context.store_to_mem(receiver).ok()?
+                store_to_mem(self.ctx, receiver).ok()?
             } else {
-                receiver.clone()
+                receiver
             });
         }
         let supplied = |source: CheckedCallArgumentSource| match source {
@@ -3208,7 +3185,7 @@ impl Checker<'_> {
                 None => self.applied_default(default.as_ref()?, ty)?,
             };
             applied_params.push(if argument.requires_place {
-                self.param_context.store_to_mem(&value).ok()?
+                store_to_mem(self.ctx, value).ok()?
             } else {
                 value
             });
@@ -3246,10 +3223,9 @@ impl Checker<'_> {
         let result = super::origins::map_type_origins(self.ctx, result, &|origin| {
             names_place(self.ctx, origin).then_some(in_memory)
         });
-        let result = self.held_type(result).ok()?;
         Some(Selected {
             function,
-            instance: instance.cloned(),
+            instance,
             arguments,
             result: Some(result),
             raises: contract.raises.is_some(),
@@ -3398,8 +3374,8 @@ impl Checker<'_> {
         list: bool,
         count: usize,
         instance: AstType,
-        element: impl Fn(usize, AstType) -> Result<Option<ParamExpr>, TypeError>,
-    ) -> Option<Result<Option<ParamExpr>, TypeError>> {
+        element: impl Fn(usize, AstType) -> Result<Option<ParamKey>, TypeError>,
+    ) -> Option<Result<Option<ParamKey>, TypeError>> {
         let applied = instance.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
         let instance_args = applied.args.as_slice();
@@ -3468,7 +3444,6 @@ impl Checker<'_> {
             return Some(Ok(None));
         }
         let applied = (|| {
-            let built = self.held_type(instance)?;
             let mut run = Vec::with_capacity(count);
             for (index, element_ty) in element_types.into_iter().enumerate() {
                 match element(index, element_ty)? {
@@ -3479,7 +3454,7 @@ impl Checker<'_> {
             let mut arguments = Vec::with_capacity(own.len() + count + signature.arguments.len());
             for marker in signature.param_handles(self.ctx) {
                 let marker = self.substitute_at(marker, info, instance_args);
-                let Some(marker) = self.applied_closed(CtValue::None, marker) else {
+                let Some(marker) = self.applied_closed(&PayloadValue::None, marker) else {
                     return Ok(None);
                 };
                 arguments.push(marker);
@@ -3489,9 +3464,9 @@ impl Checker<'_> {
             arguments.splice(0..0, own);
             Ok(self.selected_call(Selected {
                 function,
-                instance: function.on_instance.then(|| built.clone()),
+                instance: function.on_instance.then_some(instance),
                 arguments,
-                result: Some(built),
+                result: Some(instance),
                 raises: function.raises,
             }))
         })();
@@ -3510,7 +3485,7 @@ impl Checker<'_> {
         name: &str,
         signature: &super::MethodSig,
         ty: AstType,
-    ) -> Option<Result<Vec<ParamExpr>, ()>> {
+    ) -> Option<Result<Vec<ParamKey>, ()>> {
         // An origin's `mut=` binder, which an application binds, takes its
         // value from a place no display lends.
         let declared = signature.declared.generator(self.ctx);
@@ -3542,10 +3517,10 @@ impl Checker<'_> {
     /// differ ([`Self::display_application`]).
     fn converted_display(
         &self,
-        applied: Option<Result<Option<ParamExpr>, TypeError>>,
+        applied: Option<Result<Option<ParamKey>, TypeError>>,
         natural: AstType,
         target: Option<AstType>,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let mismatch = || TypeError::TypeMismatch {
             expected: self.spelled_type(target.unwrap_or(natural)),
             found: self.spelled_type(natural),
@@ -3565,23 +3540,27 @@ impl Checker<'_> {
     /// The natural type of a closed raw tuple or list value: a tuple of its
     /// elements' types, or the `Array` of a list's, each literal at its
     /// default materialization, as the display it was given types.
-    fn aggregate_type(&self, value: &CtValue) -> Option<Ty> {
-        let element = |value: &CtValue| {
+    fn aggregate_type(&self, value: &PayloadValue) -> Option<AstType> {
+        let element = |value: &PayloadValue| {
             self.aggregate_type(value).or_else(|| {
-                self.ct_value_ty(value, AstType::none(self.ctx))
-                    .and_then(|ty| self.seam.ty(ty.default_literal(self.ctx)).ok())
+                self.constant_value_ty(value, AstType::none(self.ctx))
+                    .map(|ty| ty.default_literal(self.ctx))
             })
         };
         match value {
-            CtValue::Tuple(elements) => elements
+            PayloadValue::Tuple(elements) => elements
                 .iter()
                 .map(element)
                 .collect::<Option<Vec<_>>>()
-                .map(mojito_types::types::tuple_type),
-            CtValue::List(elements) => Some(mojito_types::types::array_type(
-                element(elements.first()?)?,
-                elements.len() as i64,
-            )),
+                .map(|elements| AstType::tuple_of(self.ctx, elements)),
+            PayloadValue::List(elements) => {
+                let length = PayloadValue::Int(elements.len() as i64);
+                let arguments = vec![
+                    PayloadTyArg::Ty(element(elements.first()?)?.0),
+                    self.constant_argument(length).ok()?,
+                ];
+                Some(self.applied(LangItem::Array.linked(), arguments))
+            }
             _ => None,
         }
     }
@@ -3597,8 +3576,8 @@ impl Checker<'_> {
     pub(super) fn builtin_application_value(
         &self,
         function: &str,
-        args: &[ParamExpr],
-    ) -> Option<CtValue> {
+        args: &[ParamKey],
+    ) -> Option<PayloadValue> {
         let function = self
             .listed_callee(function)
             .filter(|function| !function.constructs())?;
@@ -3608,16 +3587,12 @@ impl Checker<'_> {
         }
         let (instance, arguments) = if function.on_instance {
             let (instance, arguments) = args.split_first()?;
-            let instance = match instance.kind() {
-                ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => ty.clone(),
-                _ => return None,
-            };
-            (Some(instance), arguments)
+            (Some(AstType(as_type(self.ctx, *instance)?)), arguments)
         } else {
             (None, args)
         };
-        match self.folded_builtin_call(function, instance.as_ref(), arguments, None) {
-            BuiltinFold::Folded(folded) => folded.as_constant().cloned(),
+        match self.folded_builtin_call(function, instance, arguments, None) {
+            BuiltinFold::Folded(folded) => self.constant(folded).cloned(),
             BuiltinFold::Applied | BuiltinFold::Unbound => None,
         }
     }
@@ -3626,14 +3601,14 @@ impl Checker<'_> {
     /// the callable applied to its arguments, or a builtin body folded over
     /// them. `None` for a result no parameter expression holds or a
     /// `raises` callable.
-    fn selected_call(&self, selected: Selected<'_>) -> Option<ParamExpr> {
+    fn selected_call(&self, selected: Selected<'_>) -> Option<ParamKey> {
         self.selected_call_folding(selected)
             .map(|(application, _)| application)
     }
 
     /// [`Self::selected_call`], and whether its value is the kept
     /// application of a builtin callable whose body did not fold.
-    fn selected_call_folding(&self, selected: Selected<'_>) -> Option<(ParamExpr, bool)> {
+    fn selected_call_folding(&self, selected: Selected<'_>) -> Option<(ParamKey, bool)> {
         let Selected {
             function,
             instance,
@@ -3642,13 +3617,12 @@ impl Checker<'_> {
             raises,
             ..
         } = selected;
-        let result = match &instance {
-            Some(instance) if function.constructs() => Some(instance.clone()),
+        let result = match instance {
+            Some(instance) if function.constructs() => Some(instance),
             _ => result,
         }
         .filter(|ty| {
-            let ty = self.asked(ty);
-            self.applies_to(ty)
+            self.applies_to(*ty)
                 || ty.isa::<StringType>(self.ctx)
                 || ty.storage_slots(self.ctx).is_some()
                 || ty.isa::<ParamListType>(self.ctx)
@@ -3659,36 +3633,25 @@ impl Checker<'_> {
         let mut applied = function.enclosing.clone();
         applied.reserve(arguments.len() + 1);
         if function.on_instance {
-            applied.push(self.param_context.type_shape(instance.clone()?));
+            applied.push(self.shape(instance?));
         }
-        applied.extend(arguments.iter().cloned());
+        applied.extend_from_slice(&arguments);
         // A reference result is applied at an immutable reference into
         // compile-time memory, the call its `load_from_mem`.
         if function.returns == ResultConvention::Reference {
             let reference = RefType {
-                referent: self.type_handle(&result).ok()?.0,
+                referent: result.0,
                 origin: static_at(self.ctx, false),
-                address_space: PayloadAddressSpace::Known(0),
+                address_space: PayloadAddressSpace::GENERIC,
             };
-            let reference = self.held_type(AstType(reference.handle(self.ctx))).ok()?;
-            let application = self.param_context.apply(
-                function.symbol()?,
-                &applied,
-                mojito_types::param_expr::MetaTy::value(reference),
-            );
-            return self
-                .param_context
-                .load_from_mem(&application)
+            let reference = AstType(reference.handle(self.ctx));
+            let application = self.callable_application(function.symbol()?, applied, reference);
+            return load_from_mem(self.ctx, application)
                 .ok()
                 .map(|value| (value, false));
         }
-        let application = self.param_context.apply(
-            function.symbol()?,
-            &applied,
-            mojito_types::param_expr::MetaTy::value(result),
-        );
-        match self.folded_builtin_call(function, instance.as_ref(), &arguments, Some(&application))
-        {
+        let application = self.callable_application(function.symbol()?, applied, result);
+        match self.folded_builtin_call(function, instance, &arguments, Some(application)) {
             BuiltinFold::Folded(folded) => Some((folded, false)),
             BuiltinFold::Applied => Some((
                 application,
@@ -3714,8 +3677,8 @@ impl Checker<'_> {
     }
 
     /// The name the struct `instance` applies was declared under.
-    fn instance_template(&self, instance: &Ty) -> Option<String> {
-        self.asked(instance)
+    fn instance_template(&self, instance: AstType) -> Option<String> {
+        instance
             .non_pointer_struct(self.ctx)
             .map(|applied| template_name(&applied.symbol).to_string())
     }
@@ -3729,9 +3692,9 @@ impl Checker<'_> {
     fn folded_builtin_call(
         &self,
         function: &ApplicableFunction,
-        instance: Option<&Ty>,
-        arguments: &[ParamExpr],
-        application: Option<&ParamExpr>,
+        instance: Option<AstType>,
+        arguments: &[ParamKey],
+        application: Option<ParamKey>,
     ) -> BuiltinFold {
         let Some(body) = &function.folded_body else {
             self.builtin_folds.record(function);
@@ -3741,16 +3704,12 @@ impl Checker<'_> {
         for (slot, argument) in arguments.iter().enumerate() {
             let id = super::annotations::builtin_body_binder(&function.owner, slot, "").id;
             // A `ref` slot's body reads the referent its reference holds.
-            let argument = (self.param_context.referent(argument).ok())
-                .and_then(|referent| self.seam.key(&referent).ok());
-            let Some(argument) = argument else {
+            let Ok(argument) = referent(self.ctx, *argument) else {
                 return BuiltinFold::Unbound;
             };
             bindings.set_decl_binding(&id.owner, id.slot as u64, argument);
         }
-        let applied = instance
-            .and_then(|instance| self.type_handle(instance).ok())
-            .and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
+        let applied = instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
         let owner = match &applied {
             Some(applied) => match self.struct_params(template_name(&applied.symbol)) {
                 Some(params) => Some(params),
@@ -3780,27 +3739,26 @@ impl Checker<'_> {
         };
         let replaced = |body: &TableParam| {
             let folded = bindings.rebound_param(self.ctx, body.key()).ok()?;
-            let folded = self.seam.param(folded).ok()?;
             let rebound = declared.as_ref().is_some_and(|(params, instance_args)| {
-                self.reads_rebound_binder(&folded, params, instance_args)
+                self.reads_rebound_binder(folded, params, instance_args)
             });
             (!rebound).then_some(folded)
         };
         let folded = match body {
             FoldedBody::Value(value) => replaced(value).and_then(|folded| match application {
-                Some(application) => Some(respelled_struct_value(
-                    &self.param_context,
-                    folded,
-                    application,
-                )),
-                None => (!matches!(folded.kind(), ParamKind::StructValue { .. })).then_some(folded),
+                Some(application) => Some(respelled_struct_value(self.ctx, folded, application)),
+                None => (!matches!(folded.get(self.ctx).node, PayloadNode::StructValue { .. }))
+                    .then_some(folded),
             }),
             FoldedBody::Fields(fields) => application.and_then(|application| {
                 fields
                     .iter()
-                    .map(|(name, value)| Some((name.clone(), replaced(value)?)))
+                    .map(|(name, value)| {
+                        let (name, value) = (name.clone(), replaced(value)?);
+                        Some(PayloadField { name, value })
+                    })
                     .collect::<Option<Vec<_>>>()
-                    .map(|fields| self.param_context.struct_value(&fields, application))
+                    .map(|fields| struct_value(self.ctx, &fields, application))
             }),
         };
         folded.map_or(BuiltinFold::Applied, BuiltinFold::Folded)
@@ -3816,29 +3774,28 @@ impl Checker<'_> {
         &self,
         object: &Expr,
         method: &str,
-    ) -> Option<(String, Ty, Option<ParamExpr>)> {
+    ) -> Option<(String, AstType, Option<ParamKey>)> {
         if let Some((owner, instance)) = self.applied_owner(object, method) {
             return Some((format!("{owner}.{method}"), instance, None));
         }
         let receiver = self.built_operand(object).or_else(|| {
             let _lifting = self.lifting_position();
-            let receiver = self.compile_dependent_ct_expr(object).ok()?;
-            self.seam.param(receiver).ok()
+            self.compile_dependent_ct_expr(object).ok()
         })?;
-        let instance = receiver.meta().as_value()?.clone();
+        let instance = self.value_type(receiver)?;
         // A numeric literal is its declared struct's application, whose
         // dunders a literal construction (`type_of(exp)()`) applies; a
         // vector is `SIMD`'s, whose builtin members fold (`v.lt(w)`) and
         // whose others the elaborator runs (`v.reduce_add()`).
-        let (ctx, received) = (self.ctx, self.asked(&instance));
-        let owner = if received.is_int_literal(ctx) {
+        let ctx = self.ctx;
+        let owner = if instance.is_int_literal(ctx) {
             LangItem::IntLiteral.linked().to_string()
-        } else if received.is_float_literal(ctx) {
+        } else if instance.is_float_literal(ctx) {
             LangItem::FloatLiteral.linked().to_string()
-        } else if received.is_simd(ctx) {
+        } else if instance.is_simd(ctx) {
             LangItem::Simd.linked().to_string()
         } else {
-            self.instance_template(&instance)?
+            self.instance_template(instance)?
         };
         let name = format!("{owner}.{method}");
         self.listed_overloads(&name)
@@ -3849,14 +3806,14 @@ impl Checker<'_> {
 
     /// The value [`Self::with_built_operands`] holds for `expr`, built in
     /// the positions the check stands in now.
-    fn built_operand(&self, expr: &Expr) -> Option<ParamExpr> {
+    fn built_operand(&self, expr: &Expr) -> Option<ParamKey> {
         let key = self.built_operand_key(expr);
         self.built_operands
             .borrow()
             .iter()
             .rev()
             .find(|(built, _)| *built == key)
-            .map(|(_, value)| value.clone())
+            .map(|(_, value)| *value)
     }
 
     fn built_operand_key(&self, expr: &Expr) -> BuiltOperandKey {
@@ -3871,7 +3828,7 @@ impl Checker<'_> {
     /// (`S.f(n)`, `G[n].f()`, `Self.f()`), with the instance `object`
     /// spells; `None` for a receiver that is a value, or a struct with no
     /// applicable `method`.
-    pub(super) fn applied_owner(&self, object: &Expr, method: &str) -> Option<(String, Ty)> {
+    pub(super) fn applied_owner(&self, object: &Expr, method: &str) -> Option<(String, AstType)> {
         let applicable = |owner: &str| {
             !self
                 .listed_overloads(&format!("{owner}.{method}"))
@@ -3881,14 +3838,14 @@ impl Checker<'_> {
             (self.binding_scope(name).is_none() && applicable(name))
                 .then(|| {
                     let (ty, _) = self.applied_type(name, &args).ok()?;
-                    self.held_type(ty).ok()
+                    Some(ty)
                 })
                 .flatten()
         };
         let instance = match &object.kind {
             ExprKind::Identifier(name) if name == "Self" => {
-                self.self_type().cloned().filter(|ty| {
-                    self.instance_template(ty)
+                self.self_ty.as_ref().map(TableType::handle).filter(|ty| {
+                    self.instance_template(*ty)
                         .is_some_and(|owner| applicable(&owner))
                 })
             }
@@ -3898,7 +3855,7 @@ impl Checker<'_> {
             }
             _ => None,
         }?;
-        self.instance_template(&instance)
+        self.instance_template(instance)
             .map(|owner| (owner, instance))
     }
 
@@ -3911,7 +3868,7 @@ impl Checker<'_> {
         if spelled.is_none()
             && let Some(built) = self.built_operand(argument)
         {
-            return self.applied_key(Some(built));
+            return Some(built);
         }
         let _lifting = self.lifting_position();
         self.pack_visible_binder(argument).or_else(|| {
@@ -3929,24 +3886,21 @@ impl Checker<'_> {
         params: &DeclaredParams<'_>,
         arguments: &[PayloadTyArg],
         resolve: impl Fn(AstType) -> Option<AstType>,
-    ) -> Option<Vec<ParamExpr>> {
+    ) -> Option<Vec<ParamKey>> {
         (params.aligned(arguments).into_iter())
             .map(|(param, argument)| {
                 Some(match (param.decl, argument) {
-                    (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                        self.seam.param(self.shape(AstType(*ty))).ok()?
-                    }
+                    (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => self.shape(AstType(*ty)),
                     // A type pack its collector bound is its element list.
                     (DeclExtra::Type { .. }, PayloadTyArg::Val(_))
                         if param.is_variadic() && argument.is_parameter_list(self.ctx) =>
                     {
-                        self.seam.bound_value(argument)?
+                        argument.bound_value(self.ctx)?
                     }
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`.
                     (DeclExtra::Value { .. }, _) if param.is_variadic() => {
-                        let value = held(self.seam.constant(&param.pack_value(self.ctx)?)).ok()?;
-                        self.param_context.constant(value).ok()?
+                        constant_of(self.ctx, param.pack_value(self.ctx)?).ok()?
                     }
                     // A value pack's list holds each its element's value.
                     (DeclExtra::Value { .. }, PayloadTyArg::Val(_))
@@ -3958,12 +3912,11 @@ impl Checker<'_> {
                         let values = values
                             .iter()
                             .map(|value| {
-                                self.applied_value_argument(value, element)?
-                                    .as_constant()
-                                    .cloned()
+                                let value = self.applied_value(value.as_key()?, element)?;
+                                self.constant(value).cloned()
                             })
                             .collect::<Option<Vec<_>>>()?;
-                        self.param_context.constant(CtValue::Tuple(values)).ok()?
+                        constant_of(self.ctx, PayloadValue::Tuple(values)).ok()?
                     }
                     // A caller's pack forwarded whole (`[*mask]`) is that
                     // pack's list, which the binding checked against the
@@ -3972,10 +3925,10 @@ impl Checker<'_> {
                         if param.is_pack_list()
                             && let Some(pack) = argument.as_residual(self.ctx) =>
                     {
-                        self.seam.param(pack).ok()?
+                        pack
                     }
                     (DeclExtra::Value { .. }, PayloadTyArg::Val(_)) => {
-                        self.applied_value_argument(argument, resolve(AstType(param.input))?)?
+                        self.applied_value(argument.as_key()?, resolve(AstType(param.input))?)?
                     }
                     _ => return None,
                 })
@@ -3985,7 +3938,7 @@ impl Checker<'_> {
 
     /// The parameter expression of a call argument for a parameter of type
     /// `ty`.
-    pub(super) fn applied_argument(&self, argument: &Expr, ty: AstType) -> Option<ParamExpr> {
+    pub(super) fn applied_argument(&self, argument: &Expr, ty: AstType) -> Option<ParamKey> {
         let _lifting = self.lifting_position();
         let argument = self.compile_dependent_ct_expr(argument).ok()?;
         self.applied_value(argument, ty)
@@ -3995,10 +3948,12 @@ impl Checker<'_> {
     /// parameter of type `ty`. The default is its declaration's, so it
     /// stands only where every name it reads means what it means there: no
     /// local and no binder of the calling declaration.
-    fn applied_default(&self, default: &ListedDefault, ty: AstType) -> Option<ParamExpr> {
+    fn applied_default(&self, default: &ListedDefault, ty: AstType) -> Option<ParamKey> {
         let default = match default {
             ListedDefault::Spelled(default) => default,
-            ListedDefault::Declared(value) => return self.applied_closed(value.clone(), ty),
+            ListedDefault::Declared(value) => {
+                return self.applied_closed(&self.imported_value(value).ok()?, ty);
+            }
         };
         names_read(default)
             .iter()
@@ -4017,61 +3972,50 @@ impl Checker<'_> {
     /// `@implicit` constructor, as the run-time argument does, so `L(4) + 1`
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
-    pub(super) fn applied_value(&self, value: ParamKey, ty: AstType) -> Option<ParamExpr> {
+    pub(super) fn applied_value(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         match self.constant(value) {
-            Some(closed) => self.applied_closed(self.seam.constant(closed).ok()?, ty),
+            Some(closed) => self.applied_closed(closed, ty),
             None => self.applied_residual(value, ty),
         }
     }
 
     /// [`Self::applied_value`] of a closed value.
-    pub(super) fn applied_closed(&self, value: CtValue, ty: AstType) -> Option<ParamExpr> {
-        let held = &self.held_type(ty).ok()?;
-        let argument = match &value {
+    pub(super) fn applied_closed(&self, value: &PayloadValue, ty: AstType) -> Option<ParamKey> {
+        let ctx = self.ctx;
+        let argument = match value {
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
-            closed @ CtValue::FuncSymbol(_) => {
-                self.param_context.constant_as(closed.clone(), held).ok()
-            }
+            PayloadValue::FuncSymbol { .. } => constant_as(ctx, value, ty.0).ok(),
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
-            closed @ CtValue::Simd { .. } if ty.storage_slots(self.ctx).is_some() => {
-                self.param_context.constant_as(closed.clone(), held).ok()
+            PayloadValue::Simd { .. } if ty.storage_slots(ctx).is_some() => {
+                constant_as(ctx, value, ty.0).ok()
             }
-            closed => closed
-                .clone()
-                .materialize_as(held)
-                .and_then(|closed| self.param_context.constant(closed).ok()),
+            _ => materialized(ctx, value, ty.0).and_then(|closed| constant_of(ctx, closed).ok()),
         };
-        if let Some(argument) = argument.filter(|argument| argument.meta().is_value_of(held)) {
+        let held = value_type(ctx, ty.0);
+        if let Some(argument) =
+            argument.filter(|argument| same_type(ctx, argument.get(ctx).ty, held))
+        {
             return Some(argument);
         }
         let source = self
-            .ct_value_ty(&value, ty)
-            .filter(|source| !source.is_equal_canon(self.ctx, ty))?;
+            .constant_value_ty(value, ty)
+            .filter(|source| !source.is_equal_canon(ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()
             .flatten()
     }
 
-    /// [`Self::applied_value`] of the value argument `argument`.
-    fn applied_value_argument(&self, argument: &PayloadTyArg, ty: AstType) -> Option<ParamExpr> {
-        let key = argument.as_key()?;
-        match self.seam.param(key).ok()?.spelled_value() {
-            Some(closed) => self.applied_closed(closed.into_owned(), ty),
-            None => self.applied_residual(key, ty),
-        }
-    }
-
     /// [`Self::applied_value`] of a residual, a string parameter's
     /// application at a string `ty` included.
-    fn applied_residual(&self, value: ParamKey, ty: AstType) -> Option<ParamExpr> {
+    fn applied_residual(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         let argument = self
             .string_parameter_application(value, ty)
             .unwrap_or(value);
         let found = argument.get(self.ctx).ty;
         if same_type(self.ctx, found, value_type(self.ctx, ty.0)) {
-            return self.seam.param(argument).ok();
+            return Some(argument);
         }
         let source = spellable_type(self.ctx, found)
             .map(AstType)
@@ -4091,37 +4035,35 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         names: &[String],
-        ty: Ty,
-    ) -> Option<ParamExpr> {
+        ty: AstType,
+    ) -> Option<ParamKey> {
         // The function is over the binders the expression reads, so that it
         // is one function under a `comptime for` and outside it.
         let mut binders = self.binders_in_scope();
         if let Some(mut read) = self.binders_read(expr, names) {
             // A binder the result's type names (an origin's `mut=` binder
             // its `Origin` value carries) is one the function is over.
-            let result = self.asked(&ty);
             read.extend(
                 binders
                     .iter()
-                    .filter_map(ParamExpr::as_decl_ref)
-                    .filter(|candidate| result.names_binder(self.ctx, &candidate.id))
-                    .map(|candidate| candidate.id.clone()),
+                    .filter_map(|binder| self.declared_binder(*binder))
+                    .filter(|candidate| ty.names_binder(self.ctx, candidate)),
             );
             // A binder typed over another (a loop's iterator over `T`)
             // brings that one too.
             loop {
                 let typed_over: Vec<_> = binders
                     .iter()
-                    .filter_map(ParamExpr::as_decl_ref)
+                    .filter_map(|binder| self.declared_binder(*binder))
                     .filter(|candidate| {
-                        !read.contains(&candidate.id)
+                        !read.contains(candidate)
                             && binders.iter().any(|kept| {
-                                kept.as_decl_ref()
-                                    .is_some_and(|kept| read.contains(&kept.id))
-                                    && self.meta_names_binder(kept.meta(), &candidate.id)
+                                let over = AstType(kept.get(self.ctx).ty);
+                                self.declared_binder(*kept)
+                                    .is_some_and(|kept| read.contains(&kept))
+                                    && over.names_binder(self.ctx, candidate)
                             })
                     })
-                    .map(|candidate| candidate.id.clone())
                     .collect();
                 if typed_over.is_empty() {
                     break;
@@ -4129,9 +4071,8 @@ impl Checker<'_> {
                 read.extend(typed_over);
             }
             binders.retain(|binder| {
-                binder
-                    .as_decl_ref()
-                    .is_some_and(|reference| read.contains(&reference.id))
+                self.declared_binder(*binder)
+                    .is_some_and(|binder| read.contains(&binder))
             });
         }
         let bindings: Vec<_> = names
@@ -4141,6 +4082,7 @@ impl Checker<'_> {
             .map(|name| self.lookup_owner(&name))
             .collect();
         let owner = self.lifted_function_owner();
+        let held = value_type(self.ctx, ty.0);
         let known = self
             .lifted_applications
             .borrow()
@@ -4148,18 +4090,19 @@ impl Checker<'_> {
             .find(|known| {
                 known.owner == owner
                     && known.expression == *expr
-                    && known.binders == binders
+                    && known.binders.len() == binders.len()
+                    && known
+                        .binders
+                        .iter()
+                        .zip(&binders)
+                        .all(|(known, binder)| same(self.ctx, *known, *binder))
                     && known.bindings == bindings
-                    && known.application.meta().is_value_of(&ty)
+                    && same_type(self.ctx, known.application.get(self.ctx).ty, held)
             })
-            .map(|known| known.application.clone());
+            .map(|known| known.application);
         known.or_else(|| {
             let name = self.lifted_function_name(&owner);
-            let application = self.param_context.apply(
-                &name,
-                &binders,
-                mojito_types::param_expr::MetaTy::value(ty),
-            );
+            let application = self.callable_application(&name, binders.clone(), ty);
             self.lifted_applications
                 .borrow_mut()
                 .push(LiftedApplication {
@@ -4167,7 +4110,7 @@ impl Checker<'_> {
                     expression: expr.clone(),
                     binders,
                     bindings,
-                    application: application.clone(),
+                    application,
                 });
             Some(application)
         })
@@ -4258,13 +4201,21 @@ impl Checker<'_> {
                     // but a bare type binder (a `reflect[T]` query's
                     // subject) is the binder it reads.
                     let mut typed = false;
-                    self.seam.param(denoted).ok()?.visit(&mut |node| {
-                        for embedded in node.embedded_types() {
-                            typed |= !self.read_type_binder(embedded, &mut read);
-                        }
-                        if let mojito_types::param_expr::ParamKind::DeclRef(reference) = node.kind()
-                        {
-                            read.insert(reference.id.clone());
+                    param::visit(self.ctx, denoted, &mut |part| {
+                        let embedded = match &part.get(self.ctx).node {
+                            PayloadNode::DeclRef(binder) => {
+                                read.insert(binder.param_id());
+                                return;
+                            }
+                            PayloadNode::TypeShape(ty)
+                            | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+                                std::slice::from_ref(ty)
+                            }
+                            PayloadNode::Select { elements, .. } => elements,
+                            _ => return,
+                        };
+                        for embedded in embedded {
+                            typed |= !self.read_type_binder(AstType(*embedded), &mut read);
                         }
                     });
                     if typed {
@@ -4277,7 +4228,7 @@ impl Checker<'_> {
                     .local_comptime_value(name)
                     .and_then(|bound| self.reflection_handle(bound).ok().flatten()) =>
                 {
-                    if !self.read_type_binder(&self.held_type(subject).ok()?, &mut read) {
+                    if !self.read_type_binder(subject, &mut read) {
                         return None;
                     }
                 }
@@ -4300,7 +4251,7 @@ impl Checker<'_> {
     /// constant names it, and so does an application of another type, the
     /// value of an implicit operation over the constant (a truthiness
     /// test's `Bool`).
-    pub(super) fn record_lifted_applications(&self) {
+    pub(super) fn record_lifted_applications(&self) -> Result<(), TypeError> {
         // A lifted application no node holds was built inside an
         // enclosing application, whose attribute already folds it.
         for (span, application) in self
@@ -4309,16 +4260,18 @@ impl Checker<'_> {
             .iter()
             .filter(|(span, _)| self.emitter.borrow().holds(span))
         {
+            let recorded = held(self.seam.param(*application))?;
             let constant = self
                 .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
                 .is_some_and(|value| {
-                    value.meta() == application.meta() && !names_module_constant(application)
+                    value.meta() == recorded.meta()
+                        && !names_module_constant(self.ctx, *application)
                 });
             if !constant {
-                self.record_at(span.clone()).lifted_application =
-                    Some(Box::new(application.clone()));
+                self.record_at(span.clone()).lifted_application = Some(Box::new(recorded));
             }
         }
+        Ok(())
     }
 
     /// Whether `element` is a nominal `Tuple`, or a non-generic fieldwise
@@ -4419,12 +4372,9 @@ impl Checker<'_> {
         if let Some(expression) = self.comptime_value_expression(value) {
             return Ok(Some(expression));
         }
-        self.requested_binding(value, scope)?
-            .map(|application| {
-                let application = self.module_lifted_application(name, value, application);
-                held(self.seam.key(&application))
-            })
-            .transpose()
+        Ok(self
+            .requested_binding(value, scope)?
+            .map(|application| self.module_lifted_application(name, value, application)))
     }
 
     /// Bind a local `comptime NAME = value` over the binders of the template
@@ -4780,7 +4730,7 @@ impl Checker<'_> {
             // binds the display to.
             self.declare_immutable(name, self.type_handle(&ty)?)?;
             self.record_statement_binding(stmt, name);
-            let display = self.record_display_binding(stmt, name, value, &element, ty)?;
+            let display = self.record_display_binding(stmt, name, value, element, ty)?;
             self.local_comptime_displays
                 .last_mut()
                 .ok_or_else(|| {
@@ -4800,7 +4750,7 @@ impl Checker<'_> {
         let expression = match denoted {
             Some(_) => None,
             None => match self.requested_binding(value, ConstantScope::Local)? {
-                Some(requested) => Some(held(self.seam.key(&requested))?),
+                Some(requested) => Some(requested),
                 None => self.closed_constant_expression(value).and_then(|closed| {
                     let Some(annotation) = annotation else {
                         return Some(closed);
@@ -4809,12 +4759,12 @@ impl Checker<'_> {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_closed(self.seam.constant(self.constant(closed)?).ok()?, expected)
-                        .filter(|held| held.as_constant().is_some())?;
+                        .applied_closed(self.constant(closed)?, expected)
+                        .filter(|held| self.constant(*held).is_some())?;
                     self.lifted_expressions
                         .borrow_mut()
-                        .insert(value.source_span(), held.clone());
-                    self.applied_key(Some(held))
+                        .insert(value.source_span(), held);
+                    Some(held)
                 }),
             },
         };
@@ -4966,7 +4916,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         scope: ConstantScope<'_>,
-    ) -> Result<Option<ParamExpr>, TypeError> {
+    ) -> Result<Option<ParamKey>, TypeError> {
         let (lifted, annotation) = match scope {
             ConstantScope::Module(annotation) => (self.lifts_module_constant(value), annotation),
             // A local display keeps its display route
@@ -5019,14 +4969,14 @@ impl Checker<'_> {
         if raised || matches!(ty, Err(TypeError::UnhandledRaise(_))) {
             return Err(raising_initializer());
         }
-        let ty = self.held_type(ty?.default_literal(self.ctx))?;
-        let application = self.named_application(value, &names_read(value), ty.clone());
-        if let Some(application) = &application {
+        let ty = ty?.default_literal(self.ctx);
+        let application = self.named_application(value, &names_read(value), ty);
+        if let Some(application) = application {
             self.lifted_expressions
                 .borrow_mut()
-                .insert(value.source_span(), application.clone());
+                .insert(value.source_span(), application);
         }
-        self.load_compile_time_result(value, &ty, application.is_some());
+        self.load_compile_time_result(value, &self.held_type(ty)?, application.is_some());
         Ok(application)
     }
 
@@ -5142,22 +5092,20 @@ impl Checker<'_> {
         &self,
         name: &str,
         value: &Expr,
-        application: ParamExpr,
-    ) -> ParamExpr {
+        application: ParamKey,
+    ) -> ParamKey {
         if !self.function_bases.is_empty() {
             return application;
         }
-        let mojito_types::param_expr::ParamKind::Apply { args, .. } = application.kind() else {
+        let applied = application.get(self.ctx);
+        let PayloadNode::Apply { args, .. } = &applied.node else {
             return application;
         };
-        let renamed = self.param_context.apply(
-            &mojito_symbol::symbol::lifted_constant_name(name),
-            args,
-            application.meta().clone(),
-        );
+        let renamed = mojito_symbol::symbol::lifted_constant_name(name);
+        let renamed = apply(self.ctx, &renamed, args.clone(), applied.ty);
         self.lifted_expressions
             .borrow_mut()
-            .insert(value.source_span(), renamed.clone());
+            .insert(value.source_span(), renamed);
         renamed
     }
 
@@ -5178,7 +5126,7 @@ impl Checker<'_> {
         let expression = self
             .compile_dependent_ct_expr(value)
             .ok()
-            .or_else(|| self.applied_key(self.lifted_application(value)))
+            .or_else(|| self.lifted_application(value))
             .filter(|expression| self.constant(*expression).is_none())?;
         self.record_compiled_expression(value, expression);
         Some(expression)
@@ -5197,17 +5145,14 @@ impl Checker<'_> {
         };
         let alias = self
             .value_type(expression)
-            .and_then(|ty| self.held_type(ty).ok())
             .and_then(|ty| self.named_application(value, &names_read(value), ty));
-        let Some((alias, spelling)) =
-            alias.and_then(|alias| Some((alias.clone(), self.applied_key(Some(alias))?)))
-        else {
+        let Some(alias) = alias else {
             return expression;
         };
         self.lifted_expressions
             .borrow_mut()
             .insert(value.source_span(), alias);
-        struct_value(self.ctx, fields, spelling)
+        struct_value(self.ctx, fields, alias)
     }
 
     /// The constant value a closed local `comptime` binding builds to
@@ -5239,7 +5184,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         annotation: Option<&Expr>,
-    ) -> Option<(Ty, Ty)> {
+    ) -> Option<(AstType, Ty)> {
         let annotated = || {
             annotation.and_then(|annotation| {
                 self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
@@ -5263,7 +5208,6 @@ impl Checker<'_> {
         if !self.evaluated_display(value, element) {
             return None;
         }
-        let element = self.held_type(element).ok()?;
         let ty = self.held_type(self.infer(value).ok()?).ok()?;
         self.has_fact(&value.source_span(), |facts| {
             facts.has_operation_record()
@@ -5291,18 +5235,18 @@ impl Checker<'_> {
         stmt: &Stmt,
         name: &str,
         value: &Expr,
-        element: &Ty,
+        element: AstType,
         ty: Ty,
     ) -> Result<BoundDisplay, TypeError> {
         let owner = self.lookup_owner(name).ok_or_else(|| {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
         })?;
         let sequence = self.display_sequence(owner, element);
-        let held_sequence = held(self.seam.key(&sequence))?;
-        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(sequence));
+        let recorded = held(self.seam.param(sequence))?;
+        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(recorded));
         Ok(BoundDisplay {
             ty,
-            sequence: held_sequence,
+            sequence,
             positional: matches!(value.kind, ExprKind::ListLit(_)),
         })
     }
@@ -5310,21 +5254,19 @@ impl Checker<'_> {
     /// The sequence the display binding `identity` denotes, a list of
     /// `element`s: the application of a function its declaration lifts to
     /// every binder in scope, the one the binding was first given.
-    fn display_sequence(&self, identity: OwnerId, element: &Ty) -> ParamExpr {
-        use mojito_types::param_expr::MetaTy;
+    fn display_sequence(&self, identity: OwnerId, element: AstType) -> ParamKey {
         let owner = self.lifted_function_owner();
         let key = (owner, identity);
         if let Some(sequence) = self.lifted_displays.borrow().get(&key) {
-            return sequence.clone();
+            return *sequence;
         }
-        let sequence = self.param_context.apply(
+        let sequence = apply(
+            self.ctx,
             &self.lifted_function_name(&key.0),
-            &self.binders_in_scope(),
-            MetaTy::ParamList(Box::new(MetaTy::value(element.clone()))),
+            self.binders_in_scope(),
+            ParamListType::get(self.ctx, value_type(self.ctx, element.0)).into(),
         );
-        self.lifted_displays
-            .borrow_mut()
-            .insert(key, sequence.clone());
+        self.lifted_displays.borrow_mut().insert(key, sequence);
         sequence
     }
 
@@ -5342,8 +5284,7 @@ impl Checker<'_> {
     /// parameters, then each open declaration's type parameters, value
     /// packs' list binders, and non-callable value parameters, a `comptime
     /// for` index among them, but no origin and no `mut=` binder of one.
-    fn binders_in_scope(&self) -> Vec<ParamExpr> {
-        use mojito_types::param_expr::MetaTy;
+    fn binders_in_scope(&self) -> Vec<ParamKey> {
         // `Self`'s binders: its argument binders and each origin's `mut=`
         // binder, which `Self` holds too.
         let own = self.self_params.generator(self.ctx);
@@ -5351,7 +5292,7 @@ impl Checker<'_> {
         let declared = (self.self_struct_params()).map(|params| params.generator(self.ctx));
         let declared =
             (declared.as_deref()).map_or_default(|params| DeclaredParams::new(self.ctx, params));
-        let mut binders: Vec<ParamExpr> = (own.params().iter())
+        let mut binders: Vec<ParamKey> = (own.params().iter())
             .chain(declared.mutability_params())
             .filter(|param| match param.decl {
                 DeclExtra::Type { .. } => true,
@@ -5361,55 +5302,53 @@ impl Checker<'_> {
                 }
                 DeclExtra::Origin { .. } => false,
             })
-            .filter_map(|param| self.seam.param(self.param_read(param)).ok())
+            .map(|param| self.param_read(param))
             .collect();
         let scopes = self.param_scopes.borrow();
         for (level, types) in scopes.types.iter().enumerate() {
             let packs = scopes.packs.get(level);
-            let mut types: Vec<ParamExpr> = types
+            let mut types: Vec<ParamKey> = types
                 .values()
-                .filter_map(|ty| ty.handle().type_binder(self.ctx)?.reference().ok())
+                .filter_map(|ty| ty.handle().type_binder(self.ctx))
                 .map(|binder| {
                     packs
                         .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
-                        .and_then(|list| self.seam.param(*list).ok())
+                        .copied()
                         .unwrap_or_else(|| {
-                            self.param_context
-                                .decl_ref(binder.id, &binder.name, MetaTy::Type)
+                            decl_ref(self.ctx, binder.clone(), TypeType::get(self.ctx).into())
                         })
                 })
                 .collect();
-            types.sort();
+            types.sort_by(|left, right| compare(self.ctx, *left, *right));
             binders.extend(types);
             // A value pack's list binder (`vs.values`), which its visible
             // binder's `ParameterList[T, vs.values]` type names.
-            let mut lists: Vec<ParamExpr> = packs
+            let mut lists: Vec<ParamKey> = packs
                 .into_iter()
                 .flat_map(HashMap::values)
                 .filter(|list| !is_type_list(self.ctx, list.get(self.ctx).ty))
-                .filter_map(|list| self.seam.param(*list).ok())
+                .copied()
                 .collect();
-            lists.sort();
+            lists.sort_by(|left, right| compare(self.ctx, *left, *right));
             binders.extend(lists);
             // A lifted function is applied to its declaration's value
             // binders, an origin's `mut=` binder among them, which the
             // instance binds; an origin binder has no value to pass.
-            let mut values: Vec<ParamExpr> = scopes
+            let mut values: Vec<ParamKey> = scopes
                 .values
                 .get(level)
                 .into_iter()
                 .flat_map(HashMap::values)
                 .filter(|value| reads_binder(self.ctx, **value) && !self.denotes_origin(**value))
-                .filter_map(|value| self.seam.param(*value).ok())
+                .copied()
                 .collect();
-            values.sort();
+            values.sort_by(|left, right| compare(self.ctx, *left, *right));
             binders.extend(values);
         }
         let mut seen = HashSet::new();
         binders.retain(|binder| {
-            binder
-                .as_decl_ref()
-                .is_some_and(|reference| seen.insert(reference.id.clone()))
+            self.declared_binder(*binder)
+                .is_some_and(|binder| seen.insert(binder))
         });
         binders
     }
@@ -6580,7 +6519,7 @@ impl Checker<'_> {
     /// a bound's raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`),
     /// a reflected field type of a symbolic subject, a type generator's
     /// application that is still a parameter (`G[Int]`), or any selection
-    /// typed by a trait ([`MetaTy::Trait`], a `param_list.get` over a list
+    /// typed by a trait (a `param_list.get` over a list
     /// typed `KGENParamList[Trait]`) behaves as: the pack's declared bounds,
     /// the trait the member's declared list holds, the traits the generator
     /// type's result names (a field type has none), or the selection's
@@ -6620,7 +6559,7 @@ impl Checker<'_> {
             .and_then(|declared| declared.type_binder_bounds(self.ctx))
             .or(member_traits)
             .unwrap_or_default();
-        let spelled = held(self.seam.param(read)).ok()?.to_string();
+        let spelled = self.printer().source(read).to_string();
         for known in self.assumptions.borrow().iter().flatten() {
             let guaranteed = match &known.get(self.ctx).node {
                 PayloadNode::Conforms {
@@ -6887,24 +6826,18 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether a type `meta` holds names the declared parameter `binder` (a
-    /// `*vs: T` pack's element type naming `T`).
-    fn meta_names_binder(&self, meta: &MetaTy, binder: &ParamId) -> bool {
-        match meta {
-            MetaTy::Value(ty) => self.asked(ty).names_binder(self.ctx, binder),
-            MetaTy::Type | MetaTy::Trait(_) => false,
-            MetaTy::ParamList(element) => self.meta_names_binder(element, binder),
-            MetaTy::Tuple(elements) | MetaTy::List(elements) => elements
-                .iter()
-                .any(|element| self.meta_names_binder(element, binder)),
+    /// The declared parameter `value` is a reference to, by identity.
+    fn declared_binder(&self, value: ParamKey) -> Option<ParamId> {
+        match &value.get(self.ctx).node {
+            PayloadNode::DeclRef(binder) => Some(binder.param_id()),
+            _ => None,
         }
     }
 
     /// Add to `read` the binder of `ty` when it is a bare type parameter.
     /// Whether the binders `ty` reads are known: it is such a parameter, or
     /// closed.
-    fn read_type_binder(&self, ty: &Ty, read: &mut HashSet<ParamId>) -> bool {
-        let ty = self.asked(ty);
+    fn read_type_binder(&self, ty: AstType, read: &mut HashSet<ParamId>) -> bool {
         match ty.type_binder(self.ctx) {
             Some(binder) => {
                 read.insert(binder.param_id());
@@ -6920,7 +6853,7 @@ impl Checker<'_> {
     /// value of the call, which stays its application.
     fn reads_rebound_binder(
         &self,
-        folded: &ParamExpr,
+        folded: ParamKey,
         params: &DeclaredParams<'_>,
         arguments: &[PayloadTyArg],
     ) -> bool {
@@ -6935,11 +6868,8 @@ impl Checker<'_> {
             .map(|(param, _)| param.param_id())
             .collect();
         let mut reads = false;
-        folded.visit(&mut |node| {
-            reads |= matches!(
-                node.kind(),
-                ParamKind::DeclRef(reference) if rebound.contains(&reference.id)
-            );
+        param::visit(self.ctx, folded, &mut |part| {
+            reads |= (self.declared_binder(part)).is_some_and(|binder| rebound.contains(&binder));
         });
         reads
     }
@@ -7127,13 +7057,13 @@ struct Selected<'a> {
     function: &'a ApplicableFunction,
     /// The struct instance a static method is called on (`G[1]` in
     /// `G[1].plus(n)`), or the type of a method's receiver.
-    instance: Option<Ty>,
+    instance: Option<AstType>,
     /// The parameter expressions of its own compile-time arguments, then of
     /// a method's receiver, then of its runtime arguments.
-    arguments: Vec<ParamExpr>,
+    arguments: Vec<ParamKey>,
     /// Its declared result under the parameters the call binds; `None` for
     /// one the call resolves where it stands.
-    result: Option<Ty>,
+    result: Option<AstType>,
     /// Whether the call raises.
     raises: bool,
 }
@@ -7293,14 +7223,10 @@ impl ListedCallable<'_> {
     }
 }
 
-/// `folded`, a builtin body's value, as the value of the call
-/// `application`: a struct value it builds is spelled as the call, which
-/// the pin displays and the elaborator answers (`L(n) + L(1)` for the
-/// `Self(...)` its `__add__` returns).
 /// What a builtin body makes of a call ([`Checker::folded_builtin_call`]).
 enum BuiltinFold {
     /// The body's value over the call's arguments.
-    Folded(ParamExpr),
+    Folded(ParamKey),
     /// No body, or a fold that does not stand for the call: the call stays
     /// its application.
     Applied,
@@ -7309,13 +7235,13 @@ enum BuiltinFold {
     Unbound,
 }
 
-fn respelled_struct_value(
-    context: &mojito_types::param_expr::ParamContext,
-    folded: ParamExpr,
-    application: &ParamExpr,
-) -> ParamExpr {
-    match folded.kind() {
-        ParamKind::StructValue { fields, .. } => context.struct_value(fields, application),
+/// `folded`, a builtin body's value, as the value of the call
+/// `application`: a struct value it builds is spelled as the call, which
+/// the pin displays and the elaborator answers (`L(n) + L(1)` for the
+/// `Self(...)` its `__add__` returns).
+fn respelled_struct_value(ctx: &Context, folded: ParamKey, application: ParamKey) -> ParamKey {
+    match &folded.get(ctx).node {
+        PayloadNode::StructValue { fields, .. } => struct_value(ctx, fields, application),
         _ => folded,
     }
 }
@@ -7924,9 +7850,9 @@ fn conversion_own_arguments<'g>(
 
 /// Whether `application` applies a module constant's lifted function
 /// (`$comptime$NAME$module`), which names the constant at every read.
-fn names_module_constant(application: &ParamExpr) -> bool {
-    matches!(application.kind(),
-    mojito_types::param_expr::ParamKind::Apply { function, .. }
+fn names_module_constant(ctx: &Context, application: ParamKey) -> bool {
+    matches!(&application.get(ctx).node,
+    PayloadNode::Apply { function, .. }
         if matches!(
             mojito_symbol::symbol::lifted_owner(function),
             Some(mojito_symbol::symbol::LiftedOwner::Constant(_))

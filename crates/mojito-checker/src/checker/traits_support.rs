@@ -6,13 +6,16 @@ use super::overload_support::explicit_parameter_names;
 use super::*;
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_dialect::kgen::constraint::map_operands;
+use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
+use mojito_dialect::kgen::param::value::decl_ref;
 use mojito_dialect::kgen::param::{ParamPayload, PayloadBinder, PayloadNode, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
     OriginParamId, PayloadSeg, TypedOrigin, binder_origin, root_and_path, substitute_implicit,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
+use mojito_dialect::types::PayloadAddressSpace;
 
 /// Compose inherited associated-member requirements, as upstream merges
 /// two traits' declarations of one member. Unparameterized type-valued
@@ -495,7 +498,6 @@ fn same_signature(
 /// every origin its owner declares.
 fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<MethodSig, TypeError> {
     let ctx = seam.ctx();
-    let context = ParamContext::shared();
     let mut canonical = ParameterEvaluator::new();
     let mut renames = false;
     for (id, slot) in own_origin_slots(ctx, method) {
@@ -506,17 +508,9 @@ fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<Met
     let params = DeclaredParams::new(ctx, &params);
     for (slot, param) in params.params().iter().enumerate() {
         if param.is_mutability {
-            let read = held(seam.param(param.read(ctx)))?;
-            let read = context.decl_ref(
-                ParamId::new(
-                    mojito_types::types::CONTRACT_BINDER_OWNER,
-                    CANONICAL_ORIGIN_BASE as usize + slot,
-                ),
-                &format!("${slot}"),
-                read.meta().clone(),
-            );
+            let read = decl_ref(ctx, canonical_mutability(slot), param.read(ctx).get(ctx).ty);
             let (owner, own) = param.id();
-            canonical.set_decl_binding(owner, own, held(seam.key(&read))?);
+            canonical.set_decl_binding(owner, own, read);
             renames = true;
         }
     }
@@ -565,6 +559,15 @@ fn positional_binder(slot: u64) -> PayloadBinder {
     }
 }
 
+/// The binder a method's own `mut=` binder at `slot` of its list is named by.
+fn canonical_mutability(slot: usize) -> PayloadBinder {
+    PayloadBinder {
+        owner: mojito_types::types::CONTRACT_BINDER_OWNER.to_string(),
+        slot: u64::from(CANONICAL_ORIGIN_BASE) + slot as u64,
+        name: format!("${slot}"),
+    }
+}
+
 /// `clause` with each binder an operand is renamed by `binder`, and each
 /// parameter an operand's expression reads bound by `solved`.
 fn rebound_clause(
@@ -589,14 +592,6 @@ fn rebound_clause(
 /// evaluator refuses.
 fn rebound_key(ctx: &Context, key: ParamKey, solved: &SolvedValues) -> ParamKey {
     (solved.evaluator(ctx).rebound_param(ctx, key)).unwrap_or(key)
-}
-
-/// [`rebound_key`] of a Rust `operand`.
-fn rebound_operand(seam: &Seam<'_>, operand: &ParamExpr, solved: &SolvedValues) -> ParamExpr {
-    (seam.key(operand).ok())
-        .map(|key| rebound_key(seam.ctx(), key, solved))
-        .and_then(|key| seam.param(key).ok())
-        .unwrap_or_else(|| operand.clone())
 }
 
 /// The `ref` types of `method`, their referents left out, as two methods
@@ -626,18 +621,17 @@ fn canonical_references(seam: &Seam<'_>, method: &MethodSig) -> Result<CallRefer
         });
         let mutability = (reference.origin.mutability(ctx))
             .ok_or("a reference's origin has a mutability")
-            .map(|slot| binders.mutability(seam, &slot))??;
+            .map(|slot| binders.mutability(seam, &slot))?;
         let ty: TypeHandle = RefType::get(
             ctx,
             AstType::none(ctx).0,
             TypedOrigin::new(ctx, binders.key(seam, origin), mutability),
-            reference.address_space,
+            binders.address_space(ctx, &reference.address_space),
         )
         .into();
-        let mut held = seam
+        let held = seam
             .held_reference(AstType(ty))
             .ok_or("a reference type exports as one")?;
-        held.address_space = binders.address_space(seam, &held.address_space);
         seam.held_ref(&held)
     };
     references.clone().try_map(&canonical)
@@ -671,6 +665,7 @@ fn canonical_view_return(
     method: &MethodSig,
 ) -> Result<Vec<ViewReturnOrigin>, String> {
     use mojito_types::origin::{RefSig, SigOrigin};
+    use mojito_types::types::AddressSpaceSlot;
     fn contract(
         seam: &Seam<'_>,
         origin: &SigOrigin,
@@ -699,9 +694,16 @@ fn canonical_view_return(
                 sig: RefSig {
                     origin: contract(seam, &view.sig.origin, &binders)?,
                     mutability: seam.mutability(
-                        &binders.mutability(seam, &seam.mutability_slot(&view.sig.mutability)?)?,
+                        &binders.mutability(seam, &seam.mutability_slot(&view.sig.mutability)?),
                     )?,
-                    address_space: binders.address_space(seam, &view.sig.address_space),
+                    address_space: match binders
+                        .address_space(seam.ctx(), &seam.address_space(&view.sig.address_space)?)
+                    {
+                        PayloadAddressSpace::Known(space) => AddressSpaceSlot::Known(space),
+                        PayloadAddressSpace::Expr(space) => {
+                            AddressSpaceSlot::Expr(seam.param(space)?)
+                        }
+                    },
                 },
                 ..view.clone()
             })
@@ -744,46 +746,33 @@ impl<'m> OwnBinders<'m> {
         path: &[mojito_types::origin::OriginSeg],
     ) -> Vec<mojito_types::origin::OriginSeg> {
         mojito_types::origin::try_map_path_exprs(path, &mut |operand| {
-            Ok(rebound_operand(seam, operand, &self.values))
+            (seam.key(operand))
+                .map(|key| rebound_key(seam.ctx(), key, &self.values))
+                .and_then(|key| seam.param(key))
+                .map_err(ParamError::Unsupported)
         })
         .unwrap_or_else(|_| path.to_vec())
     }
 
-    fn mutability(
-        &self,
-        seam: &Seam<'_>,
-        mutability: &OriginMutSlot,
-    ) -> Result<OriginMutSlot, String> {
+    fn mutability(&self, seam: &Seam<'_>, mutability: &OriginMutSlot) -> OriginMutSlot {
         let own = super::mutability_binder(seam, mutability).and_then(|binder| {
             let params = self.method.declared.generator(seam.ctx());
             (DeclaredParams::new(seam.ctx(), &params).params().iter())
                 .position(|param| param.has_id(&binder.id))
         });
         let Some(slot) = own else {
-            return Ok(mutability.clone());
+            return mutability.clone();
         };
-        let canonical = ParamRef {
-            id: ParamId::new(
-                mojito_types::types::CONTRACT_BINDER_OWNER,
-                CANONICAL_ORIGIN_BASE as usize + slot,
-            ),
-            name: format!("${slot}").into(),
-        };
-        seam.key(&canonical.mutability_read())
-            .map(OriginMutSlot::Expr)
+        let read = mutability_read(seam.ctx(), &canonical_mutability(slot));
+        OriginMutSlot::Expr(read)
     }
 
-    fn address_space(
-        &self,
-        seam: &Seam<'_>,
-        space: &mojito_types::types::AddressSpaceSlot,
-    ) -> mojito_types::types::AddressSpaceSlot {
-        use mojito_types::types::AddressSpaceSlot;
+    fn address_space(&self, ctx: &Context, space: &PayloadAddressSpace) -> PayloadAddressSpace {
         match space {
-            AddressSpaceSlot::Expr(expr) => {
-                AddressSpaceSlot::Expr(rebound_operand(seam, expr, &self.values))
+            PayloadAddressSpace::Expr(space) => {
+                PayloadAddressSpace::Expr(rebound_key(ctx, *space, &self.values))
             }
-            known @ AddressSpaceSlot::Known(_) => known.clone(),
+            known @ PayloadAddressSpace::Known(_) => known.clone(),
         }
     }
 }

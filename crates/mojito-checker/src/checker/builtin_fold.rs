@@ -24,7 +24,7 @@ use mojito_dialect::kgen::param::{PayloadField, PayloadNode};
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::StructType;
 use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
-use mojito_types::param_expr::{ParamKind, ParamOp};
+use mojito_types::param_expr::ParamOp;
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
@@ -225,7 +225,7 @@ impl Checker<'_> {
             return Ok(());
         }
         let span = expr.source_span();
-        let cached = self.folded_builtin_calls.borrow().get(&span).cloned();
+        let cached = self.folded_builtin_calls.borrow().get(&span).copied();
         let folded = cached.unwrap_or_else(|| {
             // Whether the call folds is a query: a build it discards leaves
             // no fact behind, a lifted operand among them, as upstream
@@ -237,20 +237,19 @@ impl Checker<'_> {
                     .then(|| self.called_application(expr))
                     .flatten()
                     .filter(|value| {
-                        !matches!(value.kind(), ParamKind::Apply { .. })
-                            && !(self.applied_key(Some(value.clone())))
-                                .and_then(|value| self.value_type(value))
+                        !matches!(value.get(self.ctx).node, PayloadNode::Apply { .. })
+                            && !(self.value_type(*value))
                                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
                     })
             };
             let folded = self.probe(fold).and_then(|_| fold());
             self.folded_builtin_calls
                 .borrow_mut()
-                .insert(span.clone(), folded.clone());
+                .insert(span.clone(), folded);
             folded
         });
         match folded {
-            Some(value) => self.record_member_value(span, held(self.seam.key(&value))?),
+            Some(value) => self.record_member_value(span, value),
             None => Ok(()),
         }
     }
@@ -1336,7 +1335,7 @@ impl Checker<'_> {
                 let construction = self.display_construction(value, instance)?.ok()?;
                 self.infer_initializer_list(value, construction.clone(), instance, true)
                     .ok()?;
-                self.applied_key(self.applied_call(&construction))
+                self.applied_call(&construction)
                     .filter(|value| self.is_folded_value_of(*value, result))
             }
             _ => self.builtin_value(value, result),
@@ -1475,14 +1474,12 @@ impl Checker<'_> {
             }
             None if !self.is_folded_value_of(value, ty) => {
                 let (found, declared) = (self.value_type(value)?, self.type_handle(ty).ok()?);
-                let argument = self.seam.param(value).ok()?;
-                let converted = self
-                    .implicit_parameter_application(found, declared, |_| Some(argument))
+                self.implicit_parameter_application(found, declared, |_| Some(value))
                     .ok()
-                    .flatten();
-                self.applied_key(converted).filter(|converted| {
-                    !matches!(converted.get(ctx).node, PayloadNode::Apply { .. })
-                })?
+                    .flatten()
+                    .filter(|converted| {
+                        !matches!(converted.get(ctx).node, PayloadNode::Apply { .. })
+                    })?
             }
             None => value,
         };
@@ -1648,7 +1645,7 @@ pub(super) fn mlir_op_operator(expr: &Expr) -> Option<Expr> {
 /// The op and operands of ``__mlir_op.`pop.cmp`[pred=p](a, b)`` or
 /// ``__mlir_op.`pop.simd.reduce_and`(m)`` (or `reduce_or`), the lane
 /// compares and mask reductions `SIMD`'s comparison bodies fold over, as
-/// `ParamContext::simd_cmp` and `simd_reduce`. `None` for any other
+/// `kgen::param::comparison::{simd_cmp, simd_reduce}`. `None` for any other
 /// expression.
 pub(super) fn mask_op(expr: &Expr) -> Option<(MlirOp, &[Expr])> {
     let (object, name, param_args, args) = match &expr.kind {

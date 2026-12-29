@@ -12,6 +12,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::param::domain::{known_dtype, known_width};
+use mojito_dialect::kgen::param::operator::infix;
 use mojito_dialect::kgen::types::{DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
@@ -158,7 +159,12 @@ impl Checker<'_> {
         };
         self.record_mlir_op(
             span.clone(),
-            mojito_checked::checked::MlirOpKind::Pop { op, fastmath },
+            mojito_checked::checked::MlirOpKind::Pop {
+                op,
+                fastmath: fastmath
+                    .map(|flags| held(self.seam.param(flags)))
+                    .transpose()?,
+            },
         );
         self.record_symbolic_lane_rule(span, name, op, &operands)?;
         Ok(result)
@@ -305,41 +311,32 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        let slots = (operands.first()).and_then(|operand| operand.storage_slots(self.ctx));
+        let slots = (operands.first())
+            .and_then(|operand| operand.storage_slots(self.ctx))
+            .filter(|slots| known_dtype(self.ctx, slots).is_none());
         let (Some(lanes), Some(SimdDtypeSlot::Expr(dtype))) =
             (op.lanes(), slots.map(|slots| slots.dtype))
         else {
             return Ok(());
         };
-        let dtype = held(self.seam.param(dtype))?;
-        if !SimdDtype::Expr(dtype.clone()).is_symbolic() {
-            return Ok(());
-        }
-        let excluded: Vec<_> = Dtype::ALL
+        // The conjunction of the dtype's `!=` with each dtype the rule
+        // excludes, as a `Bool` parameter value.
+        let value = Dtype::ALL
             .into_iter()
             .filter(|excluded| !lanes.admits(*excluded))
-            .collect();
-        // The conjunction of the dtype's `!=` with each excluded one, as a
-        // `Bool` parameter value.
-        let context = &self.param_context;
-        let value = excluded
-            .iter()
             .map(|excluded| {
-                context
-                    .constant(mojito_types::types::dtype_value(*excluded))
-                    .and_then(|excluded| context.infix(InfixOp::Ne, &dtype, &excluded))
+                let excluded = self.dtype_key(excluded)?;
+                infix(self.ctx, InfixOp::Ne, dtype, excluded).map_err(param_error)
             })
-            .reduce(|left, right| context.infix(InfixOp::And, &left?, &right?))
-            .transpose()
-            .map_err(param_error)?;
-        if let Some(value) = value {
+            .reduce(|left, right| infix(self.ctx, InfixOp::And, left?, right?).map_err(param_error))
+            .transpose()?;
+        value.map_or(Ok(()), |value| {
             self.record_instance_constraint(
                 span,
                 value,
                 &mojito_types::types::operand_verification_message(name, lanes.describe()),
-            );
-        }
-        Ok(())
+            )
+        })
     }
 
     /// The type a `_type` attribute names: a type annotation, or an
@@ -365,7 +362,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         value: &mojito_ast::ast::ParamArg,
-    ) -> Result<ParamExpr, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let invalid = |reason: String| TypeError::BadCall {
             func: name.to_string(),
             reason,
@@ -388,7 +385,7 @@ impl Checker<'_> {
                     "Invalid attribute `fastmathFlags` in property conversion: {attribute}"
                 )))
             }
-            _ => held(self.seam.param(built)),
+            _ => Ok(built),
         }
     }
 

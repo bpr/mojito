@@ -27,7 +27,9 @@ use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
 use mojito_dialect::kgen::types::{
     FuncType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
 };
-use mojito_dialect::lit::application::{application, declared_application, width_slot};
+use mojito_dialect::lit::application::{
+    address_space_slot, application, declared_application, width_slot,
+};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, binder_origin, cast_parts, mut_cast, pointer_parts,
     root_and_path, uncast,
@@ -421,7 +423,7 @@ pub(super) struct PointerBracket {
     /// The `origin` argument with the `mut` it is held at, canonical
     /// ([`pointer_parts`]).
     pub(super) origin: Option<(OriginKey, OriginMutSlot)>,
-    pub(super) address_space: Option<mojito_types::types::AddressSpaceSlot>,
+    pub(super) address_space: Option<PayloadAddressSpace>,
     /// The attribute each source argument carries.
     pub(super) attributes: DeclaredAttributes,
 }
@@ -1766,30 +1768,28 @@ impl Checker<'_> {
                 self.mlir_ref_pack_type(element_trait, elements, origin)
             }
             ("!kgen.pointer<{}>", [element]) => {
-                self.mlir_pointer_type(element, &mojito_types::types::AddressSpaceSlot::GENERIC)
+                self.mlir_pointer_type(element, PayloadAddressSpace::GENERIC)
             }
             ("!kgen.pointer<{},{}>", [element, address_space]) => {
                 let space = self.mlir_address_space_operand(address_space)?;
-                self.mlir_pointer_type(element, &space)
+                self.mlir_pointer_type(element, space)
             }
-            ("!lit.ref<{},{}>", [element, origin]) => self.mlir_lit_ref_type(
-                element,
-                origin,
-                &mojito_types::types::AddressSpaceSlot::GENERIC,
-            ),
+            ("!lit.ref<{},{}>", [element, origin]) => {
+                self.mlir_lit_ref_type(element, origin, PayloadAddressSpace::GENERIC)
+            }
             ("!lit.ref<{},{},{}>", [element, origin, address_space]) => {
                 let address_space = self.mlir_address_space_operand(address_space)?;
-                self.mlir_lit_ref_type(element, origin, &address_space)
+                self.mlir_lit_ref_type(element, origin, address_space)
             }
             (text, [element, origin])
                 if let Some(space) = literal_address_space(text, "!lit.ref<{},{},") =>
             {
-                self.mlir_lit_ref_type(element, origin, &space)
+                self.mlir_lit_ref_type(element, origin, space)
             }
             (text, [element])
                 if let Some(space) = literal_address_space(text, "!kgen.pointer<{},") =>
             {
-                self.mlir_pointer_type(element, &space)
+                self.mlir_pointer_type(element, space)
             }
             ("!lit.origin<{}>", [mutability]) => {
                 let mutability = self.mlir_bool_operand(mutability)?;
@@ -1903,14 +1903,13 @@ impl Checker<'_> {
         &self,
         element: &mojito_ast::ast::ParamArg,
         origin: &mojito_ast::ast::ParamArg,
-        address_space: &mojito_types::types::AddressSpaceSlot,
+        address_space: PayloadAddressSpace,
     ) -> Result<AstType, TypeError> {
         let (origin, mutability) = self.mlir_origin_operand(origin)?;
         let referent = self.mlir_type_operand(element)?;
         let origin = TypedOrigin::new(self.ctx, origin, mutability);
-        let space = held(self.seam.address_space(address_space))?;
         Ok(AstType(
-            RefType::get(self.ctx, referent.0, origin, space).into(),
+            RefType::get(self.ctx, referent.0, origin, address_space).into(),
         ))
     }
 
@@ -1919,11 +1918,10 @@ impl Checker<'_> {
     fn mlir_pointer_type(
         &self,
         element: &mojito_ast::ast::ParamArg,
-        address_space: &mojito_types::types::AddressSpaceSlot,
+        address_space: PayloadAddressSpace,
     ) -> Result<AstType, TypeError> {
         let element = self.mlir_type_operand(element)?;
-        let space = held(self.seam.address_space(address_space))?;
-        Ok(AstType::kgen_pointer(self.ctx, element, space))
+        Ok(AstType::kgen_pointer(self.ctx, element, address_space))
     }
 
     /// The `index` address-space operand of a `!kgen.pointer` or a
@@ -1933,7 +1931,7 @@ impl Checker<'_> {
     fn mlir_address_space_operand(
         &self,
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<mojito_types::types::AddressSpaceSlot, TypeError> {
+    ) -> Result<PayloadAddressSpace, TypeError> {
         use mojito_ast::ast::ParamArg;
         let holder = format!("{}._value", LangItem::AddressSpace.name());
         let not_index = || mlir_operand_mismatch("index", &holder);
@@ -1949,7 +1947,7 @@ impl Checker<'_> {
         self.constant(self.slot_value(&operand)?)
             .and_then(length_value)
             .and_then(|space| u32::try_from(space).ok())
-            .map(mojito_types::types::AddressSpaceSlot::Known)
+            .map(PayloadAddressSpace::Known)
             .ok_or_else(not_index)
     }
 
@@ -2068,13 +2066,10 @@ impl Checker<'_> {
             }
             scalar_from_storage(self.ctx, storage).map_err(param_error)?
         };
-        let mutability = held(self.seam.param(mutability))?;
-        match mojito_types::types::LitOriginMut::of(mutability).map_err(|_| not_bool())? {
-            mojito_types::types::LitOriginMut::Known(mutable) => Ok(OriginMutSlot::Known(mutable)),
-            mojito_types::types::LitOriginMut::Expr(read) => {
-                held(self.seam.key(&read)).map(OriginMutSlot::Expr)
-            }
-        }
+        self.is_bool_value(mutability)
+            .then(|| OriginMutSlot::of_argument(self.ctx, mutability))
+            .flatten()
+            .ok_or_else(not_bool)
     }
 
     /// The type a bracket argument denotes where a trait is a type (a raw
@@ -3323,7 +3318,7 @@ impl Checker<'_> {
                     // application of the literal constructor its slot
                     // selects, and so is a closed tuple constant's folded
                     // value, at its natural type.
-                    let applied = |applied: Result<ParamExpr, TypeError>| {
+                    let applied = |applied: Result<ParamKey, TypeError>| {
                         applied.map_err(|error| match error {
                             TypeError::TypeMismatch {
                                 expected, found, ..
@@ -3341,16 +3336,17 @@ impl Checker<'_> {
                         .flatten();
                     let value = match display {
                         Some(display) => {
-                            return self.applied_display_argument(&applied(display)?);
+                            return Ok(self.applied_display_argument(applied(display)?));
                         }
                         None => match self.fold_ct_expr(expr) {
                             Ok(value) if constructed => {
                                 match (self.constant(value))
-                                    .and_then(|closed| self.seam.constant(closed).ok())
-                                    .and_then(|closed| self.aggregate_application(&closed, slot))
+                                    .and_then(|closed| self.aggregate_application(closed, slot))
                                 {
                                     Some(aggregate) => {
-                                        return self.applied_display_argument(&applied(aggregate)?);
+                                        return Ok(
+                                            self.applied_display_argument(applied(aggregate)?)
+                                        );
                                     }
                                     None => value,
                                 }
@@ -3358,9 +3354,9 @@ impl Checker<'_> {
                             Ok(value) => value,
                             Err(error) => match self
                                 .lifted_application(expr)
-                                .filter(|expression| expression.as_constant().is_none())
+                                .filter(|expression| self.constant(*expression).is_none())
                             {
-                                Some(expression) => held(self.seam.key(&expression))?,
+                                Some(expression) => expression,
                                 None => return Err(self.unevaluated_argument(error, expr)),
                             },
                         },
@@ -3482,7 +3478,7 @@ impl Checker<'_> {
                         self.record_literal_materializations(expr, source, parameter)?;
                         // The converted value is the constructor's call node,
                         // never the argument expression's run-time value.
-                        return self.applied_display_argument(&application);
+                        return Ok(self.applied_display_argument(application));
                     }
                     self.record_literal_materializations(expr, actual, slot)?;
                     // A type list (`Ts.values`), a closed raw list of
@@ -3514,7 +3510,7 @@ impl Checker<'_> {
                         found: self.printer().source(&argument).to_string(),
                         context: format!("value parameter '{name}'"),
                     })?;
-                    held(self.seam.value_argument(&application)).map(bound)
+                    Ok(bound(self.value_argument(application)))
                 }
                 ParamArg::Named { value, .. } => self.resolve_param_arg(param, value),
             },
@@ -3895,10 +3891,10 @@ impl Checker<'_> {
         };
         let address_space = bracket
             .address_space
-            .unwrap_or(mojito_types::types::AddressSpaceSlot::GENERIC);
+            .unwrap_or(PayloadAddressSpace::GENERIC);
         // Only an initialized local's annotation leaves its space to the
         // initializer; a storage position must name a concrete one.
-        if address_space.is_inferred()
+        if address_space.is_inferred(self.ctx)
             && self.application_strictness() == super::StorageStrictness::Full
         {
             return Err(TypeError::NotConcrete(pointer_spelling(
@@ -3910,7 +3906,7 @@ impl Checker<'_> {
         let reference = RefType {
             referent: element.0,
             origin: TypedOrigin::new(self.ctx, origin, mutability),
-            address_space: held(self.seam.address_space(&address_space))?,
+            address_space,
         };
         let pointer = AstType::pointer_over(self.ctx, &reference).ok_or_else(|| {
             TypeError::InvariantViolation("no `Pointer` holds the bracket's reference".to_string())
@@ -3951,9 +3947,7 @@ impl Checker<'_> {
                     origin_argument = Some(value);
                 }
                 _ if origin_placeholder(value) => {
-                    bracket.address_space = Some(mojito_types::types::AddressSpaceSlot::inferred(
-                        &self.param_context,
-                    ));
+                    bracket.address_space = Some(PayloadAddressSpace::inferred(self.ctx));
                 }
                 _ => bracket.address_space = Some(self.address_space_arg(value)?),
             }
@@ -4059,7 +4053,7 @@ impl Checker<'_> {
     pub(super) fn address_space_arg(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<mojito_types::types::AddressSpaceSlot, TypeError> {
+    ) -> Result<PayloadAddressSpace, TypeError> {
         use mojito_ast::ast::ParamArg;
         let mut value = argument;
         while let ParamArg::Named { value: inner, .. } = value {
@@ -4077,12 +4071,10 @@ impl Checker<'_> {
             other => other,
         };
         let found = self.slot_value(value)?;
-        mojito_types::types::AddressSpaceSlot::of(held(self.seam.param(found))?).map_err(|_| {
-            TypeError::TypeMismatch {
-                expected: LangItem::AddressSpace.linked().to_string(),
-                found: self.printer().source(found).to_string(),
-                context: "a pointer's address space".to_string(),
-            }
+        address_space_slot(self.ctx, found).map_err(|_| TypeError::TypeMismatch {
+            expected: LangItem::AddressSpace.linked().to_string(),
+            found: self.printer().source(found).to_string(),
+            context: "a pointer's address space".to_string(),
         })
     }
 
@@ -4889,11 +4881,9 @@ impl Checker<'_> {
         // A field type resolved before the bundled `SIMDLength`'s
         // initializers are checked applies the same constructor by symbol.
         let length = AstType::simd_length(self.ctx);
-        let argument = self.seam.param(lanes).ok();
-        self.implicit_parameter_application(AstType::int(self.ctx), length, |_| argument)
+        self.implicit_parameter_application(AstType::int(self.ctx), length, |_| Some(lanes))
             .ok()
             .flatten()
-            .and_then(|length| self.applied_key(Some(length)))
             .or_else(by_symbol)
     }
 
@@ -4928,10 +4918,8 @@ impl Checker<'_> {
         match arg {
             mojito_ast::ast::ParamArg::Value(expr) => {
                 let _lifting = self.lifting_position();
-                self.fold_ct_expr(expr).or_else(|error| {
-                    let applied = self.applied_key(self.lifted_application(expr));
-                    applied.ok_or(error)
-                })
+                self.fold_ct_expr(expr)
+                    .or_else(|error| self.lifted_application(expr).ok_or(error))
             }
             mojito_ast::ast::ParamArg::Named { .. } => {
                 Err(TypeError::BadSimdWidth("a named argument".to_string()))
@@ -4965,10 +4953,10 @@ impl Checker<'_> {
         argument: ParamKey,
         position: AstType,
     ) -> Option<AstType> {
-        match self.seam.param(argument).ok()?.spelled_value() {
-            Some(value) => self.ct_value_ty(&value, position),
-            None => self.param_expr_ty(argument, position),
+        if as_type(self.ctx, argument).is_some() {
+            return None;
         }
+        self.param_expr_ty(argument, position)
     }
 
     /// The type an argument `expr`, valued `value` of type `actual`,
@@ -5044,8 +5032,8 @@ impl Checker<'_> {
     /// The bracket argument a display or a module display constant spells, as
     /// its literal constructor's application: the parameter value the emitter
     /// reads, never the display's run-time value.
-    fn applied_display_argument(&self, applied: &ParamExpr) -> Result<BoundArgument, TypeError> {
-        held(self.seam.value_argument(applied)).map(BoundArgument::attribute)
+    fn applied_display_argument(&self, applied: ParamKey) -> BoundArgument {
+        BoundArgument::attribute(self.value_argument(applied))
     }
 
     /// The type the parameter expression `expr` denotes.
@@ -5118,15 +5106,12 @@ pub(super) fn is_value_parameter(param: &mojito_ast::ast::TypeParam) -> bool {
 
 /// The literal address space `N` an MLIR type spelling's text ends with
 /// after `prefix` (`!lit.ref<{},{},1>`).
-fn literal_address_space(
-    text: &str,
-    prefix: &str,
-) -> Option<mojito_types::types::AddressSpaceSlot> {
+fn literal_address_space(text: &str, prefix: &str) -> Option<PayloadAddressSpace> {
     text.strip_prefix(prefix)?
         .strip_suffix('>')?
         .parse()
         .ok()
-        .map(mojito_types::types::AddressSpaceSlot::Known)
+        .map(PayloadAddressSpace::Known)
 }
 
 pub(super) fn unsupported_mlir_type() -> TypeError {

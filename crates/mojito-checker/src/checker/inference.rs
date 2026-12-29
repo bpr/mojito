@@ -7,6 +7,7 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::PayloadPackQuery;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
@@ -1622,14 +1623,12 @@ impl Checker<'_> {
             [pack] => self.pack_list_reference(*pack),
             _ => None,
         };
-        let pack = held(pack.map(|pack| self.seam.param(pack)).transpose())?;
         Ok(match pack {
-            Some(pack) => Some(VariantIndex::Expr(self.param_context.pack_query(
-                &pack,
-                mojito_types::param_expr::PackQuery::IndexOf(
-                    self.param_context.type_shape(self.held_type(selected)?),
-                ),
-            ))),
+            Some(pack) => {
+                let query = PayloadPackQuery::IndexOf(self.shape(selected));
+                let index = list::pack_query(self.ctx, pack, query, None);
+                Some(VariantIndex::Expr(held(self.seam.param(index))?))
+            }
             None => alternatives
                 .iter()
                 .position(|alternative| selects(*alternative))

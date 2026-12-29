@@ -254,8 +254,8 @@ impl Checker<'_> {
                 && let PayloadNode::DeclRef(reference) = &list.get(self.ctx).node =>
             {
                 let pack = reference.name.trim_start_matches('*').to_string();
-                let spelled = held(self.seam.param(index))?;
-                let index = pack_index_expression(&spelled, expression.span)
+                let index = self
+                    .pack_index_expression(index, expression.span)
                     .or_else(|| self.comptime_alias_spelling(index, expression.span))
                     .ok_or_else(unspellable)?;
                 let own = declares_type_pack(self.ctx, &self.self_params, &pack);
@@ -1425,6 +1425,21 @@ impl Checker<'_> {
         Some(construction)
     }
 
+    /// The source spelling of a pack element's index that is still a parameter
+    /// expression: a binder in scope (`i`) or a closed integer.
+    fn pack_index_expression(
+        &self,
+        index: ParamKey,
+        span: mojito_common::token::Span,
+    ) -> Option<Expr> {
+        match &index.get(self.ctx).node {
+            PayloadNode::DeclRef(binder) => {
+                Some(Expr::new(ExprKind::Identifier(binder.name.clone()), span))
+            }
+            node => (self.seam.constant(node.as_constant()?).ok()?).materialize(span),
+        }
+    }
+
     /// The name of the innermost local `comptime` binding that denotes
     /// `index` (the variable a `comptime for` over an iterator aliases to
     /// its element), spelled as a read of it.
@@ -1635,21 +1650,6 @@ fn member_application(callee: &Expr, param_args: &[mojito_ast::ast::ParamArg]) -
         },
         callee.span,
     ))
-}
-
-/// The source spelling of a pack element's index that is still a parameter
-/// expression: a binder in scope (`i`) or a closed integer.
-fn pack_index_expression(
-    index: &mojito_types::param_expr::ParamExpr,
-    span: mojito_common::token::Span,
-) -> Option<Expr> {
-    if let Some(binder) = index.as_decl_ref() {
-        return Some(Expr::new(
-            ExprKind::Identifier(binder.name.to_string()),
-            span,
-        ));
-    }
-    index.as_constant()?.materialize(span)
 }
 
 /// Whether `expression` is a call of `type_of`.

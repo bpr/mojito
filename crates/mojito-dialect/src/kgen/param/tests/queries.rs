@@ -10,6 +10,7 @@ use crate::kgen::parameter_evaluation_context::{
 };
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::Replaced;
+use crate::kgen::types::StringType;
 
 type Checked = std::result::Result<ParamExpr, ParamError>;
 
@@ -139,6 +140,49 @@ fn a_reflection_is_answered_as_the_checks_is() {
             answered(ctx, key, Some(&context))
         },
     );
+}
+
+/// A list of field types that name a parameter is the check's one open list,
+/// and one of them its type node. Names are the list the query declares.
+#[test]
+fn a_reflection_over_a_parameter_is_built_as_the_checks_is() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let (open, closed) = (type_binder("S", "T"), Ty::int());
+    let handle = |ty: &Ty| import_type(&ctx, ty).expect("imports");
+    let subject = type_value::type_expr(&ctx, handle(&struct_ty("S")));
+    let ask = |query, value: PayloadValue| {
+        let context = QueryEvaluationContext {
+            reflection: Some(&|_, _| Ok(Some(value.clone()))),
+            ..QueryEvaluationContext::default()
+        };
+        answered(
+            &ctx,
+            type_value::reflect(&ctx, subject, query),
+            Some(&context),
+        )
+    };
+    let field = |ty: &Ty| PayloadValue::Type(handle(ty));
+    assert_one(
+        &ctx,
+        Ok(params.type_list(vec![closed.clone(), open.clone()])),
+        ask(
+            PayloadReflect::FieldTypes,
+            PayloadValue::Tuple(vec![field(&closed), field(&open)]),
+        ),
+        || "the field types".to_string(),
+    );
+    assert_one(
+        &ctx,
+        Ok(params.type_shape(open.clone())),
+        ask(PayloadReflect::FieldNamed("x".to_string()), field(&open)),
+        || "one field's type".to_string(),
+    );
+    let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
+    let names = ask(PayloadReflect::FieldNames, names).expect("the names");
+    let strings: TypeHandle = StringType::get(&ctx).into();
+    let strings: TypeHandle = ParamListType::get(&ctx, strings).into();
+    assert!(names.get(&ctx).ty == strings);
 }
 
 #[test]

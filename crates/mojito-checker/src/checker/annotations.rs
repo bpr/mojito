@@ -92,7 +92,6 @@ impl Checker<'_> {
                 _ => {
                     if let Some(application) = self
                         .lifted_application(expr)
-                        .and_then(|application| self.seam.key(&application).ok())
                         .filter(|application| self.is_dtype_value(*application))
                     {
                         return Ok(application);

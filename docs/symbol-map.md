@@ -1603,17 +1603,19 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `field_ref`), through `kgen::param::type_value::reflection_value`
   (`mojito-dialect`, the one closed-subject policy, which the elaborator asks
   too), and as
-  a `ParamKind::Reflect` node (`ParamContext::reflect_query`) for a subject
+  a `PayloadNode::Reflect` (`kgen::param::type_value::reflect`) for a subject
   still a parameter or a struct whose own member reads it while its fields
   resolve (any other read of such a struct fails, so a module constant binds in
-  the declaration pass); `spells_reflection_handle` keeps a module handle
+  the declaration pass). It builds the node and asks the `Checker`, its
+  evaluation context, whose answer is `Checker::reflection_answer`;
+  `spells_reflection_handle` keeps a module handle
   (`comptime R = reflect[P]`) out of the type-alias path
   (`register_module_alias`) and binds a handle with a bad selection lazily
   (`bind_compile_time_only_value`); `infer_reflection` types a query read as a
   value (hooked at the top of `inference.rs:infer_impl`) and records its answer
   as `CheckedOp::ParamConstant` (`record_reflection_value`), which the emitter
   lowers as `Const::Param`; a type-name query (`name()`,
-  `name[qualified_builtins=…]()`, `base_name()`, `ReflectQuery::TypeName`)
+  `name[qualified_builtins=…]()`, `base_name()`, `PayloadReflect::TypeName`)
   answers upstream's `#kgen.get_type_name` `!kgen.string`, spelled by
   `mojito_dialect::reflected_names::reflected_type_name` over each struct's declaring
   module path (`StructInfo::module`, from
@@ -1623,9 +1625,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   in the application of `StringSpan`'s `_kgen` initializer the elaborator
   applies, as upstream's method constructs its `StaticString`.
   `reflected_static_name` answers `_unqualified_type_name[T]()`
-  (`call_inference.rs`) the same way, over `TypeNameForm::Unqualified`, and a
+  (`call_inference.rs`) the same way, over `PayloadTypeName::Unqualified`, and a
   `field_names()` element read is the same application over the element's
-  `!kgen.string`; `eval_reflection_expr` serves `constraints.rs:fold_ct_expr`
+  `!kgen.string` (`reflected_name_at`); `eval_reflection_expr` serves `constraints.rs:fold_ct_expr`
   and `compile_dependent_ct_expr`, and `reflected_type_operand` (and
   `reflected_type_element`, the builder's `type_application_value` arm) resolve
   `types[i]`, `r.field_at[i].T`, and `r.field["x"].T` behind
@@ -1865,8 +1867,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   check's declarations of a query as it is built, upstream's `getAndFold`. A
   caller reads a closed value through `Checker::constant` and a type through
   `kgen::param::type_value::as_type`; a `PayloadTyArg::Val` holds the key
-  itself. What applies a callable is over `ParamExpr` until R3778, and
-  `Checker::applied_key` gives its key. A tuple or list display is its
+  itself. `Checker::callable_application` builds the application of a callable,
+  upstream's `#pop.apply`, and a fact that still holds a `ParamExpr` (R3585) is
+  converted by the statement that records it. A tuple or list display is its
   literal constructor's application (`display_application`,
   `checker/comptime_validation.rs`, at its contextual type or its natural one,
   then the slot's `@implicit` conversion; `aggregate_application` rebuilds a
@@ -1902,8 +1905,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   diagnostic for ordering a type or comparing one with a value. A type
   comparison decides by `types::same_type` (`template_spelled`: a monomorphized
   instance is its template's spelling), in `param_expr::fold::fold_infix` and
-  in mono's `constraint_holds`. It builds a `ParamExpr` through the
-  process's `ParamContext` (`Checker::param_context`), and
+  in mono's `constraint_holds`.
   `value_parameter_in_scope`/`push_param_scope` resolve a bare value parameter
   to its owned reference (the open scopes are the interior
   `Checker::param_scopes`, a `ParamScopes` of type, value, and pack levels that
@@ -2535,8 +2537,11 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `evaluate_type`). A `KgenModule` is the symbol table's context, which closes
   an associated type; `CallEvaluation` gives an unfolded call its value
   (`ParameterEvaluator::evaluated_param`); and `QueryEvaluationContext` answers
-  reflections, propositions, type members, and applications, and is what the `Checker` asks for a member of a type
-  (`Checker::struct_member_at`).
+  reflections, propositions, type members, and applications. The `Checker` asks
+  it for a member of a type (`Checker::struct_member_at`), and answers its
+  propositions and reflections. A list of field types that names a parameter
+  is a list of types (`list::type_list`), and any other answer a constant of
+  the query's own type.
   `kgen::parameter_evaluator::folded` is the form of `ParamContext::fold`.
   Both forms replace only the arm of a `cond` that is taken (`narrowed_cond`,
   upstream's `narrowCondOp`).
@@ -4262,7 +4267,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   binding (`EnclosingBinders::with_loops`, `loop_bindings`), so a bracket
   argument built from it (`g[i]()`) resolves. A loop binder's owner starts
   `mojito_types::param_expr::COMPTIME_FOR_OWNER`, which the checker mints
-  (`comptime_iterator_binder`). `verify-parameters` (`GeneratorVerifier::op`)
+  (`comptime_for_owner`). `verify-parameters` (`GeneratorVerifier::op`)
   brings the binder into scope and checks the sequence, and no concrete body
   holds one. The op's body opens with a `hlcf.comptime_if` on the sequence's
   `has_next` value (`ComptimeSequence::has_next`, `checked.rs`), the arm the

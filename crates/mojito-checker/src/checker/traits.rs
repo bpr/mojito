@@ -19,7 +19,7 @@ use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_type, same_signature, signature_of,
 };
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
-use mojito_dialect::kgen::param::value::is_symbolic;
+use mojito_dialect::kgen::param::value::{is_symbolic, type_of};
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadLifecycle, PayloadNode, PayloadPackQuery, order,
 };
@@ -2863,11 +2863,11 @@ impl Checker<'_> {
     }
 
     /// The value type of a folded compile-time expression: a constant's
-    /// ([`Self::ct_value_ty`]), or a symbolic value's own, a type pack's
+    /// ([`Self::constant_value_ty`]), or a symbolic value's own, a type pack's
     /// raw list included.
     pub(super) fn param_expr_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
         match self.constant(value) {
-            Some(constant) => self.ct_value_ty(&self.seam.constant(constant).ok()?, self_ty),
+            Some(constant) => self.constant_value_ty(constant, self_ty),
             None => spellable_type(self.ctx, value.get(self.ctx).ty)
                 .map(AstType)
                 .or_else(|| self.type_pack_list_ty(value)),
@@ -2876,21 +2876,22 @@ impl Checker<'_> {
 
     /// The type of the constant `value`, of a position of the type `self_ty`
     /// where the constant alone does not say it.
-    pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: AstType) -> Option<AstType> {
+    pub(super) fn constant_value_ty(
+        &self,
+        value: &PayloadValue,
+        self_ty: AstType,
+    ) -> Option<AstType> {
         let ctx = self.ctx;
-        let of = |ty: Ty| Some(self.asked(&ty));
-        let node = |ty: TypeHandle| Some(AstType(ty));
         match value {
-            CtValue::Int(_) => of(Ty::int()),
             // A closed raw parameter list holds its elements as a tuple.
-            CtValue::Tuple(values)
+            PayloadValue::Tuple(values)
                 if let Some(element) =
                     self_ty.dyn_cast::<ParamListType>(ctx).map(|list| list.0) =>
             {
                 let element = AstType(element);
                 let types = values
                     .iter()
-                    .map(|value| self.ct_value_ty(value, element))
+                    .map(|value| self.constant_value_ty(value, element))
                     .collect::<Option<Vec<_>>>()?;
                 let first = types.first().copied().unwrap_or(element);
                 types
@@ -2898,46 +2899,23 @@ impl Checker<'_> {
                     .all(|ty| ty.is_equal_canon(ctx, first))
                     .then(|| AstType(ParamListType::get(ctx, first.0).into()))
             }
-            CtValue::UInt(_) => of(Ty::uint()),
-            CtValue::Index(_) => of(Ty::index()),
-            CtValue::Float(_) => of(Ty::float64()),
-            CtValue::IntLiteral(value) => of(Ty::int_literal_of(value)),
-            CtValue::FloatLiteral(value) => of(Ty::float_literal_of(value)),
-            CtValue::Bool(_) => of(Ty::bool()),
-            CtValue::None => of(Ty::none()),
-            CtValue::Str(text) => of(Ty::string_literal_of(text)),
-            CtValue::Dtype(_) => of(Ty::kgen_dtype()),
-            CtValue::Trait(traits) => Some(AstType::trait_metatype(ctx, traits.clone())),
-            CtValue::KgenString(_) => node(StringType::get(ctx).into()),
-            CtValue::PopIntLiteral(_) => node(IntLiteralType::get(ctx).into()),
-            CtValue::PopFloatLiteral(_) => node(FloatLiteralType::get(ctx).into()),
-            CtValue::MlirAttr(_) => node(DeferredType::get(ctx).into()),
-            CtValue::KgenTarget(_) => node(TargetType::get(ctx).into()),
-            CtValue::PopArray { .. } => value.pop_array_type().and_then(of),
-            CtValue::Generator(generator) => of(generator.ty()),
+            PayloadValue::Trait(traits) => Some(AstType::trait_metatype(ctx, traits.clone())),
+            PayloadValue::Generator { ty, .. } => Some(AstType(*ty)),
             // A function symbol holds no signature: a bare one has the type
             // of the module function or static it names, so a slot's open
             // binders solve from it (`[inc]` or `[S.triple]` at `f: def(var
             // Int) thin -> R` binds `R`), and any other the callable type of
             // the slot it binds.
-            CtValue::FuncSymbol(function) => function
-                .is_bare()
-                .then(|| self.function_symbol_signature(&function.symbol))
+            PayloadValue::FuncSymbol { symbol, arguments } => arguments
+                .is_empty()
+                .then(|| self.function_symbol_signature(symbol))
                 .flatten()
                 .filter(|ty| ty.isa::<FuncType>(ctx))
                 .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
-            CtValue::Simd { dtype, lanes } => of(mojito_types::types::canonical_simd_ty(
-                *dtype,
-                lanes.len() as i64,
-            )),
-            CtValue::Struct { name, .. } => node(application(ctx, name, Vec::new())),
-            CtValue::Variant { alternatives, .. } => {
-                let alternatives = alternatives.iter().map(|ty| self.asked(ty).0).collect();
-                node(VariantType::get(ctx, alternatives).into())
-            }
-            CtValue::Tuple(values) => values
+            PayloadValue::Struct { name, .. } => Some(AstType(application(ctx, name, Vec::new()))),
+            PayloadValue::Tuple(values) => values
                 .iter()
-                .map(|value| self.ct_value_ty(value, self_ty).map(|ty| ty.0))
+                .map(|value| self.constant_value_ty(value, self_ty).map(|ty| ty.0))
                 .collect::<Option<Vec<_>>>()
                 .map(|elements| {
                     let storage = self_ty.isa::<LiteralStructType>(ctx)
@@ -2949,29 +2927,26 @@ impl Checker<'_> {
                         application(ctx, LangItem::Tuple.linked(), elements)
                     })
                 }),
-            CtValue::List(values) => {
+            PayloadValue::List(values) => {
                 let types = values
                     .iter()
-                    .map(|value| self.ct_value_ty(value, self_ty))
+                    .map(|value| self.constant_value_ty(value, self_ty))
                     .collect::<Option<Vec<_>>>()?;
                 let (first, rest) = types.split_first()?;
-                let element = self.seam.ty(*first).ok()?;
                 rest.iter()
-                    .all(|ty| {
-                        (self.seam.ty(*ty)).is_ok_and(|ty| {
-                            self.converts_by_origins(self.asked(&ty), self.asked(&element))
-                        })
-                    })
+                    .all(|ty| self.converts_by_origins(*ty, *first))
                     .then(|| {
                         let element = PayloadTyArg::Ty(first.0);
                         AstType(application(ctx, LangItem::List.linked(), vec![element]))
                     })
             }
             // A residual is typed by [`Self::param_expr_ty`].
-            CtValue::Pointer { .. }
-            | CtValue::StoreToMem(_)
-            | CtValue::Type(_)
-            | CtValue::RemovedArg => None,
+            PayloadValue::Pointer { .. }
+            | PayloadValue::StoreToMem(_)
+            | PayloadValue::Type(_)
+            | PayloadValue::RemovedArg => None,
+            // Any other says its type itself.
+            _ => type_of(ctx, value).ok().map(AstType),
         }
     }
 
