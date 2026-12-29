@@ -13,7 +13,7 @@ use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
-use super::origin::{TypedOrigin, untracked};
+use super::origin::{OriginKey, OriginPayload, TypedOrigin, untracked};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -113,6 +113,15 @@ impl RefType {
         let origin = untracked(ctx, mutability != OriginMutSlot::Known(false));
         let origin = TypedOrigin::new(ctx, origin, mutability);
         Self::get(ctx, referent, origin, address_space).into()
+    }
+
+    /// The reference to a `referent` in the generic address space, mutable or
+    /// not, over the signature's own implicit origin `index`, which upstream
+    /// types an argument passed by address by.
+    pub fn implicit(ctx: &Context, referent: TypeHandle, index: u32, mutable: bool) -> TypeHandle {
+        let origin = OriginKey::new(ctx, OriginPayload::Implicit { depth: 0, index });
+        let origin = TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable));
+        Self::get(ctx, referent, origin, PayloadAddressSpace::Known(0)).into()
     }
 
     /// The type this reference is.

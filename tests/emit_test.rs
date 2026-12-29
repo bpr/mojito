@@ -1949,7 +1949,7 @@ fn a_dead_nested_def_is_not_declared() {
             .declarations()
             .functions
             .iter()
-            .any(|declaration| declaration.lowered_name.contains("f$g"))
+            .any(|declared| declared.declaration.lowered_name.contains("f$g"))
     };
     assert!(!declares(&program(&format!(
         "    if c:\n        return 1\n{nested}"
@@ -1987,10 +1987,10 @@ def main():
     print(outer[4](5))
 ",
     );
-    let (ctx, module) = compiled
+    let (mut ctx, module) = compiled
         .module_at(ModuleStage::Lifetimes)
         .expect("the module is not taken");
-    let declared = mojito::emit::declare_program(&ctx, compiled.checked(), None);
+    let declared = mojito::emit::declare_program(&mut ctx, compiled.checked(), None);
     assert_eq!(declared.invariant_errors, Vec::<String>::new());
     let declarations = declared.declarations;
     for name in module_ops::names(&ctx, module) {

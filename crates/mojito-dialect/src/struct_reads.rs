@@ -566,7 +566,7 @@ fn type_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declaration::StructDeclaration;
+    use crate::declaration::tests::WrittenStruct;
     use crate::declarations::Declarations;
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
@@ -605,30 +605,11 @@ mod tests {
         }
     }
 
-    fn structure(name: &str, decl: ParamDecl, fields: Vec<Ty>) -> StructDeclaration {
-        StructDeclaration {
-            name: name.into(),
-            module: String::new(),
-            fields: fields
-                .into_iter()
-                .enumerate()
-                .map(|(index, ty)| (format!("f{index}"), ty))
-                .collect(),
-            param_decls: vec![decl],
-            explicit_destructors: HashMap::new(),
-            provided_defaults: Vec::new(),
-            explicit_destroy: None,
-            conformances: Vec::new(),
-            declared: Vec::new(),
-            register_passable: false,
-            transparent_wrapper: false,
-            associated_types: Vec::new(),
-            parameterized_associated_types: Vec::new(),
-            associated_values: Vec::new(),
-            parameterized_associated_values: Vec::new(),
-            witness_tables: Vec::new(),
-            members: Vec::new(),
-        }
+    fn structure(name: &str, decl: ParamDecl, fields: Vec<Ty>) -> WrittenStruct {
+        let fields = (fields.into_iter().enumerate())
+            .map(|(index, ty)| (format!("f{index}"), ty))
+            .collect();
+        WrittenStruct::new(name, vec![decl], fields)
     }
 
     /// A value argument naming the binder `name` of `owner`.
@@ -654,76 +635,78 @@ mod tests {
         TyKind::Struct(SymbolRef::new(name), vec![argument]).into()
     }
 
-    fn declarations() -> Declarations {
+    fn structs() -> Vec<WrittenStruct> {
         let width = ParamContext::shared().decl_ref(ParamId::new("Arr", 0), "n", MetaTy::int());
-        Declarations {
-            structs: vec![
-                structure("Box", value_decl("Box", "n"), vec![Ty::int()]),
-                structure(
-                    "Arr",
-                    value_decl("Arr", "n"),
-                    vec![Ty::simd(
-                        SimdDtype::Known(mojito_ast::ast::Dtype::Int64),
-                        SimdWidth::Expr(
-                            mojito_types::types::simd_length_converted(
-                                &ParamContext::shared(),
-                                "SIMDLength.__init__$ov$Int",
-                                &width,
-                            )
-                            .expect("an Int converts"),
-                        ),
-                    )],
-                ),
-                structure(
-                    "Holder",
-                    type_decl("Holder", "T"),
-                    vec![Ty::int(), param("Holder", "T")],
-                ),
-                structure("Inner", value_decl("Inner", "k"), vec![Ty::int()]),
-                structure(
-                    "Outer",
-                    value_decl("Outer", "n"),
-                    vec![applied("Inner", value("Outer", "n"))],
-                ),
-                structure(
-                    "Outer2",
-                    value_decl("Outer2", "n"),
-                    vec![applied("Arr", value("Outer2", "n"))],
-                ),
-                structure(
-                    "Link",
-                    type_decl("Link", "T"),
-                    vec![
-                        Ty::pointer(
-                            applied("Link", TyArg::Ty(param("Link", "T"))),
-                            Origin::Static,
-                            &Mutability::Immutable,
-                            mojito_types::types::AddressSpaceSlot::GENERIC,
-                        ),
-                        Ty::int(),
-                    ],
-                ),
-                {
-                    let mut nbox = structure("NBox", value_decl("NBox", "n"), vec![Ty::int()]);
-                    nbox.record_member("__deinit__", "NBox.__deinit__");
-                    nbox
-                },
-            ],
-            ..Declarations::default()
-        }
+        vec![
+            structure("Box", value_decl("Box", "n"), vec![Ty::int()]),
+            structure(
+                "Arr",
+                value_decl("Arr", "n"),
+                vec![Ty::simd(
+                    SimdDtype::Known(mojito_ast::ast::Dtype::Int64),
+                    SimdWidth::Expr(
+                        mojito_types::types::simd_length_converted(
+                            &ParamContext::shared(),
+                            "SIMDLength.__init__$ov$Int",
+                            &width,
+                        )
+                        .expect("an Int converts"),
+                    ),
+                )],
+            ),
+            structure(
+                "Holder",
+                type_decl("Holder", "T"),
+                vec![Ty::int(), param("Holder", "T")],
+            ),
+            structure("Inner", value_decl("Inner", "k"), vec![Ty::int()]),
+            structure(
+                "Outer",
+                value_decl("Outer", "n"),
+                vec![applied("Inner", value("Outer", "n"))],
+            ),
+            structure(
+                "Outer2",
+                value_decl("Outer2", "n"),
+                vec![applied("Arr", value("Outer2", "n"))],
+            ),
+            structure(
+                "Link",
+                type_decl("Link", "T"),
+                vec![
+                    Ty::pointer(
+                        applied("Link", TyArg::Ty(param("Link", "T"))),
+                        Origin::Static,
+                        &Mutability::Immutable,
+                        mojito_types::types::AddressSpaceSlot::GENERIC,
+                    ),
+                    Ty::int(),
+                ],
+            ),
+            {
+                let mut nbox = structure("NBox", value_decl("NBox", "n"), vec![Ty::int()]);
+                nbox.declaration
+                    .record_member("__deinit__", "NBox.__deinit__");
+                nbox
+            },
+        ]
     }
 
-    /// The structs `declarations` declares, in a context of their own.
+    /// The structs of a program, in a context of their own.
     struct Held {
         ctx: Context,
         module: KgenModule,
     }
 
     impl Held {
-        fn of(declarations: &Declarations) -> Self {
+        fn of(structs: &[WrittenStruct]) -> Self {
             let mut ctx = Context::new();
             crate::register(&mut ctx).expect("registers");
-            let module = GeneratorModule::declaring(&mut ctx, declarations)
+            let declarations = Declarations {
+                structs: structs.iter().map(|own| own.declared(&ctx)).collect(),
+                ..Declarations::default()
+            };
+            let module = GeneratorModule::declaring(&mut ctx, &declarations)
                 .expect("declares")
                 .module();
             let module = KgenModule::of(&ctx, module).expect("reads");
@@ -752,7 +735,7 @@ mod tests {
     /// through a pointer field's pointee.
     #[test]
     fn struct_layout_reads_follow_lowered_fields() {
-        let held = Held::of(&declarations());
+        let held = Held::of(&structs());
         let reads = |name| held.reads().layout(name);
         assert_eq!(reads("Box"), positions(&[]));
         assert_eq!(reads("Arr"), positions(&[0]));
@@ -812,10 +795,12 @@ mod tests {
                 applied("Arr", TyArg::expr(length)),
             ],
         );
-        view.param_decls.extend([element, origin, width]);
-        let mut declarations = declarations();
-        declarations.structs.push(view);
-        let held = Held::of(&declarations);
+        view.declaration
+            .param_decls
+            .extend([element, origin, width]);
+        let mut structs = structs();
+        structs.push(view);
+        let held = Held::of(&structs);
         let reads = held.reads();
         assert_eq!(reads.layout("View"), positions(&[0, 1]));
         assert_eq!(reads.argument_reads("View", 2), positions(&[0, 1]));
@@ -830,7 +815,7 @@ mod tests {
     /// runs no code.
     #[test]
     fn destruction_reads_declared_destructors_kept_parameters() {
-        let held = Held::of(&declarations());
+        let held = Held::of(&structs());
         let structs = held.reads();
         let n = value("f", "n");
         let nbox = applied("NBox", n.clone());

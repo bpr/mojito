@@ -23,7 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
-use crate::declaration::{InlineLevel, TraitDeclaration};
+use crate::declaration::{self, InlineLevel, TraitDeclaration};
 use crate::declarations::ImportedDeclarations;
 use crate::package_declarations::PackageDeclarations;
 use mojito_ast::ast::ArgConvention;
@@ -738,13 +738,15 @@ impl KgenModule {
                 }
                 pending.extend(declaration.parents(ctx).unwrap_or_default());
             } else if let Some(declaration) = TraitDeclaration::lifecycle(&name) {
-                if let Some(requirement) = declaration
-                    .requirements
-                    .iter()
-                    .find(|requirement| requirement.dispatch == dispatch)
+                let types = TraitDeclaration::lifecycle_types(ctx, &name).unwrap_or_default();
+                if let Some((requirement, types)) = (declaration.requirements.iter().zip(types))
+                    .find(|(requirement, _)| requirement.dispatch == dispatch)
                 {
-                    let (signature, _) =
-                        import_declaration(ctx, &requirement_declaration(requirement))?;
+                    let declared = declaration::DeclaredFunction {
+                        declaration: requirement_declaration(requirement),
+                        types,
+                    };
+                    let (signature, _) = import_declaration(ctx, &declared)?;
                     return Ok(Some((name, signature.func_type_generator)));
                 }
                 pending.extend(declaration.refines.iter().cloned());

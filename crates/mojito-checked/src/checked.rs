@@ -19,6 +19,7 @@ pub use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
+use mojito_dialect::mojito::PayloadAssociatedType;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
@@ -5809,7 +5810,7 @@ pub struct CheckedProgram {
 pub struct ConformanceFacts {
     /// Every trait the program declares, sorted by name. A compiler-known
     /// type conforms to none of them by its shape.
-    pub traits: Vec<mojito_dialect::declaration::TraitDeclaration>,
+    pub traits: Vec<mojito_dialect::declaration::DeclaredTrait>,
     /// Each struct's synthesized lifecycle rows; see
     /// [`mojito_dialect::declaration::StructDeclaration::conformances`].
     pub structs: HashMap<String, Vec<StructConformance>>,
@@ -5822,9 +5823,8 @@ pub struct ConformanceFacts {
     pub associated: HashMap<String, Vec<(String, AstType)>>,
     /// Each struct's parameterized associated types (`IteratorType[o]` of
     /// `List`), sorted by member; see
-    /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_types`].
-    pub parameterized_associated:
-        HashMap<String, Vec<mojito_dialect::declaration::ParameterizedAssociatedType>>,
+    /// [`mojito_dialect::declaration::StructTypes::parameterized`].
+    pub parameterized_associated: HashMap<String, Vec<PayloadAssociatedType>>,
     /// Each struct's compile-time value members (`K` of `comptime K = 7`),
     /// sorted by member, each a parameter expression over the struct's own
     /// binders (`Self.n + 1`). The elaborator answers `T.K` from them once

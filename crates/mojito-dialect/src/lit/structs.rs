@@ -56,8 +56,8 @@ use pliron::uniqued_any::Uniqued;
 use pliron::{input_err_noloc, verify_err};
 
 use crate::declaration::{
-    AssociatedParameter, ParameterizedAssociatedType, ParameterizedAssociatedValue,
-    StructDeclaration, Witness, spells_function_type,
+    DeclaredStruct, ParameterizedAssociatedValue, StructDeclaration, StructTypes, Witness,
+    spells_function_type,
 };
 
 use super::types::{StructType, TraitType};
@@ -78,8 +78,8 @@ use crate::mojito::{
     PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
-use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
-use mojito_types::types::{GenericConstraint, Ty};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
+use mojito_types::types::GenericConstraint;
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -789,23 +789,23 @@ pub struct StructForm {
 }
 
 impl StructForm {
-    /// The form of `declaration`. A trait answered twice, or witness tables
+    /// The form of `declared`. A trait answered twice, or witness tables
     /// out of order, are refused by name.
     ///
     /// # Errors
     ///
-    /// Such a declaration, or one with a type that does not import.
-    pub fn of(ctx: &Context, declaration: &StructDeclaration) -> Result<Self> {
-        let members = |members: &[(String, Ty)]| {
+    /// Such a declaration, or one with a parameter or a value that does not
+    /// import.
+    pub fn of(ctx: &Context, declared: &DeclaredStruct) -> Result<Self> {
+        let DeclaredStruct { declaration, types } = declared;
+        let members = |members: &[(String, TypeHandle)]| {
             members
                 .iter()
-                .map(|(name, ty)| {
-                    Ok(MemberForm {
-                        name: name.clone(),
-                        ty: import_type(ctx, ty)?,
-                    })
+                .map(|(name, ty)| MemberForm {
+                    name: name.clone(),
+                    ty: *ty,
                 })
-                .collect::<Result<_>>()
+                .collect()
         };
         Ok(Self {
             name: declaration.name.clone(),
@@ -825,9 +825,9 @@ impl StructForm {
                 .explicit_destroy
                 .as_ref()
                 .map(|obligation| obligation.message.clone()),
-            extra: struct_extra(ctx, declaration)?,
-            fields: members(&declaration.fields)?,
-            associated_types: members(&declaration.associated_types)?,
+            extra: struct_extra(ctx, declared)?,
+            fields: members(&types.fields),
+            associated_types: members(&types.associated),
             associated_values: declaration
                 .associated_values
                 .iter()
@@ -840,6 +840,22 @@ impl StructForm {
                 .collect::<Result<_>>()?,
             conformances: conformance_forms(ctx, declaration)?,
         })
+    }
+
+    /// The types of the declaration whose form this is: what [`Self::of`]
+    /// made the form of.
+    pub fn types(&self) -> StructTypes {
+        let members = |members: &[MemberForm]| {
+            (members
+                .iter()
+                .map(|member| (member.name.clone(), member.ty)))
+            .collect()
+        };
+        StructTypes {
+            fields: members(&self.fields),
+            associated: members(&self.associated_types),
+            parameterized: self.extra.parameterized_associated_types.clone(),
+        }
     }
 
     /// The `lit.struct_decl` holding the form, its symbol legalized by
@@ -935,7 +951,7 @@ pub struct ConformanceForm {
     pub witnesses: Vec<Witness>,
 }
 
-/// The `lit.struct_decl` standing for `declaration`, its symbol legalized
+/// The `lit.struct_decl` standing for `declared`, its symbol legalized
 /// by `legalizer`.
 ///
 /// # Errors
@@ -944,9 +960,9 @@ pub struct ConformanceForm {
 pub fn import_struct(
     ctx: &mut Context,
     legalizer: &mut Legaliser,
-    declaration: &StructDeclaration,
+    declared: &DeclaredStruct,
 ) -> Result<StructDeclOp> {
-    Ok(StructForm::of(ctx, declaration)?.build(ctx, legalizer))
+    Ok(StructForm::of(ctx, declared)?.build(ctx, legalizer))
 }
 
 /// A `lit.alias_decl`'s value.
@@ -1079,8 +1095,9 @@ fn conformance_forms(
     Ok(tables)
 }
 
-/// What `declaration` keeps beyond its op's slots and body.
-fn struct_extra(ctx: &Context, declaration: &StructDeclaration) -> Result<StructDeclAttr> {
+/// What `declared` keeps beyond its op's slots and body.
+fn struct_extra(ctx: &Context, declared: &DeclaredStruct) -> Result<StructDeclAttr> {
+    let DeclaredStruct { declaration, types } = declared;
     let mut destructors: Vec<_> = declaration
         .explicit_destructors
         .iter()
@@ -1138,11 +1155,7 @@ fn struct_extra(ctx: &Context, declaration: &StructDeclaration) -> Result<Struct
                 arity: *arity as u64,
             })
             .collect(),
-        parameterized_associated_types: declaration
-            .parameterized_associated_types
-            .iter()
-            .map(|member| import_associated_type(ctx, member))
-            .collect::<Result<_>>()?,
+        parameterized_associated_types: types.parameterized.clone(),
         parameterized_associated_values: declaration
             .parameterized_associated_values
             .iter()
@@ -1159,29 +1172,6 @@ fn import_conditions(
         .iter()
         .map(|condition| import_constraint(ctx, condition))
         .collect()
-}
-
-fn import_associated_type(
-    ctx: &Context,
-    member: &ParameterizedAssociatedType,
-) -> Result<PayloadAssociatedType> {
-    Ok(PayloadAssociatedType {
-        name: member.name.clone(),
-        params: member
-            .params
-            .iter()
-            .map(|param| match param {
-                AssociatedParameter::Type(binder) => {
-                    PayloadAssociatedParameter::Type(PayloadBinder::from_ref(binder))
-                }
-                AssociatedParameter::Value(binder) => {
-                    PayloadAssociatedParameter::Value(PayloadBinder::from_ref(binder))
-                }
-                AssociatedParameter::Origin(id) => PayloadAssociatedParameter::Origin(id.0),
-            })
-            .collect(),
-        template: import_type(ctx, &member.template)?,
-    })
 }
 
 fn import_associated_value(

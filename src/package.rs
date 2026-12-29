@@ -687,6 +687,7 @@ mod tests {
     use super::*;
     use crate::checked_package::{PACKAGE_FORMAT, Package};
     use crate::declarations::Declarations;
+    use crate::dialect::declaration::{DeclaredFunction, DeclaredStruct, DeclaredTrait};
     use crate::dialect::export::ordered_ops;
     use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
@@ -1035,8 +1036,8 @@ mod tests {
         assert_eq!(execution.output, "1\n");
     }
 
-    /// What each library declaration's record holds for its ops is what its
-    /// declaration imports to, and reading it decodes no declaration.
+    /// What each library declaration's record holds for its ops is what the
+    /// types read from it import to, and reading it decodes no declaration.
     #[test]
     fn the_library_holds_what_its_declarations_import_to() {
         let package = bundled_std_package(true)
@@ -1056,18 +1057,29 @@ mod tests {
         let package = &package.declarations;
         assert_eq!(forms.structs.len(), package.struct_count());
         for form in &forms.structs {
-            let declaration = package.structure(&form.name).expect("declared");
-            assert_eq!(*form, StructForm::of(&ctx, declaration).expect("imports"));
+            let declared = DeclaredStruct {
+                declaration: package.structure(&form.name).expect("declared").clone(),
+                types: form.types(),
+            };
+            assert_eq!(*form, StructForm::of(&ctx, &declared).expect("imports"));
         }
         assert_eq!(forms.traits.len(), package.traits().count());
         for form in &forms.traits {
             let declaration = package.trait_declaration(&form.name).expect("declared");
-            assert_eq!(*form, TraitForm::of(&ctx, declaration).expect("imports"));
+            let declared = DeclaredTrait {
+                declaration: declaration.clone(),
+                requirements: form.types(&ctx, declaration).expect("reads"),
+            };
+            assert_eq!(*form, TraitForm::of(&ctx, &declared).expect("imports"));
         }
         assert_eq!(forms.functions.len(), package.body_count());
         for form in &forms.functions {
             let declaration = package.function(&form.signature.symbol).expect("declared");
-            assert_eq!(*form, FunctionForm::of(&ctx, declaration).expect("imports"));
+            let declared = DeclaredFunction {
+                declaration: declaration.clone(),
+                types: form.types(&ctx, declaration).expect("reads"),
+            };
+            assert_eq!(*form, FunctionForm::of(&ctx, &declared).expect("imports"));
         }
     }
 

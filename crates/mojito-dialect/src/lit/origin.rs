@@ -45,7 +45,8 @@ use crate::kgen::param::domain::bool_domain;
 use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
 use crate::kgen::param::{ParamKey, ParamPayload, PayloadNode, import_key, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::types::dyn_cast;
+use crate::kgen::types::{FuncType, GeneratorType};
+use crate::types::{dyn_cast, isa};
 
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.
 pub const STATIC_CONSTANTS: &str = "__constants__";
@@ -481,6 +482,21 @@ pub fn substitute_implicit(
         OriginPayload::Implicit { depth: 0, index } => value(*index),
         _ => None,
     })
+}
+
+/// `ty`, an input or the result of a signature, in the same signature behind
+/// `leading` more implicit origins: each implicit origin `*[0,k]` it names is
+/// `*[0,k + leading]`. A function type's are its own.
+///
+/// # Errors
+///
+/// As [`Replacing::ty`].
+pub fn behind_implicit(
+    ctx: &Context,
+    ty: TypeHandle,
+    leading: u32,
+) -> std::result::Result<TypeHandle, ParamError> {
+    Replacing::new(ctx, &BehindImplicit(leading)).ty(ty)
 }
 
 /// `base` with each step of `path` projected in turn ([`projected`]), and
@@ -1427,6 +1443,46 @@ fn compare_mutability(ctx: &Context, left: TypeHandle, right: TypeHandle) -> Ord
             order::compare(ctx, left, right)
         }
         _ => Ordering::Equal,
+    }
+}
+
+/// [`behind_implicit`]'s replacement. A parameter stays.
+struct BehindImplicit(u32);
+
+impl ParameterReplacer for BehindImplicit {
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        Ok((isa::<FuncType>(ctx, ty) || isa::<GeneratorType>(ctx, ty)).then_some(ty))
+    }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let ctx = walk.context();
+        Ok(match origin.get(ctx) {
+            OriginPayload::Implicit { depth: 0, index } => Some(OriginKey::new(
+                ctx,
+                OriginPayload::Implicit {
+                    depth: 0,
+                    index: index + self.0,
+                },
+            )),
+            _ => None,
+        })
     }
 }
 

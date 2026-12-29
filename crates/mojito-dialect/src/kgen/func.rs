@@ -36,7 +36,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl, TyKind};
+use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl, Ty};
 
 use super::pog::{
     BodyConstraint, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber, OptionalType,
@@ -47,8 +47,8 @@ use super::types::{FuncType, GeneratorType};
 use crate::kgen::param::{PayloadBinder, import_key};
 use crate::lit::origin::origin_type;
 use crate::lit::signature::FnOriginMetadata;
-use crate::lit::types::{OriginSetType, TraitType};
-use crate::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type};
+use crate::lit::types::{OriginSetType, RefType, TraitType};
+use crate::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -159,6 +159,136 @@ impl FuncType {
     }
 }
 
+/// A function's signature over the types of its inputs, before
+/// [`Self::build`] orders them as a `!kgen.func`'s.
+#[derive(Debug, Clone)]
+pub struct FuncSignature {
+    /// The regular arguments, a method's receiver first.
+    pub arguments: Vec<RegularArgument>,
+    /// The positional collector's element type and convention.
+    pub variadic: Option<(TypeHandle, PayloadConvention)>,
+    /// The keyword collector's.
+    pub kw_variadic: Option<(TypeHandle, PayloadConvention)>,
+    pub positional_only: Option<usize>,
+    /// Where the keyword-only arguments start, and a positional collector
+    /// sits; the collector trails every argument when there is none.
+    pub keyword_only: Option<usize>,
+    pub result: TypeHandle,
+    pub effects: FnEffects,
+    /// What a typed `raises` names.
+    pub error: Option<TypeHandle>,
+    pub origins: FnOriginMetadata,
+}
+
+/// One regular argument of a [`FuncSignature`].
+#[derive(Debug, Clone)]
+pub struct RegularArgument {
+    pub name: String,
+    pub ty: TypeHandle,
+    pub convention: PayloadConvention,
+    pub default: PogDefault,
+}
+
+impl FuncSignature {
+    /// The `!kgen.func` of the signature, its slots yet to be uniqued.
+    ///
+    /// # Errors
+    ///
+    /// A shape the type does not keep, refused by name.
+    pub fn build(self, ctx: &Context) -> Result<FuncType> {
+        let count = self.arguments.len();
+        let reference = |ty| isa::<RefType>(ctx, ty);
+        if (self.arguments.iter()).any(|argument| {
+            argument.convention == PayloadConvention::Ref && !reference(argument.ty)
+        }) {
+            return input_err_noloc!("a function type types its `ref` argument by its value");
+        }
+        if self.effects.refresult && !reference(self.result) {
+            return input_err_noloc!("a function type types its `ref` result by its value");
+        }
+        if self.positional_only == Some(0) || self.positional_only.is_some_and(|at| at > count) {
+            return input_err_noloc!(
+                "a positional-only marker follows at least one parameter, and no more than there are"
+            );
+        }
+        if self.keyword_only.is_some_and(|at| at >= count) {
+            return input_err_noloc!("a keyword-only marker precedes at least one parameter");
+        }
+        if let (Some(positional), Some(keyword)) = (self.positional_only, self.keyword_only)
+            && positional > keyword
+        {
+            return input_err_noloc!("no parameter is both positional-only and keyword-only");
+        }
+        if self.error.is_some() && !self.effects.throws {
+            return input_err_noloc!("a function type's error type comes with `raises`");
+        }
+        let (positional_only, keyword_only) = (self.positional_only, self.keyword_only);
+        let passing = |index: usize| {
+            if positional_only.is_some_and(|at| index < at) {
+                PassingKind::Pos
+            } else if keyword_only.is_some_and(|at| index >= at) {
+                PassingKind::Kw
+            } else {
+                PassingKind::PosOrKw
+            }
+        };
+        let collector = |variadic, (ty, convention)| {
+            let pog = PogMetadata {
+                name: String::new(),
+                passing: PassingKind::PosOrKw,
+                variadic,
+                default: PogDefault::Absent,
+            };
+            (ty, pog, convention)
+        };
+        let mut slots: Vec<(TypeHandle, PogMetadata, PayloadConvention)> = (self.arguments)
+            .into_iter()
+            .enumerate()
+            .map(|(index, argument)| {
+                let pog = PogMetadata {
+                    name: argument.name,
+                    passing: passing(index),
+                    variadic: VariadicKind::NotVararg,
+                    default: argument.default,
+                };
+                (argument.ty, pog, argument.convention)
+            })
+            .collect();
+        if let Some(held) = self.variadic {
+            let at = keyword_only.unwrap_or(count);
+            slots.insert(at, collector(VariadicKind::PosVararg, held));
+        }
+        slots.extend((self.kw_variadic).map(|held| collector(VariadicKind::KwVararg, held)));
+        slots.extend(self.error.map(|error| {
+            let pog = PogMetadata {
+                name: ERROR_ARG.to_string(),
+                passing: PassingKind::Implicit,
+                variadic: VariadicKind::NotVararg,
+                default: PogDefault::Absent,
+            };
+            (error, pog, PayloadConvention::ByrefError)
+        }));
+        let (mut inputs, mut pogs, mut conventions) = (Vec::new(), Vec::new(), Vec::new());
+        for (ty, pog, convention) in slots {
+            inputs.push(ty);
+            pogs.push(pog);
+            conventions.push(convention);
+        }
+        Ok(FuncType {
+            values: FunctionType::get(ctx, inputs, vec![self.result]).into(),
+            metadata: FnMetadata {
+                conventions,
+                effects: self.effects,
+                origins: self.origins,
+            },
+            args: PogList {
+                pogs,
+                body_constraints: Vec::new(),
+            },
+        })
+    }
+}
+
 /// The `!kgen.func` standing for `func` in `ctx`. A shape the
 /// type does not keep is refused by name.
 pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
@@ -173,127 +303,51 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
             "a function type holds one name, `required` flag, and convention per parameter"
         );
     }
-    if (func.conventions.iter().zip(&func.params)).any(|(convention, ty)| {
-        *convention == Some(ArgConvention::Ref) && !matches!(ty.kind(), TyKind::Ref(_))
-    }) {
-        return input_err_noloc!("a function type types its `ref` argument by its value");
-    }
-    if func.returns_reference && !matches!(func.ret.kind(), TyKind::Ref(_)) {
-        return input_err_noloc!("a function type types its `ref` result by its value");
-    }
-    if func.positional_only == Some(0) || func.positional_only.is_some_and(|at| at > count) {
-        return input_err_noloc!(
-            "a positional-only marker follows at least one parameter, and no more than there are"
-        );
-    }
-    if func.keyword_only.is_some_and(|at| at >= count) {
-        return input_err_noloc!("a keyword-only marker precedes at least one parameter");
-    }
-    if let (Some(positional), Some(keyword)) = (func.positional_only, func.keyword_only)
-        && positional > keyword
-    {
-        return input_err_noloc!("no parameter is both positional-only and keyword-only");
-    }
-    if func.error.is_some() && !func.raises {
-        return input_err_noloc!("a function type's error type comes with `raises`");
-    }
     if func.variadic.is_none() && func.variadic_convention.is_some() {
         return input_err_noloc!("a positional collector's convention comes with a collector");
     }
-    let passing = |index: usize| {
-        if func.positional_only.is_some_and(|at| index < at) {
-            PassingKind::Pos
-        } else if func.keyword_only.is_some_and(|at| index >= at) {
-            PassingKind::Kw
-        } else {
-            PassingKind::PosOrKw
+    let default = |required| -> Result<_> {
+        if required {
+            return Ok(PogDefault::Absent);
         }
+        func.defaults
+            .as_deref()
+            .map_or(Ok(PogDefault::Elided), |source| {
+                Ok(PogDefault::Declared {
+                    symbol: source.symbol.to_string(),
+                    arguments: import_ty_args(ctx, &source.arguments)?,
+                })
+            })
     };
-    let mut inputs = Vec::new();
-    let mut pogs = Vec::new();
-    let mut conventions = Vec::new();
-    let mut push = |ty, pog, convention| {
-        inputs.push(ty);
-        pogs.push(pog);
-        conventions.push(convention);
-    };
-    let collector = |variadic| PogMetadata {
-        name: String::new(),
-        passing: PassingKind::PosOrKw,
-        variadic,
-        default: PogDefault::Absent,
-    };
-    let variadic_at = func
-        .variadic
-        .as_ref()
-        .map(|ty| (func.keyword_only.unwrap_or(count), ty));
-    for index in 0..=count {
-        if let Some((at, ty)) = variadic_at
-            && at == index
-        {
-            push(
-                import_type(ctx, ty)?,
-                collector(VariadicKind::PosVararg),
-                PayloadConvention::import(func.variadic_convention),
-            );
-        }
-        if index == count {
-            break;
-        }
-        push(
-            import_type(ctx, &func.params[index])?,
-            PogMetadata {
-                name: func.names[index].clone(),
-                passing: passing(index),
-                variadic: VariadicKind::NotVararg,
-                default: if func.required[index] {
-                    PogDefault::Absent
-                } else {
-                    match func.defaults.as_deref() {
-                        Some(source) => PogDefault::Declared {
-                            symbol: source.symbol.to_string(),
-                            arguments: import_ty_args(ctx, &source.arguments)?,
-                        },
-                        None => PogDefault::Elided,
-                    }
-                },
-            },
-            PayloadConvention::import(func.conventions[index]),
-        );
-    }
-    if let Some(ty) = &func.kw_variadic {
-        push(
-            import_type(ctx, ty)?,
-            collector(VariadicKind::KwVararg),
-            PayloadConvention::Unspelled,
-        );
-    }
-    if let Some(error) = &func.error {
-        push(
-            import_type(ctx, error)?,
-            PogMetadata {
-                name: ERROR_ARG.to_string(),
-                passing: PassingKind::Implicit,
-                variadic: VariadicKind::NotVararg,
-                default: PogDefault::Absent,
-            },
-            PayloadConvention::ByrefError,
-        );
-    }
-    let values = FunctionType::get(ctx, inputs, vec![import_type(ctx, &func.ret)?]).into();
-    let metadata = FnMetadata {
-        conventions,
+    let arguments = (func.params.iter().zip(&func.names))
+        .zip(func.required.iter().zip(&func.conventions))
+        .map(|((ty, name), (required, convention))| {
+            Ok(RegularArgument {
+                name: name.clone(),
+                ty: import_type(ctx, ty)?,
+                convention: PayloadConvention::import(*convention),
+                default: default(*required)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let optional = |ty: &Option<Ty>| ty.as_ref().map(|ty| import_type(ctx, ty)).transpose();
+    let signature = FuncSignature {
+        arguments,
+        variadic: optional(&func.variadic)?
+            .map(|ty| (ty, PayloadConvention::import(func.variadic_convention))),
+        kw_variadic: optional(&func.kw_variadic)?.map(|ty| (ty, PayloadConvention::Unspelled)),
+        positional_only: func.positional_only,
+        keyword_only: func.keyword_only,
+        result: import_type(ctx, &func.ret)?,
         effects: FnEffects {
             throws: func.raises,
             refresult: func.returns_reference,
         },
+        error: optional(&func.error)?,
         origins: FnOriginMetadata::import(ctx, &func.environment, func.implicit_origins)?,
     };
-    let args = PogList {
-        pogs,
-        body_constraints: Vec::new(),
-    };
-    Ok(FuncType::get(ctx, values, metadata, args).into())
+    let func = signature.build(ctx)?;
+    Ok(FuncType::get(ctx, func.values, func.metadata, func.args).into())
 }
 
 /// The `!kgen.generator` of `decls` over `body`, which is a `!kgen.func`

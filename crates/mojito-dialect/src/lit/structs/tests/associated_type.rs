@@ -12,12 +12,13 @@ use crate::types::import_ty_args;
 /// Assert that the member `name` of `declaration` at `arguments`, applied to
 /// `args`, names `expected`.
 fn assert_associated_type(
-    (declaration, arguments, name, args): (&StructDeclaration, &[TyArg], &str, &[TyArg]),
+    (declaration, arguments, name, args): (&WrittenStruct, &[TyArg], &str, &[TyArg]),
     expected: Option<Ty>,
 ) {
     let mut ctx = Context::new();
     crate::register(&mut ctx).expect("registers");
-    let op = import_struct(&mut ctx, &mut Legaliser::default(), declaration).expect("imports");
+    let declared = declaration.declared(&ctx);
+    let op = import_struct(&mut ctx, &mut Legaliser::default(), &declared).expect("imports");
     let arguments = import_ty_args(&ctx, arguments).expect("imports");
     let args = import_ty_args(&ctx, args).expect("imports");
     let expected = expected.map(|ty| import_type(&ctx, &ty).expect("imports"));
@@ -31,39 +32,26 @@ fn over(name: &str, origin: Origin) -> Ty {
 
 fn declaration(
     origin_params: Vec<OriginParamId>,
-    associated_types: Vec<(String, Ty)>,
-    parameterized_associated_types: Vec<ParameterizedAssociatedType>,
-) -> StructDeclaration {
-    StructDeclaration {
-        name: "Bag".into(),
-        module: String::new(),
-        fields: Vec::new(),
-        param_decls: origin_params
-            .into_iter()
-            .map(|origin| ParamDecl::Origin {
-                id: ParamId::new("Bag", origin.0 as usize),
-                name: format!("o{}", origin.0),
-                origin,
-                mutability: OriginMutability::Fixed(false),
-                infer_only: false,
-                keyword_only: false,
-                lit: false,
-                mlir_origin: None,
-            })
-            .collect(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances: Vec::new(),
-        declared: Vec::new(),
-        register_passable: false,
-        transparent_wrapper: false,
-        associated_types,
-        parameterized_associated_types,
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        members: Vec::new(),
-        witness_tables: Vec::new(),
+    associated: Vec<(String, Ty)>,
+    parameterized: Vec<(String, Vec<PayloadAssociatedParameter>, Ty)>,
+) -> WrittenStruct {
+    let param_decls = origin_params
+        .into_iter()
+        .map(|origin| ParamDecl::Origin {
+            id: ParamId::new("Bag", origin.0 as usize),
+            name: format!("o{}", origin.0),
+            origin,
+            mutability: OriginMutability::Fixed(false),
+            infer_only: false,
+            keyword_only: false,
+            lit: false,
+            mlir_origin: None,
+        })
+        .collect();
+    WrittenStruct {
+        associated,
+        parameterized,
+        ..WrittenStruct::new("Bag", param_decls, Vec::new())
     }
 }
 
@@ -71,18 +59,18 @@ fn declaration(
 /// `IteratorType[iterable_mut: Bool, //, iterable_origin:
 /// Origin[mut=iterable_mut]]` is `template`, `o` and the member's
 /// origin numbered as the check numbers them.
-fn bag(origin_params: Vec<OriginParamId>, template: Ty) -> StructDeclaration {
+fn bag(origin_params: Vec<OriginParamId>, template: Ty) -> WrittenStruct {
     declaration(
         origin_params,
         Vec::new(),
-        vec![ParameterizedAssociatedType {
-            name: "IteratorType".into(),
-            params: vec![
-                AssociatedParameter::Value(member_mut()),
-                AssociatedParameter::Origin(OriginParamId(2)),
+        vec![(
+            "IteratorType".into(),
+            vec![
+                PayloadAssociatedParameter::Value(PayloadBinder::from_ref(&member_mut())),
+                PayloadAssociatedParameter::Origin(2),
             ],
             template,
-        }],
+        )],
     )
 }
 
@@ -128,29 +116,33 @@ fn param_ty(binder: ParamRef) -> Ty {
 
 /// `Box[T]` whose `Wrap[U]` is `Pair[Self.T, U]`, or whose `Wrap[n:
 /// Int]` is `Pair[Self.T, n]` when `value` is set.
-fn boxed(value: bool) -> StructDeclaration {
+fn boxed(value: bool) -> WrittenStruct {
     let t = param("Box", "T");
     let u = param("Box.Wrap", "U");
+    let own = PayloadBinder::from_ref(&u);
     let (parameter, argument) = if value {
-        let read = ParamContext::shared().decl_ref(u.id.clone(), "n", MetaTy::Value(Ty::int()));
-        (AssociatedParameter::Value(u), TyArg::expr(read))
+        let read = ParamContext::shared().decl_ref(u.id, "n", MetaTy::Value(Ty::int()));
+        (PayloadAssociatedParameter::Value(own), TyArg::expr(read))
     } else {
-        (AssociatedParameter::Type(u.clone()), TyArg::Ty(param_ty(u)))
+        (
+            PayloadAssociatedParameter::Type(own),
+            TyArg::Ty(param_ty(u)),
+        )
     };
     let mut boxed = declaration(
         Vec::new(),
         Vec::new(),
-        vec![ParameterizedAssociatedType {
-            name: "Wrap".into(),
-            params: vec![parameter],
-            template: TyKind::Struct(
+        vec![(
+            "Wrap".into(),
+            vec![parameter],
+            TyKind::Struct(
                 SymbolRef::new("Pair"),
                 vec![TyArg::Ty(param_ty(t.clone())), argument],
             )
             .into(),
-        }],
+        )],
     );
-    boxed.param_decls = vec![ParamDecl::Type {
+    boxed.declaration.param_decls = vec![ParamDecl::Type {
         id: t.id,
         name: "T".into(),
         bounds: Vec::new(),

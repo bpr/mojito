@@ -550,14 +550,6 @@ impl Origin {
         })
     }
 
-    /// This origin, of a signature's argument, in the same signature behind
-    /// `leading` more implicit origins: each implicit origin of the
-    /// signature it names is `leading` later.
-    #[must_use]
-    pub fn behind_implicit(&self, leading: u32) -> Self {
-        self.map_implicit(&|index| index + leading)
-    }
-
     /// This origin with each implicit origin of its own signature it names,
     /// `*[0,k]`, the one `index` gives for `k`.
     #[must_use]

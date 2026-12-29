@@ -4,9 +4,6 @@
 //! the module's symbol table, asked of a type, whose struct's declaration is
 //! read at the type's arguments through a
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
-//!
-//! `crate::declarations::Declarations` has the copies the check asks
-//! over a `Ty`, and a change to one goes in both.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -318,6 +315,18 @@ impl TypeDeclInfo {
             }
             Ok(false)
         })
+    }
+
+    /// Whether a `read` argument of type `ty` is borrowed in a register,
+    /// upstream's `imm_reg`: a register-passable type whose destructor is
+    /// trivial. Its signature gives any other one an implicit origin.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn borrowed_in_register(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        Ok(self.register_passable(ctx, ty)?
+            && self.trivial_lifecycle(ctx, ty, TrivialLifecycle::Deinitable)? == Some(true))
     }
 
     /// Whether dropping a value of `ty` runs no code, as upstream's

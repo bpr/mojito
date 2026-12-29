@@ -1,6 +1,7 @@
 mod module_ops;
 
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
+use mojito::declarations::Declarations;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
@@ -4041,12 +4042,15 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     // declarations and its module table alone.
     let mut declarations = compiled.declarations().clone();
     declarations.functions.clear();
+    let (mut ctx, _) = compiled
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's context");
     let declarations = &declarations;
     let functions = std::collections::BTreeMap::new();
     // Every declaration's record, opened as a package build's check opens
     // it: under its declaring module, holding the traits it declares. Each
     // module's row holds a link record the container does not read.
-    let records = || {
+    let records = |ctx: &Context, declarations: &Declarations| {
         let declaring = DeclaringModules::of(&elaborated).expect("one module per name");
         let paths: std::collections::BTreeSet<&String> = declaring.modules().collect();
         let mut records = DeclarationRecords {
@@ -4061,7 +4065,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
                 .collect(),
             ..DeclarationRecords::default()
         };
-        for name in declarations.traits.iter().map(|declared| &declared.name) {
+        for name in (declarations.traits.iter()).map(|declared| &declared.declaration.name) {
             let declaration = declaring.declaration_of(name).expect("a declared trait");
             records
                 .declarations
@@ -4074,14 +4078,14 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
                 .push((InterfaceTable::Traits, name.clone()));
         }
         records.declaring = declaring;
-        for declaration in &declarations.structs {
-            records.place_struct(declaration.clone()).expect("placed");
+        for declared in &declarations.structs {
+            (records.place_struct(ctx, declared.clone())).expect("placed");
         }
-        for declaration in &declarations.functions {
-            records.place_function(declaration.clone()).expect("placed");
+        for declared in &declarations.functions {
+            (records.place_function(ctx, declared.clone())).expect("placed");
         }
-        for declaration in &declarations.traits {
-            records.place_trait(declaration.clone()).expect("placed");
+        for declared in &declarations.traits {
+            (records.place_trait(ctx, declared.clone())).expect("placed");
         }
         records
     };
@@ -4095,18 +4099,13 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         stamped: String::new(),
         canonical: String::new(),
     };
-    let modules = records().modules;
-    let written = |declarations: &mojito::declarations::Declarations| {
-        write_package(
-            &mojito::dialect::registered_context(),
-            &header,
-            &root,
-            (declarations, &functions),
-            &[],
-            || Ok(records()),
-        )
+    let modules = records(&ctx, declarations).modules;
+    let written = |ctx: &Context, declarations: &Declarations| {
+        write_package(ctx, &header, &root, (declarations, &functions), &[], || {
+            Ok(records(ctx, declarations))
+        })
     };
-    let bytes = written(declarations).expect("write");
+    let bytes = written(&ctx, declarations).expect("write");
     let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
     assert_ne!(modules, [] as [PackagedModule; 0]);
     assert_eq!(package.declarations.modules().len(), modules.len());
@@ -4126,10 +4125,8 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         0,
         "declarations decode on demand"
     );
-    let view = mojito::declarations::Declarations::of_package(std::sync::Arc::clone(
-        &package.declarations,
-    ));
-    let again = view.materialized();
+    let view = Declarations::of_package(std::sync::Arc::clone(&package.declarations));
+    let again = view.materialized(&mut ctx).expect("the types read");
     let imported = view
         .imported
         .as_ref()
@@ -4139,7 +4136,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         Vec::<String>::new(),
         "each record decodes"
     );
-    assert_eq!(written(&again).expect("rewrite"), bytes);
+    assert_eq!(written(&ctx, &again).expect("rewrite"), bytes);
     let truncated = bytes[..bytes.len() - 4].to_vec();
     assert!(read_package(PackageBytes::Owned(truncated), &root).is_err());
 }

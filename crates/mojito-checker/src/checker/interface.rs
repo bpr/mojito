@@ -17,11 +17,14 @@
 use super::*;
 use mojito_checked::ast_type::{Seam, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::literal::IntLiteral;
-use mojito_dialect::declaration::{CheckedConst, FunctionDeclaration, StructDeclaration};
+use mojito_dialect::declaration::{
+    DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
+    StructDeclaration, StructTypes,
+};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 pub(super) use mojito_dialect::package_declarations::InterfaceTable as Table;
 use mojito_dialect::package_declarations::{
-    DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
+    DeclarationForms, DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
 use mojito_types::types::GenericConstraint;
@@ -107,9 +110,9 @@ impl InterfaceExport {
         self,
         ctx: &Context,
         modules: Vec<PackagedModule>,
-        structs: Vec<StructDeclaration>,
-        functions: Vec<FunctionDeclaration>,
-        traits: Vec<mojito_dialect::declaration::TraitDeclaration>,
+        structs: Vec<DeclaredStruct>,
+        functions: Vec<DeclaredFunction>,
+        traits: Vec<DeclaredTrait>,
     ) -> Result<DeclarationRecords, String> {
         if let Some(name) =
             mojito_dialect::declaration::declared_overloads(&functions, &structs, &traits)
@@ -127,17 +130,17 @@ impl InterfaceExport {
         };
         let mut unplaced: Vec<String> = structs
             .into_iter()
-            .filter_map(|declaration| records.place_struct(declaration).err())
+            .filter_map(|declared| records.place_struct(ctx, declared).err())
             .collect();
         unplaced.extend(
             functions
                 .into_iter()
-                .filter_map(|declaration| records.place_function(declaration).err()),
+                .filter_map(|declared| records.place_function(ctx, declared).err()),
         );
         unplaced.extend(
             traits
                 .into_iter()
-                .filter_map(|declaration| records.place_trait(declaration).err()),
+                .filter_map(|declared| records.place_trait(ctx, declared).err()),
         );
         // An effect summary names its function by its index in the record,
         // so every function is placed first.
@@ -188,7 +191,7 @@ impl InterfaceExport {
                         ..DeclarationRecord::default()
                     });
             record.lowered.name.clone_from(&name);
-            interface.project(ctx, &record.lowered)?;
+            interface.project(ctx, Lowered::of(record))?;
             interface.refuse_unrestorable(&name, &keys, &record.lowered)?;
             record.residue = postcard::to_stdvec(&interface).map_err(|error| {
                 format!("the interface of `{name}` cannot be exported: {error}")
@@ -486,6 +489,11 @@ impl<'c> InstalledInterfaces<'c> {
                             .lowered(position)
                             .ok_or_else(|| "its lowered declarations do not decode".to_string())?;
                         let keys: Vec<_> = directory.declaration_keys(position).collect();
+                        let forms = package.forms_at(self.ctx, position)?;
+                        let lowered = Lowered {
+                            declarations: lowered,
+                            forms: &forms,
+                        };
                         record.join(self.ctx, &keys, lowered)?;
                         Ok(Box::new(record))
                     })
@@ -526,6 +534,21 @@ impl<'c> InstalledInterfaces<'c> {
     /// the lowered part of the declaration owning it.
     pub(super) fn function_declaration(&self, symbol: &str) -> Option<&FunctionDeclaration> {
         lowered_function(self.lowered_owning(symbol)?, symbol)
+    }
+
+    /// The types [`Self::function_declaration`]'s signature holds.
+    pub(super) fn function_types(&self, symbol: &str) -> Option<FunctionTypes> {
+        let package = &self.installed.package.package;
+        package
+            .function_types(self.ctx, symbol)
+            .unwrap_or_else(|error| {
+                self.installed
+                    .failures
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(error);
+                None
+            })
     }
 
     /// The symbols of the package callables a compile-time call spelling
@@ -1228,15 +1251,69 @@ struct Installed {
     reached_failures: mojito_dialect::package_declarations::ReachedFailures,
 }
 
+/// The lowered part of a declaration's record beside what the op of each of
+/// its declarations holds, which are aligned.
+#[derive(Clone, Copy)]
+struct Lowered<'a> {
+    declarations: &'a LoweredDeclaration,
+    forms: &'a DeclarationForms,
+}
+
+impl<'a> Lowered<'a> {
+    const fn of(record: &'a DeclarationRecord) -> Self {
+        Self {
+            declarations: &record.lowered,
+            forms: &record.forms,
+        }
+    }
+
+    /// The struct declaration `name`, with its types.
+    fn structure(self, name: &str) -> Option<(&'a StructDeclaration, StructTypes)> {
+        let position = struct_index(self.declarations, name)?;
+        let types = self.forms.structs.get(position)?.types();
+        Some((&self.declarations.structs[position], types))
+    }
+
+    /// The function declaration `name`, with its types.
+    fn function(
+        self,
+        ctx: &Context,
+        name: &str,
+    ) -> Result<Option<(&'a FunctionDeclaration, FunctionTypes)>, String> {
+        (self.declarations.function_index(name))
+            .map_or(Ok(None), |position| self.function_at(ctx, position))
+    }
+
+    /// The function declaration at `position`, with its types.
+    ///
+    /// # Errors
+    ///
+    /// A form that is not its declaration's.
+    fn function_at(
+        self,
+        ctx: &Context,
+        position: usize,
+    ) -> Result<Option<(&'a FunctionDeclaration, FunctionTypes)>, String> {
+        let held = self.declarations.functions.get(position);
+        held.zip(self.forms.functions.get(position))
+            .map(|(declaration, form)| {
+                form.types(ctx, declaration)
+                    .map(|types| (declaration, types))
+                    .map_err(|error| error.err.to_string())
+            })
+            .transpose()
+    }
+}
+
 impl DeclarationInterface {
     /// Leave out of each struct's row, and each of its methods' signature,
     /// what its declaration in `lowered` says, once the guard finds it says
     /// exactly that: a method's declaration is the function named by its
     /// struct, its name, and its overload qualifier.
-    fn project(&mut self, ctx: &Context, lowered: &LoweredDeclaration) -> Result<(), String> {
-        self.project_constants(lowered)?;
+    fn project(&mut self, ctx: &Context, lowered: Lowered<'_>) -> Result<(), String> {
+        self.project_constants(lowered.declarations)?;
         for (name, info) in &mut self.structs {
-            let Some(declaration) = lowered_struct(lowered, name) else {
+            let Some((declaration, types)) = lowered.structure(name) else {
                 continue;
             };
             let row = self
@@ -1244,7 +1321,7 @@ impl DeclarationInterface {
                 .iter()
                 .find(|(owner, _)| owner == name)
                 .map(|(_, row)| row);
-            if let Some(fact) = struct_projection_differs(ctx, info, row, declaration) {
+            if let Some(fact) = struct_projection_differs(ctx, info, row, (declaration, &types)) {
                 return Err(format!(
                     "the lowered declaration of struct `{name}` says other than its check of \
                      its {fact}"
@@ -1271,16 +1348,16 @@ impl DeclarationInterface {
                 .any(|projected| projected.name == *owner)
         });
         for binding in &mut self.bindings {
-            let (Some(projected), Some(declaration)) = (
+            let (Some(projected), Some((declaration, types))) = (
                 binding
                     .value
                     .row()
                     .and_then(|row| ProjectedBinding::of(ctx, &binding.name, row.handle())),
-                lowered_function(lowered, &binding.name),
+                lowered.function(ctx, &binding.name)?,
             ) else {
                 continue;
             };
-            let restored = projected.clone().ty(ctx, declaration)?;
+            let restored = projected.clone().ty(ctx, declaration, &types)?;
             if (binding.value.ty()).is_none_or(|checked| checked.0 != restored.0) {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",
@@ -1312,15 +1389,15 @@ impl DeclarationInterface {
 
     /// Restore what [`Self::project`] left out from `lowered`, and every
     /// key and projected name from the directory's `keys` for the
-    /// declaration. The types of `lowered` are imported into `ctx`.
+    /// declaration. The types of `lowered` are nodes of `ctx`.
     fn join(
         &mut self,
         ctx: &Context,
         keys: &[(Table, &str)],
-        lowered: &LoweredDeclaration,
+        lowered: Lowered<'_>,
     ) -> Result<(), String> {
         for (column, names) in self.key_columns() {
-            let implied = implied_keys(column, keys, lowered);
+            let implied = implied_keys(column, keys, lowered.declarations);
             if names.len() != implied.len() {
                 return Err(format!("its {column:?} rows are not its directory's keys"));
             }
@@ -1330,7 +1407,8 @@ impl DeclarationInterface {
         }
         for projected in std::mem::take(&mut self.projected_structs) {
             let name = projected.name;
-            let declaration = lowered_struct(lowered, &name)
+            let (declaration, types) = lowered
+                .structure(&name)
                 .ok_or_else(|| format!("struct `{name}` has no lowered declaration"))?;
             let (_, info) = self
                 .structs
@@ -1338,7 +1416,7 @@ impl DeclarationInterface {
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
             info.params = TableParams::new(ctx, &declaration.param_decls)?;
-            info.fields.replace(table_fields(ctx, &declaration.fields)?);
+            info.fields.replace(table_fields(ctx, &types.fields)?);
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
             info.provided_defaults
@@ -1349,9 +1427,8 @@ impl DeclarationInterface {
                 self.explicit_destroy.push((name.clone(), obligation));
             }
             for residue in projected.methods.into_iter().flatten() {
-                let function = lowered
-                    .functions
-                    .get(residue.function as usize)
+                let (function, types) = lowered
+                    .function_at(ctx, residue.function as usize)?
                     .ok_or_else(|| format!("a method residue of `{name}` names no function"))?;
                 let (method, qualifier) =
                     mojito_symbol::symbol::method_of_symbol(&name, &function.lowered_name)
@@ -1361,7 +1438,12 @@ impl DeclarationInterface {
                                 function.lowered_name
                             )
                         })?;
-                let sig = residue.sig(ctx, method, qualifier, info.params.len(ctx), function)?;
+                let sig = residue.sig(
+                    ctx,
+                    (method, qualifier),
+                    info.params.len(ctx),
+                    (function, &types),
+                )?;
                 info.methods
                     .entry(method.to_string())
                     .or_default()
@@ -1372,22 +1454,26 @@ impl DeclarationInterface {
         self.comptimes
             .extend(keys.iter().filter_map(|(table, key)| {
                 (*table == Table::Comptimes)
-                    .then(|| lowered.constant(key))
+                    .then(|| lowered.declarations.constant(key))
                     .flatten()
                     .map(|value| (key.to_string(), value.clone()))
             }));
         by_name(&mut self.comptimes);
         for projected in std::mem::take(&mut self.projected_bindings) {
-            let declaration = lowered_function(lowered, &projected.name).ok_or_else(|| {
-                format!("function `{}` has no lowered declaration", projected.name)
-            })?;
+            let (declaration, types) =
+                lowered.function(ctx, &projected.name)?.ok_or_else(|| {
+                    format!("function `{}` has no lowered declaration", projected.name)
+                })?;
             let binding = self
                 .bindings
                 .binary_search_by(|binding| binding.name.cmp(&projected.name))
                 .map(|position| &mut self.bindings[position])
                 .map_err(|_| format!("function `{}` has no binding", projected.name))?;
-            binding.value =
-                scopes::ScopeValue::Value(Seam::new(ctx).table(projected.ty(ctx, declaration)?)?);
+            binding.value = scopes::ScopeValue::Value(Seam::new(ctx).table(projected.ty(
+                ctx,
+                declaration,
+                &types,
+            )?)?);
         }
         Ok(())
     }
@@ -1523,12 +1609,12 @@ impl DeclarationInterface {
 }
 
 /// The first fact of a struct's row (`info`, and its explicit-destruction
-/// `row`) its lowered `declaration` does not say byte for byte, or `None`.
+/// `row`) its lowered `declaration` does not say, or `None`.
 fn struct_projection_differs(
     ctx: &Context,
     info: &StructInfo,
     row: Option<&mojito_dialect::declaration::ExplicitDestroyInfo>,
-    declaration: &StructDeclaration,
+    (declaration, types): (&StructDeclaration, &StructTypes),
 ) -> Option<&'static str> {
     fn sorted(map: &HashMap<String, bool>) -> BTreeMap<&String, &bool> {
         map.iter().collect()
@@ -1542,10 +1628,10 @@ fn struct_projection_differs(
         ),
         (
             "fields",
-            info.fields.len() == declaration.fields.len()
-                && info.fields.iter().zip(&declaration.fields).all(
+            info.fields.len() == types.fields.len()
+                && info.fields.iter().zip(&types.fields).all(
                     |((name, ty), (declared, declared_ty))| {
-                        name == declared && same_bytes(ty.ty(), declared_ty)
+                        name == declared && ty.handle().0 == *declared_ty
                     },
                 ),
         ),
@@ -1574,15 +1660,18 @@ fn struct_projection_differs(
 }
 
 /// The first fact of a method's signature its lowered `declaration` does
-/// not say byte for byte, or `None`.
+/// not say, or `None`.
 fn method_projection_differs(
     ctx: &Context,
     method: &str,
     owner: &TableParams,
     sig: &MethodSig,
-    declaration: &FunctionDeclaration,
+    (declaration, types): (&FunctionDeclaration, &FunctionTypes),
 ) -> Option<&'static str> {
     let owner_count = owner.len(ctx);
+    let alike = |row: &Option<TableType>, declared: Option<TypeHandle>| {
+        row.as_ref().map(|ty| ty.handle().0) == declared
+    };
     [
         (
             "parameters",
@@ -1605,33 +1694,34 @@ fn method_projection_differs(
         ),
         (
             "parameter types",
-            same_types(&sig.arguments, &declaration.param_types),
+            (sig.arguments.iter().map(|ty| ty.handle().0)).eq(types.parameters.iter().copied()),
         ),
         ("parameter names", sig.names == declaration.param_names),
         ("required", sig.required == declaration.required),
         (
             "defaults",
-            sig.defaults.len() == declaration.defaults.len()
+            sig.defaults.len() == types.defaults.len()
                 && sig
                     .defaults
                     .iter()
-                    .zip(&declaration.defaults)
+                    .zip(&types.defaults)
                     .all(|(default, declared)| {
-                        default_declared_alike(default.as_ref(), declared.as_ref())
+                        *default == declared.map(|held| SignatureDefault::of_declared(ctx, held))
                     }),
         ),
-        ("variadic", same_types(&sig.variadic, &declaration.variadic)),
+        ("variadic", alike(&sig.variadic, types.variadic)),
         (
             "variadic index",
             sig.variadic_index == declaration.variadic_index,
         ),
         (
             "variadic convention",
-            sig.variadic_convention == declaration.variadic_convention,
+            sig.variadic_convention
+                == (declaration.variadic).and_then(|collector| collector.convention),
         ),
         (
             "keyword variadic",
-            same_types(&sig.kw_variadic, &declaration.kw_variadic),
+            alike(&sig.kw_variadic, types.kw_variadic),
         ),
         (
             "positional-only",
@@ -1644,7 +1734,7 @@ fn method_projection_differs(
         ),
         (
             "return",
-            same_bytes(sig.result.ty(), &checked_result(method, declaration))
+            sig.result.handle().0 == checked_result(ctx, method, declaration, types).0
                 && sig.returns_reference == declaration.returns_reference,
         ),
         (
@@ -1658,7 +1748,7 @@ fn method_projection_differs(
             }),
         ),
         ("raises", sig.raises == declaration.raises),
-        ("error", same_types(&sig.error, &declaration.error_ty)),
+        ("error", alike(&sig.error, types.error)),
         (
             "receiver convention",
             sig.self_convention == checked_receiver_convention(method, declaration),
@@ -1677,11 +1767,16 @@ fn out_self_result(method: &str, declaration: &FunctionDeclaration) -> bool {
 
 /// The result the check gives `method`, whose lowered declaration is
 /// `declaration`: an initializer's is `None`, its `out self` the receiver.
-fn checked_result(method: &str, declaration: &FunctionDeclaration) -> Ty {
+fn checked_result(
+    ctx: &Context,
+    method: &str,
+    declaration: &FunctionDeclaration,
+    types: &FunctionTypes,
+) -> AstType {
     if out_self_result(method, declaration) {
-        Ty::none()
+        AstType::none(ctx)
     } else {
-        declaration.ret_ty.clone()
+        AstType(types.result)
     }
 }
 
@@ -1714,20 +1809,6 @@ fn checked_receiver_convention(
     }
 }
 
-/// Whether a signature's default and its lowered declaration's hold the
-/// same default: a literal as its constant or a conversion of it, any other
-/// as an evaluated default.
-fn default_declared_alike(
-    default: Option<&SignatureDefault>,
-    declared: Option<&CheckedConst>,
-) -> bool {
-    match (default, declared) {
-        (None, None) => true,
-        (Some(default), Some(declared)) => default == &SignatureDefault::of_declared(declared),
-        _ => false,
-    }
-}
-
 /// The residue of every method of the struct `owner` (`info`), when a
 /// function in `lowered` lowers each, or `None`.
 ///
@@ -1740,7 +1821,7 @@ fn project_methods(
     ctx: &Context,
     owner: &str,
     info: &StructInfo,
-    lowered: &LoweredDeclaration,
+    lowered: Lowered<'_>,
 ) -> Result<Option<Vec<MethodResidue>>, String> {
     let mut methods: Vec<(&String, &Vec<MethodSig>)> = info.methods.iter().collect();
     methods.sort_by_key(|(method, _)| *method);
@@ -1752,12 +1833,14 @@ fn project_methods(
                 method,
                 sig.overload.as_deref(),
             );
-            let Some(function) = lowered.function_index(&lowered_name) else {
+            let Some(function) = lowered.declarations.function_index(&lowered_name) else {
                 return Ok(None);
             };
-            let declaration = &lowered.functions[function];
+            let (declaration, types) = lowered
+                .function_at(ctx, function)?
+                .ok_or_else(|| format!("method `{lowered_name}` has no form"))?;
             if let Some(fact) =
-                method_projection_differs(ctx, method, &info.params, sig, declaration)
+                method_projection_differs(ctx, method, &info.params, sig, (declaration, &types))
             {
                 return Err(format!(
                     "the lowered declaration of method `{lowered_name}` says other than its \
@@ -1798,49 +1881,49 @@ impl MethodResidue {
 
     /// The signature of `method`, whose overload qualifier is `qualifier`,
     /// on a struct of `owner_count` parameters, whose lowered declaration is
-    /// `declaration`.
+    /// `declaration` over `types`.
     ///
     /// # Errors
     ///
-    /// A declared type that does not import into `ctx`.
+    /// A declared type no row holds ([`Seam::table`]).
     fn sig(
         self,
         ctx: &Context,
-        method: &str,
-        qualifier: Option<&str>,
+        (method, qualifier): (&str, Option<&str>),
         owner_count: usize,
-        declaration: &FunctionDeclaration,
+        (declaration, types): (&FunctionDeclaration, &FunctionTypes),
     ) -> Result<MethodSig, String> {
-        let ty = |ty: &Ty| TableType::new(ctx, ty.clone());
+        let seam = Seam::new(ctx);
+        let row = |ty: TypeHandle| seam.table(AstType(ty));
         Ok(MethodSig {
             declared: own_params(ctx, method, owner_count, declaration)?,
             availability: table_clauses(ctx, &declaration.availability)?,
             has_self: declaration.has_receiver || out_self_result(method, declaration),
-            arguments: declaration
-                .param_types
+            arguments: types
+                .parameters
                 .iter()
-                .map(ty)
+                .map(|ty| row(*ty))
                 .collect::<Result<_, _>>()?,
             names: declaration.param_names.clone(),
             required: declaration.required.clone(),
-            defaults: declaration
+            defaults: types
                 .defaults
                 .iter()
-                .map(|default| default.as_ref().map(SignatureDefault::of_declared))
+                .map(|default| default.map(|held| SignatureDefault::of_declared(ctx, held)))
                 .collect(),
-            variadic: declaration.variadic.as_ref().map(ty).transpose()?,
+            variadic: types.variadic.map(row).transpose()?,
             variadic_index: declaration.variadic_index,
-            variadic_convention: declaration.variadic_convention,
+            variadic_convention: (declaration.variadic).and_then(|collector| collector.convention),
             variadic_name: self.variadic_name,
-            kw_variadic: declaration.kw_variadic.as_ref().map(ty).transpose()?,
+            kw_variadic: types.kw_variadic.map(row).transpose()?,
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
-            result: ty(&checked_result(method, declaration))?,
+            result: seam.table(checked_result(ctx, method, declaration, types))?,
             returns_reference: declaration.returns_reference,
             implicit_origins: declaration.implicit_origins,
             raises: declaration.raises,
-            error: declaration.error_ty.as_ref().map(ty).transpose()?,
+            error: types.error.map(row).transpose()?,
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
@@ -1870,22 +1953,24 @@ impl ProjectedBinding {
         })
     }
 
-    /// The binding's type, whose lowered declaration is `declaration`.
+    /// The binding's type, whose lowered declaration is `declaration` over
+    /// `types`.
     ///
     /// # Errors
     ///
-    /// A declared type that does not import into `ctx`.
-    fn ty(self, ctx: &Context, declaration: &FunctionDeclaration) -> Result<AstType, String> {
-        let seam = Seam::new(ctx);
-        let optional = |ty: &Option<Ty>| ty.as_ref().map(|ty| seam.handle(ty)).transpose();
+    /// Those of [`TableParams::new`].
+    fn ty(
+        self,
+        ctx: &Context,
+        declaration: &FunctionDeclaration,
+        types: &FunctionTypes,
+    ) -> Result<AstType, String> {
         let types = SignatureTypes {
-            arguments: (declaration.param_types.iter())
-                .map(|ty| seam.handle(ty))
-                .collect::<Result<_, _>>()?,
-            collector: optional(&declaration.variadic)?,
-            keywords: optional(&declaration.kw_variadic)?,
-            error: optional(&declaration.error_ty)?,
-            result: Some(seam.handle(&declaration.ret_ty)?),
+            arguments: types.parameters.iter().copied().map(AstType).collect(),
+            collector: types.variadic.map(AstType),
+            keywords: types.kw_variadic.map(AstType),
+            error: types.error.map(AstType),
+            result: Some(AstType(types.result)),
         };
         let spelled = SpelledContract {
             arguments: SpelledArgument::list(
@@ -1894,7 +1979,7 @@ impl ProjectedBinding {
                 &declaration.required,
                 (declaration.positional_only, declaration.keyword_only),
             ),
-            collector: declaration.variadic_convention,
+            collector: (declaration.variadic).and_then(|collector| collector.convention),
             raises: declaration.raises,
             returns_reference: declaration.returns_reference,
             origins: FnOriginMetadata {
@@ -1919,24 +2004,22 @@ fn binding_value(ctx: &Context, ty: Ty) -> Result<scopes::ScopeValue, String> {
 /// The lowered declaration's `fields` as a struct's row holds them.
 fn table_fields(
     ctx: &Context,
-    fields: &[(String, Ty)],
+    fields: &[(String, TypeHandle)],
 ) -> Result<Vec<(String, TableType)>, String> {
+    let seam = Seam::new(ctx);
     fields
         .iter()
-        .map(|(name, ty)| Ok((name.clone(), TableType::new(ctx, ty.clone())?)))
+        .map(|(name, ty)| Ok((name.clone(), seam.table(AstType(*ty))?)))
         .collect()
 }
 
-/// The struct declaration `name` among `lowered`'s, which are sorted.
-fn lowered_struct<'a>(
-    lowered: &'a LoweredDeclaration,
-    name: &str,
-) -> Option<&'a StructDeclaration> {
+/// The position of the struct declaration `name` among `lowered`'s, which are
+/// sorted.
+fn struct_index(lowered: &LoweredDeclaration, name: &str) -> Option<usize> {
     lowered
         .structs
         .binary_search_by(|declaration| declaration.name.as_bytes().cmp(name.as_bytes()))
         .ok()
-        .map(|position| &lowered.structs[position])
 }
 
 /// The parameters `method`'s lowered `declaration` declares itself: an
@@ -2003,17 +2086,6 @@ fn same_bytes<L: serde::Serialize, R: serde::Serialize>(left: &L, right: &R) -> 
     )
 }
 
-/// Whether a row's types `row` are the `declared` ones, in order, byte for
-/// byte.
-fn same_types<'t>(
-    row: impl IntoIterator<Item = &'t TableType>,
-    declared: impl IntoIterator<Item = &'t Ty>,
-) -> bool {
-    let row: Vec<&Ty> = row.into_iter().map(TableType::ty).collect();
-    let declared: Vec<&Ty> = declared.into_iter().collect();
-    same_bytes(&row, &declared)
-}
-
 /// Sort `entries` by name.
 fn by_name<V>(entries: &mut [(String, V)]) {
     entries.sort_by(|(left, _), (right, _)| left.cmp(right));
@@ -2049,14 +2121,14 @@ fn implied_keys<'k>(
     };
     match column {
         KeyColumn::Table(Table::ExplicitDestroy) => of(Table::ExplicitDestroy)
-            .filter(|key| lowered_struct(lowered, key).is_none())
+            .filter(|key| struct_index(lowered, key).is_none())
             .collect(),
         KeyColumn::Table(Table::Comptimes) => of(Table::Comptimes)
             .filter(|key| lowered.constant(key).is_none())
             .collect(),
         KeyColumn::Table(table) => of(table).collect(),
         KeyColumn::ProjectedStructs => of(Table::Structs)
-            .filter(|key| lowered_struct(lowered, key).is_some())
+            .filter(|key| struct_index(lowered, key).is_some())
             .collect(),
         KeyColumn::ProjectedBindings => of(Table::Bindings)
             .filter(|key| lowered_function(lowered, key).is_some())
@@ -2123,14 +2195,19 @@ fn alias_binder_hole(
 #[cfg(test)]
 mod tests {
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
+    use mojito_dialect::kgen::decl::FunctionForm;
+    use mojito_dialect::lit::structs::StructForm;
 
     use super::*;
 
-    fn constant_n(value: i64) -> LoweredDeclaration {
-        LoweredDeclaration {
-            constant: Some(IntLiteral::from(value)),
-            name: "N".to_string(),
-            ..LoweredDeclaration::default()
+    fn constant_n(value: i64) -> DeclarationRecord {
+        DeclarationRecord {
+            lowered: LoweredDeclaration {
+                constant: Some(IntLiteral::from(value)),
+                name: "N".to_string(),
+                ..LoweredDeclaration::default()
+            },
+            ..DeclarationRecord::default()
         }
     }
 
@@ -2143,37 +2220,18 @@ mod tests {
 
     const KEYS: [(Table, &str); 1] = [(Table::Comptimes, "N")];
 
-    fn method_function(lowered_name: &str) -> FunctionDeclaration {
-        FunctionDeclaration {
-            lowered_name: lowered_name.to_string(),
-            param_names: Vec::new(),
-            param_types: Vec::new(),
-            defaults: Vec::new(),
-            required: Vec::new(),
-            variadic: None,
-            variadic_convention: None,
-            variadic_index: None,
-            kw_variadic: None,
-            kw_variadic_convention: None,
-            positional_only: None,
-            keyword_only: None,
-            param_decls: Vec::new(),
-            has_receiver: true,
-            receiver_convention: None,
-            param_conventions: Vec::new(),
-            ret_ty: Ty::none(),
-            returns_reference: false,
-            implicit_origins: 0,
-            result_convention: mojito_dialect::declaration::ResultConvention::Direct,
-            raises: false,
-            error_ty: None,
-            receiver_ty: None,
-            receiver_ref: None,
-            availability: Vec::new(),
-            enclosing: None,
-            region_binders: Vec::new(),
-            inline: mojito_dialect::declaration::InlineLevel::default(),
-            provenance: mojito_dialect::declaration::FunctionProvenance::default(),
+    /// The method `lowered_name` declares, a receiver its one argument.
+    fn method_function(ctx: &Context, lowered_name: &str) -> DeclaredFunction {
+        let positional = DeclaredFunction::positional(lowered_name, [], AstType::none(ctx).0);
+        DeclaredFunction {
+            declaration: FunctionDeclaration {
+                has_receiver: true,
+                ..positional.declaration
+            },
+            types: FunctionTypes {
+                receiver: Some(AstType::self_type(ctx).0),
+                ..positional.types
+            },
         }
     }
 
@@ -2183,7 +2241,7 @@ mod tests {
         ctx: &Context,
         method: &str,
         qualifier: Option<&str>,
-        function: &FunctionDeclaration,
+        function: &DeclaredFunction,
     ) -> MethodSig {
         MethodResidue {
             function: 0,
@@ -2198,7 +2256,12 @@ mod tests {
             accesses: mojito_types::origin::AccessContract::default(),
             generated: false,
         }
-        .sig(ctx, method, qualifier, 0, function)
+        .sig(
+            ctx,
+            (method, qualifier),
+            0,
+            (&function.declaration, &function.types),
+        )
         .expect("the dialects have the types")
     }
 
@@ -2207,13 +2270,13 @@ mod tests {
     fn struct_s(
         ctx: &Context,
         methods: &[(&str, Option<&str>)],
-    ) -> (DeclarationInterface, LoweredDeclaration) {
-        let mut functions: Vec<FunctionDeclaration> = methods
+    ) -> (DeclarationInterface, DeclarationRecord) {
+        let mut functions: Vec<DeclaredFunction> = methods
             .iter()
             .map(|(method, qualifier)| {
-                method_function(&mojito_symbol::symbol::qualified_method_symbol(
-                    "S", method, *qualifier,
-                ))
+                let symbol =
+                    mojito_symbol::symbol::qualified_method_symbol("S", method, *qualifier);
+                method_function(ctx, &symbol)
             })
             .collect();
         let mut rows: HashMap<String, Vec<MethodSig>> = HashMap::new();
@@ -2222,7 +2285,9 @@ mod tests {
                 .or_default()
                 .push(method_sig(ctx, method, *qualifier, function));
         }
-        functions.sort_by(|left, right| left.lowered_name.cmp(&right.lowered_name));
+        functions.sort_by(|left, right| {
+            (left.declaration.lowered_name).cmp(&right.declaration.lowered_name)
+        });
         let info = StructInfo {
             params: TableParams::empty(ctx),
             source_params: Vec::new(),
@@ -2252,7 +2317,6 @@ mod tests {
         let declaration = StructDeclaration {
             name: "S".to_string(),
             module: String::new(),
-            fields: Vec::new(),
             param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
@@ -2261,23 +2325,37 @@ mod tests {
             declared: Vec::new(),
             register_passable: false,
             transparent_wrapper: false,
-            associated_types: Vec::new(),
-            parameterized_associated_types: Vec::new(),
             associated_values: Vec::new(),
             parameterized_associated_values: Vec::new(),
             witness_tables: Vec::new(),
             members: Vec::new(),
+        };
+        let structure = DeclaredStruct {
+            declaration,
+            types: StructTypes::default(),
         };
         (
             DeclarationInterface {
                 structs: vec![("S".to_string(), info)],
                 ..DeclarationInterface::default()
             },
-            LoweredDeclaration {
-                structs: vec![declaration],
-                functions,
-                name: "S".to_string(),
-                ..LoweredDeclaration::default()
+            DeclarationRecord {
+                forms: DeclarationForms {
+                    structs: vec![StructForm::of(ctx, &structure).expect("has a form")],
+                    functions: (functions.iter())
+                        .map(|function| FunctionForm::of(ctx, function).expect("has a form"))
+                        .collect(),
+                    ..DeclarationForms::default()
+                },
+                lowered: LoweredDeclaration {
+                    structs: vec![structure.declaration],
+                    functions: (functions.into_iter())
+                        .map(|function| function.declaration)
+                        .collect(),
+                    name: "S".to_string(),
+                    ..LoweredDeclaration::default()
+                },
+                ..DeclarationRecord::default()
             },
         )
     }
@@ -2320,13 +2398,15 @@ mod tests {
             ("pop", Some(OV_SEP)),
             ("g", None),
         ];
-        let (mut residue, lowered) = struct_s(&ctx, &methods);
+        let (mut residue, record) = struct_s(&ctx, &methods);
         let expected = qualifiers(&residue);
-        residue.project(&ctx, &lowered).expect("the rows agree");
+        residue
+            .project(&ctx, Lowered::of(&record))
+            .expect("the rows agree");
         assert!(residue.structs[0].1.methods.is_empty());
         let mut decoded = reread(&mut ctx, &residue);
         decoded
-            .join(&ctx, &[(Table::Structs, "S")], &lowered)
+            .join(&ctx, &[(Table::Structs, "S")], Lowered::of(&record))
             .expect("joins");
         assert_eq!(qualifiers(&decoded), expected);
     }
@@ -2346,24 +2426,39 @@ mod tests {
         };
         let implicit = |index| Origin::Implicit { depth: 0, index };
         let owner = Origin::Param(OriginParamId(0));
-        let function = FunctionDeclaration {
+        let held_ty = |ty: Ty| seam.handle(&ty).expect("imports").0;
+        let declared = Ty::lit_ref(RefTy::implicit(Ty::float64(), 1, Mutability::Immutable));
+        let method = method_function(&ctx, "S.f");
+        let declaration = FunctionDeclaration {
             param_names: vec!["x".to_string(), "y".to_string()],
-            param_types: vec![
-                Ty::lit_ref(RefTy::implicit(Ty::float64(), 1, Mutability::Immutable)),
-                Ty::lit_ref(over(Ty::int(), owner.clone(), Mutability::Mutable)),
-            ],
+            required: vec![true; 2],
             param_conventions: vec![None, Some(ArgConvention::Ref)],
             receiver_convention: Some(ArgConvention::Mut),
             receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
-            ret_ty: Ty::lit_ref(over(
-                Ty::int(),
-                Origin::union([implicit(0), implicit(1)]),
-                Mutability::Immutable,
-            )),
             returns_reference: true,
             implicit_origins: 2,
-            ..method_function("S.f")
+            ..method.declaration
         };
+        let result = over(
+            Ty::int(),
+            Origin::union([implicit(0), implicit(1)]),
+            Mutability::Immutable,
+        );
+        let types = FunctionTypes {
+            receiver: method.types.receiver,
+            ..FunctionTypes::positional(
+                vec![
+                    held_ty(declared.clone()),
+                    held_ty(Ty::lit_ref(over(
+                        Ty::int(),
+                        owner.clone(),
+                        Mutability::Mutable,
+                    ))),
+                ],
+                held_ty(Ty::lit_ref(result.clone())),
+            )
+        };
+        let function = DeclaredFunction { declaration, types };
         let sig = method_sig(&ctx, "f", None, &function);
         assert_eq!(sig.param_tys(), [Ty::float64(), Ty::int()]);
         assert_eq!(sig.result_ty(), &Ty::int());
@@ -2376,28 +2471,23 @@ mod tests {
         let held = |reference: &RefTy| Some(seam.held_ref(reference).expect("imports"));
         assert_eq!(
             sig.receiver_ref,
-            function.receiver_ref.as_ref().and_then(held)
+            (function.declaration.receiver_ref.as_ref()).and_then(held)
         );
         assert_eq!(sig.receiver_clause(), None);
-        let declared = function.param_types[0].argument_reference(None);
+        let declared = declared.argument_reference(None);
         assert_eq!(sig.ref_argument(&ctx, 0), declared.and_then(held));
         assert_eq!(sig.ref_clause(&ctx, 0), None);
         let clause = over(Ty::int(), owner, Mutability::Mutable);
         assert_eq!(sig.ref_clause(&ctx, 1), held(&clause));
-        let result = over(
-            Ty::int(),
-            Origin::union([implicit(0), implicit(1)]),
-            Mutability::Immutable,
-        );
         assert_eq!(sig.ref_result(&ctx), held(&result));
     }
 
     #[test]
     fn a_method_whose_function_would_not_split_back_is_refused() {
         let ctx = Context::new();
-        let (mut residue, lowered) = struct_s(&ctx, &[("f", Some("x"))]);
+        let (mut residue, record) = struct_s(&ctx, &[("f", Some("x"))]);
         let error = residue
-            .project(&ctx, &lowered)
+            .project(&ctx, Lowered::of(&record))
             .expect_err("`S.fx` splits as method `fx`");
         assert!(error.contains("would not join back"), "{error}");
     }
@@ -2407,13 +2497,17 @@ mod tests {
         let mut ctx = Context::new();
         let lowered = constant_n(3);
         let mut residue = residue_of_n(3);
-        residue.project(&ctx, &lowered).expect("the rows agree");
+        residue
+            .project(&ctx, Lowered::of(&lowered))
+            .expect("the rows agree");
         assert_eq!(
             residue.comptimes,
             [] as [(std::string::String, mojito_common::literal::IntLiteral); 0]
         );
         let mut decoded = reread(&mut ctx, &residue);
-        decoded.join(&ctx, &KEYS, &lowered).expect("joins");
+        decoded
+            .join(&ctx, &KEYS, Lowered::of(&lowered))
+            .expect("joins");
         assert!(same_bytes(&decoded.comptimes, &residue_of_n(3).comptimes));
     }
 
@@ -2421,7 +2515,7 @@ mod tests {
     fn a_lowered_constant_other_than_the_check_is_refused() {
         let ctx = Context::new();
         let error = residue_of_n(3)
-            .project(&ctx, &constant_n(4))
+            .project(&ctx, Lowered::of(&constant_n(4)))
             .expect_err("the values differ");
         assert!(error.contains("the lowered constant `N`"), "{error}");
     }
@@ -2430,7 +2524,7 @@ mod tests {
     fn a_constant_key_with_neither_row_nor_lowered_value_is_refused() {
         let ctx = Context::new();
         let error = DeclarationInterface::default()
-            .join(&ctx, &KEYS, &LoweredDeclaration::default())
+            .join(&ctx, &KEYS, Lowered::of(&DeclarationRecord::default()))
             .expect_err("the key has no row");
         assert!(error.contains("Comptimes"), "{error}");
     }

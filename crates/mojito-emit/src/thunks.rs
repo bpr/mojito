@@ -9,7 +9,7 @@
 //! denotes one is a parameter constant, and a display (`comptime L = [1,
 //! 2]`) has no run-time form until it crosses (`materialize[L]()`).
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::Context;
@@ -43,27 +43,20 @@ use crate::declare::{DefaultSite, ParameterDefault};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
 
 /// The function of each default among `sites` that is not a constant, over the
-/// binders the default reads. One no declaration holds is the failure of the
-/// function it is a default of.
+/// binders the default reads.
 pub fn emit_defaults<'s>(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     sites: impl Iterator<Item = DefaultSite<'s>>,
 ) -> Vec<Emitted> {
     let defaults: Vec<_> = sites
-        .filter_map(|site| {
-            ParameterDefault::of(&Seam::new(ctx), site)
-                .map_err(|message| failed(site.owner, message))
-                .transpose()
-        })
+        .filter_map(|site| ParameterDefault::of(ctx, site))
         .collect();
     defaults
         .into_iter()
         .flat_map(|default| {
-            let thunk = match default {
-                Ok(ParameterDefault::Evaluated(thunk)) => thunk,
-                Ok(ParameterDefault::Constant(_)) => return Vec::new(),
-                Err(failure) => return vec![failure],
+            let ParameterDefault::Evaluated(thunk) = default else {
+                return Vec::new();
             };
             let expression = LiftedExpression {
                 name: &thunk.name,

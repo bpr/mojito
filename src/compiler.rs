@@ -87,7 +87,9 @@ impl CompiledProgram {
     /// The program's declarations: built from the checked program before
     /// any body ([`crate::emit::declare_program`]), what the emitter lifts as
     /// it emits (nested `def`s, closure storages, compile-time expression
-    /// functions) among them, and linked with an imported package's.
+    /// functions) among them, and linked with an imported package's. Their
+    /// types are nodes of the context the program was checked in, which
+    /// [`Self::module_at`] gives.
     pub const fn declarations(&self) -> &Declarations {
         &self.declarations
     }
@@ -932,12 +934,12 @@ impl Compiler {
     ) -> Result<CompiledProgram, CompilerError> {
         let _compile = timing::span("compile");
         let FrontEnd {
-            ctx,
+            mut ctx,
             checked,
             package,
             ..
         } = self.check_importing(linked, package, context)?;
-        let declarations = declare_importing(&ctx, &checked, package.as_deref())?;
+        let declarations = declare_importing(&mut ctx, &checked, package.as_deref())?;
         let (
             module,
             EmittedProgram {
@@ -1263,7 +1265,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
         package,
         ..
     } = front;
-    let declarations = declare_importing(&ctx, &checked, package.as_deref())?;
+    let declarations = declare_importing(&mut ctx, &checked, package.as_deref())?;
     let EmittedProgram { module, .. } =
         crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
             sources.locate(span)
@@ -1289,7 +1291,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
 ///
 /// As [`CompilerError::Verify`], each declaration that was not built.
 fn declare_importing(
-    ctx: &Context,
+    ctx: &mut Context,
     checked: &CheckedProgram,
     package: Option<&ImportedPackage>,
 ) -> Result<Declarations, CompilerError> {

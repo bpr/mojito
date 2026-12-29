@@ -1424,33 +1424,12 @@ type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
 `AstType` an annotation resolves to. A parameter list is built in the dialects'
 form, a `ParamList`, and a table, the declaration being checked, and a checked
 fact hold its generator (R3750, 2026-12-29), which every rule reads through
-`DeclaredParams` (R3774, 2026-12-29). A slice moves its files' readers from
-`.ty()` to `.handle()`. A caller no slice has moved asks a moved rule through
-`Checker::seam` (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle
-and a handle's `Ty`. It asks a rule that takes any type through
+`DeclaredParams` (R3774, 2026-12-29). A lowered declaration's types are handles
+beside the facts no context owns (R3762, 2026-12-29). A slice moves its files'
+readers from `.ty()` to `.handle()`. A caller no slice has moved asks a moved
+rule through `Checker::seam` (`mojito_checked::ast_type::Seam`), which makes a
+`Ty`'s handle and a handle's `Ty`. It asks a rule that takes any type through
 `Checker::asked`, and reads one's answer through `Checker::held_type`.
-
-- [ ] **R3762 A lowered declaration holds `Ty`s that its op holds as handles**
-
-  Slice W7.14d of `docs/pliron-backend-pivot-plan.md`.
-  - `FunctionDeclaration`, `StructDeclaration`, and `TraitRequirement`
-    (`mojito-dialect/src/declaration.rs`) hold the types their ops hold. The
-    emitter makes a `Ty` of a fact's handle to fill them (`Seam::ty` in
-    `declare.rs` and `declare/nested.rs`), and the op's import makes the handle
-    again.
-  - `TraitDeclaration::lifecycle` and two requirements are `static`, and a
-    handle cannot outlive its context.
-  - A package's declarations are shared by every context
-    (`Arc<PackageDeclarations>`), and `Declarations::structure` answers with no
-    context.
-  - `receiver_ref` is a `RefTy` that `checker/traits.rs` and
-    `checker/interface.rs` convert.
-  - Hold `TypeHandle`s, or have the reader ask the op, as W10 will. Other sites:
-    `kgen/decl.rs` and `checker/interface.rs`.
-  - Done when `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or
-    `CtValue`.
-  - Depends on R3579 (W7.14).
-  - Model: Opus, Planned.
 
 - [ ] **R3761 A declaration table's row holds a `Ty` beside its handle**
 
@@ -1458,12 +1437,11 @@ and a handle's `Ty`. It asks a rule that takes any type through
   - `TableType` holds both, and 174 lines in 31 files of `mojito-checker` still
     read the `Ty`. Most are in `declarations.rs`, `type_resolution.rs`,
     `constraints.rs`, and `traits.rs`.
-  - `checker/interface.rs` compares a package's rows with their lowered
-    declarations byte for byte, and its `join` imports the lowered
-    declaration's `Ty`. It takes the type from the package's
-    `DeclarationForms`.
+  - A package's rows take their types from its `DeclarationForms`, as handles
+    (R3762, 2026-12-29), so `checker/interface.rs` makes the `Ty` only to fill a
+    `TableType`.
   - Done when `TableType` is gone and each row holds an `AstType`.
-  - Depends on R3762 (W7.14d), whose handles `join` reads.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### The Check Types With The Dialects' Types: Origins And Parameters
@@ -1480,7 +1458,8 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
 
   Slice W7.20b of `docs/pliron-backend-pivot-plan.md`. A checked fact holds the
   dialects' attributes (R3585), and the emitter makes Rust values of them only to
-  fill a declaration, whose op imports them again.
+  fill a declaration, whose op imports them again. Its types are handles already
+  (R3762, 2026-12-29).
   - `declaration.rs` holds a `ParamDecl` list for a function, a struct, a trait,
     and a requirement, a `ParamExpr` for an associated value, a
     `GenericConstraint` for a clause, and a `RefTy` for `receiver_ref`.
@@ -1491,10 +1470,16 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
     `Emitter::imported_params` (`places.rs`), `storage_members.rs`,
     `checker/interface.rs`, `mojito-dialect`'s `declarations.rs`, and the ops'
     imports (`kgen/decl.rs`, `lit/structs.rs`, `lit/traits.rs`).
-  - Hold what R3762 holds a type as: the list's generator, a `ParamKey`, and a
-    `ConstraintKey`, or have the reader ask the op.
+  - Two `Ty`s in `declare.rs` are made for a `ParamDecl` alone: the element a
+    collector's lists are applied to (`body_parameter_ty`), and an inflated
+    function's signature (`inflated_function_declarations`).
+  - `copy_initializer_requirement` names `Ty::self_type()` to key its dispatch
+    symbol.
+  - Hold them where the types are, beside the facts no context owns
+    (`FunctionTypes` and `StructTypes`): the list's generator, a `ParamKey`, and
+    a `ConstraintKey`, or have the reader ask the op.
   - Done when `declaration.rs` names no type of `mojito-types`'s lattice.
-  - Depends on R3762 (W7.14d).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3782 A rule of the dialects spells a closed type as a Rust `Ty` and
@@ -5903,7 +5888,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `def run(self, x: Int) -> Int: return self.f(x)`, and `var op =
     Op(dbl); var op2 = op; print(op2.run(21), op.run(4))` prints `42 8`
     on the pin.
-  - `Declarations::copy_is_identity` already answers yes for such a
+  - `TypeDeclInfo::copy_is_identity` already answers yes for such a
     struct, since a thin function value is register-passable trivial.
   - Found while landing R1468 (2026-12-09).
   - Depends on nothing.
@@ -10882,7 +10867,7 @@ Track: `divergences`.
     `std/builtin/value.mojo` states the same).
   - The checker should reject them where it checks a struct's declared
     conformances.
-  - Once it does, `Declarations::copy_is_identity` can trust the
+  - Once it does, `TypeDeclInfo::copy_is_identity` can trust the
     declaration and drop its `__copyinit__`, `__del__`, and field walk.
   - Pinned by `conformance/probes/trivial_register_passable_custom_copy.mojo`,
     `trivial_register_passable_custom_del.mojo`, and
@@ -11493,7 +11478,7 @@ Track: `divergences`.
     alike.
   - A trivially register-passable struct of one field already agrees
     with that field's type in the elaborator
-    (`Declarations::translated_type`). Since R3136 the closed
+    (`TypeDeclInfo::translated_type`). Since R3136 the closed
     `rebind[Float32](…)` of a `!kgen.scalar<f32>` attribute,
     `rebind[Int](i._mlir_value)`, and `rebind[Bool](b._mlir_value)` print
     `inf`, `3`, and `True` on both backends, as at the pin. Both reject
@@ -13942,8 +13927,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`mojito-dialect/src/kgen/declared_params.rs`), which
     `StructDeclOp::associated_type` asks, returns `None` for such a spelling,
     its last erased-spelling exit.
-  - Probe: `ParamDecl::instance_argument_view` filters origins out for
-    it.
   - Probe: `types_compatible` (`mojito-dialect/src/type_facts.rs`) compares
     struct arguments with origins set aside, so one side holding none passes.
   - Found while landing R2364 (2026-11-19).
@@ -15674,7 +15657,7 @@ follow-ups the landed producer stages filed come last.
     `CheckedCallContract::refined_bound` go.
   - A projection receiver (`TyKind::Assoc`) resolves through its declaring
     trait's bound the same way.
-  - `Declarations::copy_is_identity` then sees a refined
+  - `TypeDeclInfo::copy_is_identity` then sees a refined
     `TrivialRegisterPassable` too.
   - The pack-element assumption scan in `comptime_validation.rs` folds
     into the refined type.
@@ -15952,7 +15935,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: `MethodCall`'s and `CallParam`'s `receiver_convention`, the
     `receiver_convention` gap of `mojito.call_param` and
     `mojito.call_method`, restates the callee's or the requirement's
-    receiver convention (`Declarations::witness_requirement`).
+    receiver convention (`KgenModule::called_requirement`).
   - Depends on R3169, R3085.
   - Model: Opus, Not Planned.
 - [ ] **R3174 MIR keeps an argument's convention as its source spelling,
@@ -15980,7 +15963,7 @@ follow-ups the landed producer stages filed come last.
   - Lever: a convention type in `mojito-types` that is upstream's
     `ArgConvention`. The check resolves it where it builds a declaration
     and a function type, judging `RegisterPassableTrivial` as
-    `Declarations::copy_is_identity` does.
+    `TypeDeclInfo::copy_is_identity` does.
   - Lever: `kgen.func` carries it as it is, and its text spells it
     (`imm`, `imm_mem`, …).
   - Probe: `def f[T: AnyType](x: T)` applied as `f[Int]` takes its argument
@@ -17550,7 +17533,7 @@ follow-ups the landed producer stages filed come last.
   - `TraitDeclaration::lifecycle` (`mojito-dialect/src/declaration.rs`) and
     `conformance::compiler_trait_parents` stand in for the declarations.
   - `KgenModule::bound_requirement` (`kgen/module.rs`) and
-    `Declarations::bound_requirement` fall back to them.
+    `KgenModule::call_requirement` fall back to them.
   - `conformance::struct_trait_rule` still decides who conforms.
   - Done when the library declares the four and neither function is left.
   - Found while landing R3541 (2026-12-26).

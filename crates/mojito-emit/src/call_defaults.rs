@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn each_slot_left_out_takes_its_literal_default_at_its_type() {
         let ctx = context();
-        let shape = shape(&ctx, &declaration(&NAMES, &REQUIRED, None, false));
+        let shape = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, None, false));
         let declared = Declared {
             declarations: &Declarations::default(),
             types: &TypeDeclInfo::default(),
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn operands_that_do_not_bind_are_an_error() {
         let ctx = context();
-        let shape = shape(&ctx, &declaration(&NAMES, &REQUIRED, None, false));
+        let shape = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, None, false));
         let declared = Declared {
             declarations: &Declarations::default(),
             types: &TypeDeclInfo::default(),
@@ -727,10 +727,10 @@ mod tests {
     #[test]
     fn a_default_goes_positionally_only_after_every_earlier_positional_slot() {
         let ctx = context();
-        let positional = shape(&ctx, &declaration(&NAMES, &REQUIRED, None, false));
+        let positional = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, None, false));
         assert!(passes_positionally(&positional, 1, 1));
         assert!(!passes_positionally(&positional, 1, 2));
-        let keyword = shape(&ctx, &declaration(&NAMES, &REQUIRED, Some(1), false));
+        let keyword = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, Some(1), false));
         assert!(!passes_positionally(&keyword, 1, 1));
     }
 }

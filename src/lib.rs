@@ -91,7 +91,7 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     let emit::Declared {
         declarations,
         invariant_errors,
-    } = emit::declare_program(&ctx, &checked, None);
+    } = emit::declare_program(&mut ctx, &checked, None);
     if !invariant_errors.is_empty() {
         return Err(invalid(invariant_errors));
     }

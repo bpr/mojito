@@ -39,7 +39,6 @@ use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
-use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::domain::{dtype_constant, holds_value, known_dtype, value_type};
 use mojito_dialect::kgen::param::operator::closed_value;
@@ -48,10 +47,11 @@ use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
-    ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType, PassingKind,
-    PayloadOperand, PogDefault, VariadicKind,
+    ArgDefaultKey, ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType,
+    PassingKind, PayloadOperand, PogDefault, VariadicKind,
 };
 use mojito_dialect::kgen::types::SimdType;
 use mojito_dialect::kgen::types::{
@@ -65,7 +65,7 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mangling::contract_target;
-use mojito_dialect::mojito::ComptimeListType;
+use mojito_dialect::mojito::{ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType};
 use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_types::param_expr::domain::BoolDomain;
@@ -4114,11 +4114,8 @@ enum SignatureDefault {
 impl SignatureDefault {
     /// The attribute of a lowered declaration's default: its literal, a
     /// conversion of a literal being the parameter type's.
-    fn of_declared(declared: &mojito_dialect::declaration::CheckedConst) -> Self {
-        match declared {
-            mojito_dialect::declaration::CheckedConst::Evaluate { .. } => Self::Evaluated,
-            declared => Self::Constant(declared.unconverted().clone()),
-        }
+    fn of_declared(ctx: &Context, declared: ArgDefaultKey) -> Self {
+        (declared.get(ctx).unconverted(ctx).literal()).map_or(Self::Evaluated, Self::Constant)
     }
 }
 
@@ -4819,9 +4816,7 @@ impl ParameterizedMember {
         ctx: &Context,
         name: &str,
         is_origin: impl Fn(&[mojito_ast::ast::TypeParam], usize) -> bool,
-    ) -> Option<mojito_dialect::declaration::ParameterizedAssociatedType> {
-        use mojito_dialect::declaration::AssociatedParameter;
-
+    ) -> Option<PayloadAssociatedType> {
         let MemberTemplate::Type {
             declared, template, ..
         } = &self.template
@@ -4843,23 +4838,23 @@ impl ParameterizedMember {
             .iter()
             .enumerate()
             .map(|(index, param)| {
+                let binder = || {
+                    let binder = member_binder(&self.binder_owner, index, &param.name);
+                    PayloadBinder::from_ref(&binder)
+                };
                 if is_origin(&self.params, index) {
-                    AssociatedParameter::Origin(OriginParamId((self.param_base + index) as u32))
+                    PayloadAssociatedParameter::Origin((self.param_base + index) as u32)
                 } else if is_value(param) {
-                    AssociatedParameter::Value(member_binder(
-                        &self.binder_owner,
-                        index,
-                        &param.name,
-                    ))
+                    PayloadAssociatedParameter::Value(binder())
                 } else {
-                    AssociatedParameter::Type(member_binder(&self.binder_owner, index, &param.name))
+                    PayloadAssociatedParameter::Type(binder())
                 }
             })
             .collect();
-        Some(mojito_dialect::declaration::ParameterizedAssociatedType {
+        Some(PayloadAssociatedType {
             name: name.to_string(),
             params,
-            template: template.ty().clone(),
+            template: template.handle().0,
         })
     }
 

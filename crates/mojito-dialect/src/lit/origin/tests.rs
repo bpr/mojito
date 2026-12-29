@@ -5,7 +5,9 @@ use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
+use crate::kgen::func::{FnEffects, FuncSignature};
 use crate::kgen::param::domain::spelled_type;
+use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::types::import_type;
 
 /// At least one origin of every form, each projection step and operand
@@ -449,6 +451,58 @@ fn implicit_origins_take_the_operands() {
         });
         assert_eq!(substituted, key(&ctx, &bound), "`{declared}`");
     }
+}
+
+/// A type behind one more implicit origin names each of its signature's one
+/// later, and a function type in it keeps its own.
+#[test]
+fn a_type_behind_an_implicit_origin_names_each_one_later() {
+    let ctx = context();
+    let over = |referent: Ty, index| {
+        Ty::lit_ref(RefTy {
+            referent,
+            origin: Origin::union([
+                Origin::Implicit { depth: 0, index },
+                Origin::Implicit { depth: 1, index },
+            ]),
+            mutability: Mutability::Immutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+    };
+    let held = |ty: &Ty| import_type(&ctx, ty).expect("imports");
+    let behind = behind_implicit(&ctx, held(&over(Ty::int(), 1)), 1).expect("moves");
+    let expected = Ty::lit_ref(RefTy {
+        referent: Ty::int(),
+        origin: Origin::union([
+            Origin::Implicit { depth: 0, index: 2 },
+            Origin::Implicit { depth: 1, index: 1 },
+        ]),
+        mutability: Mutability::Immutable,
+        address_space: AddressSpaceSlot::GENERIC,
+    });
+    assert_eq!(behind, held(&expected));
+    let callable = held(&over(Ty::int(), 0));
+    let callable: TypeHandle = FuncSignature {
+        arguments: Vec::new(),
+        variadic: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        result: callable,
+        effects: FnEffects {
+            throws: false,
+            refresult: true,
+        },
+        error: None,
+        origins: FnOriginMetadata {
+            implicit_origins: 1,
+            environment: PayloadEnvironment::Thin,
+        },
+    }
+    .build(&ctx)
+    .map(|func| FuncType::get(&ctx, func.values, func.metadata, func.args).into())
+    .expect("builds");
+    assert_eq!(behind_implicit(&ctx, callable, 1), Ok(callable));
 }
 
 /// A rule that refuses a part refuses the origin.

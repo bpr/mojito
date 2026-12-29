@@ -201,10 +201,13 @@ pub mod tests {
 
     use mojito_common::literal::IntLiteral;
     use mojito_dialect::call_contract::CallShape;
-    use mojito_dialect::declaration::CheckedConst;
-    use mojito_dialect::declaration::FunctionDeclaration;
+    use mojito_dialect::declaration::{
+        CheckedConst, DeclaredCollector, DeclaredFunction, FunctionDeclaration, FunctionTypes,
+    };
     use mojito_dialect::kgen::decl::import_declaration;
     use mojito_dialect::kgen::module::Callee;
+    use mojito_dialect::kgen::param::domain::closed_type;
+    use mojito_dialect::kgen::pog::ArgDefaultKey;
     use mojito_types::types::Ty;
     use pliron::context::Context;
 
@@ -219,29 +222,38 @@ pub mod tests {
     /// default `2`, those from `keyword_only` on keyword-only, collecting
     /// `*args: Int` before them when it is `variadic`.
     pub fn declaration(
+        ctx: &Context,
         names: &[&str],
         required: &[bool],
         keyword_only: Option<usize>,
         variadic: bool,
-    ) -> FunctionDeclaration {
-        let two = CheckedConst::Int(IntLiteral::from(2));
-        let params = names.iter().map(|name| ((*name).to_string(), Ty::int()));
-        FunctionDeclaration {
-            defaults: required
-                .iter()
-                .map(|required| (!required).then(|| two.clone()))
-                .collect(),
-            required: required.to_vec(),
-            variadic: variadic.then(Ty::int),
-            variadic_index: keyword_only.filter(|_| variadic),
-            keyword_only,
-            ..FunctionDeclaration::positional("f", params, Ty::int())
+    ) -> DeclaredFunction {
+        let int = closed_type(ctx, &Ty::int());
+        let two = ArgDefaultKey::new(ctx, (&CheckedConst::Int(IntLiteral::from(2))).into());
+        let params = names.iter().map(|name| ((*name).to_string(), int));
+        let positional = DeclaredFunction::positional("f", params, int);
+        DeclaredFunction {
+            declaration: FunctionDeclaration {
+                required: required.to_vec(),
+                variadic: variadic.then_some(DeclaredCollector { convention: None }),
+                variadic_index: keyword_only.filter(|_| variadic),
+                keyword_only,
+                ..positional.declaration
+            },
+            types: FunctionTypes {
+                defaults: required
+                    .iter()
+                    .map(|required| (!required).then_some(two))
+                    .collect(),
+                variadic: variadic.then_some(int),
+                ..positional.types
+            },
         }
     }
 
-    /// The shape of a call of `declaration`.
-    pub fn shape(ctx: &Context, declaration: &FunctionDeclaration) -> CallShape {
-        let (signature, extra) = import_declaration(ctx, declaration).expect("imports");
+    /// The shape of a call of `declared`.
+    pub fn shape(ctx: &Context, declared: &DeclaredFunction) -> CallShape {
+        let (signature, extra) = import_declaration(ctx, declared).expect("imports");
         let callee = Callee::declared(ctx, signature, &extra).expect("a function's signature");
         ShapedCallee::Declared(&callee)
             .shape(ctx)
@@ -250,9 +262,10 @@ pub mod tests {
 
     #[test]
     fn keywords_out_of_order_are_placed_by_parameter() {
+        let ctx = context();
         let shape = shape(
-            &context(),
-            &declaration(&["a", "b", "c"], &[true; 3], None, false),
+            &ctx,
+            &declaration(&ctx, &["a", "b", "c"], &[true; 3], None, false),
         );
         let placed = place_operands(&shape, 0, &[1], &[("c", 3), ("b", 2)]);
         assert_eq!(placed, Ok(vec![1, 2, 3]));
@@ -260,9 +273,10 @@ pub mod tests {
 
     #[test]
     fn a_keyword_only_parameter_follows_the_positional_ones() {
+        let ctx = context();
         let shape = shape(
-            &context(),
-            &declaration(&["a", "k"], &[true; 2], Some(1), false),
+            &ctx,
+            &declaration(&ctx, &["a", "k"], &[true; 2], Some(1), false),
         );
         assert_eq!(place_operands(&shape, 0, &[1], &[("k", 2)]), Ok(vec![1, 2]));
         assert!(place_operands(&shape, 0, &[1, 2], &[]).is_err());
@@ -270,18 +284,20 @@ pub mod tests {
 
     #[test]
     fn an_omitted_default_is_left_out() {
+        let ctx = context();
         let shape = shape(
-            &context(),
-            &declaration(&["a", "b"], &[true, false], None, false),
+            &ctx,
+            &declaration(&ctx, &["a", "b"], &[true, false], None, false),
         );
         assert_eq!(place_operands(&shape, 0, &[1], &[]), Err(Unplaced::LeftOut));
     }
 
     #[test]
     fn leading_parameters_are_bound_already() {
+        let ctx = context();
         let shape = shape(
-            &context(),
-            &declaration(&["capture", "a", "b"], &[true; 3], None, false),
+            &ctx,
+            &declaration(&ctx, &["capture", "a", "b"], &[true; 3], None, false),
         );
         assert_eq!(
             place_operands(&shape, 1, &[], &[("b", 2), ("a", 1)]),

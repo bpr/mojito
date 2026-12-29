@@ -20,19 +20,30 @@ use std::collections::HashMap;
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::Seam;
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_checked::checked::{CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId};
+use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::declaration::{
-    FunctionDeclaration, FunctionProvenance, InlineLevel, ResultConvention, StructConformance,
-    StructDeclaration, Witness, WitnessTable,
+    DeclaredCollector, DeclaredFunction, DeclaredStruct, FunctionDeclaration, FunctionProvenance,
+    FunctionTypes, InlineLevel, StructConformance, StructDeclaration, StructTypes, Witness,
+    WitnessTable,
 };
 use mojito_dialect::declarations::Declarations;
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::decl::collector_input;
+use mojito_dialect::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
+use mojito_dialect::kgen::pog::PogDefault;
+use mojito_dialect::kgen::types::{FuncType, NoneType};
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
+use mojito_dialect::mangling::contract_target;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OwnerId, RefTy};
-use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKind};
+use mojito_types::origin::OwnerId;
+use mojito_types::types::{FuncTy, GenericConstraint};
+use pliron::r#type::TypeHandle;
 
 use super::{
-    DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_ty, error_or_record,
+    DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_ty,
     fieldwise_declaration, params_or_record, runtime_variadic_index, synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
@@ -60,16 +71,12 @@ pub fn nested_binders(
 /// The default of each regular parameter of the nested declaration `node`,
 /// lifted as `symbol` over `binders` ([`nested_binders`]), `None` for one
 /// without.
-///
-/// # Errors
-///
-/// Those of [`ParameterDefault::of`], one per parameter.
 pub fn nested_defaults(
-    seam: &Seam<'_>,
+    ctx: &Context,
     checked: &CheckedProgram,
     (symbol, node): (&str, &NestedNode),
     binders: &EnclosingBinders,
-) -> Vec<Result<Option<ParameterDefault>, String>> {
+) -> Vec<Option<ParameterDefault>> {
     let def = def_of(checked, node.node);
     regular_parameters(def)
         .map(|(index, parameter)| {
@@ -81,7 +88,7 @@ pub fn nested_defaults(
                 binders,
                 ty: def.signature.param(index).copied(),
             };
-            ParameterDefault::of(seam, site)
+            ParameterDefault::of(ctx, site)
         })
         .collect()
 }
@@ -220,7 +227,7 @@ fn declare_thunks(
         if !declarations
             .functions
             .iter()
-            .any(|declared| declared.lowered_name == thunk.name)
+            .any(|declared| declared.declaration.lowered_name == thunk.name)
         {
             declare_thunk(
                 seam,
@@ -260,15 +267,7 @@ fn declare_nested(
             invariant_errors,
         );
     }
-    let defaults: Vec<_> = nested_defaults(seam, checked, (symbol, node), &binders)
-        .into_iter()
-        .map(|default| {
-            default.unwrap_or_else(|error| {
-                invariant_errors.push(format!("a parameter default of '{symbol}': {error}"));
-                None
-            })
-        })
-        .collect();
+    let defaults = nested_defaults(seam.ctx(), checked, (symbol, node), &binders);
     for default in defaults.iter().flatten() {
         if let ParameterDefault::Evaluated(thunk) = default {
             declare_thunk(
@@ -289,7 +288,7 @@ fn declare_nested(
     );
     declarations.functions.push(declaration);
     if let Some(storage) = storage {
-        declare_call_witness(storage, declarations);
+        declare_call_witness(seam.ctx(), storage, declarations);
     }
     let registry = scope_registry(seam.ctx(), &node.children, scope.registry, &mut Vec::new());
     let inner = Scope {
@@ -314,7 +313,9 @@ fn declare_nested(
         );
     }
     if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
-        own_storage_binders(storage, from, declarations);
+        own_storage_binders(seam.ctx(), storage, from, declarations).unwrap_or_else(|error| {
+            invariant_errors.push(format!("the closure '{symbol}': {error}"));
+        });
     }
 }
 
@@ -332,7 +333,7 @@ fn nested_declaration(
     (node, defaults): (&NestedNode, Vec<Option<ParameterDefault>>),
     scope: Scope<'_>,
     invariant_errors: &mut Vec<String>,
-) -> FunctionDeclaration {
+) -> DeclaredFunction {
     let CheckedDef {
         name,
         signature,
@@ -342,33 +343,23 @@ fn nested_declaration(
         inline,
         ..
     } = def;
+    let ctx = seam.ctx();
     let method = scope
         .registry
         .get(&node.binding)
         .is_some_and(|info| info.storage.is_some());
     let captures: &[NestedCapture] = if method { &[] } else { &node.captures };
     let leading = captures.len();
-    let (capture_types, capture_writes) = capture_parameters(seam.ctx(), captures, scope.registry);
-    let capture_arguments: Vec<Ty> = capture_types
-        .into_iter()
-        .zip(capture_writes)
-        .zip(captures)
-        .map(|((referent, mutable), capture)| {
-            Ty::lit_ref(RefTy {
-                referent: checked_or_record(
-                    seam,
-                    Some(referent),
-                    &format!("capture '{}' of nested function '{name}'", capture.name),
-                    invariant_errors,
-                ),
-                origin: Origin::Untracked { mutable },
-                mutability: Mutability::of(mutable),
-                address_space: AddressSpaceSlot::GENERIC,
-            })
-        })
-        .collect();
+    let (capture_types, capture_writes) = capture_parameters(ctx, captures, scope.registry);
+    let capture_arguments =
+        capture_types
+            .into_iter()
+            .zip(capture_writes)
+            .map(|(referent, mutable)| {
+                RefType::untracked(ctx, referent.0, OriginMutSlot::Known(mutable))
+            });
     let regular: Vec<_> = regular_parameters(def).collect();
-    let argument_types: Vec<Ty> = regular
+    let argument_types: Vec<TypeHandle> = regular
         .iter()
         .enumerate()
         .map(|(position, (index, parameter))| {
@@ -377,8 +368,8 @@ fn nested_declaration(
                 .as_ref()
                 .and_then(|effect| effect.ref_arguments.get(position).cloned().flatten());
             checked_or_record(
-                seam,
-                (signature.param(*index)).map(|ty| declared_ty(seam.ctx(), *ty, reference)),
+                ctx,
+                (signature.param(*index)).map(|ty| declared_ty(ctx, *ty, reference)),
                 &format!("parameter '{}' of nested function '{name}'", parameter.name),
                 invariant_errors,
             )
@@ -387,7 +378,7 @@ fn nested_declaration(
     let mut collector = |kind: ParamKind| {
         let index = params.iter().position(|parameter| parameter.kind == kind)?;
         let ty = checked_or_record(
-            seam,
+            ctx,
             signature.param(index).copied(),
             &format!(
                 "parameter '{}' of nested function '{name}'",
@@ -399,83 +390,75 @@ fn nested_declaration(
     };
     let variadic = collector(ParamKind::Variadic);
     let kw_variadic = collector(ParamKind::KwVariadic);
-    let variadic_index = variadic.as_ref().map(|(index, ..)| *index);
+    let variadic_index = variadic.map(|(index, ..)| index);
     let effect = signature.effect.clone().unwrap_or_default();
-    let description = format!("nested function '{name}'");
-    let error_ty = error_or_record(seam, &effect, &description, invariant_errors);
-    let ret_ty = signature.result.map_or_else(Ty::none, |result| {
-        let description = format!("return type of {description}");
-        let result = declared_ty(seam.ctx(), result, effect.ref_result.clone());
-        checked_or_record(seam, Some(result), &description, invariant_errors)
-    });
-    FunctionDeclaration {
-        lowered_name: symbol.to_string(),
-        param_names: captures
-            .iter()
-            .map(|capture| &capture.name)
-            .chain(regular.iter().map(|(_, parameter)| &parameter.name))
-            .cloned()
-            .collect(),
-        param_types: capture_arguments
-            .into_iter()
-            .chain(argument_types)
-            .collect(),
-        defaults: std::iter::repeat_n(None, leading)
-            .chain(
-                defaults
-                    .into_iter()
-                    .map(|default| default.as_ref().map(ParameterDefault::constant)),
-            )
-            .collect(),
-        required: std::iter::repeat_n(true, leading)
-            .chain(
-                regular
-                    .iter()
-                    .map(|(_, parameter)| parameter.default.is_none()),
-            )
-            .collect(),
-        variadic_convention: variadic.as_ref().and_then(|(_, _, convention)| *convention),
-        variadic: variadic.map(|(_, ty, _)| ty),
-        variadic_index: runtime_variadic_index(params, variadic_index).map(|index| leading + index),
-        kw_variadic_convention: kw_variadic
-            .as_ref()
-            .and_then(|(_, _, convention)| *convention),
-        kw_variadic: kw_variadic.map(|(_, ty, _)| ty),
-        positional_only: regular_marker_index(params, *positional_only)
-            .map(|index| leading + index),
-        keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_index)
-            .map(|index| leading + index),
-        param_decls: params_or_record(
-            seam,
-            signature.parameters,
-            &format!("function '{symbol}'"),
-            invariant_errors,
-        ),
-        has_receiver: method,
-        receiver_convention: None,
-        param_conventions: std::iter::repeat_n(Some(ArgConvention::Ref), leading)
-            .chain(regular.iter().map(|(_, parameter)| parameter.convention))
-            .collect(),
-        ret_ty,
-        implicit_origins: effect.implicit_origins,
-        returns_reference: effect.ref_result.is_some(),
-        result_convention: ResultConvention::Direct,
-        raises: effect.raises,
-        error_ty,
-        receiver_ty: None,
-        receiver_ref: None,
-        availability: Vec::new(),
-        enclosing: (!method).then(|| scope.name.to_string()),
-        region_binders: if method {
-            Vec::new()
-        } else {
-            node.region_binders(seam).unwrap_or_else(|error| {
-                invariant_errors.push(format!("a loop index of '{symbol}': {error}"));
+    let result = signature.result.map_or_else(
+        || NoneType::get(ctx).into(),
+        |result| declared_ty(ctx, result, effect.ref_result.clone()).0,
+    );
+    let names = captures
+        .iter()
+        .map(|capture| &capture.name)
+        .chain(regular.iter().map(|(_, parameter)| &parameter.name))
+        .cloned()
+        .collect();
+    DeclaredFunction {
+        declaration: FunctionDeclaration {
+            required: std::iter::repeat_n(true, leading)
+                .chain(
+                    regular
+                        .iter()
+                        .map(|(_, parameter)| parameter.default.is_none()),
+                )
+                .collect(),
+            variadic: variadic.map(|(_, _, convention)| DeclaredCollector { convention }),
+            variadic_index: runtime_variadic_index(params, variadic_index)
+                .map(|index| leading + index),
+            kw_variadic: kw_variadic.map(|(_, _, convention)| DeclaredCollector { convention }),
+            positional_only: regular_marker_index(params, *positional_only)
+                .map(|index| leading + index),
+            keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_index)
+                .map(|index| leading + index),
+            param_decls: params_or_record(
+                seam,
+                signature.parameters,
+                &format!("function '{symbol}'"),
+                invariant_errors,
+            ),
+            has_receiver: method,
+            param_conventions: std::iter::repeat_n(Some(ArgConvention::Ref), leading)
+                .chain(regular.iter().map(|(_, parameter)| parameter.convention))
+                .collect(),
+            implicit_origins: effect.implicit_origins,
+            returns_reference: effect.ref_result.is_some(),
+            raises: effect.raises,
+            enclosing: (!method).then(|| scope.name.to_string()),
+            region_binders: if method {
                 Vec::new()
-            })
+            } else {
+                node.region_binders(seam).unwrap_or_else(|error| {
+                    invariant_errors.push(format!("a loop index of '{symbol}': {error}"));
+                    Vec::new()
+                })
+            },
+            inline: *inline,
+            ..FunctionDeclaration::positional(symbol, names)
         },
-        inline: *inline,
-        provenance: FunctionProvenance::Source,
+        types: FunctionTypes {
+            parameters: capture_arguments.chain(argument_types).collect(),
+            variadic: variadic.map(|(_, ty, _)| ty),
+            kw_variadic: kw_variadic.map(|(_, ty, _)| ty),
+            result,
+            error: effect.error.map(|error| error.0),
+            receiver: method.then(|| AstType::self_type(ctx).0),
+            defaults: std::iter::repeat_n(None, leading)
+                .chain(defaults.into_iter().map(|default| {
+                    default
+                        .as_ref()
+                        .map(|default| ParameterDefault::constant(default, ctx))
+                }))
+                .collect(),
+        },
     }
 }
 
@@ -500,21 +483,24 @@ fn declare_storage(
     // whose register-passability none of them reads.
     let byref_result = declarations.initializer_byref_result(name, false);
     declarations.functions.push(fieldwise_declaration(
-        seam,
+        seam.ctx(),
         (name, &storage.param_decls),
         &storage.initializer_parameters(captures),
         byref_result,
         invariant_errors,
     ));
-    let mut structure = storage_declaration(seam, storage, invariant_errors);
+    let mut structure = storage_declaration(storage);
     for &member in storage.lifecycle_members() {
         declarations.functions.push(synthesized_declaration(
-            name,
-            &storage.param_decls,
+            seam.ctx(),
+            (name, &storage.param_decls),
             member,
             member.is_initializer() && byref_result,
+            invariant_errors,
         ));
-        structure.record_member(member.member(), &member.symbol(name));
+        structure
+            .declaration
+            .record_member(member.member(), &member.symbol(name));
     }
     declarations.structs.push(structure);
 }
@@ -524,11 +510,7 @@ fn declare_storage(
 ///
 /// Its conformances are upstream's: `Copyable` and `ImplicitlyCopyable` by
 /// `allCopyable`, and the `IsTrivially*` markers by triviality.
-fn storage_declaration(
-    seam: &Seam<'_>,
-    storage: &ClosureStorage,
-    invariant_errors: &mut Vec<String>,
-) -> StructDeclaration {
+fn storage_declaration(storage: &ClosureStorage) -> DeclaredStruct {
     let copyable = storage.declared.copyable;
     let trivial = storage.declared.trivially_register_passable();
     let register_passable = storage.declared.register_passable();
@@ -539,18 +521,9 @@ fn storage_declaration(
             .into_iter()
             .collect(),
     };
-    StructDeclaration {
+    let declaration = StructDeclaration {
         name: storage.declared.name.clone(),
         module: String::new(),
-        fields: storage
-            .fields
-            .iter()
-            .map(|(field, ty)| {
-                let description = format!("field '{field}' of '{}'", storage.declared.name);
-                let ty = checked_or_record(seam, Some(*ty), &description, invariant_errors);
-                (field.clone(), ty)
-            })
-            .collect(),
         param_decls: storage.param_decls.clone(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),
@@ -581,12 +554,19 @@ fn storage_declaration(
         .collect(),
         register_passable: trivial || register_passable,
         transparent_wrapper: false,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
         associated_values: Vec::new(),
         parameterized_associated_values: Vec::new(),
         witness_tables: Vec::new(),
         members: Vec::new(),
+    };
+    DeclaredStruct {
+        declaration,
+        types: StructTypes {
+            fields: (storage.fields.iter())
+                .map(|(field, ty)| (field.clone(), ty.0))
+                .collect(),
+            ..StructTypes::default()
+        },
     }
 }
 
@@ -596,58 +576,81 @@ fn storage_declaration(
 /// out fills it as `f(x)` does, recorded in the struct's member table and
 /// as its conformance to its closure trait, so a call through a value of
 /// it devirtualizes to the witness.
-fn declare_call_witness(storage: &ClosureStorage, declarations: &mut Declarations) {
-    let Some(method) = declarations.function(&storage.method).cloned() else {
+fn declare_call_witness(ctx: &Context, storage: &ClosureStorage, declarations: &mut Declarations) {
+    let method = declarations
+        .functions
+        .iter()
+        .find(|declared| declared.declaration.lowered_name == storage.method);
+    let Some(method) = method.cloned() else {
         return;
     };
     let symbol = format!("{}.__call__", storage.declared.name);
     if let Some(structure) = declarations
         .structs
         .iter_mut()
+        .map(|structure| &mut structure.declaration)
         .find(|structure| structure.name == storage.declared.name)
     {
         structure.record_member("__call__", &symbol);
         structure
             .witness_tables
-            .extend(closure_trait_witness_table(&method, &symbol));
+            .extend(closure_trait_witness_table(ctx, &method, &symbol));
     }
-    declarations.functions.push(FunctionDeclaration {
-        lowered_name: symbol,
-        inline: InlineLevel::Always,
-        provenance: FunctionProvenance::Synthesized,
-        enclosing: None,
-        ..method
+    declarations.functions.push(DeclaredFunction {
+        declaration: FunctionDeclaration {
+            lowered_name: symbol,
+            inline: InlineLevel::Always,
+            provenance: FunctionProvenance::Synthesized,
+            enclosing: None,
+            ..method.declaration
+        },
+        types: method.types,
     });
 }
 
 /// The storage's conformance to its closure trait, the function type of
 /// the closure's `method`: its one requirement, `__call__`, answered by the
 /// witness `symbol`, as a declared `def(...)` conformance records it.
-fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Option<WitnessTable> {
-    let arity = method.param_types.len();
-    let closure_trait = Ty::new(TyKind::Func(Box::new(FuncTy {
-        environment: CallableEnvironment::Default,
-        params: method.param_types.clone(),
-        names: method.param_names.clone(),
-        ret: method.ret_ty.clone(),
-        returns_reference: method.returns_reference,
-        implicit_origins: method.implicit_origins,
-        required: vec![true; arity],
-        variadic: method.variadic.clone(),
-        variadic_convention: method.variadic_convention,
-        kw_variadic: method.kw_variadic.clone(),
+fn closure_trait_witness_table(
+    ctx: &Context,
+    method: &DeclaredFunction,
+    symbol: &str,
+) -> Option<WitnessTable> {
+    let DeclaredFunction { declaration, types } = method;
+    let arguments = (types.parameters.iter().zip(&declaration.param_names))
+        .zip(&declaration.param_conventions)
+        .map(|((ty, name), convention)| RegularArgument {
+            name: name.clone(),
+            ty: *ty,
+            convention: PayloadConvention::import(*convention),
+            default: PogDefault::Absent,
+        })
+        .collect();
+    let signature = FuncSignature {
+        arguments,
+        variadic: collector_input(types.variadic, declaration.variadic),
+        kw_variadic: types
+            .kw_variadic
+            .map(|ty| (ty, PayloadConvention::Unspelled)),
         positional_only: None,
-        keyword_only: FuncTy::keyword_only_start(method.keyword_only, arity),
-        raises: method.raises,
-        error: method.error_ty.clone(),
-        conventions: method.param_conventions.clone(),
-        defaults: None,
-    })));
-    let requirement = mojito_symbol::symbol::callable_contract_target(&closure_trait)?;
+        keyword_only: FuncTy::keyword_only_start(declaration.keyword_only, types.parameters.len()),
+        result: types.result,
+        effects: FnEffects {
+            throws: declaration.raises,
+            refresult: declaration.returns_reference,
+        },
+        error: types.error,
+        origins: FnOriginMetadata {
+            implicit_origins: declaration.implicit_origins,
+            environment: PayloadEnvironment::Default,
+        },
+    };
+    let func = signature.build(ctx).ok()?;
+    let closure_trait = FuncType::get(ctx, func.values, func.metadata, func.args).into();
     Some(WitnessTable {
-        trait_name: closure_trait.to_string(),
+        trait_name: source(ctx, closure_trait).to_string(),
         witnesses: vec![Witness {
-            requirement,
+            requirement: contract_target(ctx, closure_trait)?,
             member: symbol.to_string(),
         }],
     })
@@ -679,38 +682,48 @@ impl Declared {
 /// is retyped. The storage type the enclosing body spells keeps the
 /// enclosing binders as its arguments. The bodies declared here move by the
 /// same rule ([`StorageBinders`]) once each is built.
-fn own_storage_binders(storage: &ClosureStorage, from: Declared, declarations: &mut Declarations) {
+fn own_storage_binders(
+    ctx: &Context,
+    storage: &ClosureStorage,
+    from: Declared,
+    declarations: &mut Declarations,
+) -> Result<(), String> {
     let mut binders = StorageBinders::new(&storage.param_decls, &storage.parameters);
     let functions = &mut declarations.functions[from.functions..];
-    binders.retype(functions.iter().flat_map(|declaration| {
-        declaration
+    binders.retype(functions.iter().flat_map(|function| {
+        function
+            .declaration
             .param_decls
             .iter()
-            .chain(&declaration.region_binders)
+            .chain(&function.declaration.region_binders)
     }));
-    for structure in &mut declarations.structs[from.structs..] {
-        if structure.name == storage.declared.name {
-            structure.param_decls.clone_from(&storage.parameters);
+    let replacement = binders
+        .replacement(ctx)
+        .map_err(|error| error.err.to_string())?;
+    let moved = |ty: &mut TypeHandle| {
+        *ty = Replacement::ty(&replacement, ctx, *ty).map_err(|error| error.to_string())?;
+        Ok::<_, String>(())
+    };
+    for DeclaredStruct { declaration, types } in &mut declarations.structs[from.structs..] {
+        if declaration.name == storage.declared.name {
+            declaration.param_decls.clone_from(&storage.parameters);
         }
-        for (_, ty) in &mut structure.fields {
-            *ty = binders.moved(ty);
-        }
+        types.fields.iter_mut().try_for_each(|(_, ty)| moved(ty))?;
     }
-    for declaration in functions {
-        for ty in declaration
-            .param_types
+    for DeclaredFunction { declaration, types } in functions {
+        types
+            .parameters
             .iter_mut()
-            .chain(std::iter::once(&mut declaration.ret_ty))
-            .chain(declaration.variadic.as_mut())
-            .chain(declaration.kw_variadic.as_mut())
-            .chain(declaration.error_ty.as_mut())
-        {
-            *ty = binders.moved(ty);
-        }
+            .chain(std::iter::once(&mut types.result))
+            .chain(types.variadic.as_mut())
+            .chain(types.kw_variadic.as_mut())
+            .chain(types.error.as_mut())
+            .try_for_each(moved)?;
         binders.move_decls(&mut declaration.param_decls);
         binders.move_decls(&mut declaration.region_binders);
         for constraint in &mut declaration.availability {
             binders.move_constraint(constraint);
         }
     }
+    Ok(())
 }

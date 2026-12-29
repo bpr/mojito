@@ -11153,10 +11153,10 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    let ctx = registered_context();
+    let mut ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
+    let lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11197,7 +11197,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
 /// `probe` requirement, one overload defaulted, after `edit` rewrites its
 /// lowered trait declarations.
 fn overloaded_requirement_package(
-    edit: impl FnOnce(&mut Vec<mojito::declaration::TraitDeclaration>),
+    edit: impl FnOnce(&mut Vec<mojito::declaration::DeclaredTrait>),
 ) -> Result<mojito::dialect::package_declarations::PackageDeclarations, String> {
     let library_path = "/library/probe.mojo";
     let mut library = parse(
@@ -11210,10 +11210,10 @@ fn overloaded_requirement_package(
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = mojito::checker::CheckContext::new();
     building.record_interfaces();
-    let ctx = registered_context();
+    let mut ctx = registered_context();
     let checked = mojito::checker::check_program_in(&ctx, &library, None, &mut building)
         .expect("the library checks");
-    let mut lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
+    let mut lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
     edit(&mut lowered.traits);
     let interfaces = building.take_interfaces().expect("the library exports");
     mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11267,11 +11267,12 @@ fn a_library_trait_s_overloaded_requirement_is_found_by_lookup() {
 #[test]
 fn a_library_trait_whose_lowered_requirements_differ_is_refused() {
     let refused = overloaded_requirement_package(|traits| {
-        for declaration in traits
+        for declared in traits
             .iter_mut()
-            .filter(|declaration| declaration.name == "Probe")
+            .filter(|declared| declared.declaration.name == "Probe")
         {
-            declaration.requirements.truncate(1);
+            declared.declaration.requirements.truncate(1);
+            declared.requirements.truncate(1);
         }
     })
     .expect_err("the build refuses the library");
@@ -11300,10 +11301,10 @@ fn an_installed_module_interface_checks_like_its_statements() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    let ctx = registered_context();
+    let mut ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
+    let lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {

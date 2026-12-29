@@ -1313,7 +1313,7 @@ package's checked syntax.
 | W7.14a | R3749 (landed 2026-12-28) | A type expression is built as a `Ty` and then imported. Landed with every builder of a type in the checker giving an `AstType`, and the three walks over a `Ty` in the resolver as `ParameterReplacer`s. What was found is below. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 (landed 2026-12-29) | A declaration's parameter list is built as `ParamDecl`s and then imported. Landed with each list built as a `ParamList`, upstream's `TypeCheckedParamList`, and with the declaration being checked and a checked fact holding its generator. The rules that read a list are W7.14f and W7.14g. What was found is below. | No list of a declaration is built of `ParamDecl`s. | W7.14a |
 | W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
-| W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
+| W7.14d | R3762 (landed 2026-12-29) | A lowered declaration holds `Ty`s that its op holds as handles. Landed with the types beside the facts no context owns, and a package's read from its forms in the reader's context. What was found is below. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.14e | R3763 (landed 2026-12-29) | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. Landed with every argument the check holds a `PayloadTyArg`, a call's and a construction's as well as a bracket's. What was found is below. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14g |
 | W7.14f | R3773 (landed 2026-12-29) | A call reads its callee's parameter list as `ParamDecl`s. Landed with a callee's function type, its key, and its list read off their handles, and with every list a fact of a call holds its generator. What was found is below. | No file of `mojito-checker` names `FuncTy`, and no fact of a call holds a `ParamDecl`. | W7.14b |
 | W7.14g | R3774 (landed 2026-12-29) | A bracket's and a declaration's rules read a list as `ParamDecl`s. Landed with `TableParams` a handle alone, and the rules over a Rust list gone from `mojito-types`. What was found is below. | No file of `mojito-checker` names `ParamDecl` but the two functions `mojito-comptime` calls. | W7.14f |
@@ -2600,7 +2600,7 @@ package's checked syntax.
       made of them (R3766);
     - a `FuncTy`'s captures and a `ParamDecl`'s mutability (R3750);
     - a bracket's `TyArg` (R3763), and a lowered declaration's `receiver_ref`
-      (R3762).
+      (R3781).
   - The checked facts had to move with their writers. A reference fact is a
     `RefType`, a capture a `PayloadCapture`, and an interior an `OriginKey`, so
     the emitter's imports of them are gone and the package format is 375.
@@ -2637,7 +2637,7 @@ package's checked syntax.
   - A `//` after a `*` marker was accepted, and is refused as at the pin.
   - What still holds a Rust form, and the entry that ends each: a default and a
     `where` clause's operands as they are read (R3777), a generator argument's
-    value (R3584), and a package's lowered declaration (R3761, R3762).
+    value (R3584), and a package's lowered declaration (R3761, R3781).
 - What R3773 (W7.14f) found, on 2026-12-29:
   - The check and the emitter need one reading of a callee's function type, so
     `CallShape` moved from `mojito-emit` to `mojito-dialect`
@@ -2723,7 +2723,7 @@ package's checked syntax.
     programs sampled changes in the two ways above alone.
 - What R3776 (W7.18b) found, on 2026-12-29:
   - A clause's algebra is `mojito_dialect::kgen::constraint`. The copy in
-    `mojito-types` still serves a lowered declaration (R3762), so a change to
+    `mojito-types` still serves a lowered declaration (R3781), so a change to
     one goes in both.
   - A clause binds an erased parameter by its declaration and slot. A binding by
     name (`constraint_bindings`) is gone.
@@ -2808,6 +2808,28 @@ package's checked syntax.
   - The package format is 382.
   - `check` over the 3,811 fixtures, `emit-mir` over the 397 programs sampled,
     and `run` over 854 print what they did.
+- What R3762 (W7.14d) found, on 2026-12-29:
+  - A handle belongs to one context, and a package's declarations are shared by
+    every context. So a declaration keeps the facts no context owns, and its
+    types are beside it: in a `DeclaredFunction`, `DeclaredStruct`, or
+    `DeclaredTrait` as a program is lowered, and in a package's
+    `DeclarationForms`, which the reader's context decodes.
+  - The type of a closure's receiver depends on what its storage's type does,
+    which the emitter asked of a copy of `TypeDeclInfo` over `Ty`s. It now builds
+    a module of the declared structs and traits, asks `TypeDeclInfo`, and erases
+    the module. The copies had no other caller, so they are gone, as are
+    `CheckedConst`'s conversion and evaluated defaults, which are
+    `ArgDefaultPayload`s.
+  - The check compares a package's rows with its forms by handle, so `join`
+    imports nothing, which R3761 had listed.
+  - `Ty` is still named once outside a `ParamDecl` or a `RefTy`, to key the
+    dispatch symbol of `Copyable`'s `__init__` (R3781).
+  - The package format is 383.
+  - `declare` over `closures` takes 41 ms and not 1.4 in a debug build, and
+    `emit` 7 and not 51: the first to ask loads the package's ops. The front end
+    takes 180 ms and took 179.
+  - `run` and `emit-mir` over 19 fixtures of closures, defaults, collectors, and
+    associated types print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

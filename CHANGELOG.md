@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A lowered declaration holds its types as the handles its op holds (R3762),
+  where it held Rust `Ty`s that the emitter made of handles and the op's import
+  made handles again. They sit beside the facts that belong to no context
+  (`FunctionTypes`, `StructTypes`), and a package's are read from its dialect
+  section in the reader's context. What a type does is asked of the declared ops
+  alone (`TypeDeclInfo`); the copies over a `Ty` are gone. The package format is
+  383. No program's output changes.
+
 - A checked fact holds the attributes the dialects hold (R3585), as upstream's
   parser puts them in an op, where it held a Rust `ParamExpr`, `CtValue`, or
   `ParamDecl` that the emitter imported. The emitter's constants, conditions,

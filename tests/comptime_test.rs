@@ -1707,9 +1707,7 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
     assert_eq!((member.trait_name.as_str(), member.method_index), ("T", 1));
     let declarations = compiled.declarations();
     let declaration = declarations
-        .functions
-        .iter()
-        .find(|declaration| declaration.lowered_name == "T.d")
+        .function("T.d")
         .expect("the trait member is declared");
     assert_eq!(declaration.param_names, ["k"]);
     assert!(declaration.has_receiver, "the member is its trait's method");

@@ -7,6 +7,9 @@
 
 use std::path::Path;
 
+use mojito::declaration::{
+    DeclaredFunction, DeclaredStruct, DeclaredTrait, StructTypes, TraitDeclaration,
+};
 use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::module::entry_roots;
 use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
@@ -1555,7 +1558,7 @@ fn a_generator_module_reads_its_linked_packages_structs() {
             .declarations()
             .structs
             .iter()
-            .any(|s| s.name == "__module$std$string$String")
+            .any(|s| s.declaration.name == "__module$std$string$String")
     );
     let types = TrivialTypes::compute(
         module.get_operation(),
@@ -1632,8 +1635,11 @@ fn a_package_loaded_twice_keeps_its_struct_ops() {
     let second = lookup(&ctx).unwrap();
     assert_eq!(first.get_operation(), second.get_operation());
 
-    let declaration = imported.structure(STRING).unwrap();
-    let own = import_struct(&mut ctx, &mut Legaliser::default(), declaration).unwrap();
+    let declared = DeclaredStruct {
+        declaration: imported.structure(STRING).unwrap().clone(),
+        types: StructTypes::default(),
+    };
+    let own = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
     own.get_operation()
         .insert_at_back(module.get_body(&ctx, 0), &ctx);
     assert_eq!(lookup(&ctx).unwrap().get_operation(), own.get_operation());
@@ -1689,8 +1695,20 @@ fn a_linked_function_and_trait_are_found_as_ops() {
     assert!(symbols(&ctx).lookup_trait("NoSuch").unwrap().is_none());
 
     let legalizer = &mut Legaliser::default();
-    let own = import_trait(&mut ctx, legalizer, declaration).unwrap();
-    let (signature, _) = import_declaration(&ctx, function).unwrap();
+    let requirementless = DeclaredTrait {
+        declaration: TraitDeclaration {
+            requirements: Vec::new(),
+            ..declaration.clone()
+        },
+        requirements: Vec::new(),
+    };
+    let own = import_trait(&mut ctx, legalizer, &requirementless).unwrap();
+    let types = package.function_types(&ctx, &function.lowered_name);
+    let declared = DeclaredFunction {
+        declaration: function.clone(),
+        types: types.unwrap().unwrap(),
+    };
+    let (signature, _) = import_declaration(&ctx, &declared).unwrap();
     let symbol = legalizer.legalise(&function.lowered_name);
     let hiding = ExternGeneratorOp::new(&mut ctx, symbol, &signature).unwrap();
     let own = (hiding.get_operation(), own.get_operation());
@@ -1717,8 +1735,15 @@ fn a_package_clone_is_found_once_it_is_declared() {
     assert_eq!(symbols.lookup_function(CLONE).unwrap(), None);
 
     let imported = compiled.declarations().imported.clone().unwrap();
-    let mut clone = imported.package().function_at(0).unwrap().clone();
-    clone.lowered_name = CLONE.to_string();
+    let mut declaration = imported.package().function_at(0).unwrap().clone();
+    let types = imported
+        .package()
+        .function_types(&ctx, &declaration.lowered_name);
+    declaration.lowered_name = CLONE.to_string();
+    let clone = DeclaredFunction {
+        declaration,
+        types: types.unwrap().unwrap(),
+    };
     imported.package().register_clone(CLONE);
     let message = symbols
         .lookup_function(CLONE)

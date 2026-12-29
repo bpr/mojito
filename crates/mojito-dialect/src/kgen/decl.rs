@@ -34,20 +34,26 @@ use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use crate::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use crate::declaration::{
+    DeclaredCollector, DeclaredFunction, FunctionDeclaration, FunctionProvenance, FunctionTypes,
+    InlineLevel,
+};
+use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
-use mojito_types::origin::{CallableEnvironment, RefTy};
-use mojito_types::types::{FuncTy, Ty, TyKind};
+use mojito_types::types::FuncTy;
 
-use super::func::{PayloadConvention, import_func, import_generator};
-use super::ops::Signature;
+use super::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument, import_generator};
+use super::ops::{Signature, signature_func};
 use super::pog::{
     BodyConstraint, ConstraintOwner, PassingKind, PogDefault, PogMetadata, VariadicKind,
-    import_arg_default, import_constraint,
+    import_constraint,
 };
 use super::types::{FuncType, GeneratorType, NoneType};
+use crate::lit::origin::TypedOrigin;
+use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
+use crate::lit::types::RefType;
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::dyn_cast;
+use crate::types::{PayloadAddressSpace, dyn_cast};
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
@@ -66,14 +72,24 @@ pub struct FunctionForm {
 }
 
 impl FunctionForm {
-    /// The form of `declaration`.
+    /// The form of `declared`.
     ///
     /// # Errors
     ///
     /// As [`import_declaration`].
-    pub fn of(ctx: &Context, declaration: &FunctionDeclaration) -> Result<Self> {
-        let (signature, extra) = import_declaration(ctx, declaration)?;
+    pub fn of(ctx: &Context, declared: &DeclaredFunction) -> Result<Self> {
+        let (signature, extra) = import_declaration(ctx, declared)?;
         Ok(Self { signature, extra })
+    }
+
+    /// The types `declaration` is declared with, whose form this is: what
+    /// [`Self::of`] made the form of.
+    ///
+    /// # Errors
+    ///
+    /// A signature that is not `declaration`'s.
+    pub fn types(&self, ctx: &Context, declaration: &FunctionDeclaration) -> Result<FunctionTypes> {
+        signature_types(ctx, &self.signature, declaration)
     }
 }
 
@@ -92,139 +108,65 @@ pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {
         })
 }
 
-/// The signature and the `mojito.fn_decl` gap `declaration` crosses as.
+/// The types `declaration` is declared with, which `signature` signs: what
+/// [`import_declaration`] made the signature of.
+///
+/// # Errors
+///
+/// A signature that is not `declaration`'s.
+pub fn signature_types(
+    ctx: &Context,
+    signature: &Signature,
+    declaration: &FunctionDeclaration,
+) -> Result<FunctionTypes> {
+    let func = signature_func(ctx, signature.func_type_generator)?;
+    let (mut inputs, results) = function_parts(ctx, func.values)?;
+    let result = if declaration.byref_result() {
+        inputs.pop()
+    } else {
+        results.first().copied()
+    };
+    let Some(result) = result else {
+        return input_err_noloc!(
+            "the signature of `{}` has no result",
+            declaration.lowered_name
+        );
+    };
+    let mut types = FunctionTypes::positional(Vec::new(), result);
+    let slots = (func.args.pogs.iter().zip(&func.metadata.conventions)).zip(inputs);
+    for ((pog, convention), ty) in slots {
+        match pog.variadic {
+            VariadicKind::PosVararg | VariadicKind::PackVararg => types.variadic = Some(ty),
+            VariadicKind::KwVararg => types.kw_variadic = Some(ty),
+            VariadicKind::NotVararg if *convention == PayloadConvention::ByrefError => {
+                types.error = Some(ty);
+            }
+            VariadicKind::NotVararg if declaration.has_receiver && types.receiver.is_none() => {
+                types.receiver = Some(match dyn_cast::<RefType>(ctx, ty) {
+                    Some(held) if declaration.receiver_ref.is_some() => held.referent,
+                    _ => ty,
+                });
+            }
+            VariadicKind::NotVararg => {
+                types.parameters.push(ty);
+                types.defaults.push(match &pog.default {
+                    PogDefault::Argument(default) => Some(*default),
+                    _ => None,
+                });
+            }
+        }
+    }
+    Ok(types)
+}
+
+/// The signature and the `mojito.fn_decl` gap `declared` crosses as.
 /// A shape the signature does not keep is refused by name.
 pub fn import_declaration(
     ctx: &Context,
-    declaration: &FunctionDeclaration,
+    declared: &DeclaredFunction,
 ) -> Result<(Signature, FnDeclAttr)> {
-    let count = declaration.param_types.len();
-    let lengths = [
-        declaration.param_names.len(),
-        declaration.defaults.len(),
-        declaration.required.len(),
-        declaration.param_conventions.len(),
-    ];
-    if lengths != [count; 4] {
-        return input_err_noloc!(
-            "declaration `{}` holds one name, default, `required` flag, and convention per parameter",
-            declaration.lowered_name
-        );
-    }
-    if declaration
-        .required
-        .iter()
-        .zip(&declaration.defaults)
-        .any(|(required, default)| *required && default.is_some())
-    {
-        return input_err_noloc!(
-            "declaration `{}` requires a parameter with a default",
-            declaration.lowered_name
-        );
-    }
-    if declaration.variadic.is_some() && declaration.keyword_only.is_none()
-        || declaration.variadic_index != declaration.variadic.as_ref().and(declaration.keyword_only)
-    {
-        return input_err_noloc!(
-            "declaration `{}`'s positional collector marks where its keyword-only parameters start",
-            declaration.lowered_name
-        );
-    }
-    // A bare marker no parameter follows stays, for the function type's
-    // import to refuse.
-    let keyword_only = if declaration.variadic.is_some() {
-        FuncTy::keyword_only_start(declaration.keyword_only, count)
-    } else {
-        declaration.keyword_only
-    };
-    if !declaration.has_receiver && declaration.receiver_convention.is_some() {
-        return input_err_noloc!(
-            "declaration `{}` has a receiver convention and no receiver",
-            declaration.lowered_name
-        );
-    }
-    let receiver = usize::from(declaration.has_receiver);
-    let mut func = FuncTy {
-        environment: CallableEnvironment::default(),
-        params: Vec::new(),
-        names: Vec::new(),
-        ret: declaration.ret_ty.clone(),
-        required: Vec::new(),
-        variadic: declaration.variadic.clone(),
-        variadic_convention: declaration.variadic_convention,
-        kw_variadic: declaration.kw_variadic.clone(),
-        positional_only: declaration.positional_only.map(|at| at + receiver),
-        keyword_only: keyword_only.map(|at| at + receiver),
-        raises: declaration.raises,
-        error: declaration.error_ty.clone(),
-        conventions: Vec::new(),
-        returns_reference: declaration.returns_reference,
-        implicit_origins: declaration.implicit_origins,
-        defaults: None,
-    };
-    if declaration.receiver_ref.as_ref().is_some_and(|reference| {
-        declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Ref)
-            && !reference.over_implicit_origin()
-    }) {
-        return input_err_noloc!(
-            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
-            declaration.lowered_name
-        );
-    }
-    if !declaration.has_receiver && declaration.receiver_ty.is_some() {
-        return input_err_noloc!(
-            "declaration `{}` has a receiver type and no receiver",
-            declaration.lowered_name
-        );
-    }
-    if declaration.has_receiver {
-        let receiver = declaration
-            .receiver_ty
-            .clone()
-            .unwrap_or_else(|| Ty::new(TyKind::SelfType));
-        func.params.push(match declaration.receiver_ref.clone() {
-            Some(reference) => Ty::lit_ref(RefTy {
-                referent: receiver,
-                ..reference
-            }),
-            None => receiver,
-        });
-        func.names.push(RECEIVER.to_string());
-        func.required.push(true);
-        func.conventions.push(declaration.receiver_convention);
-    }
-    func.params.extend(declaration.param_types.iter().cloned());
-    func.names.extend(declaration.param_names.iter().cloned());
-    func.required.extend(declaration.required.iter().copied());
-    func.conventions
-        .extend(declaration.param_conventions.iter().copied());
-    let Some(mut body) = dyn_cast::<FuncType>(ctx, import_func(ctx, &func)?).map(|ty| ty.clone())
-    else {
-        return input_err_noloc!("a function type imports as a `!kgen.func`");
-    };
-    let mut regular = 0usize;
-    for (pog, convention) in body
-        .args
-        .pogs
-        .iter_mut()
-        .zip(body.metadata.conventions.iter_mut())
-    {
-        match pog.variadic {
-            VariadicKind::KwVararg => {
-                *convention = PayloadConvention::import(declaration.kw_variadic_convention);
-            }
-            VariadicKind::NotVararg if pog.passing != PassingKind::Implicit => {
-                if let Some(default) = regular
-                    .checked_sub(receiver)
-                    .and_then(|index| declaration.defaults[index].as_ref())
-                {
-                    pog.default = PogDefault::Argument(import_arg_default(ctx, default)?);
-                }
-                regular += 1;
-            }
-            VariadicKind::NotVararg | VariadicKind::PosVararg | VariadicKind::PackVararg => {}
-        }
-    }
+    let DeclaredFunction { declaration, types } = declared;
+    let mut body = declared_signature(ctx, declaration, types)?.build(ctx)?;
     if declaration.byref_result() {
         let (mut inputs, results) = function_parts(ctx, body.values)?;
         inputs.extend(results);
@@ -284,6 +226,15 @@ pub fn import_declaration(
     Ok((signature, extra))
 }
 
+/// How a signature takes the collector `declared`, of element type `ty`.
+pub fn collector_input(
+    ty: Option<TypeHandle>,
+    declared: Option<DeclaredCollector>,
+) -> Option<(TypeHandle, PayloadConvention)> {
+    let convention = declared.and_then(|collector| collector.convention);
+    ty.map(|ty| (ty, PayloadConvention::import(convention)))
+}
+
 /// The signature `signature`, a declared function's, and its `extra`
 /// without the inputs the body slots `removed` bind: slot *i* binds input
 /// *i*, a method's receiver the first.
@@ -339,27 +290,28 @@ pub fn without_arguments(
 ///
 /// A type that does not import.
 pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
-    let func = FuncTy {
-        environment: CallableEnvironment::default(),
-        params: Vec::new(),
-        names: Vec::new(),
-        ret: Ty::none(),
-        required: Vec::new(),
+    let func = FuncSignature {
+        arguments: Vec::new(),
         variadic: None,
-        variadic_convention: None,
         kw_variadic: None,
         positional_only: None,
         keyword_only: None,
-        raises: false,
+        result: NoneType::get(ctx).into(),
+        effects: FnEffects {
+            throws: false,
+            refresult: false,
+        },
         error: None,
-        conventions: Vec::new(),
-        returns_reference: false,
-        implicit_origins: 0,
-        defaults: None,
+        origins: FnOriginMetadata {
+            implicit_origins: 0,
+            environment: PayloadEnvironment::Default,
+        },
     };
+    let func = func.build(ctx)?;
+    let func = FuncType::get(ctx, func.values, func.metadata, func.args).into();
     Ok(Signature {
         symbol: name.to_string(),
-        func_type_generator: import_generator(ctx, &[], import_func(ctx, &func)?)?,
+        func_type_generator: import_generator(ctx, &[], func)?,
         inline: InlineLevel::default(),
     })
 }
@@ -384,4 +336,128 @@ pub fn function_parts(
         return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
     };
     Ok((function.arg_types(), function.res_types()))
+}
+
+/// The signature of `declaration`, whose types are `types`, without the input
+/// a `byref_result` adds.
+fn declared_signature(
+    ctx: &Context,
+    declaration: &FunctionDeclaration,
+    types: &FunctionTypes,
+) -> Result<FuncSignature> {
+    let name = &declaration.lowered_name;
+    let count = types.parameters.len();
+    let lengths = [
+        declaration.param_names.len(),
+        types.defaults.len(),
+        declaration.required.len(),
+        declaration.param_conventions.len(),
+    ];
+    if lengths != [count; 4] {
+        return input_err_noloc!(
+            "declaration `{name}` holds one name, default, `required` flag, and convention per parameter"
+        );
+    }
+    if (declaration.required.iter().zip(&types.defaults))
+        .any(|(required, default)| *required && default.is_some())
+    {
+        return input_err_noloc!("declaration `{name}` requires a parameter with a default");
+    }
+    if (
+        declaration.variadic.is_some(),
+        declaration.kw_variadic.is_some(),
+    ) != (types.variadic.is_some(), types.kw_variadic.is_some())
+    {
+        return input_err_noloc!("declaration `{name}` types the collectors it declares");
+    }
+    if declaration.variadic.is_some() && declaration.keyword_only.is_none()
+        || declaration.variadic_index != declaration.variadic.and(declaration.keyword_only)
+    {
+        return input_err_noloc!(
+            "declaration `{name}`'s positional collector marks where its keyword-only parameters start"
+        );
+    }
+    if !declaration.has_receiver && declaration.receiver_convention.is_some() {
+        return input_err_noloc!("declaration `{name}` has a receiver convention and no receiver");
+    }
+    if declaration.has_receiver != types.receiver.is_some() {
+        return input_err_noloc!("declaration `{name}` types the receiver it declares");
+    }
+    // A bare marker no parameter follows stays, for the signature to refuse.
+    let keyword_only = if declaration.variadic.is_some() {
+        FuncTy::keyword_only_start(declaration.keyword_only, count)
+    } else {
+        declaration.keyword_only
+    };
+    let receiver = types
+        .receiver
+        .map(|ty| -> Result<_> {
+            Ok(RegularArgument {
+                name: RECEIVER.to_string(),
+                ty: receiver_input(ctx, declaration, ty)?,
+                convention: PayloadConvention::import(declaration.receiver_convention),
+                default: PogDefault::Absent,
+            })
+        })
+        .transpose()?;
+    let regular = (types.parameters.iter().zip(&types.defaults))
+        .zip(declaration.param_names.iter().zip(&declaration.required))
+        .zip(&declaration.param_conventions)
+        .map(
+            |(((ty, default), (name, required)), convention)| RegularArgument {
+                name: name.clone(),
+                ty: *ty,
+                convention: PayloadConvention::import(*convention),
+                default: match default {
+                    Some(default) => PogDefault::Argument(*default),
+                    None if *required => PogDefault::Absent,
+                    None => PogDefault::Elided,
+                },
+            },
+        );
+    let bound = usize::from(declaration.has_receiver);
+    Ok(FuncSignature {
+        arguments: receiver.into_iter().chain(regular).collect(),
+        variadic: collector_input(types.variadic, declaration.variadic),
+        kw_variadic: collector_input(types.kw_variadic, declaration.kw_variadic),
+        positional_only: declaration.positional_only.map(|at| at + bound),
+        keyword_only: keyword_only.map(|at| at + bound),
+        result: types.result,
+        effects: FnEffects {
+            throws: declaration.raises,
+            refresult: declaration.returns_reference,
+        },
+        error: types.error,
+        origins: FnOriginMetadata {
+            implicit_origins: declaration.implicit_origins,
+            environment: PayloadEnvironment::Default,
+        },
+    })
+}
+
+/// The input a receiver of `declaration` declared `ty` is: a by-address one's
+/// is a reference to it.
+fn receiver_input(
+    ctx: &Context,
+    declaration: &FunctionDeclaration,
+    ty: TypeHandle,
+) -> Result<TypeHandle> {
+    let Some(reference) = &declaration.receiver_ref else {
+        return Ok(ty);
+    };
+    if declaration.receiver_convention != Some(ArgConvention::Ref)
+        && !reference.over_implicit_origin()
+    {
+        return input_err_noloc!(
+            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
+            declaration.lowered_name
+        );
+    }
+    Ok(RefType::get(
+        ctx,
+        ty,
+        TypedOrigin::import(ctx, &reference.origin, &reference.mutability)?,
+        PayloadAddressSpace::import(ctx, &reference.address_space)?,
+    )
+    .into())
 }

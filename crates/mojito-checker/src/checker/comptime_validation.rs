@@ -10,6 +10,7 @@ use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
+use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
@@ -31,7 +32,7 @@ use mojito_dialect::kgen::param::{
     proposition,
 };
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
-use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
+use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, SimdDtypeSlot, SimdWidthSlot, StringType,
     StructType as LiteralStructType, TargetType, TypeType,
@@ -378,7 +379,8 @@ impl ApplicableFunction {
     /// imported function's. `None` for one no compile-time call can pass
     /// its arguments ([`ListedCallable::applicable`]).
     fn imported(
-        declaration: &mojito_dialect::declaration::FunctionDeclaration,
+        ctx: &Context,
+        (declaration, types): (&FunctionDeclaration, &FunctionTypes),
         method: Option<(&str, bool)>,
         fold: Option<&FoldedBuiltin>,
     ) -> Option<Self> {
@@ -393,7 +395,7 @@ impl ApplicableFunction {
                 .param_conventions
                 .iter()
                 .any(|convention| !passed(*convention, true))
-            || (declaration.variadic.is_some() && !passed(declaration.variadic_convention, false))
+            || (declaration.variadic).is_some_and(|collector| !passed(collector.convention, false))
         {
             return None;
         }
@@ -423,15 +425,12 @@ impl ApplicableFunction {
             enclosing: Vec::new(),
             on_instance,
             self_slot,
-            defaults: declaration
+            defaults: types
                 .defaults
                 .iter()
-                .map(|default| default.as_ref().and_then(ListedDefault::declared))
+                .map(|default| default.and_then(|default| ListedDefault::declared(ctx, default)))
                 .collect(),
-            collector: declaration
-                .variadic
-                .as_ref()
-                .and(declaration.variadic_index),
+            collector: declaration.variadic.and(declaration.variadic_index),
             result: Expr::from(ExprKind::None),
             returns: if declaration.returns_reference {
                 ResultConvention::Reference
@@ -3295,7 +3294,13 @@ impl Checker<'_> {
                 .and_then(|(owner, method)| {
                     Some((method, !self.structs.get(owner)?.params.is_empty(self.ctx)))
                 });
-            ApplicableFunction::imported(declaration, method, self.folded_builtins.get(symbol))
+            let types = interfaces.function_types(symbol)?;
+            ApplicableFunction::imported(
+                self.ctx,
+                (declaration, &types),
+                method,
+                self.folded_builtins.get(symbol),
+            )
         });
         self.imported_applicables
             .insert(symbol.to_string(), Box::new(entry))
@@ -7088,15 +7093,16 @@ impl ListedDefault {
     /// is a literal or a conversion of one: a default its declaration
     /// evaluates as code is an application of that code, which no
     /// compile-time call applies.
-    fn declared(default: &mojito_dialect::declaration::CheckedConst) -> Option<Self> {
-        use mojito_dialect::declaration::CheckedConst;
-        Some(Self::Declared(match default.unconverted() {
-            CheckedConst::Int(value) => PayloadValue::IntLiteral(value.to_string()),
-            CheckedConst::Float(value) => PayloadValue::FloatLiteral(value.to_string()),
-            CheckedConst::Bool(value) => PayloadValue::Bool(*value),
-            CheckedConst::String(value) => PayloadValue::Str(value.clone()),
-            CheckedConst::None => PayloadValue::None,
-            CheckedConst::Construct { .. } | CheckedConst::Evaluate { .. } => return None,
+    fn declared(ctx: &Context, default: ArgDefaultKey) -> Option<Self> {
+        Some(Self::Declared(match default.get(ctx).unconverted(ctx) {
+            ArgDefaultPayload::Int(digits) => PayloadValue::IntLiteral(digits.clone()),
+            ArgDefaultPayload::Float(text) => PayloadValue::FloatLiteral(text.clone()),
+            ArgDefaultPayload::Bool(value) => PayloadValue::Bool(*value),
+            ArgDefaultPayload::String(value) => PayloadValue::Str(value.clone()),
+            ArgDefaultPayload::None => PayloadValue::None,
+            ArgDefaultPayload::Construct { .. } | ArgDefaultPayload::Evaluate { .. } => {
+                return None;
+            }
         }))
     }
 }

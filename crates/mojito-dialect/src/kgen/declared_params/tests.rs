@@ -338,7 +338,9 @@ fn a_list_answers_what_the_check_does() {
         assert_eq!(sole, expected);
         assert_eq!(declared.restated_by(&declared), decls.len());
         assert_eq!(declared.restated_by(&declared.clone().past(1)), 0);
-        let own = import_ty_args(&ctx, &ParamDecl::self_arguments(&decls)).expect("imports");
+        let mut own: Vec<_> = decls.iter().map(ParamDecl::own_argument).collect();
+        ParamDecl::place_raw_origins(&decls, &mut own);
+        let own = import_ty_args(&ctx, &own).expect("imports");
         assert_eq!(declared.own_arguments(&ctx), own);
         let arguments =
             (decls.iter().zip(&own)).filter(|(decl, _)| decl.is_argument_binder(&decls));

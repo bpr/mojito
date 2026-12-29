@@ -11,7 +11,10 @@ use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
-use mojito_dialect::declaration::{StructConformance, Witness, WitnessTable};
+use mojito_dialect::declaration::{
+    DeclaredCollector, DeclaredTrait, FunctionTypes, StructConformance, TraitDeclaration,
+    TraitRequirement, Witness, WitnessTable,
+};
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::spellable_type;
@@ -1165,16 +1168,15 @@ impl Checker<'_> {
 
     /// Enter the member scope of trait `name`, as [`Self::enter_struct_scope`]
     /// enters a struct's: its one binder `_Self`
-    /// ([`TraitDeclaration::self_binder`](mojito_dialect::declaration::TraitDeclaration::self_binder))
+    /// ([`TraitDeclaration::self_binder`])
     /// encloses its members, and `Self` is that binder's type. Returns
     /// `Self` and the saved outer scope for `exit_struct_scope`.
     pub(super) fn enter_trait_scope(
         &mut self,
         name: &str,
     ) -> Result<(Ty, SavedStructScope), TypeError> {
-        use mojito_dialect::declaration::TraitDeclaration;
-        let self_ty = TraitDeclaration::self_type(name);
-        let self_row = self.table_type(self_ty.clone())?;
+        let self_row = self.table_row(AstType(TraitDeclaration::self_handle(self.ctx, name)))?;
+        let self_ty = self_row.ty().clone();
         let binder = mojito_ast::ast::TypeParam {
             name: TraitDeclaration::SELF_BINDER.to_string(),
             bounds: vec![mojito_ast::ast::Expr::from(ExprKind::Identifier(
@@ -3106,58 +3108,26 @@ impl Checker<'_> {
             .own()
             .iter()
             .map(|(name, info)| {
-                Ok(mojito_dialect::declaration::TraitDeclaration {
-                    name: name.clone(),
-                    param_decls: vec![mojito_dialect::declaration::TraitDeclaration::self_binder(
-                        name,
-                    )],
-                    refines: info.refines.clone(),
-                    requirements: info
-                        .requirements
-                        .iter()
-                        .map(|(name, arity, overload)| {
-                            let sig = &info.methods[name][*overload];
-                            Ok(mojito_dialect::declaration::TraitRequirement {
-                                name: name.clone(),
-                                arity: *arity,
-                                dispatch: method_lowered_name(
-                                    self.ctx,
-                                    "__trait_dispatch",
-                                    name,
-                                    sig,
-                                    None,
-                                ),
-                                param_names: sig.names.clone(),
-                                param_types: sig
-                                    .arguments
-                                    .iter()
-                                    .map(|ty| ty.ty().clone())
-                                    .collect(),
-                                // Lowering gives a requirement without a
-                                // body its parameters' default attributes.
-                                defaults: vec![None; sig.names.len()],
-                                param_conventions: sig.conventions.clone(),
-                                variadic_index: sig.variadic_index,
-                                required: sig.required.clone(),
-                                positional_only: sig.positional_only,
-                                keyword_only: sig.keyword_only,
-                                variadic: sig.variadic.clone().map(TableType::into_ty),
-                                kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
-                                variadic_convention: sig.variadic_convention,
-                                receiver_convention: sig.self_convention,
-                                receiver_ref: (sig.receiver_ref.as_ref())
-                                    .map(|reference| held(self.seam.reference_record(reference)))
-                                    .transpose()?,
-                                implicit_origins: sig.implicit_origins,
-                                param_decls: held(self.seam.declared(sig.declared.handle()))?,
-                                return_type: sig.result_ty().clone(),
-                            })
-                        })
-                        .collect::<Result<_, TypeError>>()?,
+                let requirements = info
+                    .requirements
+                    .iter()
+                    .map(|(name, arity, overload)| {
+                        self.declared_requirement((name, *arity), &info.methods[name][*overload])
+                    })
+                    .collect::<Result<Vec<_>, TypeError>>()?;
+                let (requirements, types) = requirements.into_iter().unzip();
+                Ok(DeclaredTrait {
+                    declaration: TraitDeclaration {
+                        name: name.clone(),
+                        param_decls: vec![TraitDeclaration::self_binder(name)],
+                        refines: info.refines.clone(),
+                        requirements,
+                    },
+                    requirements: types,
                 })
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
-        traits.sort_by(|left, right| left.name.cmp(&right.name));
+        traits.sort_by(|left, right| left.declaration.name.cmp(&right.declaration.name));
         let own = self.structs.own();
         let structs = own
             .iter()
@@ -3266,6 +3236,48 @@ impl Checker<'_> {
             fieldwise_conventions,
             witness_tables,
         })
+    }
+
+    /// The requirement `name` of `arity` parameters whose signature is `sig`,
+    /// beside its types. Lowering gives one without a body its parameters'
+    /// default attributes.
+    fn declared_requirement(
+        &self,
+        (name, arity): (&str, usize),
+        sig: &MethodSig,
+    ) -> Result<(TraitRequirement, FunctionTypes), TypeError> {
+        let handle = |ty: &TableType| ty.handle().0;
+        let requirement = TraitRequirement {
+            name: name.to_string(),
+            arity,
+            dispatch: method_lowered_name(self.ctx, "__trait_dispatch", name, sig, None),
+            param_names: sig.names.clone(),
+            param_conventions: sig.conventions.clone(),
+            variadic_index: sig.variadic_index,
+            required: sig.required.clone(),
+            positional_only: sig.positional_only,
+            keyword_only: sig.keyword_only,
+            variadic: (sig.variadic.as_ref()).map(|_| DeclaredCollector {
+                convention: sig.variadic_convention,
+            }),
+            has_kw_variadic: sig.kw_variadic.is_some(),
+            receiver_convention: sig.self_convention,
+            receiver_ref: (sig.receiver_ref.as_ref())
+                .map(|reference| held(self.seam.reference_record(reference)))
+                .transpose()?,
+            implicit_origins: sig.implicit_origins,
+            param_decls: held(self.seam.declared(sig.declared.handle()))?,
+        };
+        let types = FunctionTypes {
+            variadic: sig.variadic.as_ref().map(handle),
+            kw_variadic: sig.kw_variadic.as_ref().map(handle),
+            receiver: Some(AstType::self_type(self.ctx).0),
+            ..FunctionTypes::positional(
+                sig.arguments.iter().map(handle).collect(),
+                sig.result_handle(self.ctx).0,
+            )
+        };
+        Ok((requirement, types))
     }
 
     /// The parameter conventions of the fieldwise `__init__` synthesized
@@ -5268,7 +5280,6 @@ impl Checker<'_> {
 
     /// The one parameter `_Self` the scope of trait `name` declares.
     pub(super) fn trait_self_params(&self, name: &str) -> TableParams {
-        use mojito_dialect::declaration::TraitDeclaration;
         let mut list = ParamList::new(self.ctx);
         list.declare(TraitDeclaration::self_parameter(self.ctx, name));
         TableParams::of(self.ctx, list)

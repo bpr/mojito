@@ -148,6 +148,31 @@ impl<'a> GeneratorModule<'a> {
     ///
     /// A declaration that does not import.
     pub fn declaring(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
+        let mut declaring = Self::declaring_types(ctx, declarations)?;
+        let block = declaring.module.get_body(ctx, 0);
+        let mut declared = HashSet::new();
+        for function in &declarations.functions {
+            let name = &function.declaration.lowered_name;
+            if !declared.insert(name) {
+                continue;
+            }
+            let (signature, extra) = import_declaration(ctx, function)?;
+            // Named apart from the others where the module places it.
+            let name = Legaliser::default().legalise(name);
+            declare_function(ctx, name, &signature, extra)?.insert_at_back(block, ctx);
+        }
+        declaring.symbols = Rc::new(KgenModule::of(ctx, declaring.module)?);
+        Ok(declaring)
+    }
+
+    /// [`Self::declaring`] of the traits and structs alone, which what a type
+    /// does is asked of ([`crate::lit::type_decl_info::TypeDeclInfo`]) before a
+    /// signature that the answer decides.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declaring`].
+    pub fn declaring_types(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
         let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
         if let Some(imported) = &declarations.imported {
             module.get_operation().deref_mut(ctx).attributes.set(
@@ -159,16 +184,6 @@ impl<'a> GeneratorModule<'a> {
         let mut legalizer = Legaliser::default();
         let block = module.get_body(ctx, 0);
         declare_types(ctx, block, &mut legalizer, declarations)?;
-        let mut declared = HashSet::new();
-        for declaration in &declarations.functions {
-            if !declared.insert(&declaration.lowered_name) {
-                continue;
-            }
-            let (signature, extra) = import_declaration(ctx, declaration)?;
-            // Named apart from the others where the module places it.
-            let name = Legaliser::default().legalise(&declaration.lowered_name);
-            declare_function(ctx, name, &signature, extra)?.insert_at_back(block, ctx);
-        }
         Ok(Self {
             module,
             legalizer,
@@ -205,12 +220,13 @@ impl<'a> GeneratorModule<'a> {
     /// the module's others.
     pub fn place_bodiless(&mut self, ctx: &mut Context, declarations: &Declarations) {
         let block = self.module.get_body(ctx, 0);
-        for declaration in &declarations.functions {
+        for function in &declarations.functions {
+            let name = &function.declaration.lowered_name;
             let declared = self
-                .function(&declaration.lowered_name)
+                .function(name)
                 .and_then(|op| Operation::get_op::<ExternGeneratorOp>(op, ctx));
             let Some(declared) = declared else { continue };
-            let symbol = self.legalizer.legalise(&declaration.lowered_name);
+            let symbol = self.legalizer.legalise(name);
             declared.set_symbol_name(ctx, symbol);
             let op = declared.get_operation();
             op.unlink(ctx);

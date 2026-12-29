@@ -21,7 +21,7 @@ use pliron::uniqued_any::Uniqued;
 use crate::declaration::CheckedConst;
 use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
-use super::param::value::{PayloadValue, import_value};
+use super::param::value::{PayloadValue, float_literal, import_value, int_literal};
 use super::param::{ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, import_key};
 use crate::types::{PayloadTyArg, import_ty_args, import_type};
 
@@ -240,9 +240,9 @@ pub enum CallableDefaultPayload {
     },
 }
 
-/// A function argument's default ([`CheckedConst`]).
+/// A function argument's default.
 ///
-/// It is a folded literal, an `@implicit` conversion of one, or the
+/// It is a folded literal ([`CheckedConst`]), an `@implicit` conversion of one, or the
 /// compile-time application of the function the emitter lowers the default
 /// expression as. Upstream's pog holds the folded default's typed attribute,
 /// or the expression's.
@@ -270,6 +270,41 @@ pub enum ArgDefaultPayload {
         function: String,
         arguments: Vec<PayloadTyArg>,
     },
+}
+
+impl ArgDefaultPayload {
+    /// The literal a conversion default converts, or the default itself.
+    pub fn unconverted<'c>(&'c self, ctx: &'c Context) -> &'c Self {
+        match self {
+            Self::Construct { arg, .. } => arg.get(ctx).unconverted(ctx),
+            _ => self,
+        }
+    }
+
+    /// The literal the default is; `None` for one that runs code, or a number
+    /// whose text is no literal.
+    pub fn literal(&self) -> Option<CheckedConst> {
+        Some(match self {
+            Self::Int(digits) => CheckedConst::Int(int_literal(digits).ok()?),
+            Self::Float(text) => CheckedConst::Float(float_literal(text).ok()?),
+            Self::Bool(value) => CheckedConst::Bool(*value),
+            Self::String(value) => CheckedConst::String(value.clone()),
+            Self::None => CheckedConst::None,
+            Self::Construct { .. } | Self::Evaluate { .. } => return None,
+        })
+    }
+}
+
+impl From<&CheckedConst> for ArgDefaultPayload {
+    fn from(literal: &CheckedConst) -> Self {
+        match literal {
+            CheckedConst::Int(literal) => Self::Int(literal.to_string()),
+            CheckedConst::Float(literal) => Self::Float(literal.to_string()),
+            CheckedConst::Bool(value) => Self::Bool(*value),
+            CheckedConst::String(value) => Self::String(value.clone()),
+            CheckedConst::None => Self::None,
+        }
+    }
 }
 
 /// What a generator's parameter declaration keeps beyond its input type and
@@ -434,39 +469,6 @@ pub fn import_callable_default(
             condition: import_key(ctx, condition)?,
             then_value: import_callable_default(ctx, then_value)?,
             else_value: import_callable_default(ctx, else_value)?,
-        },
-    };
-    Ok(Uniqued::new(ctx, node))
-}
-
-/// Save the argument default `default` in `ctx`, children first.
-pub fn import_arg_default(ctx: &Context, default: &CheckedConst) -> Result<ArgDefaultKey> {
-    let node = match default {
-        CheckedConst::Int(literal) => ArgDefaultPayload::Int(literal.to_string()),
-        CheckedConst::Float(literal) => ArgDefaultPayload::Float(literal.to_string()),
-        CheckedConst::Bool(value) => ArgDefaultPayload::Bool(*value),
-        CheckedConst::String(value) => ArgDefaultPayload::String(value.clone()),
-        CheckedConst::None => ArgDefaultPayload::None,
-        CheckedConst::Construct {
-            target,
-            arg,
-            parameter,
-            instantiated_args,
-        } => ArgDefaultPayload::Construct {
-            target: target.as_str().to_string(),
-            arg: import_arg_default(ctx, arg)?,
-            parameter: match parameter {
-                Some(ty) => OptionalType::Some(import_type(ctx, ty)?),
-                None => OptionalType::Absent,
-            },
-            arguments: import_ty_args(ctx, instantiated_args)?,
-        },
-        CheckedConst::Evaluate {
-            function,
-            arguments,
-        } => ArgDefaultPayload::Evaluate {
-            function: function.as_str().to_string(),
-            arguments: import_ty_args(ctx, arguments)?,
         },
     };
     Ok(Uniqued::new(ctx, node))

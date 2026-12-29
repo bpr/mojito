@@ -4386,36 +4386,6 @@ impl ParamDecl {
         arguments
     }
 
-    /// The arguments an instance's `arguments` give the argument binders
-    /// ([`Self::argument_view`]) of `decls`, its struct's whole declared
-    /// list: the instance without its origins and their `mut=` arguments.
-    pub fn instance_argument_view<'a, A: ApplicationArgument>(
-        decls: &[Self],
-        arguments: &'a [A],
-    ) -> std::borrow::Cow<'a, [A]> {
-        if decls
-            .iter()
-            .any(|decl| decl.is_origin_mutability_binder(decls))
-        {
-            std::borrow::Cow::Owned(
-                Self::aligned_pairs(decls, arguments)
-                    .filter(|(decl, _)| decl.is_argument_binder(decls))
-                    .map(|(_, argument)| argument.clone())
-                    .collect(),
-            )
-        } else if arguments.iter().any(A::is_origin_argument) {
-            std::borrow::Cow::Owned(
-                arguments
-                    .iter()
-                    .filter(|argument| !argument.is_origin_argument())
-                    .cloned()
-                    .collect(),
-            )
-        } else {
-            std::borrow::Cow::Borrowed(arguments)
-        }
-    }
-
     /// `decls` paired with their arguments among `arguments` position by
     /// position.
     ///
@@ -4444,25 +4414,6 @@ impl ParamDecl {
                     .iter()
                     .filter(move |argument| declares_origins || !argument.is_origin_argument()),
             )
-    }
-
-    /// Each origin binder of `decls` paired with the origin an instance's
-    /// `arguments` bind it to, by declared order: the instance's origin
-    /// arguments wherever they sit.
-    pub fn instance_origins<'a>(
-        decls: &'a [Self],
-        arguments: &'a [TyArg],
-    ) -> impl Iterator<Item = (crate::origin::OriginParamId, &'a crate::origin::Origin)> + 'a {
-        decls
-            .iter()
-            .filter_map(|decl| match decl {
-                Self::Origin { origin, .. } => Some(*origin),
-                _ => None,
-            })
-            .zip(arguments.iter().filter_map(|argument| match argument {
-                TyArg::Origin(origin, ..) => Some(origin),
-                _ => None,
-            }))
     }
 
     /// The `where` clauses this binder carries; an origin binder carries
@@ -4708,16 +4659,6 @@ impl ParamDecl {
             }
         }
         named
-    }
-
-    /// The arguments of the declaration declaring `decls` at its own
-    /// parameters, upstream's `Self`: each binder by [`Self::own_argument`],
-    /// an origin's `mut=` binder among them, and a raw origin binder at the
-    /// origin its sibling holds ([`Self::place_raw_origins`]).
-    pub fn self_arguments(decls: &[Self]) -> Vec<TyArg> {
-        let mut arguments: Vec<TyArg> = decls.iter().map(Self::own_argument).collect();
-        Self::place_raw_origins(decls, &mut arguments);
-        arguments
     }
 
     /// The argument this binder contributes to its declaration's own `Self`
@@ -5886,24 +5827,8 @@ pub fn bind_origin_params<S: std::hash::BuildHasher>(
 /// The type with every struct and associated-type origin argument, and
 /// every reference's origin, replaced by `map` of it, through type
 /// arguments, tuples, packs, and referents. A pointer keeps its origin.
-pub fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin) -> Ty {
-    map_origins_in(ty, map, false)
-}
-
-/// [`map_origins`] over a pointer's origin too.
-pub fn map_every_origin(
-    ty: &Ty,
-    map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin,
-) -> Ty {
-    map_origins_in(ty, map, true)
-}
-
-fn map_origins_in(
-    ty: &Ty,
-    map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin,
-    pointers: bool,
-) -> Ty {
-    let recur = |ty: &Ty| map_origins_in(ty, map, pointers);
+fn map_origins(ty: &Ty, map: &impl Fn(&crate::origin::Origin) -> crate::origin::Origin) -> Ty {
+    let recur = |ty: &Ty| map_origins(ty, map);
     let map_args = |args: &[TyArg]| -> Vec<TyArg> {
         args.iter()
             .map(|argument| match argument {
@@ -5917,11 +5842,6 @@ fn map_origins_in(
         kind if let Some(reference) = kind.pointer_lit_ref() => {
             Ty::pointer_from_lit_ref(&crate::origin::RefTy {
                 referent: recur(&reference.referent),
-                origin: if pointers {
-                    map(&reference.origin)
-                } else {
-                    reference.origin.clone()
-                },
                 ..reference
             })
         }
@@ -6092,34 +6012,6 @@ pub fn map_struct_arguments(ty: &Ty, map: &impl Fn(&str, Vec<TyArg>) -> Vec<TyAr
         }
         _ => ty.clone(),
     }
-}
-
-/// `arguments`, an instance of a struct declaring `decls`, with every
-/// origin's `mut=` argument deferred: the instance as its layout sees it,
-/// which no `mut=` value changes.
-///
-/// The instance is spelled over every binder or, elaborated, over its
-/// [`ParamDecl::instance_binders`].
-pub fn defer_mutability_arguments(decls: &[ParamDecl], arguments: Vec<TyArg>) -> Vec<TyArg> {
-    let binders: Vec<&ParamDecl> = if arguments.len() == decls.len() {
-        decls.iter().collect()
-    } else {
-        ParamDecl::instance_binders(decls).collect()
-    };
-    if arguments.len() != binders.len() {
-        return arguments;
-    }
-    binders
-        .into_iter()
-        .zip(arguments)
-        .map(|(decl, argument)| {
-            if decl.is_origin_mutability_binder(decls) {
-                TyArg::deferred(decl)
-            } else {
-                argument
-            }
-        })
-        .collect()
 }
 
 /// A declaration's parameter list as its source spells it, `[a: Int, T:
@@ -11860,16 +11752,6 @@ mod instance_layout_tests {
             TyArg::origin(Origin::Static),
             TyArg::Ty(Ty::int()),
         ];
-        assert_eq!(
-            ParamDecl::instance_origins(&decls, &placed)
-                .map(|(id, origin)| (id, origin.clone()))
-                .collect::<Vec<_>>(),
-            vec![(OriginParamId(1), Origin::Static)]
-        );
-        assert_eq!(
-            ParamDecl::instance_argument_view(&decls, &placed).into_owned(),
-            vec![TyArg::Ty(Ty::int())]
-        );
         assert_eq!(
             ParamDecl::constructor_call_arguments(&decls, &placed),
             placed

@@ -286,7 +286,10 @@ fn parity_exe_manifest_and_differential() {
             );
         };
         let declared = &compiled.declarations().functions;
-        if !declared.iter().any(|entry| entry.lowered_name == "main") {
+        if !declared
+            .iter()
+            .any(|entry| entry.declaration.lowered_name == "main")
+        {
             return (
                 rel,
                 "-".into(),

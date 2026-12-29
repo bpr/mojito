@@ -42,15 +42,16 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::verify_err;
+use pliron::{input_err_noloc, verify_err};
 
 use crate::declaration::{
-    FunctionDeclaration, FunctionProvenance, InlineLevel, TraitDeclaration, TraitRequirement,
+    DeclaredCollector, DeclaredFunction, DeclaredTrait, FunctionDeclaration, FunctionProvenance,
+    FunctionTypes, InlineLevel, ResultConvention, TraitDeclaration, TraitRequirement,
 };
 
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
-use crate::kgen::decl::import_declaration;
+use crate::kgen::decl::{import_declaration, signature_types};
 use crate::kgen::declared_signature::{verify_declared_parameters, verify_declared_signature};
 use crate::kgen::func::{PayloadConvention, import_generator};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
@@ -320,13 +321,23 @@ pub struct TraitForm {
 }
 
 impl TraitForm {
-    /// The form of `declaration`. A requirement whose signature does not
+    /// The form of `declared`. A requirement whose signature does not
     /// cross is refused by name.
     ///
     /// # Errors
     ///
     /// Such a requirement, or a parameter that does not import.
-    pub fn of(ctx: &Context, declaration: &TraitDeclaration) -> Result<Self> {
+    pub fn of(ctx: &Context, declared: &DeclaredTrait) -> Result<Self> {
+        let DeclaredTrait {
+            declaration,
+            requirements,
+        } = declared;
+        if requirements.len() != declaration.requirements.len() {
+            return input_err_noloc!(
+                "trait `{}` types each of its requirements",
+                declaration.name
+            );
+        }
         Ok(Self {
             name: declaration.name.clone(),
             params: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
@@ -334,10 +345,14 @@ impl TraitForm {
             requirements: declaration
                 .requirements
                 .iter()
-                .map(|requirement| {
-                    let declaration = requirement_declaration(requirement);
+                .zip(requirements)
+                .map(|(requirement, types)| {
+                    let declared = DeclaredFunction {
+                        declaration: requirement_declaration(requirement),
+                        types: types.clone(),
+                    };
                     Ok(RequirementForm {
-                        signature: import_declaration(ctx, &declaration)?.0,
+                        signature: import_declaration(ctx, &declared)?.0,
                         source_name: requirement.name.clone(),
                         extra: TraitFnAttr {
                             arity: requirement.arity as u64,
@@ -346,6 +361,24 @@ impl TraitForm {
                 })
                 .collect::<Result<_>>()?,
         })
+    }
+
+    /// The types of each requirement of `declaration`, whose form this is:
+    /// what [`Self::of`] made the form of.
+    ///
+    /// # Errors
+    ///
+    /// A requirement whose signature is not the declaration's.
+    pub fn types(
+        &self,
+        ctx: &Context,
+        declaration: &TraitDeclaration,
+    ) -> Result<Vec<FunctionTypes>> {
+        (self.requirements.iter().zip(&declaration.requirements))
+            .map(|(form, requirement)| {
+                signature_types(ctx, &form.signature, &requirement_declaration(requirement))
+            })
+            .collect()
     }
 
     /// The `lit.trait_decl` holding the form, its symbols legalized by
@@ -390,7 +423,7 @@ pub struct RequirementForm {
     pub extra: TraitFnAttr,
 }
 
-/// The `lit.trait_decl` standing for `declaration`, its symbols legalized
+/// The `lit.trait_decl` standing for `declared`, its symbols legalized
 /// by `legalizer`.
 ///
 /// # Errors
@@ -399,9 +432,9 @@ pub struct RequirementForm {
 pub fn import_trait(
     ctx: &mut Context,
     legalizer: &mut Legaliser,
-    declaration: &TraitDeclaration,
+    declared: &DeclaredTrait,
 ) -> Result<TraitDeclOp> {
-    TraitForm::of(ctx, declaration)?.build(ctx, legalizer)
+    TraitForm::of(ctx, declared)?.build(ctx, legalizer)
 }
 
 /// The function declaration whose signature stands for `requirement`: a
@@ -411,27 +444,21 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
     FunctionDeclaration {
         lowered_name: requirement.dispatch.clone(),
         param_names: requirement.param_names.clone(),
-        param_types: requirement.param_types.clone(),
-        defaults: requirement.defaults.clone(),
         required: requirement.required.clone(),
-        variadic: requirement.variadic.clone(),
-        variadic_convention: requirement.variadic_convention,
+        variadic: requirement.variadic,
         variadic_index: requirement.variadic_index,
-        kw_variadic: requirement.kw_variadic.clone(),
-        kw_variadic_convention: None,
+        kw_variadic: (requirement.has_kw_variadic)
+            .then_some(DeclaredCollector { convention: None }),
         positional_only: requirement.positional_only,
         keyword_only: requirement.keyword_only,
         param_decls: requirement.param_decls.clone(),
         has_receiver: true,
         receiver_convention: requirement.receiver_convention,
         param_conventions: requirement.param_conventions.clone(),
-        ret_ty: requirement.return_type.clone(),
         implicit_origins: requirement.implicit_origins,
         returns_reference: false,
-        result_convention: crate::declaration::ResultConvention::Direct,
+        result_convention: ResultConvention::Direct,
         raises: false,
-        error_ty: None,
-        receiver_ty: None,
         receiver_ref: requirement.receiver_ref.clone(),
         availability: Vec::new(),
         enclosing: None,

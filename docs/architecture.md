@@ -481,10 +481,14 @@ import (every compilation that links the bundled library):
   ops from those forms, decoding no declaration. What an entry was read as
   is a node of one context, so each context has a table of its own: the
   compile's, attached before its first lookup, and the package's, which its
-  bodies are finished in.
+  bodies are finished in. The forms are also what a phase reads a package
+  declaration's types from (`PackageDeclarations::{forms_at, function_types}`,
+  through `Declarations::function_types`), as nodes of the context it runs in,
+  as upstream's importer reads them off the op.
 - **The type section** (`mojito_types::type_section`) holds every `Ty`
-  a declaration's record holds once. No checked fact holds one, and the
-  section goes with the lowered declarations' `Ty`s (R3781, R3784). A record
+  a declaration's record holds once. No checked fact holds one, and a lowered
+  declaration holds one only in its parameters, its receiver's reference, and
+  its members' values, so the section goes with those (R3781, R3784). A record
   refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
@@ -553,14 +557,15 @@ import (every compilation that links the bundled library):
   own until R218 makes the synthesized initializer an overload, since no
   lowered fact restates it), from each method its signature apart from what the
   emitter does not carry, and from a `def`'s type the same, after comparing
-  each, byte for byte, with its declaration: a difference refuses the package,
-  so no two copies diverge. A compilation's check decodes a residue and joins
-  it with the lowered part (`DeclarationInterface::join`). A residue refers to
-  each type of its rows twice, by its entry in the dialects' section and by its
-  entry in the section of `Ty`s, so the build encodes the residues inside
+  each with its declaration, a type by its handle: a difference refuses the
+  package, so no two copies diverge. A compilation's check decodes a residue and
+  joins it with the lowered part and the forms (`DeclarationInterface::join`). A
+  residue refers to each type of its rows twice, by its entry in the dialects'
+  section and by its entry in the section of `Ty`s, so the build encodes the
+  residues inside
   `bytecode::encoding`, and an importer decodes one inside
   `bytecode::decoding`, into the one context its `InstalledInterfaces` is made
-  for. `join` imports the types it takes from the lowered part.
+  for, which is the context `join` reads the forms in.
 - **The declarations** are attached, never copied
   (`mojito_dialect::declarations::link_declarations`): the importer's
   `Declarations` holds
@@ -1066,7 +1071,7 @@ destroyed (`RegisterEnds`): drop elaboration places a `mojito.drop_reg` at each
 owned register's death, and the operand that takes it ends it otherwise, so
 Pliron keeps no register bookkeeping of its own and releases no register
 temporary. A register whose type's `IsTriviallyDeinitable` row holds at its
-arguments (`Declarations::drop_runs_no_code`) owns nothing, as upstream's
+arguments (`TypeDeclInfo::drop_runs_no_code`) owns nothing, as upstream's
 `CheckLifetimes` binds a struct's `__unsafe_is_trivially_deinitable` witness to
 the instance and calls no destructor where it is `True`. A `raise` of an owned
 `String` register consumes it, so its buffer becomes the error's message (a
@@ -2041,12 +2046,12 @@ type, trait, and requirement (`Emitter::initializer_witness_call`, schema
 `mojito_dialect::transforms::initializers::construct`) writes every initializer
 witness call whose type the bindings decide as that type's own — a nullary one
 as its default construction, at a struct (a `SIMD` among them) the call of the
-`__init__` its `Defaultable` witness table records (`Declarations::witness`),
+`__init__` its `Defaultable` witness table records (`KgenModule::witness`),
 `T(copy=x)` as the value copy or the struct's fieldwise copy, each call passing
 the struct's arguments as `instantiated_args`, as upstream's substitution folds
 the witness to the member symbol (`inline-parametric` folds a call through a
 bound at a `SIMD` receiver to its witness's member alike, through
-`Declarations::witness`) — before unrolling for a parameter or a literal index,
+`KgenModule::witness`) — before unrolling for a parameter or a literal index,
 and in each unrolled copy for the loop's index; a binding of the element under
 the loop takes the copy's own slot at its element type. `inline-parametric`
 runs the same rewrite on an inlined callee's body under the call's binding, so
@@ -2802,9 +2807,9 @@ is spelled over clone origin binders. The emitter records the compile-time
 arguments the checker solved on the call, so the elaborator binds a type
 parameter no runtime parameter or result spells (`bytes[Int]()`); an associated
 type the signature does not spell (`C.Element` as a loop variable's type) is
-solved from `StructDeclaration.associated_types` once `C` is bound, and a
+solved from its struct op's associated types (`StructTypes::associated`) once `C` is bound, and a
 parameterized one (`C.IteratorType[origin_of(xs)]`, a split loop iterator's
-type) from `parameterized_associated_types`; `inline-parametric` reads the same
+type) from its parameterized ones (`StructTypes::parameterized`); `inline-parametric` reads the same
 rows to close a projection its substitution made concrete. The elaborator finds
 the closed instances a template body reaches (`Box[List[Self.T]]`),
 transitively, and resolves a call or subscript through a bound at a struct
@@ -2945,7 +2950,7 @@ instance its constructor builds (its refined `out self` under the own solution,
 a view source's place, a `mut=` slot the target leaves open at the mutability
 the source lends, `Checker::conversion_constructed`), a converted default's the
 application its conversion recorded
-(`CheckedConst::Construct::instantiated_args`), which each call substitutes its
+(`ArgDefaultPayload::Construct`'s `arguments`), which each call substitutes its
 bindings into, a mutability the caller's binders decide as a read of that
 binder, an implicit one (its receiver's or a bare `ref` parameter's `x_is_mut`)
 included (`Mutability::mut_argument`), as upstream's call reads the caller's
@@ -3046,7 +3051,7 @@ type, which `TyKind::{int,float,numeric}_literal_slot` read and `Ty::new` folds
 when closed (`canonical_numeric_literal_application`). Its construction and
 copy are the declared struct's: the elaborator declares the field-less
 `IntLiteral`/`FloatLiteral` under its template name, as any non-`SIMD`
-application (`as_non_simd_struct`), so `Declarations::struct_instance` reads it
+application (`as_non_simd_struct`), so `TypeDeclInfo::struct_instance` reads it
 at its value, `IntLiteral[v]()` and `T()` call the declared `__init__(out
 self)`, and a `kgen.struct_create` of it is the VM's empty literal struct and
 Pliron's erased register. `as_non_simd_struct` answers it as the struct it is,
@@ -3087,7 +3092,7 @@ struct register there is a finding, as upstream's `pop` ops verify only
 `!pop.simd` operands. An `pop.call_llvm_intrinsic` and a `select` take struct
 values, as upstream's `pop.call_llvm_intrinsic` and `pop.select` do, and their
 checks read the types LLVM translation sees
-(`Declarations::translated_intrinsic_type`).
+(`TypeDeclInfo::translated_intrinsic_type`).
 
 Generic value parameters are also materialization boundaries. Their resolved
 `ParamDecl`s cross `CheckedProgram` through stable declaration-owned
@@ -3098,7 +3103,8 @@ stores, calls, and returns consistent. The defensive erased-value path compares
 finite numeric values in one exact rational domain and hashes that canonical
 form, including treating positive and negative zero as numerically equal.
 
-A parameter default is declaration metadata too (`CheckedConst`): a literal, an
+A parameter default is declaration metadata too (`FunctionTypes::defaults`, each
+the `ArgDefaultPayload` its op holds): a literal, an
 `@implicit` conversion of one (`Construct`), or, for any other default,
 `Evaluate`, a zero-parameter function the emitter lowers from the default
 expression (`$default$<owner>$<parameter>`). Every default is the call's to
@@ -3403,7 +3409,7 @@ reference result at such a parameter retains its hidden handle slot's place,
 `through` that handle (`Emitter::retained_operand`), so lowering passes the
 reference the call returned, as upstream passes the `!lit.ref` itself. A method
 call through a trait bound binds its operands by the requirement the bound
-declares (`Declarations::bound_requirement`), its receiver by the call's
+declares (`KgenModule::call_requirement`), its receiver by the call's
 recorded `receiver_convention`, as upstream's call of a requirement reads the
 requirement's signature, and a memory-only temporary a `read` receiver takes
 retains its call-result slot as its place (`Emitter::anchored_receiver`). Where
@@ -4318,7 +4324,7 @@ upstream's wrapper takes them from `getTraitFunctionSignature`: the declaration
 pass's `adopt_member_defaults` (`mojito-emit/src/declare.rs`) copies them onto
 the wrapper's declaration once the package is attached, an evaluated default
 applied to the wrapper's instantiation of the member
-(`CheckedConst::Evaluate::arguments`, read off its checked forwarding-call op's
+(`ArgDefaultPayload::Evaluate`'s `arguments`, read off its checked forwarding-call op's
 `CheckedCallee::instantiated_args`), so the elaborator binds the member's
 default function from the wrapper's binders. Defaults are inherited per
 overload; an explicit struct method suppresses a default it satisfies, and two
@@ -4409,7 +4415,7 @@ while a `mut=` value spelled over an unbound origin (`Span[mut=False, Int, _]`)
 still decides, so a mutable span converts through the implicit immutable-view
 constructor, as upstream's does; an unsolved value agrees with any
 (`types::coerces`), and no `mut=` value changes a layout
-(`Declarations::translated_type`, the checker's rebind check). Every reader
+(`TypeDeclInfo::translated_type`, the checker's rebind check). Every reader
 pairs a list of binders with an instance's arguments by kind
 (`DeclaredParams::aligned`): an argument view, which
 declares no origin binder, skips the instance's origins, and a list that
@@ -4417,11 +4423,11 @@ declares them in place reads them where they sit. The whole declared list pairs
 with an instance of any shape, an erased one (no origin) or a call's argument
 view (no `mut=` slot), so a reader keyed by the argument view takes an
 instance's arguments through `DeclaredParams::view`
-(`StructInfo::view_arguments`, `StructDeclaration::view_arguments`) rather than
+(`StructInfo::view_arguments`, `StructReads::view_arguments`) rather than
 skipping arguments by kind. An elaborated instance keeps each `mut=` slot, as
 upstream's `Q[True, o]` and `Q[False, o]` are distinct types: the elaborator
 keys it on every binder but the origins (`ParamDecl::instance_binders`,
-`StructDeclaration::instance_view`), `close_type` closes the slot
+`DeclaredParams::instance_view`), `close_type` closes the slot
 (`StructCatalog::closed_mutability`) to the `Bool` its origin decides or a
 binder the instance binds (a member's receiver, or a declaration's own `mut=`
 binder beside an origin the instance erased), and erases one no binding
@@ -4441,8 +4447,8 @@ pack element by element (R3532). It rejects an application to no argument of
 any struct declaring parameters, unless the struct is keyed on one type pack
 (`Tuple()`): a member's receiver, like every own-type spelling in its body, is
 upstream's `Self`, the struct at every declared parameter
-(`ParamDecl::self_arguments` for `StructDeclaration::self_type`,
-`DeclaredParams::own_arguments` for the checker's `StructInfo::self_instance`), so no bare spelling stands for
+(`DeclaredParams::own_arguments`, which the emitter's `own_type` applies and
+the checker's `StructInfo::self_instance`), so no bare spelling stands for
 the owner. A call of a member is checked against its declared types at the
 owner instance its `Self`-typed operand carries (`kgen/call/verify.rs`), so
 `Counter[length]`'s method building a `Counter[length + 1]` passes it to
@@ -5360,7 +5366,7 @@ value: lowering it as an expression is an explicit `Unsupported`.
 Trailing `where` clauses compile once into the dialects' `ConstraintKey`, a
 `ConstraintPayload` (`kgen/pog.rs`) whose algebra is `kgen/constraint.rs`. A
 checked fact and a lowered declaration still hold it as a Rust
-`GenericConstraint` (R3762), which `Seam::constraint` gives.
+`GenericConstraint` (R3781), which `Seam::constraint` gives.
 The `(condition, "message")` form becomes a `WithMessage` wrapper, and
 a function type's clause a `Located` one over it, which type equality reads:
 evaluation, implication, conformance assumptions, and specialization-closure
@@ -6097,12 +6103,12 @@ adds the `sig_carried(type)` signature origin; schema 1.42 adds a struct's
 as parentless.
 
 A struct's unparameterized associated types ride the same way:
-`StructDeclaration.associated_types` holds each member's type over the struct's
+`StructTypes::associated` holds each member's type over the struct's
 own binders (`ConformanceFacts::associated`, text schema 1.12). The elaborator
 substitutes a signature's `C.Element` from the member of the struct `C` is
 bound to (`StructInstance::associated_type`, `mono/evaluator.rs`), never from a
 call's types. A parameterized member rides in
-`StructDeclaration.parameterized_associated_types`
+`StructTypes::parameterized`
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its template
 plus every parameter it declares, its infer-only `mut=` binders included
 (schema 1.240), each keyed as the template names it, a value parameter by its
@@ -6112,8 +6118,8 @@ upstream's does: the checker builds it once
 its governed origin argument gives it, and a site that rebinds an application's
 origins settles those arguments beside them
 (`Checker::settle_member_mutabilities`). The member itself is found once, by
-`StructDeclaration::associated_member` (`mojito-dialect/src/declaration.rs`),
-the lookup `inline-parametric`'s `StructDeclaration::associated_type` uses too,
+`StructDeclOp::associated_member` (`mojito-dialect/src/lit/structs.rs`),
+the lookup `inline-parametric`'s `StructDeclOp::associated_type` uses too,
 as upstream's substitution finds the alias in the conformance's witness: it
 picks the row, checks the application's arity, binds the application's origin
 arguments and the struct's own origins (each origin binder's argument in the
@@ -6263,7 +6269,7 @@ against the callee's declaration at the parameter each operand binds, the slot
 of its position in the callee's layout, as upstream reads an operand's
 convention off the callee's type; a call carries no convention list of its own
 (`loan_lattice::positional_access`, over `KgenModule::declaration`): a place retained at a
-slot whose argument writes (`FunctionDeclaration::writes`) — a `mut`, `var`, or
+slot whose argument writes (`CalleeSignature`'s `Input::writes`) — a `mut`, `var`, or
 `deinit` parameter, or a `ref` whose declared `!lit.ref` type is statically
 mutable — is an exclusive write, while a place lent to any other slot — a read
 convention, or a `ref` under an immutable, parametric, or bare contract, which
@@ -6497,7 +6503,7 @@ its solved arguments instantiate, else the symbolic one under the bound's
 binders. Where the bound closes, the call folds as a witness lookup does, by
 one rule in `inline-parametric` and in the specializer: on a struct, closure
 storage included, to the member its `def(...)` conformance records
-(`Declarations::callable_witness` when the bound spells its signature over the
+(`KgenModule::callable_witness` when the bound spells its signature over the
 callee's binders), on a function's inflated type to its callee's direct call
 (`transforms::witness_folds::fold_witnesses`, the bound's compile-time
 arguments binding the callee's by position). A function value
@@ -6528,7 +6534,7 @@ it, so the ops' verifiers reject a struct-typed `kgen.call_indirect` callee and 
 elaborator rewrites none; the folded requirement call names the `__call__`
 instance, and that call is what demands the member (R1009, R2102). The member
 is the one the struct's witness table records for its `def(...)` conformance
-(`StructDeclaration::callable_witness`), as for a declared trait's requirement:
+(`StructDeclOp::callable_witness`), as for a declared trait's requirement:
 the checker records that table beside the struct's trait conformances, the
 emitter records one for each closure storage's `__call__` witness, and neither
 the elaborator nor a verifier composes a `{struct}.__call__` name. A
@@ -6948,7 +6954,7 @@ and resolution-side symbol construction use the same field.
 
 Across phase boundaries, Mojito names source syntax and checked semantics
 explicitly. An annotation expression is parser-owned syntax; `Ty`,
-`binding_ty`, and a declaration's `param_types` are checker-resolved facts. An
+`binding_ty`, and a declaration's `FunctionTypes` are checker-resolved facts. An
 annotation is one whole expression, as upstream's AST keeps it, and the AST has
 no second representation of a type. The checker types an annotation as
 upstream's `emitExprType` does, with the one compile-time builder:
@@ -7513,9 +7519,9 @@ lowers each `ref` clause to that type (`Checker::reference_types`, recorded as
 binder or origin the clause names (a bare `ref`'s implicit `x_is_origin`, a
 struct binder as `MethodSig::owner_origin_binder` reads it), and its mutability the
 clause's, that binder's `mut=` binder where it has one. The declaration holds
-it as the argument's type (`FunctionDeclaration::param_types`, a receiver's as
-`receiver_ref`), every reader of the value type going through
-`FunctionDeclaration::value_ty`. A `mut` argument, and a `read` one of a type
+it as the argument's type (`FunctionTypes::parameters`, a receiver's as
+`receiver_ref`), every reader of the value type taking the reference's referent
+(`call_contract::value_types`). A `mut` argument, and a `read` one of a type
 not proven register-passable, a receiver included, is typed
 `!lit.ref<T, *[0,k]>` over an implicit origin of the signature
 (`Origin::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it, and so
@@ -7592,13 +7598,13 @@ substitution (`origins::bind_origin_operands`).
 
 A `ref` result is typed the same way, as upstream's `typeCheckResult` types it:
 `!lit.ref<T, o>` over the origin its clause names
-(`DeclarationEffect::ref_result`, `FunctionDeclaration::ret_ty`), a field of an
+(`DeclarationEffect::ref_result`, `FunctionTypes::result`), a field of an
 argument that argument's origin projected, and a union as mutable as the `and`
 of its members (`Mutability::and`, upstream's `OriginUnionAttr::get`). Upstream's
 `refresult` effect, `returns_reference`, stays beside the type, since a function
 may also return a `!lit.ref` by value, and the declarations' verifier refuses one
 set over any other result type. A reader of the value returned goes through
-`FunctionDeclaration::result_ty` or `CalleeResults`.
+`CalleeResults`.
 
 `inline-parametric` and `always-inline` bind it to the argument's mutability
 where the body is spliced (`argument_mutabilities`), as the check's solve binds
@@ -7772,7 +7778,7 @@ a builtin body's `return {}` at `StringLiteral[#pop.string_concat<…>]` folds a
 that type's `__init__()` and closes to the concatenated text. The elaborator
 still keeps a literal's type under its template name, so a literal receiver
 carries its per-text instance in its slots, as a `SIMD`'s does (R2065);
-`Declarations::field_types` (R1971) still leaves it out. `StringLiteral[v]()`
+`TypeDeclInfo::field_types` (R1971) still leaves it out. `StringLiteral[v]()`
 and its copy run the declared `__init__` and copy. There is no value-less
 string literal type: a literal's members are the struct's, never a compiler
 rule, a compile-time string's meta is the literal type of its text, and a bare
@@ -8194,7 +8200,7 @@ by-address operand the `!lit.ref` it was converted to, since the backends key
 the operand's passing on its type. Both backends run the variant store's and
 capture's destructors as the `kgen.call`s the elaborator writes for them. A
 `Tuple`'s private storage is upstream's trivially destructible `!kgen.struct`:
-its drop runs no code (`Declarations::drop_runs_no_code`), since the declared
+its drop runs no code (`TypeDeclInfo::drop_runs_no_code`), since the declared
 `Tuple.__deinit__` destroys each element through `unsafe_deinit_pointee`. A
 heterogeneous owning collector (and an elaborated `RuntimePack`) has no
 destructor of its own either, but owns its elements: a `mojito.destroy` of one
@@ -8399,7 +8405,7 @@ current Mojo:
   `T(copy=x)` (still a witness call at that point), a field source, `.copy()`,
   and a source that dies only on a successor edge stay copies, and so does
   every copy of a struct whose `IsTriviallyCopyable` row holds at its arguments
-  (`Declarations::copy_runs_no_code`) and whose destruction runs code: upstream
+  (`TypeDeclInfo::copy_runs_no_code`) and whose destruction runs code: upstream
   copies such a value bit for bit, with no copy initialization for its lifetime
   check to fold, so the source still dies after its copy (`a < b < c` over a
   struct with only a destructor of its own destroys `b` and its copy). An
@@ -8592,7 +8598,7 @@ current Mojo:
   callee's declared contract says (`register_loans.rs`): its declaration's, or
   for a call through a trait bound in a generic body, the requirement the bound
   trait or a parent declares, found by the call's `__trait_dispatch.*` symbol
-  (`Declarations::bound_requirement`), as upstream binds such a call to the
+  (`KgenModule::call_requirement`), as upstream binds such a call to the
   trait's declared requirement. The bound is the one the call records it was
   selected through (`refined_bound`) when that differs from the receiver
   type's: a type parameter a `where` clause or `comptime if` refines, an
@@ -8608,7 +8614,7 @@ current Mojo:
   call, and owners dying together there drop in descending `VarId`, after the
   call's in-place result binding and its slot, if any. A trivially
   register-passable `read` or `var` parameter
-  (`Declarations::copy_is_identity`: a scalar, or a user struct declaring
+  (`TypeDeclInfo::copy_is_identity`: a scalar, or a user struct declaring
   `TrivialRegisterPassable`), a `read self` receiver of such a type, or a
   built-in operator's operand is loaded at call setup instead, in parameter
   order, so an owner whose last use it is drops just before the consumer, in
@@ -9397,7 +9403,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   captures folds the same way, as `CallIndirectOp::canonicalize` prepends a
   `create_closure`'s captures: each captured place is a `mojito.ref_make` before
   the call, passed as a leading operand with a `capture_accesses` entry its
-  parameter's declared type decides (`FunctionDeclaration::writes`), as a direct
+  parameter's declared type decides (`CalleeSignature`'s `Input::writes`), as a direct
   call of a storage-less nested body passes it. Its `mojito.drop_reg`, when its
   last reader, goes with it, since a closure of references destroys nothing. A
   method is never the target: a capture-list `def` or a lambda with storage is
@@ -9692,7 +9698,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   load per field its users extract, with a `kgen.struct_create` of every
   field's load for any other user. A struct of a generic body splits as its
   declaration lays its fields out at its arguments
-  (`Declarations::struct_gep_fields`), and a struct of one field into that
+  (`TypeDeclInfo::struct_gep_fields`), and a struct of one field into that
   field, as upstream's splits it, or as `LowerLIT` has already replaced a
   `@__transparent_wrapper` struct by it (`SingletonTypeHelper.h`). A struct
   whose field list its arguments leave open (`Tuple[*Ts]`), a runtime pack, and
@@ -10043,7 +10049,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   it records in `mojito.body` each parameter slot that no op or handler binding
   names but to drop a value whose drop runs no code
   (`transforms::unused_arguments::identify_unused_arguments`,
-  `Declarations::drop_runs_no_code`, upstream's `IsTriviallyDeinitable`), or,
+  `TypeDeclInfo::drop_runs_no_code`, upstream's `IsTriviallyDeinitable`), or,
   in a lowered body, whose entry register nothing reads but its dead spill, and
   reads the body and declaration with them gone
   (`transforms::unused_parameters::ReducedBody`), so a parameter only an unused
@@ -10435,7 +10441,7 @@ bindings, each read as its declared type's constant
 check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation sees,
-`Declarations::translated_type` (R1547): a struct `register_field` answers is
+`TypeDeclInfo::translated_type` (R1547): a struct `register_field` answers is
 its field, as `LowerKGENToLLVM` unwraps it, and a `TyKind::Tuple` (upstream's
 `!kgen.struct<…>`, which the check resolves to tuple storage) is LLVM's literal
 struct, never unwrapped. The elaborator asks it of an instance's template,
@@ -10624,7 +10630,7 @@ into it nothing, as upstream's call writes that result into the `owned_in_mem`
 temporary itself. `lower-arg-conventions` (`transforms::lower_arg_conventions`,
 `crates/mojito-dialect/src/transforms/mem_2_reg.rs`, R787, R1268) is that
 callee half: each `read` or owned parameter of a register-passable type
-(`Declarations::register_passable`) that `mem-2-reg` would promote, or `sroa`
+(`TypeDeclInfo::register_passable`) that `mem-2-reg` would promote, or `sroa`
 split, were it stored at the entry, gets a fresh local every mention of it
 names, stored from one read of the parameter at the entry (a `lit.ref_load` copy of
 a type whose copy is the value itself, else a whole-root `lit.ref_load`, which
@@ -10897,7 +10903,7 @@ struct. With the program's declarations, `kgen::call::verify_symbol_uses` refuse
 
 - a copy naming no constructor of a value or payload whose copy runs code. A copy
   is a bit copy unless it names its `__copyinit__`, as upstream's
-  `IsTriviallyCopyable` answers (`Declarations::copy_runs_no_code`), so neither
+  `IsTriviallyCopyable` answers (`TypeDeclInfo::copy_runs_no_code`), so neither
   backend copies a value by its type.
 - a `kgen.call` whose callee is no program function, as upstream's names a
   `kgen.func`. The runtime services a library body needs (`std.os.abort`'s report
@@ -11240,7 +11246,7 @@ its own binders in scope, so a conversion (`None` into `Optional[Int]`) is
 recorded at the trait. A trait method declaring a parameter default is a
 lowering unit (`LoweringUnit::TraitMember`) whether or not it has a body, and
 the emitter lowers a bodiless one's defaults (`emit_defaults`) into
-`TraitRequirement::defaults`: a literal or a conversion of one as its constant,
+`FunctionTypes::defaults`: a literal or a conversion of one as its constant,
 any other default as the lifted `$default$Trait.method$param` function over the
 binders it reads, the trait's `_Self` and the requirement's own.
 `filled_defaults` then fills a call of a trait-dispatch symbol, a method call

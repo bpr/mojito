@@ -64,7 +64,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 382";
+pub const PACKAGE_FORMAT: &str = "mojito-package 383";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -387,13 +387,13 @@ fn declaration_findings(declarations: &Declarations, records: &DeclarationRecord
         declarations
             .structs
             .iter()
-            .map(|declaration| &declaration.name),
+            .map(|declared| &declared.declaration.name),
     );
     let functions = sorted(
         declarations
             .functions
             .iter()
-            .map(|declaration| &declaration.lowered_name),
+            .map(|declared| &declared.declaration.lowered_name),
     );
     for (kind, names) in [("struct", &structs), ("function", &functions)] {
         findings.extend(
@@ -432,7 +432,7 @@ fn declaration_findings(declarations: &Declarations, records: &DeclarationRecord
         declarations
             .traits
             .iter()
-            .map(|declaration| &declaration.name),
+            .map(|declared| &declared.declaration.name),
     );
     if declared != traits {
         findings.push(format!(

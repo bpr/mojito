@@ -659,6 +659,7 @@ mod tests {
     use super::*;
     use mojito_types::types::{AddressSpaceSlot, Ty};
 
+    use crate::declaration::DeclaredFunction;
     use crate::kgen::decl::import_declaration;
     use crate::types::import_type;
 
@@ -671,10 +672,11 @@ mod tests {
         entry: &Ty,
     ) -> (Vec<ParameterBinding>, Vec<ParameterBinding>) {
         let ctx = &Context::new();
-        let mut declaration =
-            FunctionDeclaration::positional("f", [("x".to_owned(), param)], Ty::none());
-        declaration.param_conventions[0] = convention;
-        let (signature, extra) = import_declaration(ctx, &declaration).expect("imports");
+        let param = import_type(ctx, &param).expect("imports");
+        let none = import_type(ctx, &Ty::none()).expect("imports");
+        let mut declared = DeclaredFunction::positional("f", [("x".to_owned(), param)], none);
+        declared.declaration.param_conventions[0] = convention;
+        let (signature, extra) = import_declaration(ctx, &declared).expect("imports");
         let generator = signature.func_type_generator;
         let signature = CalleeSignature::of_declaration(ctx, generator, extra.method)
             .expect("a function's generator");

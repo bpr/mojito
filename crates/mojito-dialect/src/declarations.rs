@@ -2,15 +2,11 @@
 //!
 //! [`Declarations`] holds the program's own struct, function, and trait
 //! declarations beside the package it imports, which a lookup resolves on
-//! first use ([`ImportedDeclarations`]). It answers what the declarations
-//! decide of a type (its fields, its register-passability, whether its
-//! copy or drop runs code) and of a call (its requirement), so the check, the
-//! emitter, and the dialects' passes read one table, as upstream's passes read
-//! the `lit.struct` and `kgen` declarations of the module they run on.
-//!
-//! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
-//! rules over a struct type that the passes ask of a type handle, and a change
-//! to one goes in both. The elaborator and the backends ask the ones here.
+//! first use ([`ImportedDeclarations`]). What the declarations decide of a
+//! type (its fields, its register-passability, whether its copy or drop runs
+//! code) is asked of their ops ([`crate::lit::type_decl_info::TypeDeclInfo`]),
+//! as upstream's passes ask the `lit.struct` declarations of the module they
+//! run on.
 //!
 //! An importer lowers only its own declarations; the declarations a package
 //! compiled come from the package, so a call into it, a type it declares,
@@ -24,19 +20,16 @@
 //! program verifier reports it against the program that reached it.
 
 use crate::declaration::{
-    FunctionDeclaration, StructDeclaration, TraitDeclaration, TraitRequirement,
+    DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
+    StructDeclaration, TraitDeclaration,
 };
 use crate::package_declarations::{PackageDeclarations, ReachedFailures};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::origin::RefTy;
-use mojito_types::param_expr::ParamContext;
-use mojito_types::param_expr::fold::integer_value;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    CollectorDecls, ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, TyKind,
-};
+use mojito_types::types::{CollectorDecls, GenericConstraint, ParamDecl};
+use pliron::context::Context;
+use pliron::printable::Printable;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// A program's declarations: its own, and those of the package it imports, if
@@ -48,14 +41,14 @@ use std::sync::Arc;
 /// same name.
 #[derive(Debug, Clone, Default)]
 pub struct Declarations {
-    pub structs: Vec<StructDeclaration>,
-    pub functions: Vec<FunctionDeclaration>,
+    pub structs: Vec<DeclaredStruct>,
+    pub functions: Vec<DeclaredFunction>,
     /// Every trait the program itself declares, sorted by name; an
     /// imported package's resolve through [`Self::trait_declaration`]. A
     /// compiler-known type conforms to a trait [`Self::declares_trait`]
     /// names to none, and to any other by its shape
     /// ([`crate::conformance::leaf_conforms`]).
-    pub traits: Vec<TraitDeclaration>,
+    pub traits: Vec<DeclaredTrait>,
     /// The imported package's declarations, attached by
     /// [`link_declarations`].
     pub imported: Option<ImportedDeclarations>,
@@ -83,16 +76,35 @@ impl Declarations {
 
     /// The function declaration lowered as `name`.
     pub fn function(&self, name: &str) -> Option<&FunctionDeclaration> {
-        self.functions
-            .iter()
-            .find(|declaration| declaration.lowered_name == name)
+        self.own_function(name)
+            .map(|declared| &declared.declaration)
             .or_else(|| self.imported.as_ref()?.function(name))
+    }
+
+    /// The types of the function declaration lowered as `name`, as nodes of
+    /// `ctx`, the context of the program's own, which has loaded the package
+    /// ([`crate::kgen::module::load_package`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`PackageDeclarations::function_types`].
+    pub fn function_types(
+        &self,
+        ctx: &Context,
+        name: &str,
+    ) -> Result<Option<FunctionTypes>, String> {
+        match (self.own_function(name), &self.imported) {
+            (Some(own), _) => Ok(Some(own.types.clone())),
+            (None, Some(imported)) => imported.package.function_types(ctx, name),
+            (None, None) => Ok(None),
+        }
     }
 
     /// The struct declaration `name`.
     pub fn structure(&self, name: &str) -> Option<&StructDeclaration> {
         self.structs
             .iter()
+            .map(|declared| &declared.declaration)
             .find(|declaration| declaration.name == name)
             .or_else(|| self.imported.as_ref()?.structure(name))
     }
@@ -131,42 +143,6 @@ impl Declarations {
         self.structure(name)?.member(member)
     }
 
-    /// The member a call through a bound runs on a `receiver`.
-    ///
-    /// It is the one the receiver's struct (a reference's referent's, an
-    /// instance's template's, a `SIMD` application's among them) records in
-    /// its witness tables for the requirement whose dispatch symbol is
-    /// `requirement`, as upstream's substitution folds the witness lookup
-    /// at any conforming struct; `None` for any other type, or a struct
-    /// that records none.
-    pub fn witness(&self, receiver: &Ty, requirement: &str) -> Option<&str> {
-        match receiver.kind() {
-            TyKind::Ref(reference) => self.witness(&reference.referent, requirement),
-            TyKind::Struct(name, _) => self
-                .structure(mojito_types::types::struct_template(name))?
-                .witness(requirement),
-            _ => None,
-        }
-    }
-
-    /// The `__call__` a call through a `def(...)` bound runs on a
-    /// `receiver`: the member the receiver's struct (a reference's
-    /// referent's, an instance's template's) records for its `def(...)`
-    /// conformance, the one requirement of that function-type trait. A
-    /// bound spelled over a callee's binders names the requirement under
-    /// a signature the struct's table never spells, so the conformance is
-    /// found by its trait. `None` for any other type, or a struct
-    /// declaring none.
-    pub fn callable_witness(&self, receiver: &Ty) -> Option<&str> {
-        match receiver.kind() {
-            TyKind::Ref(reference) => self.callable_witness(&reference.referent),
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => self
-                .structure(mojito_types::types::struct_template(name))?
-                .callable_witness(),
-            _ => None,
-        }
-    }
-
     /// Whether the program or its package declares the trait `name`,
     /// decoding nothing.
     pub fn declares_trait(&self, name: &str) -> bool {
@@ -194,7 +170,8 @@ impl Declarations {
                 .filter(|name| self.own_trait(name).is_none())
                 .filter_map(|name| imported.trait_declaration(name))
         });
-        self.traits.iter().chain(imported)
+        let own = self.traits.iter().map(|declared| &declared.declaration);
+        own.chain(imported)
     }
 
     /// Whether the declared trait `candidate` refines `required`, directly
@@ -216,261 +193,6 @@ impl Declarations {
         candidate == item.linked() || self.trait_refines(candidate, item.linked())
     }
 
-    /// The declaration a value of the struct type `ty` instantiates, beside
-    /// the arguments it is read at. Upstream's `SIMD[dt, n]` is its
-    /// instance, which the elaborator declares for every closed `SIMD` a
-    /// body holds ([`mojito_symbol::symbol::member_table_name`]), read at no
-    /// arguments; any other application, and a `SIMD` with no declared
-    /// instance (the source program's, or one no body holds), reads the
-    /// template it names at its own arguments, a numeric literal's
-    /// field-less `IntLiteral` or `FloatLiteral` among them.
-    pub fn struct_instance<'t>(&self, ty: &'t Ty) -> Option<(&StructDeclaration, &'t [TyArg])> {
-        struct_instance_in(ty, |name| self.structure(name))
-    }
-
-    /// The declaration position of the field `field` of a value of the
-    /// struct type `ty` ([`Self::struct_instance`]).
-    pub fn field_position(&self, ty: &Ty, field: &str) -> Option<usize> {
-        let (declaration, _) = self.struct_instance(ty)?;
-        declaration
-            .fields
-            .iter()
-            .position(|(candidate, _)| candidate == field)
-    }
-
-    /// The fields of a value of the declared struct type `ty` at its
-    /// arguments ([`Self::struct_instance`],
-    /// [`mojito_types::types::struct_field_types`]); `None` for any other
-    /// type, or one whose fields its arguments do not close. A struct
-    /// applied to its type pack element by element (`Tuple[Int, Int]`)
-    /// binds the pack to the list of those types
-    /// ([`mojito_types::types::declared_pack_arguments`]), as its
-    /// construction does.
-    pub fn field_types(&self, ty: &Ty) -> Option<Cow<'_, [(String, Ty)]>> {
-        field_types_in(ty, &|name| self.structure(name))
-    }
-
-    /// The element types a `kgen.struct.gep` of a pointer to a value of
-    /// `ty` indexes, in layout order: a declared struct's fields
-    /// ([`Self::field_types`]), a literal struct's elements, or a `SIMD`'s
-    /// one `!kgen.simd` field. `None` for any other type.
-    pub fn struct_gep_fields(&self, ty: &Ty) -> Option<Vec<Ty>> {
-        if let Some(storage) = mojito_types::types::simd_storage(ty) {
-            return Some(vec![storage]);
-        }
-        match ty.kind() {
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => Some(elements.clone()),
-            _ => self
-                .field_types(ty)
-                .map(|fields| fields.iter().map(|(_, field)| field.clone()).collect()),
-        }
-    }
-
-    /// Whether a copy of a value of `ty` is the value itself, as upstream's
-    /// parser loads a register-passable trivial value into an SSA value: a
-    /// compiler-known type upstream declares `TrivialRegisterPassable`
-    /// (`types::trivially_register_passable_leaf`), or a struct that
-    /// declares it unconditionally, directly or through a refining trait.
-    /// The trait forbids a custom copy constructor or destructor and requires
-    /// every field to conform, so such a struct also owns no
-    /// `__copyinit__` or `__deinit__` and holds only fields this answers
-    /// for, each judged at the struct's arguments ([`Self::field_types`]).
-    /// A field the arguments leave open answers no, and a conditional
-    /// conformance until the elaborator decides it. A type parameter
-    /// answers yes where a bound is or refines `TrivialRegisterPassable`,
-    /// since every type it binds is one of these. A `thin` function value
-    /// answers yes: it is a bare code pointer, which the pin declares
-    /// `TrivialRegisterPassable` (`conforms_to` over a `def(Int) thin ->
-    /// Int` is `True`), where a capturing one holds its environment.
-    pub fn copy_is_identity(&self, ty: &Ty) -> bool {
-        if mojito_types::types::trivially_register_passable_leaf(ty.kind()) {
-            return true;
-        }
-        let name = match ty.kind() {
-            TyKind::Func(func) => {
-                return matches!(
-                    func.environment,
-                    mojito_types::origin::CallableEnvironment::Thin
-                );
-            }
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => name,
-            TyKind::Param { bounds, .. } => {
-                return bounds
-                    .iter()
-                    .any(|bound| self.is_or_refines(bound, LangItem::TrivialRegisterPassable));
-            }
-            _ => return false,
-        };
-        self.structure(name).is_some_and(|declaration| {
-            self.declares_trivial_register_passable(declaration)
-                && self.field_types(ty).is_some_and(|fields| {
-                    fields.iter().all(|(_, field)| self.copy_is_identity(field))
-                })
-        })
-    }
-
-    /// The one field a value of the struct `name` is held as below the waist,
-    /// as upstream's `LowerKGENToLLVM` lowers a register-passable
-    /// `!kgen.struct` of one element to that element: the pin's unoptimized
-    /// LLVM passes `L(TrivialRegisterPassable){v: Int}` as `i64`, and
-    /// `R(Movable, RegisterPassable){v: Int}` with a `__deinit__` as `i64`
-    /// too. The struct declares `RegisterPassable` or
-    /// `TrivialRegisterPassable` unconditionally
-    /// ([`StructDeclaration::register_passable`], decided on the template) and
-    /// has exactly one field; the trait already requires that field to
-    /// conform, and the answer is the declaration's, so every instance of a
-    /// template, erased ones included, agrees. A lifecycle member runs on the
-    /// held value, taking and returning it as its field.
-    pub fn register_field(&self, name: &str) -> Option<&(String, Ty)> {
-        let declaration = self.structure(name)?;
-        match declaration.fields.as_slice() {
-            [field] if declaration.register_passable => Some(field),
-            _ => None,
-        }
-    }
-
-    /// Whether `ty` is an instance of a struct carrying
-    /// `@__transparent_wrapper` ([`StructDeclaration::transparent_wrapper`]),
-    /// which upstream's `LowerLIT` replaces by its one field.
-    pub fn transparent_wrapper(&self, ty: &Ty) -> bool {
-        self.struct_instance(ty)
-            .is_some_and(|(declaration, _)| declaration.transparent_wrapper)
-    }
-
-    /// Whether a value of `ty` is its one field once upstream's `LowerLIT`
-    /// has run (`SingletonTypeHelper`): a register-passable
-    /// [`Self::transparent_wrapper`] of one field (`Int`, `Bool`,
-    /// `Pointer`), whose creation and field read are no operation there.
-    /// Any other struct of one field stays a `!kgen.struct`.
-    pub fn flattened_singleton(&self, ty: &Ty) -> bool {
-        self.transparent_wrapper(ty)
-            && self
-                .struct_gep_fields(ty)
-                .is_some_and(|fields| fields.len() == 1)
-            && self.register_passable(ty)
-    }
-
-    /// The type LLVM translation sees for a value of `ty`: a struct whose
-    /// declaration ([`Self::struct_instance`]) [`Self::register_field`]
-    /// answers for is its one field at the struct's arguments
-    /// ([`Self::field_types`]), unwrapped again while the field is such a
-    /// struct, as upstream's `LowerKGENToLLVM` lowers it; any other type is
-    /// itself. A `SIMD` is its instance's `!kgen.simd` storage field. A
-    /// literal struct (`TyKind::Tuple`, upstream's `!kgen.struct`) is never
-    /// unwrapped, even of one element. A `Pointer` application is the
-    /// opaque pointer in its own address space, `LowerKGENToLLVM`'s
-    /// `ptr addrspace(N)` (a `!kgen.pointer` to `None`), whichever instance
-    /// the program's one `Pointer` declaration was laid out from.
-    /// No origin's `mut=` value changes a layout, so each is deferred.
-    pub fn translated_type(&self, ty: &Ty) -> Ty {
-        let mut translated = mojito_types::types::map_struct_arguments(ty, &|name, arguments| {
-            self.structure(name).map_or_else(
-                || arguments.clone(),
-                |structure| {
-                    mojito_types::types::defer_mutability_arguments(
-                        &structure.param_decls,
-                        arguments.clone(),
-                    )
-                },
-            )
-        });
-        loop {
-            if let Some((_, space)) = translated.kind().pointer_layout() {
-                return Ty::kgen_pointer(Ty::none(), space);
-            }
-            let Some((declaration, _)) = self.struct_instance(&translated) else {
-                return translated;
-            };
-            let field = self
-                .register_field(&declaration.name)
-                .and_then(|_| self.field_types(&translated))
-                .and_then(|fields| match fields.as_ref() {
-                    [(_, field)] => Some(field.clone()),
-                    _ => None,
-                });
-            match field {
-                Some(field) => translated = field,
-                None => return translated,
-            }
-        }
-    }
-
-    /// The type LLVM translation sees for an LLVM intrinsic call's operand
-    /// or result of `ty`: [`Self::translated_type`], with a literal
-    /// struct's elements each translated, as `LowerKGENToLLVM` lowers a
-    /// `!kgen.struct` element-wise (`vector.deinterleave2`'s result).
-    pub fn translated_intrinsic_type(&self, ty: &Ty) -> Ty {
-        let translated = self.translated_type(ty);
-        match translated.kind() {
-            TyKind::Tuple(elements) => TyKind::Tuple(
-                elements
-                    .iter()
-                    .map(|element| self.translated_intrinsic_type(element))
-                    .collect(),
-            )
-            .into(),
-            _ => translated,
-        }
-    }
-
-    /// Whether a value of `ty` is register-passable, as upstream's
-    /// `getRegisterPassability` answers anything but `MemoryOnly`: a type
-    /// whose copy is the value itself ([`Self::copy_is_identity`]), a
-    /// `StringLiteral` or `None`, an MLIR type (`!kgen.string`,
-    /// `!kgen.generator`) or a
-    /// function value other than a closure's storage (a struct), which
-    /// upstream holds as a raw MLIR value, a tuple or pack of
-    /// register-passable elements, a type parameter bound by
-    /// `RegisterPassable` or a refinement of it, or a struct declaring
-    /// `RegisterPassable` or `TrivialRegisterPassable` unconditionally,
-    /// directly or through a refining trait, or conditionally where its
-    /// conditions hold at the struct's arguments, as upstream's
-    /// `getRegisterPassability` judges a conditional conformance at the
-    /// instance (`Optional[Int]`). Anything else is memory-only, which
-    /// upstream passes to and returns from a call by address: a conditional
-    /// conformance its arguments leave open and a type parameter with no
-    /// such bound included, as `MemoryOnly` is upstream's default.
-    pub fn register_passable(&self, ty: &Ty) -> bool {
-        if self.copy_is_identity(ty) {
-            return true;
-        }
-        match ty.kind() {
-            kind if kind.is_string_literal() => true,
-            TyKind::None
-            | TyKind::KgenString
-            | TyKind::KgenDeferred
-            | TyKind::KgenTarget
-            | TyKind::Generator(_)
-            | TyKind::PopIntLiteral
-            | TyKind::PopFloatLiteral => true,
-            TyKind::Func(_) => true,
-            TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
-                items.iter().all(|item| self.register_passable(item))
-            }
-            TyKind::PopArray { element, .. } => self.register_passable(element),
-            TyKind::Param { bounds, .. } => bounds
-                .iter()
-                .any(|bound| self.refines_register_passable(bound)),
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-                self.structure(name).is_some_and(|declaration| {
-                    declaration.declared.iter().any(|row| {
-                        self.refines_register_passable(&row.trait_name)
-                            && (matches!(
-                                row.conditions.as_slice(),
-                                [GenericConstraint::Bool(true)]
-                            ) || row_holds_at(
-                                &row.conditions,
-                                &declaration.argument_view(),
-                                &declaration.view_arguments(arguments),
-                                &|ty, trait_name| self.passability_conformance(ty, trait_name),
-                            ) == Some(true))
-                    })
-                })
-            }
-            _ => false,
-        }
-    }
-
     /// Whether the struct `name` declares itself register-passable for
     /// every instance: a `RegisterPassable` or `TrivialRegisterPassable`
     /// conformance, direct or through a refining trait, under no
@@ -483,15 +205,6 @@ impl Declarations {
             .is_some_and(|declaration| declaration.register_passable)
     }
 
-    /// Whether a `read` argument of type `ty` is borrowed in a register,
-    /// upstream's `imm_reg`: a register-passable type whose destructor is
-    /// trivial. Its signature gives any other one an implicit origin.
-    pub fn borrowed_in_register(&self, ty: &Ty) -> bool {
-        self.register_passable(ty)
-            && self.trivial_lifecycle(ty, mojito_types::types::TrivialLifecycle::Deinitable)
-                == Some(true)
-    }
-
     /// Whether an initializer of the struct `owner`, raising or not,
     /// passes its `out self` result in memory, as upstream's signature
     /// makes an `out` result a `byref_result` input
@@ -502,50 +215,6 @@ impl Declarations {
         raises || !self.declares_register_passable(owner)
     }
 
-    /// Whether `ty` conforms to `trait_name` where the trait is one
-    /// register-passability decides: `RegisterPassable` by
-    /// [`Self::register_passable`], `TrivialRegisterPassable` by
-    /// [`Self::copy_is_identity`], and an `IsTrivially*` predicate by
-    /// [`Self::trivial_lifecycle`]; `None` for any other trait.
-    fn passability_conformance(&self, ty: &Ty, trait_name: &str) -> Option<bool> {
-        match LangItem::of_linked(trait_name) {
-            Some(LangItem::RegisterPassable) => Some(self.register_passable(ty)),
-            Some(LangItem::TrivialRegisterPassable) => Some(self.copy_is_identity(ty)),
-            _ => mojito_types::types::trivial_predicate_name(trait_name)
-                .and_then(|kind| self.trivial_lifecycle(ty, kind)),
-        }
-    }
-
-    /// Whether `ty`'s `kind` lifecycle operation is trivial, as upstream's
-    /// `IsTrivially*[T]` answers: yes for a `TrivialRegisterPassable` type
-    /// ([`Self::copy_is_identity`]), and for a struct whose row for the
-    /// predicate holds at its arguments; `None` where the arguments, or a
-    /// type parameter, leave it open.
-    fn trivial_lifecycle(
-        &self,
-        ty: &Ty,
-        kind: mojito_types::types::TrivialLifecycle,
-    ) -> Option<bool> {
-        if self.copy_is_identity(ty) {
-            return Some(true);
-        }
-        let (name, arguments) = ty.kind().as_non_simd_struct()?;
-        let declaration = self.structure(name)?;
-        let spelling = mojito_types::types::trivial_predicate_spelling(kind);
-        declaration
-            .conformances
-            .iter()
-            .find(|row| row.trait_name == spelling)
-            .map_or(Some(false), |row| {
-                row_holds_at(
-                    &row.conditions,
-                    &declaration.argument_view(),
-                    &declaration.view_arguments(arguments),
-                    &|ty, trait_name| self.passability_conformance(ty, trait_name),
-                )
-            })
-    }
-
     /// Record each struct's declaration-level register-passability
     /// ([`StructDeclaration::register_passable`]) from its declared rows,
     /// before the elaborator decides any condition.
@@ -553,28 +222,16 @@ impl Declarations {
         let decided: Vec<bool> = self
             .structs
             .iter()
-            .map(|declaration| {
-                declaration.declared.iter().any(|row| {
+            .map(|declared| {
+                declared.declaration.declared.iter().any(|row| {
                     self.refines_register_passable(&row.trait_name)
                         && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
                 })
             })
             .collect();
-        for (declaration, register_passable) in self.structs.iter_mut().zip(decided) {
-            declaration.register_passable = register_passable;
+        for (declared, register_passable) in self.structs.iter_mut().zip(decided) {
+            declared.declaration.register_passable = register_passable;
         }
-    }
-
-    /// Whether `declaration` declares `TrivialRegisterPassable`
-    /// unconditionally, directly or through a refining trait, and so owns no
-    /// `__copyinit__` or `__deinit__`, which the trait forbids.
-    fn declares_trivial_register_passable(&self, declaration: &StructDeclaration) -> bool {
-        declaration.declared.iter().any(|row| {
-            self.is_or_refines(&row.trait_name, LangItem::TrivialRegisterPassable)
-                && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
-        }) && ["__copyinit__", "__deinit__"]
-            .iter()
-            .all(|member| declaration.member(member).is_none())
     }
 
     /// Whether `trait_name` is or refines `RegisterPassable` or
@@ -588,208 +245,17 @@ impl Declarations {
         .any(|item| self.is_or_refines(trait_name, item))
     }
 
-    /// Whether dropping a value of `ty` runs no code, as upstream's
-    /// `IsTriviallyDeinitable` answers: a compiler-known scalar
-    /// ([`has_no_destructor`]), a pointer or reference, a parametric
-    /// function type no runtime value has, a function value that captures
-    /// nothing, a `Tuple`'s private storage (upstream's trivially
-    /// destructible `!kgen.struct`; the declared `Tuple.__deinit__`
-    /// destroys the elements), a pack or `Variant` storage of such types,
-    /// as `_DefaultVariantStorage`'s `__unsafe_is_trivially_deinitable`
-    /// answers, a `!pop.array`, which never destroys its elements, a struct
-    /// whose `IsTriviallyDeinitable` row
-    /// holds at its arguments, as upstream's `CheckLifetimes` binds a
-    /// destructor's `__unsafe_is_trivially_deinitable` witness to the
-    /// instance's parameters and calls none where it is `True`
-    /// (`VariadicList[T, False]`), or, where they leave the row open, a struct
-    /// with neither an explicit-destroy obligation nor a declared destructor
-    /// whose every field answers so, judged at the struct's
-    /// arguments ([`Self::field_types`]) or, when they leave one open, as
-    /// declared. A destructor the struct's `IsTriviallyDeinitable`
-    /// conformance conditions on its fields is the synthesized one, which
-    /// only destroys them, so it runs no code where they run none: the
-    /// conformance holds at those arguments (`P[Int]` over a field `T`). A
-    /// struct whose `IsTriviallyDeinitable` row holds no condition, which no
-    /// instance satisfies, answers no, whether or not its member table
-    /// still lists the destructor an instance inlined everywhere. A type
-    /// parameter answers yes where a bound is or refines
-    /// `TrivialRegisterPassable`, whose conformer has the synthesized
-    /// trivial `__deinit__` and no custom one, so every type it binds
-    /// answers yes. Any other type parameter, an associated type, and
-    /// anything unknown answer no.
-    pub fn drop_runs_no_code(&self, ty: &Ty) -> bool {
-        self.drop_runs_no_code_within(ty, &mut Vec::new())
-    }
-
-    /// Whether copying a value of `ty` runs no initializer, as upstream's
-    /// `IsTriviallyCopyable` answers: a value whose copy is the identity
-    /// ([`Self::copy_is_identity`]), a compiler-known value with no
-    /// destructor ([`has_no_destructor`]), a pointer or reference, a
-    /// function value that captures nothing, compiler-private tuple, pack,
-    /// or `Variant` storage of such types, as
-    /// `_DefaultVariantStorage`'s `__unsafe_is_trivially_copyable` answers,
-    /// a `!pop.array`, whose copy copies its elements' bits, or a
-    /// struct whose `IsTriviallyCopyable` row holds at its arguments, which
-    /// a struct declaring its own copy initializer never has. Upstream
-    /// copies such a value bit for bit, so its lifetime check sees no copy
-    /// initialization to turn into a move. Anything else, and a row the
-    /// arguments leave open, answers no.
-    pub fn copy_runs_no_code(&self, ty: &Ty) -> bool {
-        if self.copy_is_identity(ty) || has_no_destructor(ty) {
-            return true;
-        }
-        match ty.kind() {
-            TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
-            TyKind::Func(func) => func.environment.captures().is_none(),
-            pointer if pointer.is_pointer() => true,
-            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
-                items.iter().all(|item| self.copy_runs_no_code(item))
-            }
-            TyKind::PopArray { .. } => true,
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-                self.structure(name).is_some_and(|declaration| {
-                    declaration.conformances.iter().any(|row| {
-                        row.trait_name == "IsTriviallyCopyable"
-                            && row_holds_at(
-                                &row.conditions,
-                                &declaration.argument_view(),
-                                &declaration.view_arguments(arguments),
-                                &|_, _| None,
-                            ) == Some(true)
-                    })
-                })
-            }
-            _ => false,
-        }
-    }
-
-    /// [`Self::drop_runs_no_code`], `visiting` the structs under way: a
-    /// recursive struct answers no.
-    fn drop_runs_no_code_within(&self, ty: &Ty, visiting: &mut Vec<SymbolRef>) -> bool {
-        if has_no_destructor(ty) {
-            return true;
-        }
-        match ty.kind() {
-            TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
-            // A parametric function type no runtime value has, and a
-            // function value that captures nothing.
-            _ if ty.is_generic_function() && !ty.is_runtime_function() => true,
-            TyKind::Func(func) => func.environment.captures().is_none(),
-            pointer if pointer.is_pointer() => true,
-            TyKind::Tuple(_) => true,
-            TyKind::RuntimePack(items) | TyKind::Variant(items) => items
-                .iter()
-                .all(|item| self.drop_runs_no_code_within(item, visiting)),
-            TyKind::PopArray { .. } => true,
-            TyKind::Param { bounds, .. } => bounds
-                .iter()
-                .any(|bound| self.is_or_refines(bound, LangItem::TrivialRegisterPassable)),
-            struct_ty
-                if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
-                    && !visiting.contains(name) =>
-            {
-                let Some(declaration) = self.structure(name) else {
-                    return false;
-                };
-                let row = declaration
-                    .conformances
-                    .iter()
-                    .find(|row| row.trait_name == "IsTriviallyDeinitable");
-                if let Some(holds) = row.and_then(|row| {
-                    row_holds_at(
-                        &row.conditions,
-                        &declaration.argument_view(),
-                        &declaration.view_arguments(arguments),
-                        &|_, _| None,
-                    )
-                }) {
-                    return holds;
-                }
-                if declaration.explicit_destroy.is_some() {
-                    return false;
-                }
-                let fieldwise = row.is_some_and(|row| {
-                    !matches!(row.conditions.as_slice(), [] | [GenericConstraint::Bool(_)])
-                });
-                if declaration.member("__deinit__").is_some() && !fieldwise {
-                    return false;
-                }
-                visiting.push(name.clone());
-                let trivial = self
-                    .field_types(ty)
-                    .unwrap_or(Cow::Borrowed(&declaration.fields))
-                    .iter()
-                    .all(|(_, field)| self.drop_runs_no_code_within(field, visiting));
-                visiting.pop();
-                trivial
-            }
-            _ => false,
-        }
-    }
-
-    /// The requirement a call through `bounds` selects by its `dispatch`
-    /// symbol: one a bound trait declares, or a parent it refines, nearest
-    /// first. A compiler-known lifecycle trait no declaration answers is
-    /// read by its upstream declaration (`TraitDeclaration::lifecycle`), so
-    /// `x.copy()` over `T: Copyable` binds `Copyable`'s `copy`.
-    pub fn bound_requirement(
-        &self,
-        bounds: &[String],
-        dispatch: &str,
-    ) -> Option<&TraitRequirement> {
-        self.declaring_trait(bounds, dispatch)
-            .map(|(_, requirement)| requirement)
-    }
-
-    /// The requirement a witness of `trait_name`'s `requirement` names:
-    /// its dispatch symbol among the requirements of its trait, as
-    /// upstream's `#kgen.get_witness` names an entry of the conformance's
-    /// table.
-    pub fn witness_requirement(
-        &self,
-        trait_name: &str,
-        requirement: &str,
-    ) -> Option<&TraitRequirement> {
-        self.bound_requirement(&[trait_name.to_string()], requirement)
-    }
-
-    /// [`Self::bound_requirement`], with the name of the trait declaring
-    /// it: the trait a witness of the requirement is looked up in.
-    pub fn declaring_trait(
-        &self,
-        bounds: &[String],
-        dispatch: &str,
-    ) -> Option<(String, &TraitRequirement)> {
-        let mut visited = BTreeSet::new();
-        let mut pending: VecDeque<&str> = bounds.iter().map(String::as_str).collect();
-        while let Some(name) = pending.pop_front() {
-            if !visited.insert(name) {
-                continue;
-            }
-            let Some(declaration) = self
-                .trait_declaration(name)
-                .or_else(|| TraitDeclaration::lifecycle(name))
-            else {
-                continue;
-            };
-            if let Some(requirement) = declaration
-                .requirements
-                .iter()
-                .find(|requirement| requirement.dispatch == dispatch)
-            {
-                return Some((name.to_string(), requirement));
-            }
-            pending.extend(declaration.refines.iter().map(String::as_str));
-        }
-        None
-    }
-
     /// Every declaration, the imported package's decoded and joined to the
     /// program's own: own structs, then the package's in package order;
     /// own functions, then the package's the program does not lower. For a
     /// consumer of the whole program, such as its disassembly.
-    #[must_use]
-    pub fn materialized(&self) -> Self {
+    ///
+    /// The types are nodes of `ctx`, the context of the program's own.
+    ///
+    /// # Errors
+    ///
+    /// As [`PackageDeclarations::forms`].
+    pub fn materialized(&self, ctx: &mut Context) -> Result<Self, String> {
         let mut declarations = Self {
             structs: self.structs.clone(),
             functions: self.functions.clone(),
@@ -798,16 +264,22 @@ impl Declarations {
             collectors: self.collectors.clone(),
         };
         if let Some(imported) = &self.imported {
-            imported.materialize_into(&mut declarations);
+            imported.materialize_into(ctx, &mut declarations)?;
         }
-        declarations
+        Ok(declarations)
+    }
+
+    fn own_function(&self, name: &str) -> Option<&DeclaredFunction> {
+        self.functions
+            .iter()
+            .find(|declared| declared.declaration.lowered_name == name)
     }
 
     fn own_trait(&self, name: &str) -> Option<&TraitDeclaration> {
         self.traits
-            .binary_search_by(|declaration| declaration.name.as_str().cmp(name))
+            .binary_search_by(|declared| declared.declaration.name.as_str().cmp(name))
             .ok()
-            .map(|position| &self.traits[position])
+            .map(|position| &self.traits[position].declaration)
     }
 }
 
@@ -870,47 +342,66 @@ impl ImportedDeclarations {
     }
 
     /// Append every package declaration `declarations` does not declare
-    /// itself, in package order, its traits sorted by name.
-    fn materialize_into(&self, declarations: &mut Declarations) {
-        let own: BTreeSet<String> = declarations
-            .structs
-            .iter()
-            .map(|declaration| declaration.name.clone())
+    /// itself, in package order, its traits sorted by name. One that does not
+    /// decode is left out and noted.
+    fn materialize_into(
+        &self,
+        ctx: &mut Context,
+        declarations: &mut Declarations,
+    ) -> Result<(), String> {
+        for name in self.package.struct_names() {
+            self.structure(name);
+        }
+        for name in self.package.function_names() {
+            self.function(name);
+        }
+        if let Some(section) = self.package.dialect_types() {
+            section.attach(ctx);
+        }
+        let ctx: &Context = ctx;
+        let refused = |error: pliron::result::Error| error.disp(ctx).to_string();
+        let forms = self.package.forms(ctx)?;
+        let own: BTreeSet<String> = (declarations.structs.iter())
+            .map(|declared| declared.declaration.name.clone())
             .collect();
-        for (position, name) in self.package.struct_names().enumerate() {
-            if !own.contains(name) {
-                match self.package.structure_at(position) {
-                    Some(declaration) => declarations.structs.push(declaration.clone()),
-                    None => self
-                        .reached
-                        .note(&self.package, self.package.struct_entry(name)),
-                }
+        for form in forms.structs {
+            if !own.contains(&form.name)
+                && let Some(declaration) = self.structure(&form.name)
+            {
+                declarations.structs.push(DeclaredStruct {
+                    declaration: declaration.clone(),
+                    types: form.types(),
+                });
             }
         }
-        let lowered: BTreeSet<String> = declarations
-            .functions
-            .iter()
-            .map(|declaration| declaration.lowered_name.clone())
+        let lowered: BTreeSet<String> = (declarations.functions.iter())
+            .map(|declared| declared.declaration.lowered_name.clone())
             .collect();
-        for (position, name) in self.package.function_names().enumerate() {
-            if !lowered.contains(name) {
-                match self.package.function_at(position) {
-                    Some(declaration) => declarations.functions.push(declaration.clone()),
-                    None => self
-                        .reached
-                        .note(&self.package, self.package.function_entry(name)),
-                }
+        for form in forms.functions {
+            let name = &form.signature.symbol;
+            if !lowered.contains(name)
+                && let Some(declaration) = self.function(name)
+            {
+                declarations.functions.push(DeclaredFunction {
+                    declaration: declaration.clone(),
+                    types: form.types(ctx, declaration).map_err(refused)?,
+                });
             }
         }
-        for name in self.package.traits() {
+        for form in forms.traits {
             if let Err(position) = declarations
                 .traits
-                .binary_search_by(|declaration| declaration.name.as_str().cmp(name))
-                && let Some(declaration) = self.trait_declaration(name)
+                .binary_search_by(|declared| declared.declaration.name.cmp(&form.name))
+                && let Some(declaration) = self.trait_declaration(&form.name)
             {
-                declarations.traits.insert(position, declaration.clone());
+                let declared = DeclaredTrait {
+                    declaration: declaration.clone(),
+                    requirements: form.types(ctx, declaration).map_err(refused)?,
+                };
+                declarations.traits.insert(position, declared);
             }
         }
+        Ok(())
     }
 }
 
@@ -960,241 +451,4 @@ pub fn link_declarations(declarations: &mut Declarations, package: &Arc<PackageD
         package: Arc::clone(package),
         reached: ReachedFailures::default(),
     });
-}
-
-/// The declaration `structure` finds for a value of the struct type
-/// `ty`, beside the arguments it is read at.
-///
-/// It reads `ty` as [`Declarations::struct_instance`] does: a closed
-/// instance's own declaration
-/// ([`mojito_symbol::symbol::member_table_name`]) at no arguments, or else
-/// the template `ty` names at its own arguments.
-pub fn struct_instance_in<'d, 't, D>(
-    ty: &'t Ty,
-    structure: impl Fn(&str) -> Option<&'d D>,
-) -> Option<(&'d D, &'t [TyArg])> {
-    let TyKind::Struct(name, arguments) = ty.kind() else {
-        return None;
-    };
-    mojito_symbol::symbol::member_table_name(ty)
-        .filter(|instance| **instance != **name)
-        .and_then(|instance| structure(&instance))
-        .map(|declaration| (declaration, &[][..]))
-        .or_else(|| Some((structure(name)?, arguments.as_slice())))
-}
-
-/// The fields of a value of the struct type `ty` at its arguments, from the
-/// declaration `structure` finds for it ([`struct_instance_in`]), as
-/// [`Declarations::field_types`] reads them.
-pub fn field_types_in<'d>(
-    ty: &Ty,
-    structure: &dyn Fn(&str) -> Option<&'d StructDeclaration>,
-) -> Option<Cow<'d, [(String, Ty)]>> {
-    let (declaration, arguments) = struct_instance_in(ty, structure)?;
-    let decls = declaration.argument_view();
-    let view = declaration.view_arguments(arguments);
-    let fields = mojito_types::types::struct_field_types(
-        &decls,
-        &mojito_types::types::declared_pack_arguments(&declaration.name, &decls, &view),
-        &declaration.fields,
-    )?;
-    let decls = &declaration.param_decls;
-    if ParamDecl::mutability_binders(decls).next().is_none() {
-        return Some(fields);
-    }
-    // An origin's `mut=` binder is no argument binder, but a field type
-    // may read it (`Span[Self.T, Self.origin]`).
-    fields
-        .iter()
-        .map(|(name, field)| {
-            mojito_types::types::bind_instance_mutabilities(decls, arguments, field, &|name| {
-                structure(name).map(|structure| structure.param_decls.as_slice())
-            })
-            .map(|field| (name.clone(), field))
-        })
-        .collect::<Option<Vec<_>>>()
-        .map(Cow::Owned)
-}
-
-/// The reference a receiver, or a bound's callee, operand of type
-/// `operand` passes.
-///
-/// A receiver's value is always a nominal type (a struct, a type
-/// parameter, a trait), since no type declares a method on a reference, so
-/// `ref<Self>` against `Self` is exactly an operand of reference type.
-#[must_use]
-pub fn addressed_receiver(operand: &Ty) -> Option<&RefTy> {
-    match operand.kind() {
-        TyKind::Ref(reference) => Some(reference),
-        _ => None,
-    }
-}
-
-/// A compiler-known scalar or KGEN value, whose drop runs no code: a
-/// `!kgen.string` is a borrowed descriptor of static text, and a
-/// `!kgen.generator` holds nothing.
-pub fn has_no_destructor(ty: &Ty) -> bool {
-    ty.is_simd()
-        || ty.is_bool()
-        || ty.is_string_literal()
-        || ty.is_numeric_literal()
-        || matches!(
-            ty.kind(),
-            TyKind::None
-                | TyKind::Never
-                | TyKind::Index
-                | TyKind::I1
-                | TyKind::Ui8
-                | TyKind::KgenDtype
-                | TyKind::KgenString
-                | TyKind::KgenSimd { .. }
-                | TyKind::KgenAddressSimd { .. }
-        )
-        || ty.as_generator().is_some()
-}
-
-/// Whether a conformance row's `conditions` hold at a struct
-/// application's `arguments` over its binders `decls`: any condition
-/// holding proves it and none means no instance conforms. A conformance
-/// of a type is what `conforms` answers for it. `None` where a condition
-/// asks what these arguments leave open or what only the elaborator
-/// decides (a conformance `conforms` leaves open, a field's facet).
-fn row_holds_at(
-    conditions: &[GenericConstraint],
-    decls: &[ParamDecl],
-    arguments: &[TyArg],
-    conforms: &dyn Fn(&Ty, &str) -> Option<bool>,
-) -> Option<bool> {
-    let context = ParamContext::shared();
-    let bindings = mojito_types::types::struct_argument_bindings(&context, decls, arguments);
-    let packs = struct_pack_arguments(decls, arguments);
-    let judge = Judge {
-        context: &context,
-        bindings: &bindings,
-        packs: &packs,
-        conforms,
-    };
-    let mut verdict = Some(false);
-    for condition in conditions {
-        match judge.holds(condition) {
-            Some(true) => return Some(true),
-            Some(false) => {}
-            None => verdict = None,
-        }
-    }
-    verdict
-}
-
-/// The element types a struct application's `arguments` give each of its
-/// declared variadic type binders `decls`: every argument from the
-/// binder's position on, as a pack's elements trail its application
-/// (`Tuple[Int, Bool]`).
-fn struct_pack_arguments(
-    decls: &[ParamDecl],
-    arguments: &[TyArg],
-) -> HashMap<mojito_types::param_expr::ParamId, Vec<Ty>> {
-    decls
-        .iter()
-        .enumerate()
-        .filter_map(|(position, decl)| match decl {
-            ParamDecl::Type {
-                id, variadic: true, ..
-            } => arguments
-                .get(position..)?
-                .iter()
-                .map(|argument| match argument {
-                    TyArg::Ty(ty) => Some(ty.clone()),
-                    TyArg::Val(_) | TyArg::Origin(..) => None,
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(|elements| (id.clone(), elements)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The verdict of a conformance row's conditions at one struct
-/// application: its binders' `bindings`, its packs' elements `packs`, and
-/// the conformances `conforms` decides.
-struct Judge<'a> {
-    context: &'a ParamContext,
-    bindings: &'a mojito_types::param_expr::ParamBindings,
-    packs: &'a HashMap<mojito_types::param_expr::ParamId, Vec<Ty>>,
-    conforms: &'a dyn Fn(&Ty, &str) -> Option<bool>,
-}
-
-impl Judge<'_> {
-    /// [`row_holds_at`] of one condition.
-    fn holds(&self, condition: &GenericConstraint) -> Option<bool> {
-        let (context, bindings) = (self.context, self.bindings);
-        let holds = |inner: &GenericConstraint| self.holds(inner);
-        match condition {
-            GenericConstraint::Conforms {
-                operand,
-                trait_name,
-            } => match operand {
-                ConstraintOperand::Param(param) => {
-                    (self.conforms)(bindings.types().get(&param.id)?, trait_name)
-                }
-                ConstraintOperand::Type(ty) => (self.conforms)(ty, trait_name),
-                ConstraintOperand::Values(list) => match list.as_ref() {
-                    ConstraintOperand::Param(param) => self
-                        .packs
-                        .get(&param.id)?
-                        .iter()
-                        .try_fold(true, |all, element| {
-                            Some(all && (self.conforms)(element, trait_name)?)
-                        }),
-                    _ => None,
-                },
-                _ => None,
-            },
-            GenericConstraint::Trivial(kind, operand) => {
-                let ty = match operand {
-                    ConstraintOperand::Param(param) => bindings.types().get(&param.id)?,
-                    ConstraintOperand::Type(ty) => ty,
-                    _ => return None,
-                };
-                (self.conforms)(ty, mojito_types::types::trivial_predicate_spelling(*kind))
-            }
-            GenericConstraint::WithMessage(inner, _) | GenericConstraint::Located(inner, _) => {
-                holds(inner)
-            }
-            GenericConstraint::Bool(value) => Some(*value),
-            GenericConstraint::Not(inner) => holds(inner).map(|value| !value),
-            GenericConstraint::And(left, right) => match (holds(left), holds(right)) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
-                _ => None,
-            },
-            GenericConstraint::Or(left, right) => match (holds(left), holds(right)) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
-                _ => None,
-            },
-            GenericConstraint::Eq(left, right) | GenericConstraint::Ne(left, right) => {
-                let value = |operand: &ConstraintOperand| {
-                    let expression = match operand {
-                        ConstraintOperand::Expr(expression) => expression.clone(),
-                        ConstraintOperand::Value(value) => return Some(value.clone()),
-                        ConstraintOperand::Param(param) => bindings.lookup(param)?.clone(),
-                        _ => return None,
-                    };
-                    context
-                        .replace(&expression, bindings)
-                        .and_then(|replaced| context.fold(&replaced))
-                        .ok()?
-                        .as_constant()
-                        .cloned()
-                };
-                let (left, right) = (value(left)?, value(right)?);
-                let equal = match (integer_value(&left), integer_value(&right)) {
-                    (Some(left), Some(right)) => left == right,
-                    _ => left == right,
-                };
-                Some(equal == matches!(condition, GenericConstraint::Eq(..)))
-            }
-            _ => None,
-        }
-    }
 }

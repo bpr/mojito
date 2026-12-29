@@ -17,8 +17,9 @@
 //! dialects' own section ([`crate::bytecode`]). Loading the package makes its
 //! ops from these ([`PackageDeclarations::forms`]), each context its own, as
 //! upstream's importer reads each declaration of a package from one op. The
-//! check and the emitter read the lowered part still, which goes with their
-//! last reader of a `Ty` (`docs/pliron-backend-pivot-plan.md`, stage W7).
+//! check and the emitter read a declaration's types from these too
+//! ([`PackageDeclarations::function_types`]), and what needs no context from
+//! the lowered part.
 //!
 //! The lowered part also holds the one exact value of the declaration's
 //! own integer constant, which the residue does not repeat, and names each
@@ -44,7 +45,8 @@
 
 use crate::bytecode;
 use crate::declaration::{
-    CallThroughEffect, FunctionDeclaration, StructDeclaration, TraitDeclaration, TransferEffect,
+    CallThroughEffect, DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration,
+    FunctionTypes, StructDeclaration, TraitDeclaration, TransferEffect,
 };
 use crate::kgen::decl::FunctionForm;
 use crate::lit::structs::StructForm;
@@ -456,22 +458,6 @@ bytecode::bytecode! {
 }
 
 impl DeclarationForms {
-    /// The forms of what `lowered` declares, as nodes of `ctx`.
-    ///
-    /// # Errors
-    ///
-    /// A declaration that does not import.
-    pub fn of(ctx: &Context, lowered: &LoweredDeclaration) -> Result<Self, String> {
-        let forms = || {
-            Ok(Self {
-                structs: collected(ctx, &lowered.structs, StructForm::of)?,
-                traits: collected(ctx, &lowered.traits, TraitForm::of)?,
-                functions: collected(ctx, &lowered.functions, FunctionForm::of)?,
-            })
-        };
-        forms().map_err(|error: pliron::result::Error| error.disp(ctx).to_string())
-    }
-
     /// The forms without the names the directory holds.
     fn without_names(mut self) -> Self {
         for form in &mut self.structs {
@@ -1243,6 +1229,60 @@ impl PackageDeclarations {
         Ok(forms)
     }
 
+    /// The forms of the declaration at `entry`, without the names the
+    /// directory holds, as nodes of `ctx`, which has attached the package's
+    /// section ([`bytecode::Section::attach`]).
+    ///
+    /// # Errors
+    ///
+    /// An entry the directory does not have, or forms that do not read.
+    pub fn forms_at(&self, ctx: &Context, entry: usize) -> Result<DeclarationForms, String> {
+        let read = |declaration: &DeclarationEntry<'_>| {
+            let record = self.directory.payload.get(&declaration.record);
+            let bytes = record
+                .get(declaration.forms..declaration.residue)
+                .ok_or_else(|| "its record is truncated".to_string())?;
+            self.dialect_types()
+                .ok_or_else(|| "the package holds no section of the dialects'".to_string())?
+                .record(ctx, bytes)
+        };
+        let declaration = self
+            .directory
+            .declaration(entry)
+            .ok_or_else(|| format!("the package has no declaration {entry}"))?;
+        read(&declaration).map_err(|error| {
+            format!(
+                "the ops of package declaration `{}` do not read: {error}",
+                declaration.name
+            )
+        })
+    }
+
+    /// The types of the function `name`'s declaration, as nodes of `ctx`,
+    /// which has attached the package's section
+    /// ([`bytecode::Section::attach`]); `None` where [`Self::function`] is.
+    ///
+    /// # Errors
+    ///
+    /// Forms that do not read of a record whose lowered part decodes.
+    pub fn function_types(
+        &self,
+        ctx: &Context,
+        name: &str,
+    ) -> Result<Option<FunctionTypes>, String> {
+        let row = self.directory.function_row(name);
+        let Some((row, declaration)) = row.zip(self.function(name)) else {
+            return Ok(None);
+        };
+        let word = |column| self.directory.word(Section::Functions, row, column) as usize;
+        let forms = self.forms_at(ctx, word(1))?;
+        let form = (forms.functions.get(word(2)))
+            .ok_or_else(|| format!("no record holds what the op of `{name}` holds"))?;
+        form.types(ctx, declaration)
+            .map(Some)
+            .map_err(|error| error.disp(ctx).to_string())
+    }
+
     /// The dialects' section the package's forms read their types from, when
     /// it has one.
     pub const fn dialect_types(&self) -> Option<&Arc<bytecode::Section>> {
@@ -1288,30 +1328,6 @@ impl PackageDeclarations {
     pub fn owning(&self, name: &str) -> Option<usize> {
         declaration_candidates(name)
             .find_map(|candidate| self.directory.declaration_position(candidate))
-    }
-
-    /// The forms of the declaration at `entry`, without the names the
-    /// directory holds.
-    fn forms_at(&self, ctx: &Context, entry: usize) -> Result<DeclarationForms, String> {
-        let read = |declaration: &DeclarationEntry<'_>| {
-            let record = self.directory.payload.get(&declaration.record);
-            let bytes = record
-                .get(declaration.forms..declaration.residue)
-                .ok_or_else(|| "its record is truncated".to_string())?;
-            self.dialect_types()
-                .ok_or_else(|| "the package holds no section of the dialects'".to_string())?
-                .record(ctx, bytes)
-        };
-        let declaration = self
-            .directory
-            .declaration(entry)
-            .ok_or_else(|| format!("the package has no declaration {entry}"))?;
-        read(&declaration).map_err(|error| {
-            format!(
-                "the ops of package declaration `{}` do not read: {error}",
-                declaration.name
-            )
-        })
     }
 }
 
@@ -1371,37 +1387,54 @@ pub struct DeclarationRecord {
     pub keys: Vec<(InterfaceTable, String)>,
     pub methods: Vec<String>,
     pub lowered: LoweredDeclaration,
+    /// What the op of each declaration of `lowered` holds, aligned with its
+    /// lists: nodes of the context they were placed from.
+    pub forms: DeclarationForms,
     /// Its encoded checker rows.
     pub residue: Vec<u8>,
 }
 
 impl DeclarationRecords {
-    /// Put `declaration` in the record of the declaration it belongs to.
+    /// Put `declared` in the record of the declaration it belongs to, its
+    /// types nodes of `ctx`.
     ///
     /// # Errors
     ///
-    /// No library declaration owns its name.
-    pub fn place_struct(&mut self, declaration: StructDeclaration) -> Result<(), String> {
-        let structs = &mut self.record_of(&declaration.name)?.lowered.structs;
+    /// No library declaration owns its name, or its form is refused.
+    pub fn place_struct(&mut self, ctx: &Context, declared: DeclaredStruct) -> Result<(), String> {
+        let form = StructForm::of(ctx, &declared)
+            .map_err(|error| unplaced(ctx, &declared.declaration.name, &error))?;
+        let declaration = declared.declaration;
+        let DeclarationRecord { lowered, forms, .. } = self.record_of(&declaration.name)?;
+        let structs = &mut lowered.structs;
         let position = structs
             .binary_search_by(|placed| placed.name.as_bytes().cmp(declaration.name.as_bytes()))
             .err()
             .ok_or_else(|| format!("struct `{}` is placed twice", declaration.name))?;
         structs.insert(position, declaration);
+        forms.structs.insert(position, form);
         Ok(())
     }
 
-    /// Put `declaration` in the record of the declaration it belongs to.
+    /// Put `declared` in the record of the declaration it belongs to, its
+    /// types nodes of `ctx`.
     ///
     /// A record's effect summaries name its functions by index, so every
     /// function is placed before any summary.
     ///
     /// # Errors
     ///
-    /// No library declaration owns its lowered name, or its record already
-    /// holds an effect summary.
-    pub fn place_function(&mut self, declaration: FunctionDeclaration) -> Result<(), String> {
-        let lowered = &mut self.record_of(&declaration.lowered_name)?.lowered;
+    /// No library declaration owns its lowered name, its form is refused, or
+    /// its record already holds an effect summary.
+    pub fn place_function(
+        &mut self,
+        ctx: &Context,
+        declared: DeclaredFunction,
+    ) -> Result<(), String> {
+        let form = FunctionForm::of(ctx, &declared)
+            .map_err(|error| unplaced(ctx, &declared.declaration.lowered_name, &error))?;
+        let declaration = declared.declaration;
+        let DeclarationRecord { lowered, forms, .. } = self.record_of(&declaration.lowered_name)?;
         if !lowered.transfer_effects.is_empty() || !lowered.call_through_effects.is_empty() {
             return Err(format!(
                 "function `{}` is placed after its record's effect summaries",
@@ -1419,21 +1452,28 @@ impl DeclarationRecords {
             .err()
             .ok_or_else(|| format!("function `{}` is placed twice", declaration.lowered_name))?;
         functions.insert(position, declaration);
+        forms.functions.insert(position, form);
         Ok(())
     }
 
-    /// Put `declaration` in the record of the trait it declares.
+    /// Put `declared` in the record of the trait it declares, its types
+    /// nodes of `ctx`.
     ///
     /// # Errors
     ///
-    /// No library declaration owns its name.
-    pub fn place_trait(&mut self, declaration: TraitDeclaration) -> Result<(), String> {
-        let traits = &mut self.record_of(&declaration.name)?.lowered.traits;
+    /// No library declaration owns its name, or its form is refused.
+    pub fn place_trait(&mut self, ctx: &Context, declared: DeclaredTrait) -> Result<(), String> {
+        let form = TraitForm::of(ctx, &declared)
+            .map_err(|error| unplaced(ctx, &declared.declaration.name, &error))?;
+        let declaration = declared.declaration;
+        let DeclarationRecord { lowered, forms, .. } = self.record_of(&declaration.name)?;
+        let traits = &mut lowered.traits;
         let position = traits
             .binary_search_by(|placed| placed.name.as_bytes().cmp(declaration.name.as_bytes()))
             .err()
             .ok_or_else(|| format!("trait `{}` is placed twice", declaration.name))?;
         traits.insert(position, declaration);
+        forms.traits.insert(position, form);
         Ok(())
     }
 
@@ -1503,8 +1543,7 @@ impl DeclarationRecords {
     ///
     /// # Errors
     ///
-    /// A record that does not encode, whose declarations do not import, or
-    /// whose names or masks would not join back from the directory, a module
+    /// A record that does not encode, or whose names or masks would not join back from the directory, a module
     /// recorded twice or not under
     /// `root`, a declaration of no recorded module, a name two
     /// declarations hold, a body no declaration declares, or a declared
@@ -1618,8 +1657,8 @@ impl DeclarationRecords {
             let mut bytes = postcard::to_stdvec(&record.lowered)
                 .map_err(|error| format!("the declarations of `{name}` do not encode: {error}"))?;
             let forms_start = bytes.len();
-            let forms = DeclarationForms::of(ctx, &record.lowered)
-                .and_then(|forms| section.record(ctx, &forms.without_names()))
+            let forms = section
+                .record(ctx, &record.forms.without_names())
                 .map_err(|error| format!("the ops of `{name}` do not encode: {error}"))?;
             bytes.extend_from_slice(&forms);
             let residue = bytes.len();
@@ -1857,18 +1896,6 @@ fn declaration_candidates(name: &str) -> impl Iterator<Item = &str> {
     .chain(enclosing)
 }
 
-/// The forms of `declarations`, each made by `form`.
-fn collected<D, F>(
-    ctx: &Context,
-    declarations: &[D],
-    form: impl Fn(&Context, &D) -> pliron::result::Result<F>,
-) -> pliron::result::Result<Vec<F>> {
-    declarations
-        .iter()
-        .map(|declaration| form(ctx, declaration))
-        .collect()
-}
-
 /// A declaration's forms, each taken by the directory row that places it.
 struct PlacedForms {
     structs: Vec<Option<StructForm>>,
@@ -1906,6 +1933,11 @@ fn place<F>(
                 .ok_or_else(unplaced)
         })
         .transpose()
+}
+
+/// Why the declaration `name` has no form.
+fn unplaced(ctx: &Context, name: &str, error: &pliron::result::Error) -> String {
+    format!("the declaration of `{name}` has no op: {}", error.disp(ctx))
 }
 
 /// The value at the function index `index` in `entries`, which are sorted

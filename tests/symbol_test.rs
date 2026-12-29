@@ -8,6 +8,7 @@ mod module_ops;
 
 use mojito::Ty;
 use mojito::declarations::Declarations;
+use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::symbol_ref::SymbolRef;
 use std::collections::HashSet;
@@ -53,11 +54,10 @@ fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
         .collect()
 }
 
-/// The declarations of `program`.
-fn declared(program: &[mojito::Stmt]) -> Declarations {
-    let ctx = registered_context();
-    let checked = mojito::check_program(&ctx, program).expect("type error");
-    mojito::emit::declare_program(&ctx, &checked, None).declarations
+/// The declarations of `program`, their types nodes of `ctx`.
+fn declared(ctx: &mut Context, program: &[mojito::Stmt]) -> Declarations {
+    let checked = mojito::check_program(ctx, program).expect("type error");
+    mojito::emit::declare_program(ctx, &checked, None).declarations
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn overloaded_trait_requirements_get_qualified_names() {
          \x20       return b.copy()\n\
          \x20   def size(self) -> Int:\n\
          \x20       return 0\n";
-    let declarations = declared(&linked_program(src));
+    let declarations = declared(&mut registered_context(), &linked_program(src));
     for symbol in [
         "Picker.pick$ov$T$Copyable",
         "Picker.pick$ov$T$Copyable$T$Copyable",
@@ -236,7 +236,7 @@ fn overloaded_struct_methods_own_distinct_binders_numbered_past_origins() {
          \x20       return a.copy()\n\
          \x20   def view[o: Origin, U: Copyable](self, a: U) -> U:\n\
          \x20       return a.copy()\n";
-    let declarations = declared(&linked_program(src));
+    let declarations = declared(&mut registered_context(), &linked_program(src));
     let owners: Vec<String> = ["Box.pick$ov$T$Copyable", "Box.pick$ov$T$Copyable$Int"]
         .into_iter()
         .map(|symbol| {
@@ -615,9 +615,10 @@ fn overloaded_generic_binders_are_declaration_relative() {
     // signature is typed; the symbol its typed signature spells names the
     // declaration and owns no binder.
     for src in [STRUCT_ARGUMENT_PAIRS, STRUCT_ALIAS_OVERLOADS] {
-        let declarations = declared(&linked_program(src));
+        let declarations = declared(&mut registered_context(), &linked_program(src));
         let mut overloads = 0;
-        for declaration in &declarations.functions {
+        for declared in &declarations.functions {
+            let declaration = &declared.declaration;
             let name = &declaration.lowered_name;
             for decl in &declaration.param_decls {
                 let owner = &*decl.id().owner;
@@ -1055,7 +1056,8 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
     mojito::ast::stamp_source(&mut unreached, "/library/b.mojo");
     library.extend(unreached);
     let declaring = DeclaringModules::of(&library).expect("one module per name");
-    let declarations = declared(&library);
+    let mut ctx = registered_context();
+    let declarations = declared(&mut ctx, &library);
     let mut records = DeclarationRecords {
         modules: ["a", "b"]
             .map(|name| PackagedModule {
@@ -1068,17 +1070,17 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
         declaring,
         ..DeclarationRecords::default()
     };
-    for declaration in declarations.functions {
-        if declaration.lowered_name.starts_with("pick") || declaration.lowered_name == "solo" {
-            records.place_function(declaration).expect("placed");
+    for declared in declarations.functions {
+        let name = &declared.declaration.lowered_name;
+        if name.starts_with("pick") || name == "solo" {
+            records.place_function(&ctx, declared).expect("placed");
         }
     }
     records
         .place_constant("N", mojito::IntLiteral::from(2_i64))
         .expect("a library declaration");
     let package = Arc::new(
-        PackageDeclarations::of_records(&registered_context(), || Ok(records))
-            .expect("the records encode"),
+        PackageDeclarations::of_records(&ctx, || Ok(records)).expect("the records encode"),
     );
     let scope = PackageScope::new(
         Arc::clone(&package),
@@ -1133,16 +1135,17 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
         declaring: DeclaringModules::of(&library).expect("one module per name"),
         ..DeclarationRecords::default()
     };
-    let declarations = declared(&library);
+    let mut ctx = registered_context();
+    let declarations = declared(&mut ctx, &library);
     let mut functions: Vec<_> = declarations
         .functions
         .into_iter()
-        .filter(|declaration| declaration.lowered_name.starts_with("pick"))
+        .filter(|declared| declared.declaration.lowered_name.starts_with("pick"))
         .collect();
     let last = functions.pop().expect("two overloads");
-    let picked = functions[0].lowered_name.clone();
-    for declaration in functions {
-        records.place_function(declaration).expect("placed");
+    let picked = functions[0].declaration.lowered_name.clone();
+    for declared in functions {
+        records.place_function(&ctx, declared).expect("placed");
     }
     let one = mojito::IntLiteral::from(1_i64);
     assert!(records.place_constant("S.get", one.clone()).is_err());
@@ -1160,9 +1163,12 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
     records
         .place_transfer_effects(&picked, Vec::new())
         .expect("a function of its record");
-    assert!(records.place_function(last).is_err(), "after a summary");
-    let package = PackageDeclarations::of_records(&registered_context(), || Ok(records))
-        .expect("the records encode");
+    assert!(
+        records.place_function(&ctx, last).is_err(),
+        "after a summary"
+    );
+    let package =
+        PackageDeclarations::of_records(&ctx, || Ok(records)).expect("the records encode");
     let lowered = package.lowered_owning(&picked).expect("a record");
     assert!(lowered.transfer_effects(&picked).is_some());
     assert!(lowered.call_through_effects(&picked).is_none());
@@ -1201,17 +1207,19 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
         declaring: DeclaringModules::of(&library).expect("one module per name"),
         ..DeclarationRecords::default()
     };
-    let declarations = declared(&library);
+    let mut ctx = registered_context();
+    let declarations = declared(&mut ctx, &library);
     let mut names = Vec::new();
-    for declaration in declarations.functions {
-        if declaration.lowered_name.starts_with(['f', 'g']) {
-            names.push(declaration.lowered_name.clone());
-            records.place_function(declaration).expect("placed");
+    for declared in declarations.functions {
+        let name = &declared.declaration.lowered_name;
+        if name.starts_with(['f', 'g']) {
+            names.push(name.clone());
+            records.place_function(&ctx, declared).expect("placed");
         }
     }
     names.sort();
-    let package = PackageDeclarations::of_records(&registered_context(), || Ok(records))
-        .expect("the records encode");
+    let package =
+        PackageDeclarations::of_records(&ctx, || Ok(records)).expect("the records encode");
     let prefixed = |prefix: &str| -> Vec<String> {
         package
             .functions_prefixed(prefix)

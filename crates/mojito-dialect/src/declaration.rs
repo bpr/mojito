@@ -5,10 +5,20 @@
 //! declaration, with the parts one is made of: a struct's conformances and
 //! its explicit-destruction obligation, a parameter's constant default, and a
 //! callable's loan-transfer effects.
+//!
+//! What a declaration says of its names, conventions, markers, and rows needs
+//! no context ([`FunctionDeclaration`], [`StructDeclaration`],
+//! [`TraitDeclaration`]). Its types are nodes of one, so a program holds them
+//! beside it ([`DeclaredFunction`], [`DeclaredStruct`], [`DeclaredTrait`]),
+//! and a package's are read from its declaration's form
+//! ([`crate::package_declarations::DeclarationForms`]).
 
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::param_list::Parameter;
-use crate::kgen::types::{ParamType, ParamTypeBody};
+use crate::kgen::pog::ArgDefaultKey;
+use crate::kgen::types::{NoneType, ParamType, ParamTypeBody};
+use crate::lit::types::RefType;
+use crate::mojito::PayloadAssociatedType;
 use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, Expr, ExprKind, PrefixOp};
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_common::error::TypeError;
@@ -16,17 +26,121 @@ use mojito_symbol::symbol::{
     OverloadFamily, OverloadSets, SignatureKey, TRAIT_DISPATCH, method_symbol, overload_family,
     split_method_symbol,
 };
-use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
-use mojito_types::param_expr::{ParamExpr, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    ApplicationArgument, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, substitute_origin_params,
-};
+use mojito_types::origin::{Mutability, RefTy};
+use mojito_types::param_expr::ParamExpr;
+use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+/// The types of a function's or a trait requirement's signature, as its op's
+/// `!kgen.func` holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionTypes {
+    /// Each runtime parameter's declared type, as upstream's function type
+    /// types its input. A `ref` argument's is its `!lit.ref<T, o>`, its
+    /// origin the binder or origin its clause names and its mutability the
+    /// clause's; a `mut` one's, and a memory-only one's of any other
+    /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
+    /// origin.
+    pub parameters: Vec<TypeHandle>,
+    /// The positional collector's element type.
+    pub variadic: Option<TypeHandle>,
+    /// The keyword collector's element type.
+    pub kw_variadic: Option<TypeHandle>,
+    /// The declared result type: a `ref` result's is its `!lit.ref<T, o>`,
+    /// its origin the binder, argument, or origin its clause names and its
+    /// mutability the clause's.
+    pub result: TypeHandle,
+    /// What a typed `raises` names.
+    pub error: Option<TypeHandle>,
+    /// The type a method's `self` is declared with (`self: Span[U, _]`), as
+    /// upstream types argument 0, inside the `!lit.ref` of a by-address one,
+    /// and `Self` when it declares none. Present exactly when the declaration
+    /// has a receiver.
+    pub receiver: Option<TypeHandle>,
+    /// Each parameter's default attribute: what a call leaving its slot out
+    /// materializes. A trait requirement with a body holds none here; its
+    /// member function declares them.
+    pub defaults: Vec<Option<ArgDefaultKey>>,
+}
+
+impl FunctionTypes {
+    /// The types of a signature taking `parameters`, none defaulted, and
+    /// returning `result`, with no receiver, collector, or error.
+    pub fn positional(parameters: Vec<TypeHandle>, result: TypeHandle) -> Self {
+        Self {
+            defaults: vec![None; parameters.len()],
+            parameters,
+            variadic: None,
+            kw_variadic: None,
+            result,
+            error: None,
+            receiver: None,
+        }
+    }
+}
+
+/// A function a program declares.
+#[derive(Debug, Clone)]
+pub struct DeclaredFunction {
+    pub declaration: FunctionDeclaration,
+    pub types: FunctionTypes,
+}
+
+impl DeclaredFunction {
+    /// A free function `lowered_name` of required positional parameters
+    /// `params` under the default convention, returning `result` without
+    /// raising.
+    pub fn positional(
+        lowered_name: &str,
+        params: impl IntoIterator<Item = (String, TypeHandle)>,
+        result: TypeHandle,
+    ) -> Self {
+        let (names, parameters): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+        Self {
+            declaration: FunctionDeclaration::positional(lowered_name, names),
+            types: FunctionTypes::positional(parameters, result),
+        }
+    }
+}
+
+/// The types of a struct's declaration, as its op's body and its
+/// `mojito.struct_decl` hold them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StructTypes {
+    pub fields: Vec<(String, TypeHandle)>,
+    /// The struct's unparameterized associated types (`Element` of `List`),
+    /// sorted by member, each over the struct's own binders: the elaborator
+    /// solves `C.Element` from them once `C` is bound to an instance, so
+    /// elaborated ops carry none.
+    pub associated: Vec<(String, TypeHandle)>,
+    /// The struct's parameterized associated types (`IteratorType[o]` of
+    /// `List`), sorted by member: the elaborator answers
+    /// `C.IteratorType[origin_of(xs)]` from them once `C` is bound to an
+    /// instance, so elaborated ops carry none.
+    pub parameterized: Vec<PayloadAssociatedType>,
+}
+
+/// A struct a program declares.
+#[derive(Debug, Clone)]
+pub struct DeclaredStruct {
+    pub declaration: StructDeclaration,
+    pub types: StructTypes,
+}
+
+/// A trait a program declares.
+#[derive(Debug, Clone)]
+pub struct DeclaredTrait {
+    pub declaration: TraitDeclaration,
+    /// The types of each requirement's signature, aligned with
+    /// [`TraitDeclaration::requirements`], `Self` spelled `kgen.param<Self>`.
+    pub requirements: Vec<FunctionTypes>,
+}
+
+/// What a struct's declaration says beside its types ([`StructTypes`]).
+///
 /// A package stores each one as a bytecode record, its sets and maps
 /// written sorted, so equal declarations encode equal bytes.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -39,7 +153,6 @@ pub struct StructDeclaration {
     /// (`std.collections.list`, an entry module's file stem), which
     /// qualifies its name in `reflect[T].name()`.
     pub module: String,
-    pub fields: Vec<(String, Ty)>,
     pub param_decls: Vec<ParamDecl>,
     /// The struct's named destructors (`deinit self` methods), beside
     /// whether each raises.
@@ -71,7 +184,7 @@ pub struct StructDeclaration {
     /// `TrivialRegisterPassable` with no condition, directly or through a
     /// refining trait: upstream's declaration-level register-passability,
     /// by which `LowerKGENToLLVM` holds a one-field struct as its field
-    /// (`Declarations::register_field`). It is decided on the template,
+    /// (`TypeDeclInfo::register_field`). It is decided on the template,
     /// before the elaborator decides an instance's conditional
     /// [`Self::declared`] rows, and every instance keeps the template's
     /// answer.
@@ -84,17 +197,6 @@ pub struct StructDeclaration {
     /// prices.
     #[serde(default)]
     pub transparent_wrapper: bool,
-    /// The struct's unparameterized associated types (`Element` of `List`),
-    /// sorted by member, each over the struct's own binders: the elaborator
-    /// solves `C.Element` from them once `C` is bound to an instance, so
-    /// elaborated ops carry none. Members with parameters of their own are
-    /// [`Self::parameterized_associated_types`].
-    pub associated_types: Vec<(String, Ty)>,
-    /// The struct's parameterized associated types (`IteratorType[o]` of
-    /// `List`), sorted by member: the elaborator answers
-    /// `C.IteratorType[origin_of(xs)]` from them once `C` is bound to an
-    /// instance, so elaborated ops carry none.
-    pub parameterized_associated_types: Vec<ParameterizedAssociatedType>,
     /// The struct's compile-time value members (`K` of `comptime K = 7`),
     /// sorted by member, each a parameter expression over the struct's own
     /// binders: the elaborator answers `T.K` from them once `T` is bound to an
@@ -134,38 +236,6 @@ pub struct StructDeclaration {
     pub witness_tables: Vec<WitnessTable>,
 }
 
-/// An associated type with parameters of its own (`comptime
-/// IteratorType[mut: Bool, //, o: Origin[mut=mut]] = _ListIter[Self.T, o]`):
-/// its template over the struct's binders and its own.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ParameterizedAssociatedType {
-    pub name: String,
-    /// Every parameter the member declares, its infer-only `mut=` binders
-    /// included, in declaration order, as upstream's application carries
-    /// its whole list.
-    pub params: Vec<AssociatedParameter>,
-    pub template: Ty,
-}
-
-/// What [`StructDeclaration::associated_member`] finds.
-///
-/// It is the member's template with every origin it binds substituted,
-/// and its type and value parameters beside the application's arguments,
-/// which the caller binds with the struct's own parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssociatedMember {
-    pub template: Ty,
-    pub types: Vec<(ParamRef, Ty)>,
-    pub values: Vec<(ParamRef, ParamExpr)>,
-}
-
-/// Why [`StructDeclaration::associated_member`] cannot apply a member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssociatedLookupError {
-    /// An argument whose kind is not its parameter's.
-    Mismatch,
-}
-
 /// A compile-time value member with parameters of its own, upstream's
 /// generator.
 ///
@@ -177,19 +247,6 @@ pub struct ParameterizedAssociatedValue {
     pub name: String,
     pub params: Vec<ParamDecl>,
     pub body: ParamExpr,
-}
-
-/// One parameter of a [`ParameterizedAssociatedType`], keyed as its
-/// template names it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum AssociatedParameter {
-    /// A type parameter, by its binder.
-    Type(ParamRef),
-    /// A value parameter, an origin's `mut=` binder included, by its
-    /// binder.
-    Value(ParamRef),
-    /// An origin parameter, by the id its template's `Origin::Param` holds.
-    Origin(OriginParamId),
 }
 
 /// One entry of [`StructDeclaration::members`]: a member's key and the
@@ -206,18 +263,6 @@ pub struct StructMember {
 }
 
 impl StructDeclaration {
-    /// The type of `self` in a member of struct `name` declaring
-    /// `parameters`, upstream's `Self`: the struct applied to every
-    /// declared parameter ([`ParamDecl::self_arguments`]), which each
-    /// instance substitutes as any other type.
-    pub fn self_type(name: &str, parameters: &[ParamDecl]) -> Ty {
-        TyKind::Struct(
-            mojito_types::symbol_ref::SymbolRef::new(name),
-            ParamDecl::self_arguments(parameters),
-        )
-        .into()
-    }
-
     /// The binders an instance binds by position, in declared order
     /// ([`ParamDecl::argument_binders`]): an instance carries its origins
     /// as a tail after them.
@@ -230,23 +275,6 @@ impl StructDeclaration {
         ParamDecl::argument_view(&self.param_decls)
     }
 
-    /// The binders an elaborated instance holds by position besides its
-    /// origins ([`ParamDecl::instance_view`]): the argument binders and each
-    /// origin's `mut=` binder, in declared order.
-    pub fn instance_view(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::instance_view(&self.param_decls)
-    }
-
-    /// The arguments `arguments`, an instance of the struct, give its
-    /// argument binders ([`Self::argument_view`]), position by position
-    /// ([`ParamDecl::instance_argument_view`]).
-    pub fn view_arguments<'a, A: ApplicationArgument>(
-        &self,
-        arguments: &'a [A],
-    ) -> std::borrow::Cow<'a, [A]> {
-        ParamDecl::instance_argument_view(&self.param_decls, arguments)
-    }
-
     /// The symbol of the struct's member keyed `member`, when it owns one:
     /// the first, for a generic member with several instances.
     pub fn member(&self, member: &str) -> Option<&str> {
@@ -254,15 +282,6 @@ impl StructDeclaration {
             .iter()
             .find(|entry| entry.member == member)
             .map(|entry| entry.symbol.as_str())
-    }
-
-    /// The entries of the member `base` (`__eq__`), each overload and
-    /// instance of it: those whose key's spelling before any `$` qualifier
-    /// is `base`.
-    pub fn members_of<'s>(&'s self, base: &str) -> impl Iterator<Item = &'s StructMember> {
-        self.members
-            .iter()
-            .filter(move |entry| entry.member.split('$').next().unwrap_or(&entry.member) == base)
     }
 
     /// Record `symbol` under the key `member`, keeping the table sorted by
@@ -292,100 +311,6 @@ impl StructDeclaration {
                 destructors: self.explicit_destructors.clone(),
                 fields: obligation.fields.clone(),
             })
-    }
-
-    /// The member witnessing the requirement whose dispatch symbol is
-    /// `requirement` (`__trait_dispatch.__len__$ov$SelfRead`).
-    ///
-    /// `None` when no declared conformance's table records it. Every table
-    /// that records the requirement names the same member, the dispatch
-    /// symbol spelling its signature.
-    pub fn witness(&self, requirement: &str) -> Option<&str> {
-        self.witness_tables
-            .iter()
-            .flat_map(|table| &table.witnesses)
-            .find(|witness| witness.requirement == requirement)
-            .map(|witness| witness.member.as_str())
-    }
-
-    /// The `__call__` witnessing the struct's `def(...)` conformance, the
-    /// one requirement of that function-type trait; `None` for a struct
-    /// declaring none.
-    ///
-    /// A call through a `def(...)` bound names the requirement under the
-    /// bound's own spelling of its signature, which a generic struct's
-    /// conformance spells over its parameters, so the conformance is found
-    /// by its trait, of which a struct declares at most one.
-    pub fn callable_witness(&self) -> Option<&str> {
-        self.witness_tables
-            .iter()
-            .find(|table| table.is_function_type())
-            .and_then(|table| table.witnesses.first())
-            .map(|witness| witness.member.as_str())
-    }
-
-    /// The associated member `name` of the struct at `arguments`, applied
-    /// to `args`: the conformance's witness for the alias, as upstream's
-    /// substitution finds it before it applies the struct's parameters.
-    ///
-    /// `None` when the struct declares no member `name` taking `args.len()`
-    /// arguments, one per declared parameter. The member's own origin
-    /// parameters and the struct's own origins (each origin binder's, from
-    /// the instance's argument at its position) are substituted into the
-    /// template; a struct origin the arguments leave unbound stays an
-    /// `Origin::Param`. The member's type and value parameters come back
-    /// paired with their arguments, for the caller's substituter to bind
-    /// beside the struct's parameters.
-    ///
-    /// # Errors
-    ///
-    /// An argument whose kind is not its parameter's.
-    pub fn associated_member(
-        &self,
-        arguments: &[TyArg],
-        name: &str,
-        args: &[TyArg],
-    ) -> Option<Result<AssociatedMember, AssociatedLookupError>> {
-        let mut origins: HashMap<u32, Origin> =
-            ParamDecl::instance_origins(&self.param_decls, arguments)
-                .map(|(id, origin)| (id.0, origin.clone()))
-                .collect();
-        let mut types = Vec::new();
-        let mut values = Vec::new();
-        let template = if args.is_empty()
-            && let Some((_, member)) = self
-                .associated_types
-                .iter()
-                .find(|(member, _)| member == name)
-        {
-            member
-        } else {
-            let member = self
-                .parameterized_associated_types
-                .iter()
-                .find(|member| member.name == name)
-                .filter(|member| member.params.len() == args.len())?;
-            for (param, arg) in member.params.iter().zip(args) {
-                match (param, arg) {
-                    (AssociatedParameter::Origin(id), TyArg::Origin(origin, ..)) => {
-                        origins.insert(id.0, origin.clone());
-                    }
-                    (AssociatedParameter::Type(binder), TyArg::Ty(ty)) => {
-                        types.push((binder.clone(), ty.clone()));
-                    }
-                    (AssociatedParameter::Value(binder), TyArg::Val(argument)) => {
-                        values.push((binder.clone(), argument.clone()));
-                    }
-                    _ => return Some(Err(AssociatedLookupError::Mismatch)),
-                }
-            }
-            &member.template
-        };
-        Some(Ok(AssociatedMember {
-            template: substitute_origin_params(template, &origins),
-            types,
-            values,
-        }))
     }
 }
 
@@ -440,58 +365,19 @@ impl ExplicitDestroyInfo {
     /// The message of a struct `name` that is not `Deinitable` without
     /// declaring `@explicit_destroy`.
     pub fn default_message(name: &str) -> String {
-        let shown = mojito_types::types::unqualified_type_name(&Ty::new(
-            mojito_types::types::TyKind::Struct(SymbolRef::new(name), Vec::new()),
-        ));
+        let shown = mojito_types::types::unqualified_struct_name(name);
         format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-/// Literal value retained after semantic checking for declaration metadata.
+/// The literal a declaration's default folds to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CheckedConst {
     Int(mojito_common::literal::IntLiteral),
     Float(mojito_common::literal::FloatLiteral),
     Bool(bool),
     String(String),
     None,
-    /// A default that is an `@implicit` conversion of `arg`: the omitted-arg
-    /// slot materializes by running the converting constructor `target` on the
-    /// folded literal (e.g. a `None` default for an `Optional[T]` parameter runs
-    /// the empty-Optional constructor). Produced only when the checker recorded
-    /// an implicit conversion at the default expression's span.
-    Construct {
-        target: SymbolRef,
-        arg: Box<Self>,
-        /// The constructor parameter a numeric-literal `arg` materializes
-        /// at before the call, as a written conversion's literal source
-        /// does.
-        parameter: Option<Ty>,
-        /// The compile-time application the checker recorded for the
-        /// default's conversion call, over the binders of the declaration holding the default, which each
-        /// call that takes the slot substitutes, as upstream's default is an
-        /// expression whose call carries its own parameter attributes. Empty
-        /// for a constructor that declares no binders.
-        #[serde(default)]
-        instantiated_args: Vec<mojito_types::types::TyArg>,
-    },
-    /// A default that is neither a folded literal nor a conversion of one
-    /// (`String("a")`, `TWO + 1`): the emitter lowers the expression as the
-    /// zero-parameter function `function`, and each call that takes the slot
-    /// materializes its compile-time application, which the elaborator
-    /// evaluates once per instance, as upstream's call binding writes the
-    /// default's parameter expression into the call.
-    ///
-    /// `arguments` applies the function's own compile-time parameters, in
-    /// the order of its declaration, over the binders of the declaration
-    /// holding the default: a conformer's wrapper reaches its trait member's
-    /// default at the wrapper's instantiation of the member. Empty when the
-    /// default's owner declares the function, whose binders it binds by
-    /// identity.
-    Evaluate {
-        function: SymbolRef,
-        arguments: Vec<mojito_types::types::TyArg>,
-    },
 }
 
 impl CheckedConst {
@@ -513,14 +399,6 @@ impl CheckedConst {
                 _ => None,
             },
             _ => None,
-        }
-    }
-
-    /// The literal a conversion default converts, or the default itself.
-    pub fn unconverted(&self) -> &Self {
-        match self {
-            Self::Construct { arg, .. } => arg.unconverted(),
-            _ => self,
         }
     }
 }
@@ -589,14 +467,6 @@ pub struct WitnessTable {
     pub witnesses: Vec<Witness>,
 }
 
-impl WitnessTable {
-    /// Whether the conformance is to a function type
-    /// ([`spells_function_type`]) rather than to a declared trait.
-    pub fn is_function_type(&self) -> bool {
-        spells_function_type(&self.trait_name)
-    }
-}
-
 /// Whether the `trait_name` of a conformance spells a function type
 /// (`def(Int) -> Int`), which no declared trait's name does.
 pub fn spells_function_type(trait_name: &str) -> bool {
@@ -619,7 +489,7 @@ pub struct Witness {
 /// A trait declaration as a conformance decision and an overload lookup
 /// read it: its name, its compile-time parameters, the traits it refines,
 /// and its own requirements.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitDeclaration {
     /// A package record leaves it to its declaration's directory row, so
     /// no other encoding may rely on it.
@@ -668,17 +538,6 @@ impl TraitDeclaration {
 
     /// The type trait `name`'s members name `Self` by: its
     /// [`Self::self_binder`]'s parameter type.
-    pub fn self_type(name: &str) -> Ty {
-        mojito_types::types::TyKind::Param {
-            binder: Self::self_binder(name).binder(),
-            bounds: vec![name.to_string()],
-            callable_bound: None,
-            trait_param: None,
-        }
-        .into()
-    }
-
-    /// [`Self::self_type`] as the dialects hold it.
     pub fn self_handle(ctx: &Context, name: &str) -> TypeHandle {
         let own = ParamTypeBody::Binder {
             binder: PayloadBinder::from_ref(&Self::self_binder(name).binder()),
@@ -723,44 +582,14 @@ impl TraitDeclaration {
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
-                    requirements: (name == "Copyable")
-                        .then(|| {
-                            [
-                                TraitDeclaration::copy_initializer().clone(),
-                                TraitRequirement {
-                                    name: "copy".to_string(),
-                                    arity: 0,
-                                    dispatch: method_symbol(
-                                        TRAIT_DISPATCH,
-                                        "copy",
-                                        &SignatureKey::from_tys([]),
-                                    ),
-                                    param_names: Vec::new(),
-                                    param_types: Vec::new(),
-                                    defaults: Vec::new(),
-                                    param_conventions: Vec::new(),
-                                    variadic_index: None,
-                                    required: Vec::new(),
-                                    positional_only: None,
-                                    keyword_only: None,
-                                    variadic: None,
-                                    kw_variadic: None,
-                                    variadic_convention: None,
-                                    receiver_convention: None,
-                                    receiver_ref: Some(read_self()),
-                                    implicit_origins: 1,
-                                    param_decls: Vec::new(),
-                                    return_type: Ty::self_type(),
-                                },
-                            ]
-                        })
-                        .into_iter()
-                        .flatten()
-                        .chain(
-                            (name == "Deinitable")
-                                .then(|| TraitDeclaration::deinitializer().clone()),
-                        )
-                        .collect(),
+                    requirements: match name {
+                        "Copyable" => vec![
+                            TraitDeclaration::copy_initializer().clone(),
+                            copy_requirement(),
+                        ],
+                        "Deinitable" => vec![TraitDeclaration::deinitializer().clone()],
+                        _ => Vec::new(),
+                    },
                 })
                 .collect()
         });
@@ -768,14 +597,34 @@ impl TraitDeclaration {
             .iter()
             .find(|declaration| declaration.name == name)
     }
+
+    /// The types of each requirement [`Self::lifecycle`]'s declaration of
+    /// `name` lists, in its order.
+    pub fn lifecycle_types(ctx: &Context, name: &str) -> Option<Vec<FunctionTypes>> {
+        let own = ParamType::get(ctx, ParamTypeBody::SelfType).into();
+        let requirement = |parameters, result| FunctionTypes {
+            receiver: Some(own),
+            ..FunctionTypes::positional(parameters, result)
+        };
+        let none = NoneType::get(ctx).into();
+        Self::lifecycle(name).map(|_| match name {
+            "Copyable" => vec![
+                requirement(vec![RefType::implicit(ctx, own, 0, false)], none),
+                requirement(Vec::new(), own),
+            ],
+            "Deinitable" => vec![requirement(Vec::new(), none)],
+            _ => Vec::new(),
+        })
+    }
 }
 
-/// One requirement of a trait declaration, a bodyless method declaration.
+/// One requirement of a trait declaration, a bodyless method declaration,
+/// beside its types ([`FunctionTypes`]).
 ///
 /// Upstream's trait declares each, so a call through a bound passes its
 /// arguments by the requirement's conventions as a concrete call does by
 /// its callee's.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitRequirement {
     pub name: String,
     /// How many parameters it spells, its receiver aside, as the overload
@@ -785,28 +634,17 @@ pub struct TraitRequirement {
     /// (`__trait_dispatch.sh$ov$Int`).
     pub dispatch: String,
     pub param_names: Vec<String>,
-    /// Its parameter types, `Self` spelled `TyKind::SelfType`.
-    pub param_types: Vec<Ty>,
-    /// Each parameter's default attribute, as a function declaration's
-    /// ([`FunctionDeclaration::defaults`]): what a call through a bound
-    /// leaving the slot out materializes, whatever the witness declares.
-    /// A requirement with a body holds none here; its member function
-    /// declares them.
-    pub defaults: Vec<Option<CheckedConst>>,
     pub param_conventions: Vec<Option<ArgConvention>>,
     pub variadic_index: Option<usize>,
     /// Its call shape beside the parameters: which of them a call must
-    /// pass, where positional and keyword-only ones start, and its
-    /// positional and keyword collectors' element types, by which a call
+    /// pass, where positional and keyword-only ones start, its positional
+    /// collector, and whether it declares a keyword one, by which a call
     /// through a bound binds its arguments and builds its collector.
     pub required: Vec<bool>,
     pub positional_only: Option<usize>,
     pub keyword_only: Option<usize>,
-    pub variadic: Option<Ty>,
-    pub kw_variadic: Option<Ty>,
-    /// The positional collector's convention, which makes it an owned
-    /// `VariadicList` when `var`.
-    pub variadic_convention: Option<ArgConvention>,
+    pub variadic: Option<DeclaredCollector>,
+    pub has_kw_variadic: bool,
     /// Its receiver's declared convention (`var self`, `mut self`), `None`
     /// for a `read` one, by which a call through a bound passes, borrows,
     /// or consumes its receiver as a concrete call does by its callee's.
@@ -819,8 +657,6 @@ pub struct TraitRequirement {
     pub implicit_origins: u32,
     /// Its own compile-time parameters, the whole declared list.
     pub param_decls: Vec<ParamDecl>,
-    /// Its result type, `Self` spelled `TyKind::SelfType`.
-    pub return_type: Ty,
 }
 
 impl TraitRequirement {
@@ -829,8 +665,8 @@ impl TraitRequirement {
     pub fn call_layout(&self) -> CallLayout {
         CallLayout::new(
             self.param_names.len(),
-            self.variadic.as_ref().map(|_| self.variadic_index),
-            self.kw_variadic.is_some(),
+            self.variadic.map(|_| self.variadic_index),
+            self.has_kw_variadic,
         )
     }
 }
@@ -861,6 +697,15 @@ impl ExplicitDestroyObligation {
     }
 }
 
+/// A collector a signature declares, which `param_names` and
+/// `param_conventions` leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclaredCollector {
+    /// A `var` one owns what it collects.
+    pub convention: Option<ArgConvention>,
+}
+
+/// What a function's declaration says beside its types ([`FunctionTypes`]).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FunctionDeclaration {
     /// A package record leaves it to the function's directory row, so no
@@ -868,24 +713,12 @@ pub struct FunctionDeclaration {
     #[serde(skip)]
     pub lowered_name: String,
     pub param_names: Vec<String>,
-    /// Each runtime parameter's declared type, as upstream's function type
-    /// types its input. A `ref` argument's is its `!lit.ref<T, o>`, its
-    /// origin the binder or origin its clause names and its mutability the
-    /// clause's; a `mut` one's, and a memory-only one's of any other
-    /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
-    /// origin ([`Origin::Implicit`]). [`Self::value_ty`] reads `T`.
-    pub param_types: Vec<Ty>,
-    pub defaults: Vec<Option<CheckedConst>>,
     pub required: Vec<bool>,
-    pub variadic: Option<Ty>,
-    /// Declared convention of the positional variadic collector. Kept
-    /// independently because it is not represented in `param_conventions`.
-    pub variadic_convention: Option<ArgConvention>,
+    /// Its positional collector, `*args` ([`FunctionTypes::variadic`]).
+    pub variadic: Option<DeclaredCollector>,
     pub variadic_index: Option<usize>,
-    pub kw_variadic: Option<Ty>,
-    /// Declared convention of the keyword variadic collector. Kept
-    /// independently because it is not represented in `param_conventions`.
-    pub kw_variadic_convention: Option<ArgConvention>,
+    /// Its keyword collector, `**kwargs` ([`FunctionTypes::kw_variadic`]).
+    pub kw_variadic: Option<DeclaredCollector>,
     pub positional_only: Option<usize>,
     pub keyword_only: Option<usize>,
     pub param_decls: Vec<ParamDecl>,
@@ -896,19 +729,14 @@ pub struct FunctionDeclaration {
     /// Declared convention of that implicit method receiver.
     pub receiver_convention: Option<ArgConvention>,
     /// Declared conventions of the explicit runtime parameters, aligned with
-    /// `param_types`. Effective per-call `ref` access may narrow to `Read`.
+    /// `param_names`. Effective per-call `ref` access may narrow to `Read`.
     pub param_conventions: Vec<Option<ArgConvention>>,
-    /// The declared result type, as upstream's function type types its
-    /// result: a `ref` result's is its `!lit.ref<T, o>`, its origin the
-    /// binder, argument, or origin its clause names and its mutability the
-    /// clause's. [`Self::result_ty`] reads `T`.
-    pub ret_ty: Ty,
     /// How many implicit origins the signature declares, its receiver's
     /// first and its collectors' among them, upstream's
     /// `numImplicitOriginDecls`: `*[0,k]` names the `k`-th.
     pub implicit_origins: u32,
-    /// Upstream's `refresult` effect: whether a `ref` clause makes `ret_ty` a
-    /// `!lit.ref`. A function may return a `!lit.ref` as its value, so the
+    /// Upstream's `refresult` effect: whether a `ref` clause makes
+    /// [`FunctionTypes::result`] a `!lit.ref`. A function may return a `!lit.ref` as its value, so the
     /// type alone does not say it.
     pub returns_reference: bool,
     /// How the result is passed: [`ResultConvention::Slot`] when it is in
@@ -916,19 +744,14 @@ pub struct FunctionDeclaration {
     /// input after every argument, the body's last parameter slot
     /// ([`SlotParameter::Result`]), which the result initializes and a
     /// lowered call passes the address of. Otherwise the function returns
-    /// `ret_ty` as its value. An initializer's `out self` is its result,
-    /// `ret_ty` its struct: in memory when the struct is not
+    /// its result as its value. An initializer's `out self` is its result,
+    /// typed its struct: in memory when the struct is not
     /// register-passable or the initializer raises.
     #[serde(default)]
     pub result_convention: ResultConvention,
-    /// Checked raising contract and its declared error type.
+    /// Checked raising contract, whose declared error type is
+    /// [`FunctionTypes::error`].
     pub raises: bool,
-    pub error_ty: Option<Ty>,
-    /// The type a method's `self` is declared with (`self: Span[U, _]`), as
-    /// upstream types argument 0, inside the `!lit.ref` of a by-address one.
-    /// `None` when it is the method's struct applied to its own parameters,
-    /// or its trait's `Self`.
-    pub receiver_ty: Option<Ty>,
     /// The `!lit.ref<Self, o>` type of a receiver taken by address, as
     /// upstream types argument 0: a `ref` one's over the binder or origin
     /// its clause names, at the clause's mutability, a `mut` one's and a
@@ -958,40 +781,27 @@ pub struct FunctionDeclaration {
 }
 
 impl FunctionDeclaration {
-    /// A free function `lowered_name` of required positional parameters
-    /// `params` under the default convention, returning `ret_ty` without
-    /// raising.
-    pub fn positional(
-        lowered_name: &str,
-        params: impl IntoIterator<Item = (String, Ty)>,
-        ret_ty: Ty,
-    ) -> Self {
-        let (param_names, param_types): (Vec<_>, Vec<_>) = params.into_iter().unzip();
-        let count = param_types.len();
+    /// A free function `lowered_name` of the required positional parameters
+    /// `param_names` under the default convention, which does not raise.
+    pub fn positional(lowered_name: &str, param_names: Vec<String>) -> Self {
+        let count = param_names.len();
         Self {
             lowered_name: lowered_name.to_string(),
             param_names,
-            param_types,
-            defaults: vec![None; count],
             required: vec![true; count],
             variadic: None,
-            variadic_convention: None,
             variadic_index: None,
             kw_variadic: None,
-            kw_variadic_convention: None,
             positional_only: None,
             keyword_only: None,
             param_decls: Vec::new(),
             has_receiver: false,
             receiver_convention: None,
             param_conventions: vec![None; count],
-            ret_ty,
             implicit_origins: 0,
             returns_reference: false,
             result_convention: ResultConvention::Direct,
             raises: false,
-            error_ty: None,
-            receiver_ty: None,
             receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
@@ -1027,55 +837,6 @@ impl FunctionDeclaration {
         ParamDecl::mutability_binders(&self.param_decls)
     }
 
-    /// The value type of the runtime parameter at `index`: a by-address
-    /// argument's referent, every other one's declared type.
-    pub fn value_ty(&self, index: usize) -> Option<&Ty> {
-        self.param_types.get(index).map(|ty| {
-            self.ref_argument(index)
-                .map_or(ty, |reference| &reference.referent)
-        })
-    }
-
-    /// [`Self::value_ty`] of every runtime parameter, in order.
-    pub fn value_types(&self) -> Vec<Ty> {
-        (0..self.param_types.len())
-            .filter_map(|index| self.value_ty(index).cloned())
-            .collect()
-    }
-
-    /// The type of the value the function returns: a `ref` result's
-    /// referent, every other one's declared type.
-    pub fn result_ty(&self) -> &Ty {
-        match self.ret_ty.kind() {
-            TyKind::Ref(reference) if self.returns_reference => &reference.referent,
-            _ => &self.ret_ty,
-        }
-    }
-
-    /// The `!lit.ref` type of the runtime parameter at `index` when it is
-    /// typed as an address: a `ref` argument, or a `mut` or `read` one over
-    /// its implicit origin. A `read` parameter of a reference type is typed
-    /// by its value.
-    pub fn ref_argument(&self, index: usize) -> Option<&RefTy> {
-        let convention = self.param_conventions.get(index).copied().flatten();
-        self.param_types.get(index)?.argument_reference(convention)
-    }
-
-    /// Whether the runtime parameter at `index` writes through its retained
-    /// caller place: a `mut`, `var`, or `deinit` argument, or a `ref` one
-    /// whose type is statically mutable. A `ref` under an immutable or
-    /// parametric mutability only reads (its body cannot prove more), so a
-    /// place lent to it stays a shared access for loan checking.
-    pub fn writes(&self, index: usize) -> bool {
-        match self.param_conventions.get(index).copied().flatten() {
-            Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
-            Some(ArgConvention::Ref) => self.ref_argument(index).is_some_and(|reference| {
-                reference.mutability == mojito_types::origin::Mutability::Mutable
-            }),
-            _ => false,
-        }
-    }
-
     /// Whether the compiler synthesized the function for a struct that
     /// declares none ([`FunctionProvenance::Synthesized`]).
     pub fn is_synthesized(&self) -> bool {
@@ -1093,7 +854,7 @@ impl FunctionDeclaration {
     /// How many parameters the function's source spells, its receiver
     /// aside: the runtime ones and each variadic collector.
     pub fn source_arity(&self) -> usize {
-        self.param_types.len()
+        self.param_names.len()
             + usize::from(self.variadic.is_some())
             + usize::from(self.kw_variadic.is_some())
     }
@@ -1131,7 +892,7 @@ impl FunctionDeclaration {
     pub fn call_layout(&self) -> CallLayout {
         CallLayout::new(
             self.param_names.len(),
-            self.variadic.as_ref().map(|_| self.variadic_index),
+            self.variadic.map(|_| self.variadic_index),
             self.kw_variadic.is_some(),
         )
     }
@@ -1341,12 +1102,12 @@ impl InlineLevel {
 /// A trait's requirement set is its declaration's, which its member
 /// functions do not restate ([`OverloadSets::declared`]).
 pub fn declared_overloads(
-    functions: &[FunctionDeclaration],
-    structs: &[StructDeclaration],
-    traits: &[TraitDeclaration],
+    functions: &[DeclaredFunction],
+    structs: &[DeclaredStruct],
+    traits: &[DeclaredTrait],
 ) -> OverloadSets {
-    let requirements: Vec<(String, usize)> = traits
-        .iter()
+    let traits = || traits.iter().map(|declared| &declared.declaration);
+    let requirements: Vec<(String, usize)> = traits()
         .flat_map(|declaration| {
             declaration.requirements.iter().map(|requirement| {
                 (
@@ -1358,18 +1119,18 @@ pub fn declared_overloads(
         .collect();
     let provided: Vec<(String, usize)> = structs
         .iter()
-        .flat_map(|declaration| {
+        .flat_map(|DeclaredStruct { declaration, .. }| {
             declaration
                 .provided_defaults
                 .iter()
                 .map(|(method, arity)| (format!("{}.{method}", declaration.name), *arity))
         })
         .collect();
-    let is_trait = |owner: &str| traits.iter().any(|declaration| declaration.name == owner);
+    let is_trait = |owner: &str| traits().any(|declaration| declaration.name == owner);
     OverloadSets::declared(
         functions
             .iter()
-            .filter_map(FunctionDeclaration::overload_member)
+            .filter_map(|declared| declared.declaration.overload_member())
             .filter(|(family, _)| match family {
                 OverloadFamily::Method(name) => {
                     split_method_symbol(name).is_none_or(|(owner, _)| {
@@ -1411,21 +1172,38 @@ fn copy_initializer_requirement() -> TraitRequirement {
                 .with_keyword_names(vec!["copy".to_string()]),
         ),
         param_names: vec!["copy".to_string()],
-        param_types: vec![Ty::lit_ref(read_self())],
-        defaults: vec![None],
         param_conventions: vec![None],
         variadic_index: None,
         required: vec![true],
         positional_only: None,
         keyword_only: Some(0),
         variadic: None,
-        kw_variadic: None,
-        variadic_convention: None,
+        has_kw_variadic: false,
         receiver_convention: Some(ArgConvention::Out),
         receiver_ref: None,
         implicit_origins: 1,
         param_decls: Vec::new(),
-        return_type: Ty::none(),
+    }
+}
+
+/// `Copyable`'s `copy(self) -> Self`, with a `read` receiver.
+fn copy_requirement() -> TraitRequirement {
+    TraitRequirement {
+        name: "copy".to_string(),
+        arity: 0,
+        dispatch: method_symbol(TRAIT_DISPATCH, "copy", &SignatureKey::from_tys([])),
+        param_names: Vec::new(),
+        param_conventions: Vec::new(),
+        variadic_index: None,
+        required: Vec::new(),
+        positional_only: None,
+        keyword_only: None,
+        variadic: None,
+        has_kw_variadic: false,
+        receiver_convention: None,
+        receiver_ref: Some(read_self()),
+        implicit_origins: 1,
+        param_decls: Vec::new(),
     }
 }
 
@@ -1443,155 +1221,83 @@ fn deinitializer_requirement() -> TraitRequirement {
         arity: 0,
         dispatch: method_symbol(TRAIT_DISPATCH, "__deinit__", &SignatureKey::from_tys([])),
         param_names: Vec::new(),
-        param_types: Vec::new(),
-        defaults: Vec::new(),
         param_conventions: Vec::new(),
         variadic_index: None,
         required: Vec::new(),
         positional_only: None,
         keyword_only: None,
         variadic: None,
-        kw_variadic: None,
-        variadic_convention: None,
+        has_kw_variadic: false,
         receiver_convention: Some(ArgConvention::Deinit),
         receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
         implicit_origins: 1,
         param_decls: Vec::new(),
-        return_type: Ty::none(),
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    //! A struct's declaration as a test writes it.
+
     use super::*;
-    use mojito_types::ct::CtValue;
-    use mojito_types::param_expr::ParamContext;
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::TyKind;
+    use crate::mojito::PayloadAssociatedParameter;
+    use crate::types::import_type;
 
-    fn over(name: &str, origin: Origin) -> Ty {
-        TyKind::Struct(SymbolRef::new(name), vec![TyArg::origin(origin)]).into()
+    /// A struct's declaration, its types spelled in no context.
+    #[derive(Clone)]
+    pub struct WrittenStruct {
+        pub declaration: StructDeclaration,
+        pub fields: Vec<(String, Ty)>,
+        pub associated: Vec<(String, Ty)>,
+        pub parameterized: Vec<(String, Vec<PayloadAssociatedParameter>, Ty)>,
     }
 
-    fn declaration(
-        origin_params: Vec<OriginParamId>,
-        associated_types: Vec<(String, Ty)>,
-        parameterized_associated_types: Vec<ParameterizedAssociatedType>,
-    ) -> StructDeclaration {
-        StructDeclaration {
-            name: "Bag".into(),
-            module: String::new(),
-            fields: Vec::new(),
-            param_decls: origin_params
-                .into_iter()
-                .map(|origin| ParamDecl::Origin {
-                    id: mojito_types::param_expr::ParamId::new("Bag", origin.0 as usize),
-                    name: format!("o{}", origin.0),
-                    origin,
-                    mutability: mojito_types::types::OriginMutability::Fixed(false),
-                    infer_only: false,
-                    keyword_only: false,
-                    lit: false,
-                    mlir_origin: None,
-                })
-                .collect(),
-            explicit_destructors: HashMap::new(),
-            provided_defaults: Vec::new(),
-            explicit_destroy: None,
-            conformances: Vec::new(),
-            declared: Vec::new(),
-            register_passable: false,
-            transparent_wrapper: false,
-            associated_types,
-            parameterized_associated_types,
-            associated_values: Vec::new(),
-            parameterized_associated_values: Vec::new(),
-            members: Vec::new(),
-            witness_tables: Vec::new(),
+    impl WrittenStruct {
+        /// A struct `name` of `param_decls` that declares its `fields` alone.
+        pub fn new(name: &str, param_decls: Vec<ParamDecl>, fields: Vec<(String, Ty)>) -> Self {
+            Self {
+                declaration: StructDeclaration {
+                    name: name.to_string(),
+                    module: String::new(),
+                    param_decls,
+                    explicit_destructors: HashMap::new(),
+                    provided_defaults: Vec::new(),
+                    explicit_destroy: None,
+                    conformances: Vec::new(),
+                    declared: Vec::new(),
+                    register_passable: false,
+                    transparent_wrapper: false,
+                    associated_values: Vec::new(),
+                    parameterized_associated_values: Vec::new(),
+                    members: Vec::new(),
+                    witness_tables: Vec::new(),
+                },
+                fields,
+                associated: Vec::new(),
+                parameterized: Vec::new(),
+            }
         }
-    }
 
-    /// `Bag[mut: Bool, //, o: Origin[mut=mut]]` whose
-    /// `IteratorType[iterable_mut: Bool, //, iterable_origin:
-    /// Origin[mut=iterable_mut]]` is `template`, `o` and the member's
-    /// origin numbered as the check numbers them.
-    fn bag(origin_params: Vec<OriginParamId>, template: Ty) -> StructDeclaration {
-        declaration(
-            origin_params,
-            Vec::new(),
-            vec![ParameterizedAssociatedType {
-                name: "IteratorType".into(),
-                params: vec![
-                    AssociatedParameter::Value(member_mut()),
-                    AssociatedParameter::Origin(OriginParamId(2)),
-                ],
-                template,
-            }],
-        )
-    }
-
-    /// The `iterable_mut` binder of [`bag`]'s member.
-    fn member_mut() -> ParamRef {
-        param("Bag.IteratorType", "iterable_mut")
-    }
-
-    /// The whole application `IteratorType[mutable, origin]` of [`bag`]'s
-    /// member.
-    fn applied(mutable: bool, origin: Origin) -> [TyArg; 2] {
-        [TyArg::value(CtValue::Bool(mutable)), TyArg::origin(origin)]
-    }
-
-    fn param(owner: &str, name: &str) -> ParamRef {
-        ParamRef {
-            id: mojito_types::param_expr::ParamId::new(owner, 0),
-            name: name.into(),
+        /// The declaration, its types nodes of `ctx`.
+        pub fn declared(&self, ctx: &Context) -> DeclaredStruct {
+            let held = |ty: &Ty| import_type(ctx, ty).expect("imports");
+            let members = |members: &[(String, Ty)]| {
+                (members.iter().map(|(name, ty)| (name.clone(), held(ty)))).collect()
+            };
+            DeclaredStruct {
+                declaration: self.declaration.clone(),
+                types: StructTypes {
+                    fields: members(&self.fields),
+                    associated: members(&self.associated),
+                    parameterized: (self.parameterized.iter())
+                        .map(|(name, params, template)| PayloadAssociatedType {
+                            name: name.clone(),
+                            params: params.clone(),
+                            template: held(template),
+                        })
+                        .collect(),
+                },
+            }
         }
-    }
-
-    /// `Box[T]`'s `Wrap[n: Int]`, applied to a type.
-    #[test]
-    fn associated_member_refuses_an_argument_of_another_kind() {
-        let n = param("Box.Wrap", "n");
-        let read = ParamContext::shared().decl_ref(
-            n.id.clone(),
-            "n",
-            mojito_types::param_expr::MetaTy::Value(Ty::int()),
-        );
-        let boxed = declaration(
-            Vec::new(),
-            Vec::new(),
-            vec![ParameterizedAssociatedType {
-                name: "Wrap".into(),
-                params: vec![AssociatedParameter::Value(n)],
-                template: TyKind::Struct(SymbolRef::new("Pair"), vec![TyArg::expr(read)]).into(),
-            }],
-        );
-        assert_eq!(
-            boxed.associated_member(&[TyArg::Ty(Ty::bool())], "Wrap", &[TyArg::Ty(Ty::int())]),
-            Some(Err(AssociatedLookupError::Mismatch)),
-        );
-        assert_eq!(boxed.associated_member(&[], "Absent", &[]), None);
-    }
-
-    #[test]
-    fn associated_member_keeps_an_unbound_struct_origin() {
-        let bag = bag(
-            vec![OriginParamId(1)],
-            over("BagIter", Origin::Param(OriginParamId(1))),
-        );
-        let member = applied(false, Origin::Static);
-        assert_eq!(
-            bag.associated_member(&[], "IteratorType", &member),
-            Some(Ok(AssociatedMember {
-                template: over("BagIter", Origin::Param(OriginParamId(1))),
-                types: Vec::new(),
-                values: vec![(
-                    member_mut(),
-                    ParamContext::shared()
-                        .constant(CtValue::Bool(false))
-                        .unwrap()
-                )],
-            })),
-        );
     }
 }

@@ -8,15 +8,15 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
 use crate::declaration::{
-    ExplicitDestroyObligation, StructConformance, StructMember, WitnessTable,
+    ExplicitDestroyObligation, StructConformance, StructMember, WitnessTable, tests::WrittenStruct,
 };
-use mojito_types::origin::OriginParamId;
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 
 use super::*;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
+use crate::types::import_type;
 
 /// The struct declarations of the clean case `lit/struct_decl`: one of
 /// every field, and one memory-only without an explicit-destroy obligation.
@@ -30,7 +30,7 @@ fn declared() -> (Context, ModuleOp, Vec<StructDeclOp>) {
 }
 
 /// The declaration the first struct of [`declared`] stands for.
-fn written() -> StructDeclaration {
+fn written() -> WrittenStruct {
     let strings = |names: &[(&str, &str)]| -> Vec<(String, String)> {
         names
             .iter()
@@ -51,16 +51,16 @@ fn written() -> StructDeclaration {
             })
             .collect(),
     };
-    let own = |slot, name: &str| ParamRef {
-        id: ParamId::new("S.Iter", slot),
-        name: name.into(),
+    let own = |slot, name: &str| PayloadBinder {
+        owner: "S.Iter".to_string(),
+        slot,
+        name: name.to_string(),
     };
     let n = ParamContext::shared().decl_ref(ParamId::new("S", 0), "n", MetaTy::int());
     let holds = GenericConstraint::Bool(true);
-    StructDeclaration {
+    let declaration = StructDeclaration {
         name: "S".to_string(),
         module: "probe".to_string(),
-        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
         param_decls: vec![value_param("S", "n")],
         explicit_destructors: HashMap::from([
             ("close".to_string(), true),
@@ -90,16 +90,6 @@ fn written() -> StructDeclaration {
         ],
         register_passable: true,
         transparent_wrapper: true,
-        associated_types: vec![("Element".to_string(), Ty::int())],
-        parameterized_associated_types: vec![ParameterizedAssociatedType {
-            name: "Iter".to_string(),
-            params: vec![
-                AssociatedParameter::Value(own(0, "mut")),
-                AssociatedParameter::Origin(OriginParamId(3)),
-                AssociatedParameter::Type(own(2, "T")),
-            ],
-            template: Ty::bool(),
-        }],
         associated_values: vec![("K".to_string(), n.clone())],
         parameterized_associated_values: vec![ParameterizedAssociatedValue {
             name: "get".to_string(),
@@ -115,6 +105,20 @@ fn written() -> StructDeclaration {
             table("Empty", &[]),
             table("Writable", &[("Writable.write_to", "S.write_to")]),
         ],
+    };
+    WrittenStruct {
+        declaration,
+        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
+        associated: vec![("Element".to_string(), Ty::int())],
+        parameterized: vec![(
+            "Iter".to_string(),
+            vec![
+                PayloadAssociatedParameter::Value(own(0, "mut")),
+                PayloadAssociatedParameter::Origin(3),
+                PayloadAssociatedParameter::Type(own(2, "T")),
+            ],
+            Ty::bool(),
+        )],
     }
 }
 
@@ -136,10 +140,11 @@ fn value_param(owner: &str, name: &str) -> ParamDecl {
 /// The refusal of [`written`] as `edit` leaves it.
 fn refusal(edit: impl FnOnce(&mut StructDeclaration)) -> String {
     let (mut ctx, _, _) = declared();
-    let mut declaration = written();
-    edit(&mut declaration);
-    match import_struct(&mut ctx, &mut Legaliser::default(), &declaration) {
-        Ok(_) => panic!("`{}` is refused", declaration.name),
+    let mut written = written();
+    edit(&mut written.declaration);
+    let declared = written.declared(&ctx);
+    match import_struct(&mut ctx, &mut Legaliser::default(), &declared) {
+        Ok(_) => panic!("`{}` is refused", declared.declaration.name),
         Err(error) => error.err.to_string(),
     }
 }
@@ -149,21 +154,27 @@ fn refusal(edit: impl FnOnce(&mut StructDeclaration)) -> String {
 #[test]
 fn a_declaration_crosses_with_every_field() {
     let (mut ctx, _module, structs) = declared();
-    let plain = StructDeclaration {
+    let mut plain = written();
+    plain.declaration = StructDeclaration {
         name: "P".to_string(),
         explicit_destroy: None,
         register_passable: false,
         transparent_wrapper: false,
-        ..written()
+        ..plain.declaration
     };
     assert_eq!(structs.len(), 2);
-    for (structure, declaration) in structs.into_iter().zip([written(), plain]) {
-        let made = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
+    for (structure, written) in structs.into_iter().zip([written(), plain]) {
+        let declared = written.declared(&ctx);
+        assert_eq!(
+            StructForm::of(&ctx, &declared).unwrap().types(),
+            declared.types
+        );
+        let made = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
         assert_eq!(
             operation_hash(&ctx, made.get_operation(), &IGNORE_LOC_NAMES),
             operation_hash(&ctx, structure.get_operation(), &IGNORE_LOC_NAMES),
             "`{}`",
-            declaration.name
+            declared.declaration.name
         );
     }
 }
@@ -175,9 +186,16 @@ fn a_declaration_crosses_with_every_field() {
 fn an_instance_is_the_op_of_its_closed_declaration() {
     let (mut ctx, _module, structs) = declared();
     let template = structs[0];
-    let whole = written();
+    let whole = written().declared(&ctx);
     let closed = import_type(&ctx, &Ty::int()).unwrap();
-    let fields = vec![closed; whole.fields.len()];
+    let fields = vec![closed; whole.types.fields.len()];
+    let types = StructTypes {
+        fields: (whole.types.fields.iter())
+            .map(|(name, _)| (name.clone(), closed))
+            .collect(),
+        ..StructTypes::default()
+    };
+    let whole = whole.declaration;
     for verdict in [Some(true), Some(false), None] {
         let decided = |rows: &[StructConformance]| -> Vec<StructConformance> {
             rows.iter()
@@ -195,16 +213,9 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
         };
         let mut declaration = StructDeclaration {
             name: "S$mono$TInt".to_string(),
-            fields: whole
-                .fields
-                .iter()
-                .map(|(name, _)| (name.clone(), Ty::int()))
-                .collect(),
             param_decls: Vec::new(),
             conformances: decided(&whole.conformances),
             declared: decided(&whole.declared),
-            associated_types: Vec::new(),
-            parameterized_associated_types: Vec::new(),
             associated_values: Vec::new(),
             parameterized_associated_values: Vec::new(),
             members: Vec::new(),
@@ -220,7 +231,9 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
         }
         let name = Legaliser::default().legalise(&declaration.name);
         made.set_symbol_name(&mut ctx, name);
-        let expected = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
+        let types = types.clone();
+        let declared = DeclaredStruct { declaration, types };
+        let expected = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
         assert_eq!(
             operation_hash(&ctx, made.get_operation(), &IGNORE_LOC_NAMES),
             operation_hash(&ctx, expected.get_operation(), &IGNORE_LOC_NAMES)
@@ -234,7 +247,7 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
 #[test]
 fn a_member_read_from_the_op() {
     let (ctx, _module, structs) = declared();
-    for StructMember { member, symbol } in written().members {
+    for StructMember { member, symbol } in written().declaration.members {
         assert_eq!(structs[0].member(&ctx, &member), Some(symbol));
     }
     assert_eq!(structs[0].member(&ctx, "__deinit__"), None);
@@ -244,7 +257,7 @@ fn a_member_read_from_the_op() {
 #[test]
 fn a_witness_read_from_the_op() {
     let (ctx, _module, structs) = declared();
-    let tables = written().witness_tables;
+    let tables = written().declaration.witness_tables;
     for witness in tables.iter().flat_map(|table| &table.witnesses) {
         assert_eq!(
             structs[0].witness(&ctx, &witness.requirement).as_deref(),
@@ -260,7 +273,8 @@ fn a_witness_read_from_the_op() {
 fn a_callable_witness_read_from_the_op() {
     let (mut ctx, _module, structs) = declared();
     assert_eq!(structs[0].callable_witness(&ctx), None);
-    let mut declaration = written();
+    let mut written = written();
+    let declaration = &mut written.declaration;
     declaration.witness_tables.push(WitnessTable {
         trait_name: "def(Int) -> Int".to_string(),
         witnesses: vec![Witness {
@@ -271,7 +285,8 @@ fn a_callable_witness_read_from_the_op() {
     declaration
         .witness_tables
         .sort_by(|a, b| a.trait_name.cmp(&b.trait_name));
-    let made = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
+    let declared = written.declared(&ctx);
+    let made = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
     assert_eq!(
         made.callable_witness(&ctx).as_deref(),
         Some("S.__call__$ov$Int")

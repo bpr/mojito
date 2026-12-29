@@ -434,8 +434,9 @@ mod tests {
         keyword_only: usize,
         (positional, keywords): (usize, &[&str]),
     ) -> Option<CollectedOperands> {
-        let declaration = declaration(names, required, Some(keyword_only), true);
-        let shape = shape(&context(), &declaration);
+        let ctx = context();
+        let declaration = declaration(&ctx, names, required, Some(keyword_only), true);
+        let shape = shape(&ctx, &declaration);
         let matched = shape.match_slots(0, positional, keywords).ok()?;
         CollectedOperands::of(&matched, &shape, 0)
     }
