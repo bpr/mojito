@@ -185,7 +185,7 @@ impl Checker<'_> {
         if mojito_symbol::symbol::is_initializer_member(method)
             && arguments.is_empty()
             && expected.is_none_or(|expected| expected.callable(self.ctx).is_none())
-            && self.conforms_to(held(self.seam.applied(&owner, &receiver))?, "Movable")
+            && self.conforms_to(self.applied(&owner, receiver.clone()), "Movable")
         {
             return Err(TypeError::BadCall {
                 func: format!("{owner}.{method}"),
@@ -379,10 +379,8 @@ impl Checker<'_> {
             )?;
             // Lowering names the static by, and hands the elaborator, the
             // instance the receiver denotes.
-            self.record_at(object.source_span()).ty = Some(held(
-                self.seam
-                    .applied(name, &self.held_arguments(&applied.args)?),
-            )?);
+            self.record_at(object.source_span()).ty =
+                Some(self.applied(name, applied.args.clone()));
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())
@@ -545,7 +543,7 @@ impl Checker<'_> {
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
                 let expanded = super::super::generics::expand_solved_packs(
-                    &self.seam,
+                    self.ctx,
                     declared_ret,
                     &sig.declared,
                     &method_arguments,
@@ -589,9 +587,8 @@ impl Checker<'_> {
                     references,
                     param_types: params,
                     param_decls: sig.declared.clone(),
-                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
-                    declared_instantiation: self
-                        .optional_argument_handles(declared_instantiation.as_deref())?,
+                    instantiation,
+                    declared_instantiation,
                     parameter_names: sig.names.clone(),
                     view_return_interior: Vec::new(),
                     view_return: Vec::new(),
@@ -653,14 +650,12 @@ impl Checker<'_> {
         object: &Expr,
         owner: &str,
         record: bool,
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         if let Some(instance) = self.alias_application_instance(object) {
             let instance = instance?;
             let arguments = self
                 .nominal_struct(instance)
-                .map(|applied| self.held_arguments(&applied.args))
-                .transpose()?
-                .unwrap_or_default();
+                .map_or_default(|applied| applied.args.clone());
             if record {
                 self.record_at(object.source_span()).ty = Some(instance);
             }
@@ -670,14 +665,14 @@ impl Checker<'_> {
             return self.static_receiver_arguments(object, owner, &struct_targs, record);
         }
         if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
-            && let Some(instance) = self.self_type().cloned()
-            && let Some((_, arguments)) = instance.kind().as_non_pointer_struct()
+            && let Some(instance) = self.self_type()
+            && let instance = self.type_handle(instance)?
+            && let Some(applied) = instance.non_pointer_struct(self.ctx)
         {
-            let arguments = arguments.clone();
             if record {
-                self.record_at(object.source_span()).ty = Some(self.type_handle(&instance)?);
+                self.record_at(object.source_span()).ty = Some(instance);
             }
-            return Ok(arguments);
+            return Ok(applied.args.clone());
         }
         Err(TypeError::ParametricRuntimeClosure {
             unbound: self.structs.get(owner).and_then(|info| {

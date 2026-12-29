@@ -17,6 +17,7 @@ use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
 use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::lit::types::StructType;
 use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
 use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;
@@ -1222,19 +1223,20 @@ impl Checker<'_> {
                 .map(|(name, _)| (name, storage.clone()));
             return Some((refined, fields.collect()));
         }
-        let (owner, arguments) = mojito_types::types::nominal_parts(&refined)?;
+        let applied = (self.type_handle(&refined).ok()?).dyn_cast::<StructType>(self.ctx)?;
+        let owner = applied.symbol.as_str();
         let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
         let info = self.structs.get(owner)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let subst = SolvedTypes::of_instance(&self.seam, &params, &arguments).ok()?;
+        let subst = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
         let fields = (declared.into_iter())
             .map(|(name, ty)| {
                 let ty = subst.rebound_type(self.ctx, self.type_handle(&ty).ok()?);
                 Some((name, self.held_type(ty).ok()?))
             })
             .collect::<Option<_>>()?;
-        Some((refined.clone(), fields))
+        Some((refined, fields))
     }
 
     /// The fields the struct declaring `declaration` declares, in order,

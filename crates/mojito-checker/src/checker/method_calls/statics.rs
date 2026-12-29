@@ -10,7 +10,7 @@ use mojito_dialect::lit::origin::{OriginKey, coerces_to};
 /// declared parameters, as upstream's op carries the receiver's one binding.
 #[derive(Default)]
 pub(super) struct StaticReceiver {
-    pub(super) arguments: Vec<TyArg>,
+    pub(super) arguments: Vec<PayloadTyArg>,
     pub(super) attributes: DeclaredAttributes,
 }
 
@@ -121,8 +121,7 @@ impl Checker<'_> {
         } else if struct_targs.is_empty() {
             // A bare parametric struct's arguments are the receiver's own.
             (!info.params.takes_arguments(self.ctx))
-                .then(|| self.struct_instance_type(sname, &[]))
-                .transpose()?
+                .then(|| self.struct_instance_type(sname, Vec::new()))
         } else {
             let bracket = self.struct_bracket(sname, struct_targs)?;
             let params = info.params.generator(self.ctx);
@@ -139,8 +138,8 @@ impl Checker<'_> {
                 if let Some(application) = application {
                     self.record_declared_attributes(application, &bound.attributes);
                 }
-                let arguments = self.place_struct_bracket(info, bound.arguments, None, &bracket)?;
-                self.struct_instance_type(sname, &arguments)
+                self.place_struct_bracket(info, bound.arguments, None, &bracket)
+                    .map(|arguments| self.struct_instance_type(sname, arguments))
             })
             .transpose()?
         };
@@ -197,7 +196,7 @@ impl Checker<'_> {
         self.record_declared_attributes(object.source_span(), &receiver.attributes);
         if !receiver.arguments.is_empty() {
             self.record_at(object.source_span()).ty =
-                self.seam.applied(sname, &receiver.arguments).ok();
+                Some(self.applied(sname, receiver.arguments.clone()));
         }
     }
 
@@ -248,7 +247,7 @@ impl Checker<'_> {
         sname: &str,
         struct_targs: &[mojito_ast::ast::ParamArg],
         record: bool,
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let BoundParameters {
             arguments,
             attributes,
@@ -369,7 +368,7 @@ impl Checker<'_> {
             // origin binders in the member's signature, as a receiver's
             // type does (`View[origin_of(x)].same(p)` over `p: Pointer[T,
             // Self.o]`).
-            let instance: Vec<TyArg> =
+            let instance: Vec<PayloadTyArg> =
                 self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket)?;
             let at_instance = |ty: AstType| {
                 self.resolve_assoc_ty(self.substitute_at_instance(ty, info, &instance))
@@ -381,7 +380,6 @@ impl Checker<'_> {
                 .variadic
                 .as_ref()
                 .map(|ty| self.substitute_variadic_at(ty.handle(), info, tyargs))
-                .transpose()?
                 .map(|ty| self.resolve_assoc_ty(ty));
             let receiver_kw_variadic =
                 (sig.kw_variadic.as_ref()).map(|ty| at_instance(ty.handle()));
@@ -411,7 +409,7 @@ impl Checker<'_> {
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
             );
-            let enclosing = held(info.instance_substitution(&self.seam, &instance))?;
+            let enclosing = info.instance_substitution(self.ctx, &instance);
             let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
             let MethodInstantiation {
                 params,
@@ -451,7 +449,7 @@ impl Checker<'_> {
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
                 let expanded = super::super::generics::expand_solved_packs(
-                    &self.seam,
+                    self.ctx,
                     declared_ret,
                     &sig.declared,
                     &method_arguments,
@@ -493,9 +491,8 @@ impl Checker<'_> {
                     references,
                     param_types: params,
                     param_decls: sig.declared.clone(),
-                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
-                    declared_instantiation: self
-                        .optional_argument_handles(declared_instantiation.as_deref())?,
+                    instantiation,
+                    declared_instantiation,
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
@@ -576,8 +573,7 @@ impl Checker<'_> {
         // A generic static records its instantiation, as an instance call
         // does: the elaborator instantiates its template per call.
         if let Some(arguments) = &selected.instantiation {
-            let arguments = self.held_arguments(arguments)?;
-            self.record_dtype_parameter_arguments(param_args, &arguments);
+            self.record_dtype_parameter_arguments(param_args, arguments);
             self.record_at(span.clone()).method_instantiation =
                 Some(selected.whole_instantiation().unwrap_or_default().to_vec());
             self.record_folded_bracket_attributes(
@@ -586,8 +582,8 @@ impl Checker<'_> {
                     &self.seam,
                     &selected.param_decls,
                     param_args,
-                    &arguments,
-                )?,
+                    arguments,
+                ),
             );
         }
         let param_types = self.held_types(selected.param_types.clone())?;

@@ -99,12 +99,6 @@ fn a_type_is_built_over_its_parts() {
     let ctx = registered_context();
     let seam = Seam::new(&ctx);
     let elements = [Ty::int(), Ty::bool()];
-    let arguments = [TyArg::Ty(Ty::int())];
-    let list = seam.applied(LangItem::List.linked(), &arguments);
-    assert_eq!(
-        list.and_then(|list| seam.ty(list)),
-        Ok(types::list_type(Ty::int()))
-    );
     assert_eq!(
         seam.runtime_pack(&elements),
         Ok(TyKind::RuntimePack(elements.to_vec()).into())

@@ -370,14 +370,15 @@ impl Checker<'_> {
         ty: &Ty,
         member: &str,
     ) -> Result<Option<Vec<mojito_types::param_expr::ParamExpr>>, TypeError> {
-        let Some((name, arguments)) = mojito_types::types::nominal_parts(ty) else {
+        let ty = self.type_handle(ty)?;
+        let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return Ok(None);
         };
         let Some(list) = self
-            .struct_value_member(info, &arguments, member)
+            .struct_value_member(info, &applied.args, member)
             .transpose()?
         else {
             return Ok(None);

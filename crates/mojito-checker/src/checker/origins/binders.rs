@@ -9,7 +9,6 @@ use mojito_dialect::lit::origin::{
     reprojected, root_and_path, static_mutability, uncast, union,
 };
 use mojito_dialect::lit::types::OriginSetType;
-use mojito_types::types::nominal_parts;
 
 impl Checker<'_> {
     /// The composed origin-binder correspondence along a `self`-rooted field
@@ -98,17 +97,18 @@ impl Checker<'_> {
             .argument_at(&self.seam, name)
             .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))??;
         let mut receiver_ty = if name == "self" {
-            (self.self_type()).map_or_else(|| self.held_type(declared), |ty| Ok(ty.clone()))?
+            (self.self_type()).map_or(Ok(declared), |ty| self.type_handle(ty))?
         } else {
-            self.held_type(declared)?
+            declared
         };
         // Walk the receiver's fields to the delegating struct type.
         for field in &fields {
-            let Some((name, arguments)) = receiver_ty.kind().as_non_pointer_struct() else {
+            let Some(applied) = receiver_ty.non_pointer_struct(self.ctx) else {
                 return Err(TypeError::Unsupported(format!(
                     "delegated-call origin receiver field '{field}' projects a non-struct type"
                 )));
             };
+            let name = applied.symbol.as_str();
             let Some(info) = self.structs.get(name) else {
                 return Err(TypeError::UndefinedVariable(name.to_string()));
             };
@@ -120,14 +120,14 @@ impl Checker<'_> {
                     field: (*field).clone(),
                 });
             };
-            receiver_ty = self.held_type(self.substitute_at(field_ty.handle(), info, arguments))?;
+            receiver_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
         }
-        let Some((callee_struct, receiver_args)) = receiver_ty.kind().as_non_pointer_struct()
-        else {
+        let Some(applied) = receiver_ty.non_pointer_struct(self.ctx) else {
             return Err(TypeError::Unsupported(
                 "a delegated-call origin expression requires a struct-typed receiver".to_string(),
             ));
         };
+        let (callee_struct, receiver_args) = (applied.symbol.as_str(), applied.args.as_slice());
         let Some(info) = self.structs.get(callee_struct) else {
             return Err(TypeError::UndefinedVariable(callee_struct.to_string()));
         };
@@ -175,7 +175,7 @@ impl Checker<'_> {
             result.origin.origin,
             &super::DelegatedReceiver {
                 origin: receiver,
-                arguments: &held(info.instance_origin_bindings(&self.seam, receiver_args))?,
+                arguments: &info.instance_origin_bindings(self.ctx, receiver_args),
                 correspondences: &self
                     .delegated_receiver_binder_map(object)
                     .unwrap_or_default(),
@@ -189,7 +189,7 @@ impl Checker<'_> {
                 .params()
                 .iter()
                 .position(|param| param.param_id() == binder.id)
-                .and_then(|index| receiver_args.get(index)?.as_bool())
+                .and_then(|index| receiver_args.get(index)?.as_bool(self.ctx))
                 .map(OriginMutSlot::Known),
             None => declared,
         }
@@ -298,12 +298,13 @@ impl Checker<'_> {
         let params = info.params.generator(self.ctx);
         let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
             .and_then(|(_, param)| origin_number(param))?;
-        let (name, arguments) = nominal_parts(value.meta().as_value()?)?;
-        if name != LangItem::Origin.linked() {
+        let applied = self.type_handle(value.meta().as_value()?).ok()?;
+        let applied = applied.dyn_cast::<StructType>(self.ctx)?;
+        if applied.symbol != LangItem::Origin.linked() {
             return None;
         }
-        let origin = arguments.iter().find_map(TyArg::as_origin)?;
-        let (root, path) = root_and_path(self.ctx, self.seam.origin_key(origin).ok()?);
+        let origin = applied.args.iter().find_map(PayloadTyArg::as_origin)?;
+        let (root, path) = root_and_path(self.ctx, origin);
         if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if *id == own.0) {
             return None;
         }
@@ -356,10 +357,10 @@ impl Checker<'_> {
         let (declared, body) = self.origin_generator(expr)?;
         let params = declared.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
-        let (binder, path) = arguments.iter().find_map(|argument| {
-            let origin = self.argument_origin(argument)?;
-            let (root, path) = root_and_path(self.ctx, origin);
+        let applied = self.type_handle(body.meta().as_value()?).ok()?;
+        let applied = applied.non_pointer_struct(self.ctx)?;
+        let (binder, path) = applied.args.iter().find_map(|argument| {
+            let (root, path) = root_and_path(self.ctx, argument.as_origin()?);
             match root.get(self.ctx) {
                 OriginPayload::Binder(id) => Some((OriginParamId(*id), path)),
                 _ => None,
@@ -374,11 +375,10 @@ impl Checker<'_> {
         let position = position_of(&binder.param_id())?;
         // The value's `mut` is the binder's own when it reads the binder's
         // governing `mut` (`Origin[mut=origin.mut]`).
-        let follows_operand = arguments.iter().any(|argument| {
+        let follows_operand = applied.args.iter().any(|argument| {
             argument
-                .as_residual()
-                .and_then(ParamExpr::as_decl_ref)
-                .and_then(|reference| position_of(&reference.id))
+                .as_binder(self.ctx)
+                .and_then(|read| params.params().iter().position(|param| param.is(read)))
                 .and_then(|mutability| {
                     params.governed_origin_position(self.ctx, &params.params()[mutability])
                 })
@@ -439,23 +439,27 @@ impl Checker<'_> {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
         };
-        let origin = value
-            .meta()
-            .as_value()
-            .and_then(|ty| ty.kind().as_non_pointer_struct())
-            .filter(|(head, _)| self.is_library_origin(head))
-            .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin))
-            .map(|origin| held(self.seam.origin_key(origin)));
+        let applied = match (value.meta().as_value())
+            .map(|ty| self.type_handle(ty))
+            .transpose()
+        {
+            Ok(applied) => applied,
+            Err(error) => return Some(Err(error)),
+        };
+        let origin = applied
+            .and_then(|ty| ty.non_pointer_struct(self.ctx))
+            .filter(|applied| self.is_library_origin(&applied.symbol))
+            .and_then(|applied| applied.args.iter().find_map(PayloadTyArg::as_origin));
         let unbound = || TypeError::TypeMismatch {
             expected: "an applied 'Origin' value".to_string(),
             found: format!("'{value}', whose origin the application leaves unbound"),
             context: "explicit origin argument".to_string(),
         };
         Some(match origin {
-            Some(Ok(origin)) if matches!(origin.get(self.ctx), OriginPayload::Unbound) => {
+            Some(origin) if matches!(origin.get(self.ctx), OriginPayload::Unbound) => {
                 Err(unbound())
             }
-            Some(origin) => origin,
+            Some(origin) => Ok(origin),
             None => Err(unbound()),
         })
     }
@@ -491,7 +495,6 @@ impl Checker<'_> {
         };
         let applied = callee.non_pointer_struct(self.ctx)?;
         let head = applied.symbol.as_str();
-        let arguments = &self.held_arguments(&applied.args).ok()?;
         if !self.is_library_origin(head) {
             return None;
         }
@@ -509,23 +512,26 @@ impl Checker<'_> {
         let [sig] = conversions.as_slice() else {
             return None;
         };
-        let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?.ty())?.1;
-        let declared_mut = (params.source_argument(self.ctx, &refinement, mut_slot)?).as_bool()?;
-        let template = (params.source_argument(self.ctx, &refinement, origin_slot)?).as_origin()?;
+        let refined = sig.refined_self.as_ref()?.handle();
+        let refined = refined.dyn_cast::<StructType>(self.ctx)?;
+        let declared_mut =
+            (params.source_argument(self.ctx, &refined.args, mut_slot)?).as_bool(self.ctx)?;
+        let declared =
+            (params.source_argument(self.ctx, &refined.args, origin_slot)?).as_origin()?;
         let own: Vec<_> = super::declared_origin_binders(self.ctx, &sig.declared).collect();
         let callee_mut = params
-            .source_argument(self.ctx, arguments, mut_slot)
-            .and_then(TyArg::as_bool);
+            .source_argument(self.ctx, &applied.args, mut_slot)
+            .and_then(|argument| argument.as_bool(self.ctx));
         Some((|| {
             if callee_mut.is_some_and(|mutable| mutable != declared_mut) {
                 return Err(crate::checker::declarations::no_constructor_match(head));
             }
             let (base, _) = self.resolve_origin_param_arg(&ParamArg::Value(operand.clone()))?;
-            let declared = held(self.seam.origin_key(template))?;
             let origin = instantiate_origin_method(&self.seam, declared, &own, base, &[])
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
-                        "the origin '{template}' 'Origin.__init__' declares"
+                        "the origin '{}' 'Origin.__init__' declares",
+                        self.printer().naming_origins().source(declared)
                     ))
                 })?;
             let mutability = OriginMutSlot::Known(declared_mut);
@@ -781,12 +787,10 @@ impl Checker<'_> {
     ) -> Option<(OriginKey, Option<OriginMutSlot>)> {
         let ty = self.lookup(name)?;
         let applied = ty.non_pointer_struct(self.ctx)?;
-        let arguments = &self.held_arguments(&applied.args).ok()?;
         let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let (slot, _) = raw_origin_param(&params)?;
-        let origin = (params.source_argument(self.ctx, arguments, slot)?).as_origin()?;
-        let origin = self.seam.origin_key(origin).ok()?;
+        let origin = (params.source_argument(self.ctx, &applied.args, slot)?).as_origin()?;
         Some((origin, self.bound_origin_mutability(origin)))
     }
 
@@ -1314,10 +1318,11 @@ impl Checker<'_> {
         if sig.has_self || !sig.arguments.is_empty() {
             return None;
         }
-        let template = nominal_parts(sig.result_ty())
-            .filter(|(name, _)| *name == LangItem::Origin.linked())
-            .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin).cloned())?;
-        let declared = self.seam.origin_key(&template).ok()?;
+        let declared = sig
+            .result_handle(self.ctx)
+            .dyn_cast::<StructType>(self.ctx)
+            .filter(|applied| applied.symbol == LangItem::Origin.linked())
+            .and_then(|applied| applied.args.iter().find_map(PayloadTyArg::as_origin))?;
         let params = info.params.generator(self.ctx);
         let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
             .and_then(|(_, param)| origin_number(param))?;
@@ -1365,7 +1370,8 @@ impl Checker<'_> {
             let origin = instantiate_origin_method(&self.seam, declared, &[own], base, &bound)
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
-                        "the origin '{template}' 'Origin.{field}' declares"
+                        "the origin '{}' 'Origin.{field}' declares",
+                        self.printer().naming_origins().source(declared)
                     ))
                 })?;
             let origin = self.fold_origin_mut_cast(origin);

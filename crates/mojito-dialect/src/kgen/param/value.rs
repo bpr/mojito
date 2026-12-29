@@ -441,6 +441,17 @@ pub enum PayloadMemory {
     Slots(Vec<PayloadCell>),
 }
 
+impl PayloadMemory {
+    /// The value of each slot that holds one, in order.
+    pub fn written(&self) -> impl Iterator<Item = &PayloadValue> {
+        let cells = match self {
+            Self::Dangling => &[][..],
+            Self::Slots(cells) => cells,
+        };
+        cells.iter().filter_map(PayloadCell::written)
+    }
+}
+
 /// One slot of frozen memory: written, or never written or moved out.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]

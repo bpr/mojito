@@ -1492,11 +1492,10 @@ impl Checker<'_> {
             }
             let record = |alternative: AstType| {
                 let attributes = DeclaredAttributes::of_builtin(
-                    &self.seam,
                     &format!("{}.{field}", LangItem::Variant.name()),
                     T_PARAMS,
                     param_args,
-                    self.types_attributes(param_args, &[alternative])?,
+                    self.types_attributes(param_args, &[alternative]),
                 )?;
                 self.record_declared_attributes(span.clone(), &attributes);
                 Ok::<_, TypeError>(())
@@ -1684,18 +1683,15 @@ impl Checker<'_> {
             // An expected type that applies parameters (`Result[Int,
             // String]`) roots the chain at that application, so a static
             // member call binds them as the spelled form does.
-            let root = self
-                .held_type(expected)?
-                .kind()
-                .as_non_pointer_struct()
-                .filter(|(_, arguments)| !arguments.is_empty())
-                .and_then(|(_, arguments)| {
-                    arguments
-                        .iter()
-                        .map(|argument| match argument {
-                            TyArg::Ty(ty) => mojito_types::ct::source_operand(ty, expression.span)
-                                .map(mojito_ast::ast::ParamArg::Value),
-                            _ => None,
+            let root = expected
+                .non_pointer_struct(self.ctx)
+                .filter(|applied| !applied.args.is_empty())
+                .and_then(|applied| {
+                    (applied.args.iter())
+                        .map(|argument| {
+                            let ty = self.held_type(AstType(argument.as_type()?)).ok()?;
+                            mojito_types::ct::source_operand(&ty, expression.span)
+                                .map(mojito_ast::ast::ParamArg::Value)
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -2039,7 +2035,6 @@ impl Checker<'_> {
             .get("__init__")?
             .iter()
             .find(|sig| is_literal(&sig.names, sig.variadic.is_some()))?;
-        let arguments = self.seam.arguments(&applied.args).ok()?;
         let struct_params = info.params.generator(self.ctx);
         let struct_params = DeclaredParams::new(self.ctx, &struct_params);
         let declared = sig.declared.generator(self.ctx);
@@ -2048,7 +2043,7 @@ impl Checker<'_> {
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
             self.ctx,
             &struct_view,
-            &struct_params.view(&arguments),
+            &struct_params.view(&applied.args),
         )
         .into_owned();
         let mut environment = ConstraintEnvironment::declared(&declared.argument_view(), &[]);
@@ -2119,14 +2114,13 @@ impl Checker<'_> {
         refined: AstType,
         target: AstType,
     ) -> Option<BoundParameters> {
-        let arguments = self
-            .held_arguments(&target.non_pointer_struct(self.ctx)?.args)
-            .ok()?;
-        let refined = self.substitute_at(refined, self.structs.get(name)?, &arguments);
+        let instance = target.non_pointer_struct(self.ctx)?;
+        let refined = self.substitute_at(refined, self.structs.get(name)?, &instance.args);
         let bound = self
             .resolve_use_params(name, own, &[], &[refined], &[target])
             .ok()?;
-        let values = super::type_resolution::DependentValues::own(self.ctx, own, &bound.arguments);
+        let values =
+            super::type_resolution::DependentValues::own(&self.seam, own, &bound.arguments);
         let constructed = self
             .resolve_dependent_ty(bound.subst.rebound_type(self.ctx, refined), &values)
             .ok()?;

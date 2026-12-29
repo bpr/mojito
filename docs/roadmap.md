@@ -1466,25 +1466,6 @@ and a handle's `Ty`. It asks a rule that takes any type through
   - Depends on R3762 (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
-- [ ] **R3763 A bracket's bound arguments are `TyArg`s**
-
-  Slice W7.14e of `docs/pliron-backend-pivot-plan.md`.
-  - The resolver binds a bracket to a list of `TyArg`s, and each is imported
-    where it enters a struct's application (`Seam::applied`). Upstream binds
-    parameter attributes.
-  - Sites: `BoundArgument`, `BoundParameters`, `BoundOrigin`,
-    `BoundMutability`, and `BracketAttributes` (`type_resolution.rs`), and `Checker::instance_origins_or`
-    with `StructInfo::{view_arguments, self_arguments}` (`checker.rs`).
-  - Their readers are most of the lines that name `TyArg` in
-    `declarations.rs` (100) and `type_resolution.rs` (88).
-  - Hold a `PayloadTyArg`, and pair it with its parameter through
-    `DeclaredParams::aligned`.
-  - `Checker::{argument_origin, origin_attribute, origin_argument}` convert an
-    argument's origin, and go.
-  - Done when no struct or signature of `type_resolution.rs` names `TyArg`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 ### The Check Types With The Dialects' Types: Origins And Parameters
 
 Track: `waist-w7c`.

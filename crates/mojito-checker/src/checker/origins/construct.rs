@@ -162,7 +162,7 @@ pub(in crate::checker) fn single_origins(
 pub(in crate::checker) fn bracket_mutable_binders<'a>(
     ctx: &Context,
     params: &TableParams,
-    mutabilities: impl IntoIterator<Item = (&'a mojito_types::param_expr::ParamId, &'a ParamExpr)>,
+    mutabilities: impl IntoIterator<Item = (&'a ParamId, Option<bool>)>,
     origins: &[super::super::BoundOrigin],
 ) -> Vec<OriginParamId> {
     let params = params.generator(ctx);
@@ -172,7 +172,7 @@ pub(in crate::checker) fn bracket_mutable_binders<'a>(
     };
     let fixed: Vec<_> = mutabilities
         .into_iter()
-        .filter(|(_, value)| value.as_bool() == Some(true))
+        .filter(|(_, mutable)| *mutable == Some(true))
         .map(|(id, _)| id.clone())
         .chain(
             origins
@@ -498,7 +498,7 @@ impl Checker<'_> {
     /// a read of that binder, which the caller's instance closes, an
     /// implicit one no read in scope spells included
     /// ([`OriginMutSlot::argument`]), and only an undecided one is
-    /// unsolved ([`TyArg::unsolved`]), upstream's `?`. A raw origin binder
+    /// unsolved ([`PayloadTyArg::unsolved`]), upstream's `?`. A raw origin binder
     /// no bracket or place binds takes the
     /// binding of the sibling whose `_mlir_origin=` names it
     /// ([`DeclaredParams::raw_origin_source`]), and so does the `mut=` binder it
@@ -512,10 +512,10 @@ impl Checker<'_> {
     pub(in crate::checker) fn declared_call_arguments(
         &self,
         params: &TableParams,
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
         bracket: &HashMap<OriginParamId, OriginKey>,
         bindings: Option<&ConstructorOriginBindings>,
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let params = params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         if arguments.len() != params.arguments_params().count()
@@ -542,23 +542,22 @@ impl Checker<'_> {
         (params.params().iter())
             .map(|param| {
                 if param.is_origin() {
-                    return self.origin_argument(param, origin(source(param)));
+                    return Ok(param.origin_argument(self.ctx, origin(source(param))));
                 }
                 if !param.is_mutability {
-                    return solved
-                        .next()
-                        .cloned()
-                        .map_or_else(|| self.deferred_argument(param), Ok);
+                    return Ok(
+                        (solved.next().cloned()).unwrap_or_else(|| self.deferred_argument(param))
+                    );
                 }
                 let Some(governed) = params.governed_origin_position(self.ctx, param) else {
-                    return self.unsolved_argument(param);
+                    return Ok(self.unsolved_argument(param));
                 };
                 let id = source(&params.params()[governed]);
                 let bound = id
                     .filter(|id| !bracket.contains_key(id))
                     .and_then(|id| bindings?.bound_mutability(id, self));
                 self.call_mutability_slot(param, origin(id), bound.as_ref())
-                    .map(TyArg::expr)
+                    .and_then(|value| self.value_argument(&value))
             })
             .collect()
     }
@@ -570,7 +569,7 @@ impl Checker<'_> {
     /// construction's arguments bound, when there is one, else the
     /// origin's own (a place's owner's). A mutability nothing decides
     /// yet (an unbound origin's, or one a binder out of scope decides)
-    /// is unsolved ([`TyArg::unsolved`]), upstream's `?`, following its
+    /// is unsolved ([`PayloadTyArg::unsolved`]), upstream's `?`, following its
     /// origin as an unbound slot and an origin binder do; a `mut=` binder
     /// in scope (`o: Origin[mut=m]`) decides it as its read, which the
     /// instance holds, as upstream's does. The value is of the type `meta`,
@@ -627,17 +626,17 @@ impl Checker<'_> {
     /// nothing and listed for [`Self::defer_mutability_reads`].
     pub(in crate::checker) fn call_values(
         &self,
-        (params, declared): (&TableParams, &[TyArg]),
-        arguments: &[TyArg],
+        (params, declared): (&TableParams, &[PayloadTyArg]),
+        arguments: &[PayloadTyArg],
     ) -> CallValues {
         let whole = declared.len() == params.len(self.ctx);
         let solved = if whole { declared } else { arguments };
         let params = params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let values = DependentValues::own(self.ctx, &params, solved);
+        let values = DependentValues::own(&self.seam, &params, solved);
         let open = (params.params().iter().enumerate())
             .filter(|(index, param)| {
-                param.is_mutability && (!whole || declared[*index].is_unsolved())
+                param.is_mutability && (!whole || is_open(self.ctx, &declared[*index]))
             })
             .map(|(_, param)| param.param_id())
             .collect();
@@ -693,24 +692,24 @@ impl Checker<'_> {
     }
 
     /// The value a struct application's `mut=` slot `param` holds when it
-    /// is unsolved ([`TyArg::unsolved`]), read as its governed origin's
+    /// is unsolved ([`PayloadTyArg::unsolved`]), read as its governed origin's
     /// mutability, as `Origin[mut=mut]` ties the two: the `Bool` or
     /// binder read the origin decides. `None`
     /// where nothing decides it yet (an unbound origin's).
     pub(in crate::checker) fn deferred_mutability_value(
         &self,
         params: &DeclaredParams<'_>,
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
         param: &DeclaredParam<'_>,
     ) -> Option<ParamExpr> {
         let governing = params.governed_origin_position(self.ctx, param)?;
         let governing = params.params()[governing].id();
-        let (_, TyArg::Origin(origin, ..)) = (params.aligned(arguments).into_iter())
+        let (_, PayloadTyArg::Origin { origin, .. }) = (params.aligned(arguments).into_iter())
             .find(|(candidate, _)| candidate.id() == governing)?
         else {
             return None;
         };
-        self.slot_mutability(self.seam.origin_key(origin).ok()?, None)
+        self.slot_mutability(*origin, None)
     }
 
     /// The value each origin `mut=` binder among `params`, a callee's whole
@@ -787,10 +786,10 @@ impl Checker<'_> {
     pub(in crate::checker) fn place_struct_origins(
         &self,
         params: &TableParams,
-        view: impl IntoIterator<Item = TyArg>,
+        view: impl IntoIterator<Item = PayloadTyArg>,
         origins: impl IntoIterator<Item = OriginKey>,
         explicit: &[(ParamId, ParamExpr)],
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         self.place_origins(params, view, origins, &|param, origin| match explicit
             .iter()
             .find(|(id, _)| *id == param.param_id())
@@ -810,7 +809,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn constructed_type(
         &self,
         name: &str,
-        view: Vec<TyArg>,
+        view: Vec<PayloadTyArg>,
         bracket: &super::super::type_resolution::StructBracket,
         bindings: &ConstructorOriginBindings,
     ) -> Result<AstType, TypeError> {
@@ -855,8 +854,8 @@ impl Checker<'_> {
                     .zip(origin_params())
                     .map(|(origin, param)| self.slot_converted_origin(param, origin))
                     .collect::<Vec<_>>();
-                let view =
-                    (view.into_iter()).filter(|argument| !matches!(argument, TyArg::Origin(..)));
+                let view = (view.into_iter())
+                    .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
                 self.place_origins(&info.params, view, origins, &|param, origin| {
                     let id = param.param_id();
                     if let Some((_, value)) =
@@ -881,7 +880,7 @@ impl Checker<'_> {
             }
             None => view,
         };
-        self.struct_instance_type(name, &arguments)
+        Ok(self.struct_instance_type(name, arguments))
     }
 
     /// Bind the struct origin binders the selected constructor's parameters
@@ -1005,7 +1004,7 @@ impl Checker<'_> {
             application
                 .mutabilities
                 .iter()
-                .map(|(id, value)| (id, value)),
+                .map(|(id, value)| (id, value.as_bool())),
             application.origins,
         ) {
             let bound = bindings.bound_mutability(id, self);
@@ -1048,16 +1047,19 @@ impl Checker<'_> {
         let (Some(refined), Some(info)) = (&sig.refined_self, self.structs.get(struct_name)) else {
             return Ok(());
         };
-        let refined = mojito_types::types::nominal_parts(refined.ty())
-            .map_or_default(|(_, arguments)| arguments.into_owned());
+        let refined = refined
+            .handle()
+            .dyn_cast::<StructType>(self.ctx)
+            .map_or_default(|applied| applied.args.clone());
         let own: Vec<OriginParamId> = declared_origin_binders(self.ctx, &sig.declared).collect();
         let declared = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
         for (defined, param) in refined.iter().zip(declared.params()) {
-            let (TyArg::Origin(origin, ..), Some(id)) = (defined, origin_number(param)) else {
+            let (PayloadTyArg::Origin { origin, .. }, Some(id)) = (defined, origin_number(param))
+            else {
                 continue;
             };
-            let origin = held(self.seam.origin_key(origin))?;
+            let origin = *origin;
             let names_own = |id: u32| own.contains(&OriginParamId(id));
             // A struct binder or `Self` leaves the slot unrefined.
             match origin.get(self.ctx) {
@@ -1083,7 +1085,7 @@ impl Checker<'_> {
                 && let Some(mutable) = (declared.params().iter())
                     .position(|candidate| candidate.id() == governing.id())
                     .and_then(|slot| refined.get(slot))
-                    .and_then(TyArg::as_bool)
+                    .and_then(|argument| argument.as_bool(self.ctx))
             {
                 if let Some((_, spelled)) = application
                     .mutabilities
@@ -1510,41 +1512,41 @@ impl Checker<'_> {
     fn place_origins(
         &self,
         params: &TableParams,
-        view: impl IntoIterator<Item = TyArg>,
+        view: impl IntoIterator<Item = PayloadTyArg>,
         origins: impl IntoIterator<Item = OriginKey>,
         mutability: &dyn Fn(&DeclaredParam<'_>, OriginKey) -> Result<ParamExpr, TypeError>,
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let params = params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let view: Vec<TyArg> = view.into_iter().collect();
+        let view: Vec<PayloadTyArg> = view.into_iter().collect();
         let mut origins = origins.into_iter();
         if view.len() != params.arguments_params().count() {
-            let origins = origins.map(|origin| held(self.seam.origin(origin)).map(TyArg::origin));
-            return view.into_iter().map(Ok).chain(origins).collect();
+            return Ok((view.into_iter())
+                .chain(origins.map(PayloadTyArg::origin))
+                .collect());
         }
         let mut view = view.into_iter();
         let mut placed = (params.params().iter())
             .map(|param| {
                 if param.is_origin() {
                     let origin = origins.next().unwrap_or_else(|| self.unbound_origin());
-                    self.origin_argument(param, origin)
+                    param.origin_argument(self.ctx, origin)
                 } else if param.is_mutability {
                     self.unsolved_argument(param)
                 } else {
-                    view.next()
-                        .map_or_else(|| self.deferred_argument(param), Ok)
+                    view.next().unwrap_or_else(|| self.deferred_argument(param))
                 }
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Vec<_>>();
         params.place_raw_origins(&mut placed);
         for (index, param) in params.params().iter().enumerate() {
             if !param.is_mutability {
                 continue;
             }
             let governed = (params.governed_origin_position(self.ctx, param))
-                .and_then(|governed| self.argument_origin(&placed[governed]))
+                .and_then(|governed| placed[governed].as_origin())
                 .unwrap_or_else(|| self.unbound_origin());
-            placed[index] = TyArg::expr(mutability(param, governed)?);
+            placed[index] = self.value_argument(&mutability(param, governed)?)?;
         }
         Ok(placed)
     }

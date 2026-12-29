@@ -481,7 +481,7 @@ impl ValueSolver<'_, '_> {
         let Some(binder) = read_binder(self.seam.ctx(), pattern) else {
             return self.applied(pattern, actual);
         };
-        if let Some(value) = TyArg::Val(self.seam.param(actual)?).value_expr() {
+        if let Some(value) = self.seam.bound_value(&PayloadTyArg::Val(actual)) {
             self.bind(binder, value);
         }
         Ok(())

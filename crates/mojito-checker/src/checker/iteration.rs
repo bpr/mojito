@@ -25,7 +25,7 @@ pub(super) struct IterationMethod {
     pub(super) result: Ty,
     pub(super) reference: Option<RefType>,
     pub(super) error: Option<Ty>,
-    pub(super) instantiated_args: Vec<TyArg>,
+    pub(super) instantiated_args: Vec<PayloadTyArg>,
 }
 
 impl Checker<'_> {
@@ -492,7 +492,7 @@ impl Checker<'_> {
                             .then_some(OriginMutSlot::Known(false)),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(self.ctx, &iter, &iter_arguments),
-                        prepare_instantiated_args: self.argument_handles(&iter_arguments)?,
+                        prepare_instantiated_args: iter_arguments,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(
                                 self.ctx,
@@ -537,20 +537,22 @@ impl Checker<'_> {
         raises: &mut IteratorRaises,
     ) -> Result<(Ty, mojito_checked::checked::IterationProtocol), TypeError> {
         use mojito_checked::checked::IterationMode;
-        let no_method = |ty: &Ty, m: &str| TypeError::NoSuchMethod {
-            object_type: ty.to_string(),
+        let no_method = |ty: AstType, m: &str| TypeError::NoSuchMethod {
+            object_type: self.spelled_type(ty),
             method: m.to_string(),
         };
-        let Some((cname, ctargs)) = c_ty.kind().as_non_pointer_struct() else {
-            return Err(no_method(c_ty, "__iter__"));
+        let collection_ty = self.type_handle(c_ty)?;
+        let Some(collection) = collection_ty.non_pointer_struct(self.ctx) else {
+            return Err(no_method(collection_ty, "__iter__"));
         };
+        let cname = collection.symbol.as_str();
         let cinfo = self.structs.get(cname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{cname}' was not registered"))
         })?;
         let candidates = cinfo
             .methods
             .get("__iter__")
-            .ok_or_else(|| no_method(c_ty, "__iter__"))?;
+            .ok_or_else(|| no_method(collection_ty, "__iter__"))?;
         let convention_matched = candidates
             .iter()
             .filter(|sig| match mode {
@@ -570,7 +572,7 @@ impl Checker<'_> {
             .filter_map(|sig| {
                 self.instantiate_iteration_method(
                     cname,
-                    (cinfo, ctargs),
+                    (cinfo, &collection.args),
                     sig,
                     receiver.map(|receiver| (c_ty, receiver)),
                 )
@@ -624,10 +626,10 @@ impl Checker<'_> {
         // `__iter__`'s result binds the receiver's `origin_of(self)` before
         // `__next__` is instantiated on it, as an explicit `xs.__iter__()`
         // call's result does.
-        let it_ty = receiver.map_or_else(
-            || it_ty.clone(),
-            |receiver| self.rebase_self_struct_result(it_ty.clone(), receiver),
-        );
+        let it_ty = self.type_handle(it_ty)?;
+        let it_ty = receiver.map_or(it_ty, |receiver| {
+            self.rebase_self_struct_result(it_ty, receiver)
+        });
         let prepare_symbol = if candidates.len() > 1 {
             self.method_symbol(cname, "__iter__", iter_sig)
         } else {
@@ -639,19 +641,20 @@ impl Checker<'_> {
         // `StopIteration`.
         let bad_iter = || TypeError::TypeMismatch {
             expected: "List or an iterator struct with __next__".to_string(),
-            found: it_ty.to_string(),
+            found: self.spelled_type(it_ty),
             context: "__iter__ return type".to_string(),
         };
-        let Some((iname, itargs)) = it_ty.kind().as_non_pointer_struct() else {
+        let Some(iterator) = it_ty.non_pointer_struct(self.ctx) else {
             return Err(bad_iter());
         };
+        let iname = iterator.symbol.as_str();
         let iinfo = self.structs.get(iname).ok_or_else(bad_iter)?;
         // `__next__(mut self)` advances, so it must mutate `self`.
         let next_candidates = iinfo.methods.get("__next__").ok_or_else(bad_iter)?;
         let applicable_next = next_candidates
             .iter()
             .filter_map(|sig| {
-                self.instantiate_iteration_method(iname, (iinfo, itargs), sig, None)
+                self.instantiate_iteration_method(iname, (iinfo, &iterator.args), sig, None)
                     .map(|method| (sig, method))
             })
             .collect::<Vec<_>>();
@@ -667,7 +670,7 @@ impl Checker<'_> {
             ),
         ] = applicable_next.as_slice()
         else {
-            return Err(no_method(&it_ty, "__next__"));
+            return Err(no_method(it_ty, "__next__"));
         };
         if !matches!(
             next_sig.self_convention,
@@ -684,7 +687,7 @@ impl Checker<'_> {
         if !next_sig.raises {
             return Err(TypeError::IteratorProtocol(format!(
                 "'{}' does not implement the '__has_next__' method",
-                mojito_types::types::unqualified_type_name(&it_ty)
+                it_ty.unqualified_name(self.printer())
             )));
         }
         let next_symbol = if iinfo
@@ -704,7 +707,7 @@ impl Checker<'_> {
             result_adapter: None,
             refined_bound: None,
             param_decls: declared_call_list(self.ctx, next_sig, next_arguments),
-            instantiated_args: self.argument_handles(next_arguments)?,
+            instantiated_args: next_arguments.clone(),
         };
         // The declared interior projection of the yielded reference. It is
         // retained only while the instantiated origin is still the abstract
@@ -748,8 +751,8 @@ impl Checker<'_> {
                 },
                 prepare_refined_bound: None,
                 prepare_param_decls: declared_call_list(self.ctx, iter_sig, iter_arguments),
-                prepare_instantiated_args: self.argument_handles(iter_arguments)?,
-                iterator_ty: self.type_handle(&it_ty)?,
+                prepare_instantiated_args: iter_arguments.clone(),
+                iterator_ty: it_ty,
                 next: Box::new(checked_next),
                 exhaustion: self.type_handle(&exhaustion)?,
             },
@@ -804,7 +807,7 @@ impl Checker<'_> {
     pub(super) fn instantiate_iteration_method(
         &self,
         owner: &str,
-        (info, receiver_arguments): (&StructInfo, &[TyArg]),
+        (info, receiver_arguments): (&StructInfo, &[PayloadTyArg]),
         signature: &MethodSig,
         receiver: Option<(&Ty, &Expr)>,
     ) -> Option<IterationMethod> {
@@ -813,8 +816,7 @@ impl Checker<'_> {
         }
         let struct_params = info.params.generator(self.ctx);
         let struct_params = DeclaredParams::new(self.ctx, &struct_params);
-        let receiver_subst =
-            SolvedTypes::of_instance(&self.seam, &struct_params, receiver_arguments).ok()?;
+        let receiver_subst = SolvedTypes::of_instance(self.ctx, &struct_params, receiver_arguments);
         let at_receiver = |ty: &TableType| receiver_subst.rebound_type(self.ctx, ty.handle());
         let receiver_variadic = signature.variadic.as_ref().map(at_receiver);
         let receiver_kw_variadic = signature.kw_variadic.as_ref().map(at_receiver);
@@ -862,7 +864,7 @@ impl Checker<'_> {
         // it keys (`Scalar[Self.dtype]` on a range) closes only under its
         // value environment, exactly as an ordinary call's result does.
         let values = DependentValues::own(
-            self.ctx,
+            &self.seam,
             &struct_params.argument_view(),
             &struct_params.view(receiver_arguments),
         );
@@ -890,13 +892,11 @@ impl Checker<'_> {
                 &reference,
                 self.asked(&referent),
                 (&info.params, &semantic_arguments),
-                &info.instance_origin_bindings(&self.seam, receiver_arguments)?,
+                &info.instance_origin_bindings(self.ctx, receiver_arguments),
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
                 &|origin| self.rooted_binder_mutability(origin),
             )
-        })
-        .transpose()
-        .ok()?;
+        });
         let result = match &reference_result {
             Some(reference) => self.held_type(reference.handle(self.ctx)).ok()?,
             None => referent,
@@ -1038,7 +1038,7 @@ impl Checker<'_> {
         ty: &Ty,
         iter: &MethodSig,
         receiver: Option<&Expr>,
-    ) -> (Ty, Vec<TyArg>) {
+    ) -> (Ty, Vec<PayloadTyArg>) {
         let subject = self.asked(ty);
         let declared = || {
             rewritten(&self.seam, iter.result_ty(), |ret| {
@@ -1170,26 +1170,22 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
 
 /// The reference `declared`, an iterator method's `ref` result over its own
 /// receiver, is at an iterator whose origin arguments are `receiver_tail`.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
 fn instantiate_iterator_reference(
     seam: &Seam<'_>,
     declared: &RefType,
     referent: AstType,
-    (params, arguments): (&TableParams, &[TyArg]),
+    (params, arguments): (&TableParams, &[PayloadTyArg]),
     receiver_tail: &HashMap<OriginParamId, OriginKey>,
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
-) -> Result<RefType, String> {
+) -> RefType {
     let ctx = seam.ctx();
     let origin = iterator_result_origin(ctx, declared.origin.origin, receiver_tail);
     let slot = (declared.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
     let mutability = if slot.known().is_some() {
         slot
     } else if let Some(binder) = mutability_binder(seam, &slot) {
-        match iterator_mutability_argument(seam, params, arguments, &binder)? {
+        match iterator_mutability_argument(ctx, params, arguments, &binder) {
             Some(mutability) => mutability,
             None => rooted_mutability(origin).unwrap_or(OriginMutSlot::Known(false)),
         }
@@ -1206,11 +1202,11 @@ fn instantiate_iterator_reference(
             _ => OriginMutSlot::Known(mutable_receiver),
         }
     };
-    Ok(RefType {
+    RefType {
         referent: referent.0,
         origin: TypedOrigin::new(ctx, origin, mutability),
         address_space: declared.address_space.clone(),
-    })
+    }
 }
 
 /// The origin `declared`, an iterator method's `ref` result's, is at an
@@ -1241,28 +1237,24 @@ fn iterator_result_origin(
 /// The mutability the iterator's `Bool` binder `binder`, of its list `params`,
 /// takes: its argument's, a `Bool` or a caller binder's read, else the only
 /// closed `Bool` among `arguments`.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
 fn iterator_mutability_argument(
-    seam: &Seam<'_>,
+    ctx: &Context,
     params: &TableParams,
-    arguments: &[TyArg],
+    arguments: &[PayloadTyArg],
     binder: &ParamRef,
-) -> Result<Option<OriginMutSlot>, String> {
-    let params = params.generator(seam.ctx());
-    if let Some(argument) = (DeclaredParams::new(seam.ctx(), &params).params().iter())
+) -> Option<OriginMutSlot> {
+    let params = params.generator(ctx);
+    if let Some(mutability) = (DeclaredParams::new(ctx, &params).params().iter())
         .position(|param| param.param_id() == binder.id)
         .and_then(|index| arguments.get(index))
-        .and_then(TyArg::as_expr)
-        && let Some(mutability) = reference_mutability(seam.ctx(), seam.key(argument)?)
+        .and_then(PayloadTyArg::as_key)
+        .and_then(|argument| reference_mutability(ctx, argument))
     {
-        return Ok(Some(mutability));
+        return Some(mutability);
     }
-    let mut values = arguments.iter().filter_map(TyArg::as_bool);
+    let mut values = (arguments.iter()).filter_map(|argument| argument.as_bool(ctx));
     let only = values.next().filter(|_| values.next().is_none());
-    Ok(only.map(OriginMutSlot::Known))
+    only.map(OriginMutSlot::Known)
 }
 
 /// Whether the place `place` is `source` or storage below it.
@@ -1282,7 +1274,7 @@ fn lies_within(ctx: &Context, place: OriginKey, source: OriginKey) -> bool {
 fn declared_call_list(
     ctx: &Context,
     signature: &MethodSig,
-    arguments: &[TyArg],
+    arguments: &[PayloadTyArg],
 ) -> Option<AstType> {
     signature
         .declared

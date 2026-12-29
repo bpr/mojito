@@ -139,11 +139,11 @@ impl Checker<'_> {
             SlotConventions<'_>,
         ),
         (gathered, collector_convention): (Option<Vec<(usize, AstType)>>, Option<ArgConvention>),
-        (param_decls, instantiated_args): (Option<AstType>, &[TyArg]),
+        (param_decls, instantiated_args): (Option<AstType>, &[PayloadTyArg]),
         (result, reference, raises): (AstType, Option<&RefType>, Option<AstType>),
-    ) -> Result<(), TypeError> {
+    ) {
         let Some(gathered) = gathered.filter(|_| !self.crosses_to_runtime()) else {
-            return Ok(());
+            return;
         };
         let by_address = self.declared_by_address_slots(conventions, declared, bound);
         let contract = self.bound_call_contract(
@@ -157,7 +157,7 @@ impl Checker<'_> {
                 gathered,
                 collector_convention,
                 param_decls,
-                instantiated_args: self.argument_handles(instantiated_args)?,
+                instantiated_args: instantiated_args.to_vec(),
                 result,
                 reference_result: reference.map(|reference| over(reference.clone(), result)),
                 raises: raises.filter(|error| !self.is_never(*error)),
@@ -166,7 +166,6 @@ impl Checker<'_> {
         self.bound_direct_calls
             .borrow_mut()
             .insert(span.clone(), contract);
-        Ok(())
     }
 
     /// Record `contract`, a direct call's ([`Self::bound_call_contract`]),
@@ -261,7 +260,7 @@ impl Checker<'_> {
             .transpose()?;
         let return_type = self.settle_symbolic_cast_pointer(self.type_handle(
             &self.rebase_self_place_pointer(
-                self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object),
+                self.held_type(self.rebase_self_struct_result(resolved.return_type, object))?,
                 object,
                 declared_return.as_ref(),
             ),
@@ -269,7 +268,7 @@ impl Checker<'_> {
         if reference_result.is_none() && captures.is_empty() {
             self.record_view_result(site, resolved, return_type)?;
         }
-        let return_type = self.bind_call_result_origins(span, self.held_type(return_type)?);
+        let return_type = self.bind_call_result_origins(span, return_type);
         if reference_result.is_none() {
             let declared = declared_return
                 .as_ref()
@@ -277,8 +276,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).declared_result =
                 self.optional_handle(declared.as_ref())?;
         }
-        let (result_ty, reference_result) =
-            self.held_result(self.type_handle(&return_type)?, reference_result);
+        let (result_ty, reference_result) = self.held_result(return_type, reference_result);
         self.record_at(span.clone()).selected_call =
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,

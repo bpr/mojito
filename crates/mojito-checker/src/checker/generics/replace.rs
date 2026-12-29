@@ -18,6 +18,7 @@ use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::param_expr::ParamBindings;
+use mojito_types::types::TyArg;
 
 /// What inference solved each type parameter to, by its declaration.
 ///
@@ -32,26 +33,19 @@ impl SolvedTypes {
     /// `arguments`. A value parameter binds no type, and the pack of a struct
     /// applied element by element (`Tuple[Int]`) binds the list of them all, as
     /// `DeclaredParams::application` binds it.
-    ///
-    /// # Errors
-    ///
-    /// A type argument no dialect has.
     pub fn of_instance(
-        seam: &Seam<'_>,
+        ctx: &Context,
         params: &DeclaredParams<'_>,
-        arguments: &[TyArg],
-    ) -> Result<Self, TypeError> {
-        if let Some((list, elements)) = positional_pack_types(seam.ctx(), params, arguments) {
-            let elements = (elements.iter())
-                .map(|ty| seam.handle(ty).map(|ty| ty.0))
-                .collect::<Result<_, _>>();
-            let pack = RuntimePackType::get(seam.ctx(), held(elements)?);
-            return Ok(Self::from_iter([(list, AstType(pack.into()))]));
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        if let Some((list, elements)) = positional_pack_types(ctx, params, arguments) {
+            let pack = RuntimePackType::get(ctx, elements);
+            return Self::from_iter([(list, AstType(pack.into()))]);
         }
         (params.aligned(arguments).into_iter())
             .filter_map(|(param, argument)| match (param.decl, argument) {
-                (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
-                    Some(held(seam.handle(ty)).map(|ty| (param.param_id(), ty)))
+                (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                    Some((param.param_id(), AstType(*ty)))
                 }
                 _ => None,
             })
@@ -195,26 +189,17 @@ pub(in crate::checker) fn resolve_values(
 /// one (`Tuple[*Ts]`) becoming them. It is `ty` itself where the evaluator
 /// refuses.
 pub(in crate::checker) fn bind_packs(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
-    packs: impl IntoIterator<Item = (ParamId, Vec<Ty>)>,
+    packs: impl IntoIterator<Item = (ParamId, Vec<TypeHandle>)>,
 ) -> AstType {
-    let ctx = seam.ctx();
-    let bound = packs
-        .into_iter()
-        .map(|(pack, elements)| {
-            let elements = (elements.iter())
-                .map(|element| seam.handle(element).map(|element| element.0))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((pack, type_list(ctx, &elements)))
-        })
-        .collect::<Result<Vec<_>, String>>();
-    let Some(bound) = bound.ok().filter(|bound| !bound.is_empty()) else {
+    let mut packs = packs.into_iter().peekable();
+    if packs.peek().is_none() {
         return ty;
-    };
+    }
     let mut evaluator = ParameterEvaluator::new();
-    for (pack, list) in bound {
-        evaluator.set_decl_binding(&pack.owner, pack.slot as u64, list);
+    for (pack, elements) in packs {
+        evaluator.set_decl_binding(&pack.owner, pack.slot as u64, type_list(ctx, &elements));
     }
     evaluator.rebound_type(ctx, ty.0).map_or(ty, AstType)
 }

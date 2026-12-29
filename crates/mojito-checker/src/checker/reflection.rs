@@ -296,7 +296,7 @@ impl Checker<'_> {
                 }
                 return Ok(self.param_context.argument_node(node(query)));
             }
-            Some((applied, info)) => Some(self.fields_at(&applied, info)?),
+            Some((applied, info)) => Some(self.fields_at(&applied, info)),
             None if open => return Ok(self.param_context.argument_node(node(query))),
             None => None,
         };
@@ -343,17 +343,12 @@ impl Checker<'_> {
     }
 
     /// The fields of the struct `info` declares, at `applied`'s arguments.
-    fn fields_at(
-        &self,
-        applied: &StructType,
-        info: &StructInfo,
-    ) -> Result<Vec<(String, TypeHandle)>, TypeError> {
-        let arguments = held(self.seam.arguments(&applied.args))?;
+    fn fields_at(&self, applied: &StructType, info: &StructInfo) -> Vec<(String, TypeHandle)> {
         info.fields
             .iter()
             .map(|(field, ty)| {
-                let ty = self.substitute_at(ty.handle(), info, &arguments);
-                Ok((field.clone(), ty.0))
+                let ty = self.substitute_at(ty.handle(), info, &applied.args);
+                (field.clone(), ty.0)
             })
             .collect()
     }
@@ -431,8 +426,7 @@ impl Checker<'_> {
         let origins = super::origins::declared_origin_binders(self.ctx, &params);
         let origins = origins.map(|_| storage);
         let arguments = self.place_struct_origins(&params, Vec::new(), origins, &[])?;
-        let applied = self.seam.applied(LangItem::StringSpan.linked(), &arguments);
-        held(applied)
+        Ok(self.applied(LangItem::StringSpan.linked(), arguments))
     }
 
     /// The defining expression of a function-local `comptime` binding kept
@@ -546,9 +540,9 @@ impl Checker<'_> {
                 reflected.display(self.printer())
             ))
         })?;
-        info.fields_resolved()
-            .then(|| self.fields_at(&applied, info))
-            .transpose()
+        Ok(info
+            .fields_resolved()
+            .then(|| self.fields_at(&applied, info)))
     }
 
     /// The handle and query an expression reads: `r.field_count()`,
@@ -765,11 +759,10 @@ impl Checker<'_> {
             self.type_param_argument(argument, "reflect")?
         };
         let attributes = DeclaredAttributes::of_builtin(
-            &self.seam,
             "reflect",
             T_PARAMS,
             args,
-            self.types_attributes(args, &[subject])?,
+            self.types_attributes(args, &[subject]),
         )?;
         self.record_declared_attributes(application.source_span(), &attributes);
         Ok(subject)
@@ -890,10 +883,9 @@ impl Checker<'_> {
     fn reflected_names_array_ty(&self, list: &ParamExpr) -> Result<Option<AstType>, TypeError> {
         self.reflection_list_count(list)
             .map(|count| {
-                self.type_handle(&mojito_types::types::array_type_of(
-                    mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()),
-                    TyArg::expr(count),
-                ))
+                let element = self.applied(LangItem::String.linked(), Vec::new());
+                let arguments = vec![PayloadTyArg::Ty(element.0), self.value_argument(&count)?];
+                Ok(self.applied(LangItem::Array.linked(), arguments))
             })
             .transpose()
     }

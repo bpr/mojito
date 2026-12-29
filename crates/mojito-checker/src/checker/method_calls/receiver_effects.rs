@@ -26,14 +26,14 @@ impl Checker<'_> {
             param_args, args, ..
         } = call;
         // The method's own binders, at the types this call solved for them.
-        let bindings = resolved.instantiation.as_deref().map_or_else(
-            || Ok(SolvedTypes::default()),
-            |arguments| {
+        let bindings = resolved
+            .instantiation
+            .as_deref()
+            .map_or_default(|arguments| {
                 let params = resolved.param_decls.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params).argument_view();
-                SolvedTypes::of_instance(&self.seam, &params, &self.held_arguments(arguments)?)
-            },
-        )?;
+                SolvedTypes::of_instance(self.ctx, &params, arguments)
+            });
         if let Some(applied) = obj_ty.non_pointer_struct(self.ctx) {
             let method_key = format!("{}.{method}", applied.symbol);
             let effect_key = selected_target.unwrap_or(&method_key);
@@ -349,8 +349,7 @@ impl Checker<'_> {
         });
         let (tail_bindings, self_declared) = match instance {
             Some((applied, info)) => {
-                let targs = self.held_arguments(&applied.args)?;
-                let mut bindings = held(info.instance_substitution(&self.seam, &targs))?;
+                let mut bindings = info.instance_substitution(self.ctx, &applied.args);
                 let params = info.params.generator(self.ctx);
                 bindings.govern(self.ctx, &DeclaredParams::new(self.ctx, &params));
                 bindings.infer_mutabilities(self.ctx, &|_, origin| {

@@ -167,19 +167,9 @@ fn an_application_is_aligned_as_the_check_aligns_it() {
             .map(|(param, argument)| (param.id().1, argument.clone()))
             .collect();
         assert_eq!(built, checked, "{kept:?}");
-        let unimported: Vec<_> = declared
-            .aligned(&arguments)
-            .into_iter()
-            .map(|(param, argument)| {
-                let argument = import_ty_args(&ctx, std::slice::from_ref(argument));
-                (param.id().1, argument.expect("imports").remove(0))
-            })
-            .collect();
-        assert_eq!(unimported, checked, "{kept:?}");
         for index in 0..=decls.len() {
-            let source = declared.source_argument(&ctx, &arguments, index);
-            let mut paired = ParamDecl::aligned_pairs(&decls, &arguments);
-            let checked = paired.nth(index).map(|(_, argument)| argument);
+            let source = declared.source_argument(&ctx, &imported, index);
+            let checked = checked.get(index).map(|(_, argument)| argument);
             assert_eq!(source, checked, "{kept:?} {index}");
         }
     }

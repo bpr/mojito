@@ -21,7 +21,6 @@ use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
 use mojito_dialect::kgen::pog::{CallableDefaultKey, ConstraintKey, import_constraint};
 use mojito_dialect::kgen::types as kgen;
-use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
@@ -136,16 +135,6 @@ impl<'c> Seam<'c> {
     pub fn declared(&self, list: AstType) -> Result<Vec<ParamDecl>, String> {
         let list = self.ty(list)?;
         Ok(list.generator_params().map_or_default(<[_]>::to_vec))
-    }
-
-    /// The struct `symbol` applied to `arguments`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn applied(&self, symbol: &str, arguments: &[TyArg]) -> Result<AstType, String> {
-        self.argument_nodes(arguments)
-            .map(|arguments| AstType(application(self.ctx, symbol, arguments)))
     }
 
     /// The collector over the element types `elements`.
@@ -322,6 +311,30 @@ impl<'c> Seam<'c> {
     pub fn arguments(&self, arguments: &[PayloadTyArg]) -> Result<Vec<TyArg>, String> {
         self.exported_arguments(arguments)
             .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The value argument `expr` is ([`PayloadTyArg::value`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn value_argument(&self, expr: &ParamExpr) -> Result<PayloadTyArg, String> {
+        self.key(expr).map(|key| PayloadTyArg::value(self.ctx, key))
+    }
+
+    /// The value a parameter bound to `argument` takes
+    /// ([`PayloadTyArg::bound_value`]), as the check's rules over a
+    /// `ParamExpr` read it.
+    #[must_use]
+    pub fn bound_value(&self, argument: &PayloadTyArg) -> Option<ParamExpr> {
+        self.param(argument.bound_value(self.ctx)?).ok()
+    }
+
+    /// The constant `argument` is ([`PayloadTyArg::as_constant`]), as the
+    /// check's rules over a `CtValue` read it.
+    #[must_use]
+    pub fn argument_constant(&self, argument: &PayloadTyArg) -> Option<CtValue> {
+        self.constant(argument.as_constant(self.ctx)?).ok()
     }
 
     /// `expr` as the dialects hold it.

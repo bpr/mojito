@@ -51,7 +51,7 @@ pub(super) fn reject_stored_callable_type(
 /// order: `Some` for an argument with no run-time form (a type, an origin,
 /// or a compile-time value), as upstream's op carries each argument as the
 /// parameter attribute its binding produced.
-pub(super) type BracketAttributes = Vec<Option<TyArg>>;
+pub(super) type BracketAttributes = Vec<Option<PayloadTyArg>>;
 
 /// What [`Checker::resolve_use_params`] bound a use site's parameters to:
 /// the type substitution, the full argument list in declaration order (the
@@ -60,7 +60,7 @@ pub(super) type BracketAttributes = Vec<Option<TyArg>>;
 /// list, each origin argument in its declared slot.
 pub(super) struct BoundParameters {
     pub(super) subst: SolvedTypes,
-    pub(super) arguments: Vec<TyArg>,
+    pub(super) arguments: Vec<PayloadTyArg>,
     pub(super) attributes: DeclaredAttributes,
     /// The origin arguments the bracket bound, each in its binder's
     /// declared slot, which the use substitutes into its signature.
@@ -93,7 +93,7 @@ pub(super) struct BoundMutability {
     pub(super) slot: usize,
     pub(super) id: mojito_types::param_expr::ParamId,
     pub(super) position: usize,
-    pub(super) value: TyArg,
+    pub(super) value: PayloadTyArg,
 }
 
 /// The explicit arguments of a call's bracket, resolved once before its
@@ -170,18 +170,22 @@ impl ExplicitTypes {
 /// trait, a display's literal application, a closed raw value list).
 #[derive(Clone)]
 pub(super) struct BoundArgument {
-    pub(super) value: TyArg,
+    pub(super) value: PayloadTyArg,
     attribute: bool,
 }
 
 impl BoundArgument {
     /// The attribute `argument` carries, bound as `self`.
-    pub(super) fn bracket_attribute(&self, argument: &mojito_ast::ast::ParamArg) -> Option<TyArg> {
-        bracket_attribute(argument, &self.value)
+    pub(super) fn bracket_attribute(
+        &self,
+        ctx: &Context,
+        argument: &mojito_ast::ast::ParamArg,
+    ) -> Option<PayloadTyArg> {
+        bracket_attribute(ctx, argument, &self.value)
             .or_else(|| self.attribute.then(|| self.value.clone()))
     }
 
-    const fn attribute(value: TyArg) -> Self {
+    const fn attribute(value: PayloadTyArg) -> Self {
         Self {
             value,
             attribute: true,
@@ -189,8 +193,8 @@ impl BoundArgument {
     }
 }
 
-impl From<TyArg> for BoundArgument {
-    fn from(value: TyArg) -> Self {
+impl From<PayloadTyArg> for BoundArgument {
+    fn from(value: PayloadTyArg) -> Self {
         Self {
             value,
             attribute: false,
@@ -212,15 +216,20 @@ pub(super) struct DependentValues {
 impl DependentValues {
     /// The value arguments of `params`, bound by their parameters'
     /// identities.
-    pub(super) fn own(ctx: &Context, params: &DeclaredParams<'_>, arguments: &[TyArg]) -> Self {
+    pub(super) fn own(
+        seam: &Seam<'_>,
+        params: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        let ctx = seam.ctx();
         let mut values = Self::default();
         for (param, argument) in params.aligned(arguments) {
             // An unsolved `mut=` binds nothing: `defer_mutability_reads`
             // makes each struct slot reading its binder unsolved.
-            if !argument.is_value() || param.is_visible_type_pack(ctx) || argument.is_unsolved() {
+            if param.is_visible_type_pack(ctx) || is_open(ctx, argument) {
                 continue;
             }
-            if let Some(bound) = argument.value_expr() {
+            if let Some(bound) = seam.bound_value(argument) {
                 values.bindings.bind(param.param_id(), bound);
             }
         }
@@ -244,12 +253,13 @@ impl DependentValues {
 /// it to `bound`: a pack's spread always has one, and any other argument
 /// only when it bound to a type or an origin, a run-time value having none.
 pub(super) fn bracket_attribute(
+    ctx: &Context,
     argument: &mojito_ast::ast::ParamArg,
-    bound: &TyArg,
-) -> Option<TyArg> {
+    bound: &PayloadTyArg,
+) -> Option<PayloadTyArg> {
     use mojito_ast::ast::ParamArg;
     match argument {
-        ParamArg::Named { value, .. } => bracket_attribute(value, bound),
+        ParamArg::Named { value, .. } => bracket_attribute(ctx, value, bound),
         argument
             if argument
                 .spread_operand()
@@ -262,28 +272,14 @@ pub(super) fn bracket_attribute(
         // such an argument is an attribute like a type. So is a compile-time
         // string an application computes, which is the elaborator's frozen
         // result rather than the argument expression's own value.
-        ParamArg::Value(_) => matches!(bound, TyArg::Ty(_) | TyArg::Origin(..))
+        ParamArg::Value(_) => matches!(bound, PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. })
             .then(|| bound.clone())
             .or_else(|| {
                 (bound.is_value()
-                    && (bound.is_compile_time_only() || computed_string_literal(bound)))
+                    && (bound.is_compile_time_only(ctx) || computed_string_literal(ctx, bound)))
                 .then(|| bound.clone())
             }),
     }
-}
-
-/// The attribute of a dtype bracket argument that bound to `dtype`.
-pub(super) fn dtype_attribute(
-    argument: &mojito_ast::ast::ParamArg,
-    dtype: &SimdDtype,
-) -> Option<TyArg> {
-    bracket_attribute(
-        argument,
-        &match dtype {
-            SimdDtype::Known(dtype) => TyArg::value(mojito_types::types::dtype_value(*dtype)),
-            SimdDtype::Expr(expr) => TyArg::expr(expr.clone()),
-        },
-    )
 }
 
 /// What a declared-parameter binder bound each bracket argument to, keyed
@@ -374,7 +370,6 @@ impl DeclaredAttributes {
     /// `args` to, each keyed by the declaration of `params` its argument
     /// binds by [`mojito_ast::call::match_parameter_slots`]' rule.
     pub(super) fn of_builtin(
-        seam: &Seam<'_>,
         name: &str,
         params: &[BuiltinParam],
         args: &[mojito_ast::ast::ParamArg],
@@ -385,8 +380,7 @@ impl DeclaredAttributes {
             .map_err(|error| error.into_type_error(name))?;
         let mut declared = Self::new(params);
         for (position, (index, attribute)) in slots.into_iter().zip(attributes).enumerate() {
-            let attribute = attribute.map(|bound| held(seam.argument(&bound)));
-            declared.bind(index, position, attribute.transpose()?);
+            declared.bind(index, position, attribute);
         }
         Ok(declared)
     }
@@ -483,7 +477,7 @@ pub(super) struct BoundOrigin {
     pub(super) slot: usize,
     pub(super) id: OriginParamId,
     pub(super) position: usize,
-    pub(super) attribute: Option<TyArg>,
+    pub(super) attribute: Option<PayloadTyArg>,
     pub(super) origin: OriginKey,
     /// The argument's capability when known (`None` for a symbolic one):
     /// an `ImmOrigin(o)` cast binds the slot immutably whatever `o` allows.
@@ -721,7 +715,7 @@ impl Checker<'_> {
         name: &str,
         ty: AstType,
         expr: &Expr,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         // A callee's binder substitution leaves its projections on the
         // caller's concrete types open (`def(var List[Int].IteratorType[o]
         // .Element)`); the argument matches the type they close to.
@@ -741,7 +735,7 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return Ok(TyArg::expr(binder));
+            return self.value_argument(&binder);
         }
         let actual = self.infer_toward(expr, Some(ty))?;
         // A capture-free generic lambda is its generator's symbol with its
@@ -760,7 +754,7 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return Ok(TyArg::value(CtValue::FuncSymbol(symbol)));
+            return self.constant_argument(CtValue::FuncSymbol(symbol));
         }
         // A closure's storage is a run-time value, and so is a capturing
         // lambda's closure, as at the pin.
@@ -798,22 +792,22 @@ impl Checker<'_> {
         }
         let symbolic = ty.callable(self.ctx).is_some();
         if symbolic && let Some(symbol) = self.nested_callable_symbol(expr) {
-            return Ok(TyArg::value(CtValue::FuncSymbol(symbol)));
+            return self.constant_argument(CtValue::FuncSymbol(symbol));
         }
         if let ExprKind::Identifier(local) = &expr.kind
             && self.is_local_binding(local)
         {
             if self.compile_time_callee(local) {
-                return self.deferred_argument(param);
+                return Ok(self.deferred_argument(param));
             }
             if !self.reads_compile_time_binding(local) {
                 return Err(TypeError::DynamicParameterValue);
             }
         }
         if symbolic && let Some((_, symbol)) = self.callable_value_symbol(expr, ty)? {
-            return Ok(TyArg::value(CtValue::FuncSymbol(symbol)));
+            return self.constant_argument(CtValue::FuncSymbol(symbol));
         }
-        self.deferred_argument(param)
+        Ok(self.deferred_argument(param))
     }
 
     /// The argument of a generator-typed parameter (`apply[Twice]()`,
@@ -826,7 +820,7 @@ impl Checker<'_> {
         param: &DeclaredParam<'_>,
         expected: AstType,
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         use mojito_ast::ast::ParamArg;
         let expr = match arg {
             ParamArg::Named { value, .. } => {
@@ -846,7 +840,7 @@ impl Checker<'_> {
                 found: generator.meta().to_string(),
             });
         }
-        Ok(TyArg::expr(self.converted_generator(generator, expected)?))
+        self.value_argument(&self.converted_generator(generator, expected)?)
     }
 
     /// A constant generator converted to the generator type `expected`, as
@@ -1023,15 +1017,12 @@ impl Checker<'_> {
 
     /// The arguments the enclosing struct's `Self` gives its argument
     /// binders (`self_params`), position by position.
-    pub(super) fn self_view_arguments(&self) -> Option<std::borrow::Cow<'_, [TyArg]>> {
-        let (owner, arguments) = self.self_type()?.kind().as_non_pointer_struct()?;
-        Some(
-            self.structs
-                .get(owner)
-                .map_or(std::borrow::Cow::Borrowed(arguments.as_slice()), |info| {
-                    info.view_arguments(self.ctx, arguments)
-                }),
-        )
+    pub(super) fn self_view_arguments(&self) -> Option<Vec<PayloadTyArg>> {
+        let applied = (self.self_ty.as_ref()?.handle()).non_pointer_struct(self.ctx)?;
+        Some(self.structs.get(&applied.symbol).map_or_else(
+            || applied.args.clone(),
+            |info| info.view_arguments(self.ctx, &applied.args).into_owned(),
+        ))
     }
 
     /// The enclosing struct's own type parameter named `name`, whatever `Self`
@@ -1046,22 +1037,20 @@ impl Checker<'_> {
     /// The type the enclosing struct's type parameter at `index` denotes
     /// as `Self` binds it: the argument a concrete `Self` supplies (`Self.T`
     /// is `Int` while `Self` is `Optional[Int]`), else the parameter itself.
-    pub(super) fn self_type_parameter(&self, index: usize) -> Result<Option<AstType>, TypeError> {
+    pub(super) fn self_type_parameter(&self, index: usize) -> Option<AstType> {
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let Some(param) = params.params().get(index) else {
-            return Ok(None);
-        };
+        let param = params.params().get(index)?;
         if matches!(param.decl, DeclExtra::Type { .. })
             && let Some(arguments) = self.self_view_arguments()
             && arguments.len() >= params.params().len()
-            && let Some(TyArg::Ty(bound)) = arguments.get(index)
-            && let bound = self.type_handle(bound)?
+            && let Some(PayloadTyArg::Ty(bound)) = arguments.get(index)
+            && let bound = AstType(*bound)
             && !bound.is_type_parameter(self.ctx)
         {
-            return Ok(Some(bound));
+            return Some(bound);
         }
-        Ok(self.type_parameter(param))
+        self.type_parameter(param)
     }
 
     /// `Self.NAME`, one of the enclosing struct's own type parameters as
@@ -1073,8 +1062,8 @@ impl Checker<'_> {
         let params = self.self_params.generator(self.ctx);
         (params.params.pogs.iter())
             .position(|pog| pog.name == name)
-            .and_then(|index| self.self_type_parameter(index).transpose())
-            .unwrap_or_else(|| self.associated_type_for_self(name))
+            .and_then(|index| self.self_type_parameter(index))
+            .map_or_else(|| self.associated_type_for_self(name), Ok)
     }
 
     /// The parametric function type `callable` spells inline, in a type
@@ -1164,12 +1153,12 @@ impl Checker<'_> {
         &self,
         name: &str,
         params: &[mojito_ast::ast::TypeParam],
-        explicit: Vec<TyArg>,
+        explicit: Vec<PayloadTyArg>,
         bounds: &[Option<OriginMutSlot>],
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let mut explicit = explicit.into_iter();
         let mut bounds = bounds.iter();
-        let (slots, bounds): (Vec<Option<TyArg>>, Vec<Option<_>>) = params
+        let (slots, bounds): (Vec<Option<PayloadTyArg>>, Vec<Option<_>>) = params
             .iter()
             .map(|param| {
                 if param.infer_only {
@@ -1223,9 +1212,9 @@ impl Checker<'_> {
         &self,
         name: &str,
         params: &[mojito_ast::ast::TypeParam],
-        mut slots: Vec<Option<TyArg>>,
+        mut slots: Vec<Option<PayloadTyArg>>,
         bounds: &[Option<OriginMutSlot>],
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         for (index, param) in params.iter().enumerate() {
             if !param.infer_only {
                 continue;
@@ -1237,7 +1226,7 @@ impl Checker<'_> {
                         mlir_origin: OptionalNumber::Some(raw),
                         ..
                     } if raw as usize == index => match slots.get(candidate)? {
-                        Some(origin @ TyArg::Origin(..)) => Some(origin.clone()),
+                        Some(origin @ PayloadTyArg::Origin { .. }) => Some(origin.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -1251,7 +1240,7 @@ impl Checker<'_> {
                 .governing_origin_at(params, &param.name)
                 .and_then(|governing| match slots.get(governing)? {
                     Some(argument) => Some((
-                        self.argument_origin(argument)?,
+                        argument.as_origin()?,
                         bounds.get(governing).cloned().flatten(),
                     )),
                     None => None,
@@ -1268,11 +1257,13 @@ impl Checker<'_> {
                 )));
             };
             let mutability = MetaTy::value(Ty::bool());
-            let value =
-                TyArg::expr(self.origin_mutability_slot(mutability, origin, bound.as_ref()));
+            let value = self.origin_mutability_slot(mutability, origin, bound.as_ref());
+            let value = self.value_argument(&value)?;
             let undecided = self.slot_mutability(origin, bound.as_ref()).is_none();
             let slot = &mut slots[index];
-            if slot.is_none() || (!undecided && slot.as_ref().is_some_and(TyArg::is_unsolved)) {
+            if slot.is_none()
+                || (!undecided && slot.as_ref().is_some_and(|slot| is_open(self.ctx, slot)))
+            {
                 *slot = Some(value);
             }
         }
@@ -1390,14 +1381,15 @@ impl Checker<'_> {
                     if (declared.params().iter())
                         .any(|declared| declared.pog.name == param.name && declared.is_value()) =>
                 {
-                    self.fold_ct_expr(value).map(TyArg::expr)
+                    self.fold_ct_expr(value)
+                        .and_then(|value| self.value_argument(&value))
                 }
                 (mojito_ast::ast::ParamArg::Value(value), _)
                     if origin
                         && !concrete
                         && let Some(argument) = self.signature_argument_origin_of(value) =>
                 {
-                    self.origin_attribute(argument)
+                    Ok(PayloadTyArg::origin(argument))
                 }
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
@@ -1426,7 +1418,6 @@ impl Checker<'_> {
                 self.associated_type_from_base(base_ty, name, &arguments)?,
             ));
         }
-        let arguments = self.argument_handles(&arguments)?;
         Ok(Some(AstType::associated(
             self.ctx, base_ty, name, arguments,
         )))
@@ -1524,7 +1515,7 @@ impl Checker<'_> {
             if let Some(slots) = slots {
                 let label = format!("{}.{name}", self.spelled_type(base_ty));
                 let bound = self.resolve_use_params(&label, &declared, args, &[], &[])?;
-                let arguments: Vec<TyArg> = slots
+                let arguments: Vec<PayloadTyArg> = slots
                     .into_iter()
                     .map(|index| {
                         (declared.source_argument(self.ctx, &bound.arguments, index))
@@ -1592,7 +1583,7 @@ impl Checker<'_> {
     }
 
     /// Lower one application argument of a parameterized associated type into a
-    /// checked `TyArg`, dispatched by the declared parameter's kind: an origin
+    /// checked `PayloadTyArg`, dispatched by the declared parameter's kind: an origin
     /// parameter takes an `origin_of(...)`/builtin origin, a value parameter a
     /// compile-time value, and a type parameter a type. `origin` tells
     /// whether `param` is an origin binder ([`Self::origin_binder_at`]).
@@ -1630,7 +1621,7 @@ impl Checker<'_> {
         param: &mojito_ast::ast::TypeParam,
         origin: bool,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         use mojito_ast::ast::ParamArg;
         // A conversion (`ImmOrigin(o)`) or cast (`o.unsafe_mut_cast[m]()`)
         // binds the member's origin at its mutability, as the member's
@@ -1641,11 +1632,11 @@ impl Checker<'_> {
                 .origin_method_cast(expression)
                 .or_else(|| self.origin_conversion(expression))
         {
-            return read.and_then(|(origin, _)| self.origin_attribute(origin));
+            return read.map(|(origin, _)| PayloadTyArg::origin(origin));
         }
         if origin {
             return match self.explicit_origin_argument(argument) {
-                Ok(origin) => self.origin_attribute(origin),
+                Ok(origin) => Ok(PayloadTyArg::origin(origin)),
                 // A signature may name a parameter's place only the body can
                 // resolve (`C.IteratorType[origin_of(items)]`), as a struct
                 // application's origin tail may: it is left to the call.
@@ -1653,7 +1644,7 @@ impl Checker<'_> {
                     if self.signature_origin_leniency.get()
                         && syntactic_origin_argument(argument) =>
                 {
-                    self.origin_attribute(self.unbound_origin())
+                    Ok(PayloadTyArg::origin(self.unbound_origin()))
                 }
                 Err(error) => Err(error),
             };
@@ -1667,14 +1658,14 @@ impl Checker<'_> {
             }
         };
         if is_value_parameter(param) {
-            return Ok(TyArg::expr(self.fold_ct_expr(arg)?));
+            return self.value_argument(&self.fold_ct_expr(arg)?);
         }
         // A `!kgen.type` binder takes a trait as a type
         // (`_MLIR.KGENParamListType[Tr]`).
         if param.lone_bound() == Some(TYPE_OF_ALL_TYPES)
             && let Some(ty) = self.trait_type_arg(argument)
         {
-            return ty.and_then(|ty| self.type_argument(ty));
+            return ty.map(|ty| PayloadTyArg::Ty(ty.0));
         }
         // A type parameter: a bare identifier or a member chain rooted at a
         // name that is no binding (`M.KGENTypeType`) names a type;
@@ -1683,7 +1674,7 @@ impl Checker<'_> {
             ExprKind::Identifier(_) => self.emit_expr_type(arg)?,
             ExprKind::Member { .. } if self.may_denote_type(arg) => self.emit_expr_type(arg)?,
             _ => match self.fold_ct_expr(arg)?.as_type() {
-                Some(ty) => return Ok(TyArg::Ty(ty.clone())),
+                Some(ty) => return Ok(PayloadTyArg::Ty(self.type_handle(ty)?.0)),
                 None => {
                     return Err(TypeError::TypeMismatch {
                         expected: "a type".to_string(),
@@ -1693,7 +1684,7 @@ impl Checker<'_> {
                 }
             },
         };
-        self.type_argument(ty)
+        Ok(PayloadTyArg::Ty(ty.0))
     }
 
     /// The type the application `name[args]` names at the current depth, as
@@ -1762,7 +1753,7 @@ impl Checker<'_> {
                 attributes,
                 ..
             } = self.resolve_struct_use_args(name, args, &[], &[])?;
-            return Ok((self.struct_instance_type(name, &arguments)?, attributes));
+            return Ok((self.struct_instance_type(name, arguments), attributes));
         }
         // The enclosing struct's own parameter spelled bare: Mojo
         // requires `Self.T` / `Self.n` inside the body.
@@ -2172,11 +2163,13 @@ impl Checker<'_> {
         // The enclosing struct's own trait-valued binder (`Self.Trait`).
         let param = expr.self_member()?;
         let value = self.self_param_value(param)?;
-        match (value.as_value(), value.as_residual()) {
-            (Some(CtValue::Trait(traits)), _) => {
+        match (value.as_constant(self.ctx), value.as_residual(self.ctx)) {
+            (Some(PayloadValue::Trait(traits)), _) => {
                 Some(Ok(AstType::trait_type(self.ctx, traits.clone())))
             }
-            (_, Some(expr)) if value.is_trait_valued() => Some(self.denoted_by(expr)),
+            (_, Some(key)) if value.is_trait_valued(self.ctx) => {
+                Some(Ok(AstType::denoted(self.ctx, key)))
+            }
             _ => None,
         }
     }
@@ -2224,8 +2217,7 @@ impl Checker<'_> {
         }
         if name == "$pack" {
             let (elements, attributes) = self.tuple_element_types(args)?;
-            let attributes =
-                DeclaredAttributes::of_builtin(&self.seam, name, PACK_PARAMS, args, attributes)?;
+            let attributes = DeclaredAttributes::of_builtin(name, PACK_PARAMS, args, attributes)?;
             return Ok(Some((
                 AstType::runtime_pack(self.ctx, elements),
                 attributes,
@@ -2233,8 +2225,7 @@ impl Checker<'_> {
         }
         if name == "__RuntimeTuple" {
             let (elements, attributes) = self.tuple_element_types(args)?;
-            let attributes =
-                DeclaredAttributes::of_builtin(&self.seam, name, PACK_PARAMS, args, attributes)?;
+            let attributes = DeclaredAttributes::of_builtin(name, PACK_PARAMS, args, attributes)?;
             return Ok(Some((AstType::storage_of(self.ctx, elements), attributes)));
         }
         // Compiler-private tagged-union storage (the self-hosted
@@ -2427,7 +2418,10 @@ impl Checker<'_> {
         let mutabilities = explicit
             .mutabilities()
             .iter()
-            .filter_map(|bound| Some((bound.id.clone(), bound.value.as_expr()?.clone())))
+            .filter_map(|bound| {
+                let value = self.seam.param(bound.value.as_key()?).ok()?;
+                Some((bound.id.clone(), value))
+            })
             .chain(argument_mutabilities)
             .collect();
         Ok(StructBracket {
@@ -2445,10 +2439,10 @@ impl Checker<'_> {
     pub(super) fn place_struct_bracket(
         &self,
         info: &super::StructInfo,
-        view: impl IntoIterator<Item = TyArg>,
+        view: impl IntoIterator<Item = PayloadTyArg>,
         instance: Option<AstType>,
         bracket: &StructBracket,
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let origins = self.instance_origins_or(instance, &bracket.origins);
         self.place_struct_origins(&info.params, view, origins, &bracket.mutabilities)
     }
@@ -2734,10 +2728,9 @@ impl Checker<'_> {
         let Some(CtValue::Tuple(values) | CtValue::List(values)) = value.as_constant() else {
             return Err(absent());
         };
-        let arguments = self.held_arguments(&applied.args)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let substitution = SolvedTypes::of_instance(&self.seam, &params, &arguments)?;
+        let substitution = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
         let elements = values
             .iter()
             .map(|value| match value {
@@ -2815,16 +2808,13 @@ impl Checker<'_> {
         &self,
         base: AstType,
         name: &str,
-        args: &[TyArg],
+        args: &[PayloadTyArg],
     ) -> Result<AstType, TypeError> {
         let absent = || TypeError::NoSuchAssociatedType {
             object_type: self.spelled_type(base),
             member: name.to_string(),
         };
-        let open = || {
-            self.argument_handles(args)
-                .map(|args| AstType::associated(self.ctx, base, name, args))
-        };
+        let open = || Ok(AstType::associated(self.ctx, base, name, args.to_vec()));
         if let Some(applied) = base.non_pointer_struct(self.ctx) {
             return self.declared_associated_type(base, &applied, name, args);
         }
@@ -2867,7 +2857,7 @@ impl Checker<'_> {
         base: AstType,
         applied: &StructType,
         name: &str,
-        args: &[TyArg],
+        args: &[PayloadTyArg],
     ) -> Result<AstType, TypeError> {
         let absent = || TypeError::NoSuchAssociatedType {
             object_type: self.spelled_type(base),
@@ -2877,7 +2867,7 @@ impl Checker<'_> {
             .structs
             .get(&applied.symbol)
             .ok_or_else(|| TypeError::UnknownType(applied.symbol.clone()))?;
-        let targs = &self.held_arguments(&applied.args)?;
+        let targs = applied.args.as_slice();
         // A parameterized associated member instantiated by a conforming
         // struct: substitute the application's arguments into its template.
         if let Some(member) = info.parameterized_associated.get(name) {
@@ -2893,11 +2883,11 @@ impl Checker<'_> {
         // A type parameter of the struct is a member of its application
         // (`List[Int].T`).
         if args.is_empty()
-            && let Some(TyArg::Ty(argument)) = (params.params().iter())
+            && let Some(PayloadTyArg::Ty(argument)) = (params.params().iter())
                 .position(|param| param.pog.name == name)
                 .and_then(|index| params.source_argument(self.ctx, &view, index).cloned())
         {
-            return self.type_handle(&argument);
+            return Ok(AstType(argument));
         }
         let value = info.associated.get(name).ok_or_else(absent)?;
         if let Some(constraints) = info.associated_constraints.get(name) {
@@ -2972,16 +2962,16 @@ impl Checker<'_> {
                 ids.bind(param.param_id(), list);
             }
             match (param.decl, argument) {
-                (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
-                    types.bind(param.param_id(), self.type_handle(ty)?);
+                (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                    types.bind(param.param_id(), AstType(*ty));
                 }
                 // A type pack binds its element list: `Ts.values` reads it.
-                (DeclExtra::Type { .. } | DeclExtra::Value { .. }, TyArg::Val(value)) => {
-                    if let Some(bound) = argument.value_expr() {
+                (DeclExtra::Type { .. } | DeclExtra::Value { .. }, PayloadTyArg::Val(value)) => {
+                    if let Some(bound) = self.seam.bound_value(argument) {
                         ids.bind(param.param_id(), bound);
                     }
                     if param.is_value() {
-                        values.insert(param.pog.name.clone(), value.clone());
+                        values.insert(param.pog.name.clone(), held(self.seam.param(*value))?);
                     }
                 }
                 _ => {}
@@ -2989,7 +2979,7 @@ impl Checker<'_> {
         }
         // A spread of a type pack (`Tuple[*Ts]`) expands to its elements.
         let template = super::generics::expand_solved_packs(
-            &self.seam,
+            self.ctx,
             template.handle(),
             &alias.params,
             &tyargs,
@@ -3061,8 +3051,8 @@ impl Checker<'_> {
         name: &str,
         member: &ParameterizedMember,
         struct_params: &TableParams,
-        struct_targs: &[TyArg],
-        args: &[TyArg],
+        struct_targs: &[PayloadTyArg],
+        args: &[PayloadTyArg],
     ) -> Result<AstType, TypeError> {
         let spelled = || format!("{}.{name}", self.spelled_type(base));
         let (decls, declared, template) = match &member.template {
@@ -3095,21 +3085,24 @@ impl Checker<'_> {
         // the element list the instance closed it at (`Self.Ts[id]`).
         let struct_list = struct_params.generator(self.ctx);
         let struct_list = DeclaredParams::new(self.ctx, &struct_list);
-        let mut types = SolvedTypes::of_instance(&self.seam, &struct_list, struct_targs)?;
+        let mut types = SolvedTypes::of_instance(self.ctx, &struct_list, struct_targs);
         let mut values = HashMap::new();
         for (index, param) in struct_list.params().iter().enumerate() {
             if param.is_value()
-                && let Some(TyArg::Val(value)) =
+                && let Some(PayloadTyArg::Val(value)) =
                     struct_list.source_argument(self.ctx, struct_targs, index)
             {
-                values.insert(param.pog.name.clone(), value.clone());
+                values.insert(param.pog.name.clone(), held(self.seam.param(*value))?);
             }
         }
         let mut ids = mojito_types::param_expr::ParamBindings::new();
         if let Some((pack, elements)) =
             super::generics::bound_pack_elements(self.ctx, struct_params, struct_targs)
         {
-            ids.bind(pack, self.param_context.type_list(elements));
+            ids.bind(
+                pack,
+                held(self.seam.param(list::type_list(self.ctx, &elements)))?,
+            );
         }
         // The member's own explicit parameters concretize from the application:
         // a value binder by its identity, converted at its declared type as a
@@ -3132,20 +3125,20 @@ impl Checker<'_> {
         let mut supplied = HashSet::new();
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
             match arg {
-                TyArg::Ty(ty) => {
+                PayloadTyArg::Ty(ty) => {
                     types.bind(
                         member_binder(&member.binder_owner, index, &param.name).id,
-                        self.type_handle(ty)?,
+                        AstType(*ty),
                     );
                 }
-                argument @ TyArg::Val(_) => {
+                argument @ PayloadTyArg::Val(_) => {
                     let own = (declared.params().iter()).find(|own| own.pog.name == param.name);
                     let value = match own {
                         Some(own) => self.converted_member_argument(argument, own)?,
                         None => argument.clone(),
                     };
                     if let Some(own) = own
-                        && let Some(bound) = value.value_expr()
+                        && let Some(bound) = self.seam.bound_value(&value)
                     {
                         // A pack's arguments are its list binder's.
                         let id = declared.list_of(self.ctx, own).unwrap_or(own).param_id();
@@ -3159,17 +3152,14 @@ impl Checker<'_> {
                     // that name too (`IteratorType[iterable_mut: Bool, //,
                     // …] = Self` over the struct's own `iterable_mut`): the
                     // name is `Self`'s.
-                    if let Some(value) = value.as_expr()
+                    if let Some(value) = value.as_key()
                         && !(own.is_some() && struct_names.contains(param.name.as_str()))
                     {
-                        values.insert(param.name.clone(), value.clone());
+                        values.insert(param.name.clone(), held(self.seam.param(value))?);
                     }
                 }
-                TyArg::Origin(origin, ..) => {
-                    origins.insert(
-                        OriginParamId((member.param_base + index) as u32),
-                        origin.clone(),
-                    );
+                PayloadTyArg::Origin { origin, .. } => {
+                    origins.insert(OriginParamId((member.param_base + index) as u32), *origin);
                 }
             }
         }
@@ -3191,9 +3181,10 @@ impl Checker<'_> {
         let elements = (member.params.iter().zip(args)).filter_map(|(parameter, argument)| {
             let own = (decls.params().iter()).find(|own| own.pog.name == parameter.name)?;
             let list = decls.list_of(self.ctx, own).unwrap_or(own);
-            (list.is_type_pack().then(|| list.param_id())).zip(argument.type_list_elements())
+            (list.is_type_pack().then(|| list.param_id()))
+                .zip(argument.type_list_elements(self.ctx))
         });
-        let template = super::generics::bind_packs(&self.seam, template.handle(), elements);
+        let template = super::generics::bind_packs(self.ctx, template.handle(), elements);
         // Each of the member's origin `mut=` binders takes the mutability
         // its bound origin decides, as upstream infers it with the origin;
         // one nothing decides yet is deferred as the origin is.
@@ -3208,7 +3199,7 @@ impl Checker<'_> {
             let governed = (declared.governed_origin_position(self.ctx, param))
                 .and_then(|position| origins.get(&origin_number(&declared.params()[position])?));
             let read = governed
-                .and_then(|origin| self.slot_mutability(self.seam.origin_key(origin).ok()?, None))
+                .and_then(|origin| self.slot_mutability(*origin, None))
                 .filter(|value| !value.is_placeholder());
             match read {
                 Some(read) => ids.bind(id, read),
@@ -3223,13 +3214,10 @@ impl Checker<'_> {
         // mutability each bound origin gives a parametric binder. A
         // mutability no `Mutability` spells (a cast to a value binder,
         // `o.unsafe_mut_cast[m]()`) keeps the binder's own.
-        let tails = (origins.iter())
-            .map(|(id, origin)| Ok((*id, held(self.seam.origin_key(origin))?)))
-            .collect::<Result<HashMap<_, _>, TypeError>>()?;
         let substituted = super::generics::bind_struct_origins(
             &self.seam,
             substitute_assoc(&self.seam, template, &bindings),
-            &tails,
+            &origins,
             &|id, origin| {
                 self.bound_origin_mutability(origin)
                     .or_else(|| declared.origin(id.0)?.declared_mutability(self.ctx))
@@ -3244,27 +3232,27 @@ impl Checker<'_> {
     /// any other value converted at the binder's type.
     fn converted_member_argument(
         &self,
-        value: &TyArg,
+        value: &PayloadTyArg,
         param: &DeclaredParam<'_>,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         if !param.is_value() {
             return Ok(value.clone());
         }
         let lanes = (AstType(param.input).is_simd_length(self.ctx))
-            .then(|| value.value_expr())
+            .then(|| self.seam.bound_value(value))
             .flatten()
             .filter(|lanes| lanes.meta().is_integer());
         let Some(lanes) = lanes else {
             let ty = self.declared_type(param)?;
-            let converted = value.as_value().cloned();
-            return Ok(converted
-                .and_then(|value| value.materialize_as(&ty))
-                .map_or_else(|| value.clone(), TyArg::value));
+            let converted =
+                (self.seam.argument_constant(value)).and_then(|value| value.materialize_as(&ty));
+            return converted
+                .map_or_else(|| Ok(value.clone()), |value| self.constant_argument(value));
         };
         let length = self.simd_length_of_lanes(&lanes).ok_or_else(|| {
             TypeError::InvariantViolation(format!("'{lanes}' does not convert to a SIMDLength"))
         })?;
-        Ok(TyArg::expr(length))
+        self.value_argument(&length)
     }
 
     /// `ty` with its member reads on concrete subjects closed, as a binder
@@ -3303,7 +3291,7 @@ impl Checker<'_> {
                 if matches!(bounds.as_slice(), [only] if only == TYPE_OF_ALL_TYPES)
                     && let Some(ty) = self.trait_type_arg(arg) =>
             {
-                self.type_argument(ty?).map(Into::into)
+                Ok(PayloadTyArg::Ty(ty?.0).into())
             }
             DeclExtra::Type { .. } => {
                 // A bare or parameterized type argument the parser encoded as a
@@ -3362,7 +3350,7 @@ impl Checker<'_> {
                             .denoted_typed_type(expression, &format!("type parameter '{name}'"))?;
                         if let Some(traits) = meta.type_traits() {
                             self.check_trait_typed_argument(param, &bounds, traits)?;
-                            return self.type_argument(ty).map(Into::into);
+                            return Ok(PayloadTyArg::Ty(ty.0).into());
                         }
                         ty
                     }
@@ -3371,7 +3359,7 @@ impl Checker<'_> {
                     }
                 };
                 self.check_type_argument_bounds(name, &bounds, ty)?;
-                self.type_argument(ty).map(Into::into)
+                Ok(PayloadTyArg::Ty(ty.0).into())
             }
             DeclExtra::Value { .. } if let Some(bound) = slot.metatype_traits(self.ctx) => self
                 .resolve_trait_param_arg(param, &bound, arg)
@@ -3452,16 +3440,16 @@ impl Checker<'_> {
                         .flatten();
                     let value = match display {
                         Some(display) => {
-                            return Ok(applied_display_argument(applied(display)?));
+                            return self.applied_display_argument(&applied(display)?);
                         }
-                        None => match self.fold_ct_expr(expr).map(TyArg::expr) {
+                        None => match self.fold_ct_expr(expr) {
                             Ok(value) if constructed => {
                                 match value
-                                    .as_value()
+                                    .as_constant()
                                     .and_then(|closed| self.aggregate_application(closed, slot))
                                 {
                                     Some(aggregate) => {
-                                        return Ok(applied_display_argument(applied(aggregate)?));
+                                        return self.applied_display_argument(&applied(aggregate)?);
                                     }
                                     None => value,
                                 }
@@ -3471,39 +3459,36 @@ impl Checker<'_> {
                                 .lifted_application(expr)
                                 .filter(|expression| expression.as_constant().is_none())
                             {
-                                Some(expression) => TyArg::expr(expression),
+                                Some(expression) => expression,
                                 None => return Err(self.unevaluated_argument(error, expr)),
                             },
                         },
                     };
-                    let value = value
-                        .as_residual()
-                        .and_then(|application| {
-                            self.string_parameter_application(application, slot)
-                        })
-                        .map_or(value, TyArg::expr);
-                    if let Some(expression) = value.as_residual()
-                        && expression.as_type().is_none()
-                    {
-                        self.record_compiled_expression(expr, expression);
+                    let open = value.as_constant().is_none();
+                    let value = open
+                        .then(|| self.string_parameter_application(&value, slot))
+                        .flatten()
+                        .unwrap_or(value);
+                    let open = value.as_constant().is_none();
+                    if open && value.as_type().is_none() {
+                        self.record_compiled_expression(expr, &value);
                     }
                     // A struct over an applied module constant is its own
                     // type at the pin (`Buf[f(7)]` is not `Buf[8]`), which no
                     // instance below the waist can be named by yet.
                     if self.structs.contains_key(param.id().0)
-                        && let Some(applied) = value.as_residual()
-                        && applied.as_constant().is_none()
-                        && applied.require_constant().is_ok()
+                        && open
+                        && value.require_constant().is_ok()
                     {
                         return Err(TypeError::Unsupported(format!(
                             "a module constant that applies a function cannot be a struct \
-                             argument yet: '{applied}'"
+                             argument yet: '{value}'"
                         )));
                     }
                     // A type bound to a value slot is its metatype there, which
                     // converts to no value type, as at the pin: even the slot's
                     // own type (`Box[Int]` over `n: Int`) is `AnyStruct[Int]`.
-                    if let Some(bound) = value.as_type_value()
+                    if let Some(bound) = value.as_type()
                         && let Some(error) = self.type_value_mismatch(self.asked(bound), slot)
                     {
                         let (expected, found) = match error {
@@ -3522,17 +3507,14 @@ impl Checker<'_> {
                     }
                     let actual = self
                         .member_value_type(expr)
-                        .or_else(|| {
-                            value
-                                .as_expr()
-                                .and_then(|value| self.argument_value_ty(value, slot))
-                        })
+                        .or_else(|| self.argument_value_ty(&value, slot))
                         .ok_or_else(|| TypeError::TypeMismatch {
                             expected: self.elided_type(slot),
                             found: "a non-materializable compile-time value".to_string(),
                             context: format!("value parameter '{name}'"),
                         })?;
                     let listed = slot.param_list_element(self.ctx);
+                    let argument = self.value_argument(&value)?;
                     if actual.param_list_element(self.ctx).is_some()
                         && listed.is_some_and(|ty| ty.trait_type_bound(self.ctx).is_some())
                     {
@@ -3541,31 +3523,28 @@ impl Checker<'_> {
                         }
                         // The list binds as its slot's type, so an open list
                         // of plain types is a list of the slot's trait.
-                        if let Some(list) = value.as_residual() {
+                        if open {
                             let slot = MetaTy::value(self.held_type(slot)?);
-                            let typed = self.param_context.list_at(list, &slot);
-                            if typed != *list {
-                                return Ok(BoundArgument {
-                                    value: TyArg::expr(typed),
-                                    attribute: true,
-                                });
+                            let typed = self.param_context.list_at(&value, &slot);
+                            if typed != value {
+                                return self.value_argument(&typed).map(BoundArgument::attribute);
                             }
                         }
                     } else if let Some(lanes) = self.simd_length_lanes(
                         actual,
                         slot,
-                        &value.value_expr().ok_or_else(|| {
+                        &self.seam.bound_value(&argument).ok_or_else(|| {
                             param_error(mojito_types::param_expr::ParamError::NotConstant(
-                                value.to_string(),
+                                self.printer().source(&argument).to_string(),
                             ))
                         })?,
                     ) {
                         let lanes = lanes?;
                         let lanes = lanes.as_i64().map_or_else(
-                            || TyArg::expr(lanes),
-                            |lanes| TyArg::value(CtValue::Int(lanes)),
+                            || self.value_argument(&lanes),
+                            |lanes| self.constant_argument(CtValue::Int(lanes)),
                         );
-                        return Ok(BoundArgument::attribute(lanes));
+                        return lanes.map(BoundArgument::attribute);
                     } else if !self.converts_by_origins(actual, slot)
                         // The origins a call binds from a compile-time
                         // argument are its checked type's
@@ -3601,42 +3580,43 @@ impl Checker<'_> {
                         self.record_literal_materializations(expr, source, parameter)?;
                         // The converted value is the constructor's call node,
                         // never the argument expression's run-time value.
-                        return Ok(BoundArgument::attribute(TyArg::expr(application)));
+                        return self
+                            .value_argument(&application)
+                            .map(BoundArgument::attribute);
                     }
                     self.record_literal_materializations(expr, actual, slot)?;
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
-                    let closed_value_list = matches!(value.as_value(), Some(CtValue::Tuple(elements))
+                    let closed_value_list = matches!(value.as_constant(), Some(CtValue::Tuple(elements))
                         if !elements.iter().any(|element| matches!(element, CtValue::Type(_))));
-                    let attribute =
-                        value.is_compile_time_only() || (closed_value_list && listed.is_some());
+                    let attribute = argument.is_compile_time_only(self.ctx)
+                        || (closed_value_list && listed.is_some());
                     let bound = |value| BoundArgument { value, attribute };
                     // A symbolic enclosing-scope parameter stays symbolic here;
                     // specialization bakes it out like the callable case above.
-                    if value.as_residual().is_some() {
-                        return Ok(bound(value));
+                    if open {
+                        return Ok(bound(argument));
                     }
-                    let rendered = value.to_string();
                     let ty = self.held_type(slot)?;
                     if let Some(value) = value
-                        .as_value()
+                        .as_constant()
                         .cloned()
                         .and_then(|closed| closed.materialize_as(&ty))
                     {
-                        return Ok(bound(TyArg::value(value)));
+                        return self.constant_argument(value).map(bound);
                     }
                     // A literal at a vector whose dtype is still symbolic
                     // (`Scalar[dtype]`) is its declared literal initializer's
                     // application.
-                    self.implicit_parameter_application(actual, slot, |ty| {
+                    let application = self.implicit_parameter_application(actual, slot, |ty| {
                         self.applied_argument(expr, ty)
-                    })?
-                    .map(|application| bound(TyArg::expr(application)))
-                    .ok_or_else(|| TypeError::TypeMismatch {
+                    })?;
+                    let application = application.ok_or_else(|| TypeError::TypeMismatch {
                         expected: self.elided_type(slot),
-                        found: rendered,
+                        found: self.printer().source(&argument).to_string(),
                         context: format!("value parameter '{name}'"),
-                    })
+                    })?;
+                    self.value_argument(&application).map(bound)
                 }
                 ParamArg::Named { value, .. } => self.resolve_param_arg(param, value),
             },
@@ -3730,8 +3710,7 @@ impl Checker<'_> {
                 reason: None,
             });
         }
-        let attributes =
-            DeclaredAttributes::of_builtin(&self.seam, "List", LIST_PARAMS, args, attributes)?;
+        let attributes = DeclaredAttributes::of_builtin("List", LIST_PARAMS, args, attributes)?;
         Ok((AstType::list_of(self.ctx, element[0]), attributes))
     }
 
@@ -3746,7 +3725,7 @@ impl Checker<'_> {
             .iter()
             .map(|argument| self.collection_type_argument(collection, argument))
             .collect::<Result<Vec<_>, _>>()?;
-        let attributes = self.types_attributes(args, &types)?;
+        let attributes = self.types_attributes(args, &types);
         Ok((types, attributes))
     }
 
@@ -3798,10 +3777,10 @@ impl Checker<'_> {
             [element, hasher, ..] => AstType::set_of(self.ctx, *element, Some(*hasher)),
         };
         self.check_declared_application(ty)?;
-        let attributes = self.types_attributes(args, &types)?;
+        let attributes = self.types_attributes(args, &types);
         Ok((
             ty,
-            DeclaredAttributes::of_builtin(&self.seam, "Set", SET_PARAMS, args, attributes)?,
+            DeclaredAttributes::of_builtin("Set", SET_PARAMS, args, attributes)?,
         ))
     }
 
@@ -3834,10 +3813,10 @@ impl Checker<'_> {
             _ => self.nominal_dict(AstType::infer(self.ctx), AstType::infer(self.ctx)),
         };
         self.check_declared_application(ty)?;
-        let attributes = self.types_attributes(args, &types)?;
+        let attributes = self.types_attributes(args, &types);
         Ok((
             ty,
-            DeclaredAttributes::of_builtin(&self.seam, "Dict", DICT_PARAMS, args, attributes)?,
+            DeclaredAttributes::of_builtin("Dict", DICT_PARAMS, args, attributes)?,
         ))
     }
 
@@ -4107,24 +4086,21 @@ impl Checker<'_> {
                 _ => (origin, mutability),
             });
         }
-        let attributes = args
-            .iter()
-            .zip(&slots)
-            .map(|(argument, &slot)| {
-                let bound = match POINTER_PARAMS[slot].name {
-                    "T" => (bracket.element)
-                        .map(|element| self.type_argument(element))
-                        .transpose()?,
-                    "origin" => (bracket.origin.as_ref())
-                        .map(|(origin, _)| self.origin_attribute(*origin))
-                        .transpose()?,
-                    _ => None,
-                };
-                Ok(bound.and_then(|bound| bracket_attribute(argument, &bound)))
-            })
-            .collect::<Result<_, TypeError>>()?;
+        let attributes =
+            args.iter()
+                .zip(&slots)
+                .map(|(argument, &slot)| {
+                    let bound = match POINTER_PARAMS[slot].name {
+                        "T" => (bracket.element).map(|element| PayloadTyArg::Ty(element.0)),
+                        "origin" => (bracket.origin.as_ref())
+                            .map(|(origin, _)| PayloadTyArg::origin(*origin)),
+                        _ => None,
+                    };
+                    bound.and_then(|bound| bracket_attribute(self.ctx, argument, &bound))
+                })
+                .collect();
         bracket.attributes =
-            DeclaredAttributes::of_builtin(&self.seam, name, POINTER_PARAMS, args, attributes)?;
+            DeclaredAttributes::of_builtin(name, POINTER_PARAMS, args, attributes)?;
         Ok(bracket)
     }
 
@@ -4310,7 +4286,7 @@ impl Checker<'_> {
         for arg in args {
             if let Some(pack) = self.pack_spread_argument(arg) {
                 let pack = pack?;
-                attributes.push(bracket_attribute(arg, &self.type_argument(pack)?));
+                attributes.push(bracket_attribute(self.ctx, arg, &PayloadTyArg::Ty(pack.0)));
                 elems.push(pack);
                 continue;
             }
@@ -4353,7 +4329,11 @@ impl Checker<'_> {
                     ));
                 }
             };
-            attributes.push(bracket_attribute(arg, &self.type_argument(element)?));
+            attributes.push(bracket_attribute(
+                self.ctx,
+                arg,
+                &PayloadTyArg::Ty(element.0),
+            ));
             elems.push(element);
         }
         self.reject_mixed_spread("Tuple", &elems)?;
@@ -4507,7 +4487,7 @@ impl Checker<'_> {
         param: &DeclaredParam<'_>,
         bound: &[String],
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         use mojito_ast::ast::ParamArg;
         let trait_metatype = |traits: &[String]| {
             self.spelled_type(AstType::trait_metatype(self.ctx, traits.to_vec()))
@@ -4529,7 +4509,11 @@ impl Checker<'_> {
                 Some(value) => {
                     let value = value?;
                     return if self.traits_satisfy(&value.ty, bound) {
-                        Ok(TyArg::trait_value(value.traits, bound.to_vec()))
+                        Ok(PayloadTyArg::trait_value(
+                            self.ctx,
+                            value.traits,
+                            bound.to_vec(),
+                        ))
                     } else {
                         Err(mismatch(trait_metatype(&value.ty)))
                     };
@@ -4552,7 +4536,7 @@ impl Checker<'_> {
         match self.param_expr_ty(&value, AstType::error(self.ctx)) {
             Some(ty) if let Some(traits) = ty.metatype_traits(self.ctx) => {
                 if self.traits_satisfy(&traits, bound) {
-                    Ok(TyArg::expr(value))
+                    self.value_argument(&value)
                 } else {
                     Err(mismatch(self.spelled_type(ty)))
                 }
@@ -4636,8 +4620,7 @@ impl Checker<'_> {
         for &element in &elements {
             reject_stored_callable_type(self.ctx, element, "the 'Tuple' element type")?;
         }
-        let attributes =
-            DeclaredAttributes::of_builtin(&self.seam, "Tuple", PACK_PARAMS, args, attributes)?;
+        let attributes = DeclaredAttributes::of_builtin("Tuple", PACK_PARAMS, args, attributes)?;
         Ok((AstType::tuple_of(self.ctx, elements), attributes))
     }
 
@@ -4758,13 +4741,8 @@ impl Checker<'_> {
     }
 
     /// Construct the checked identity of a struct application.
-    pub(super) fn struct_instance_type(
-        &self,
-        name: &str,
-        arguments: &[TyArg],
-    ) -> Result<AstType, TypeError> {
-        let arguments = self.argument_handles(arguments)?;
-        Ok(AstType(declared_application(self.ctx, name, arguments)))
+    pub(super) fn struct_instance_type(&self, name: &str, arguments: Vec<PayloadTyArg>) -> AstType {
+        AstType(declared_application(self.ctx, name, arguments))
     }
 
     /// The struct's own instance type as `Self` resolves to inside its methods:
@@ -4782,12 +4760,6 @@ impl Checker<'_> {
         }
         let info = self.structs.get(name)?;
         Some(info.self_instance(self.ctx, name))
-    }
-
-    /// [`Self::self_instance_ty`], whose arguments a refinement is compared by.
-    pub(super) fn held_self_instance(&self, name: &str) -> Option<Ty> {
-        self.self_instance_ty(name)
-            .and_then(|instance| self.held_type(instance).ok())
     }
 
     /// The symbol of overload `sig` of the struct `name`'s `method`
@@ -4864,9 +4836,8 @@ impl Checker<'_> {
             alternatives.push(alternative);
         }
         self.reject_mixed_spread("Variant", &alternatives)?;
-        let attributes = self.types_attributes(args, &alternatives)?;
-        let attributes =
-            DeclaredAttributes::of_builtin(&self.seam, "Variant", PACK_PARAMS, args, attributes)?;
+        let attributes = self.types_attributes(args, &alternatives);
+        let attributes = DeclaredAttributes::of_builtin("Variant", PACK_PARAMS, args, attributes)?;
         Ok((AstType::variant_of(self.ctx, alternatives), attributes))
     }
 
@@ -4882,11 +4853,10 @@ impl Checker<'_> {
             .map(|arg| self.type_param_argument(arg, "enum case payload"))
             .collect::<Result<Vec<_>, _>>()?;
         let attributes = DeclaredAttributes::of_builtin(
-            &self.seam,
             mojito_types::types::ENUM_STORAGE_TYPE_NAME,
             PACK_PARAMS,
             args,
-            self.types_attributes(args, &alternatives)?,
+            self.types_attributes(args, &alternatives),
         )?;
         Ok((AstType::variant_of(self.ctx, alternatives), attributes))
     }
@@ -4951,7 +4921,16 @@ impl Checker<'_> {
         } else {
             self.simd_width(&args[1])?
         };
-        let attributes = vec![dtype_attribute(&args[0], &dtype), width_attribute];
+        let dtype_argument = match &dtype {
+            SimdDtype::Known(dtype) => {
+                self.constant_argument(mojito_types::types::dtype_value(*dtype))?
+            }
+            SimdDtype::Expr(expr) => self.value_argument(expr)?,
+        };
+        let attributes = vec![
+            bracket_attribute(self.ctx, &args[0], &dtype_argument),
+            width_attribute,
+        ];
         Ok((dtype, width, attributes))
     }
 
@@ -4962,13 +4941,8 @@ impl Checker<'_> {
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<(AstType, DeclaredAttributes), TypeError> {
         let (dtype, width, attributes) = self.positional_simd_dims(args)?;
-        let attributes = DeclaredAttributes::of_builtin(
-            &self.seam,
-            LangItem::Simd.linked(),
-            SIMD_PARAMS,
-            args,
-            attributes,
-        )?;
+        let attributes =
+            DeclaredAttributes::of_builtin(LangItem::Simd.linked(), SIMD_PARAMS, args, attributes)?;
         Ok((self.simd_of(&dtype, &width)?, attributes))
     }
 
@@ -4980,9 +4954,9 @@ impl Checker<'_> {
     pub(super) fn simd_width(
         &self,
         arg: &mojito_ast::ast::ParamArg,
-    ) -> Result<(SimdWidth, Option<TyArg>), TypeError> {
+    ) -> Result<(SimdWidth, Option<PayloadTyArg>), TypeError> {
         let value = self.slot_value(arg)?;
-        let attribute = bracket_attribute(arg, &TyArg::expr(value.clone()));
+        let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(&value)?);
         let length = match value.as_constant() {
             None if (self.value_type(&value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) => {
                 value
@@ -5118,11 +5092,8 @@ impl Checker<'_> {
     /// constructor its run-time type selects (a literal its `IntLiteral`
     /// one), and a binder a signature reads is no variable there, of the
     /// type it binds whatever a module declaration shares its name.
-    fn argument_source_type(&self, expr: &Expr, value: &TyArg, actual: AstType) -> AstType {
-        if value
-            .as_residual()
-            .is_some_and(|read| read.as_decl_ref().is_some())
-        {
+    fn argument_source_type(&self, expr: &Expr, value: &ParamExpr, actual: AstType) -> AstType {
+        if value.as_decl_ref().is_some() {
             return actual;
         }
         // The argument is typed only to read its type off: the call's
@@ -5161,25 +5132,23 @@ impl Checker<'_> {
         &self,
         args: &[mojito_ast::ast::ParamArg],
         types: &[AstType],
-    ) -> Result<BracketAttributes, TypeError> {
+    ) -> BracketAttributes {
         args.iter()
             .zip(types)
-            .map(|(argument, ty)| Ok(bracket_attribute(argument, &self.type_argument(*ty)?)))
+            .map(|(argument, ty)| bracket_attribute(self.ctx, argument, &PayloadTyArg::Ty(ty.0)))
             .collect()
     }
 
     /// Whether a bound argument is still symbolic: an expression over open
     /// parameters, or an aggregate holding one.
-    pub(super) fn is_symbolic_argument(&self, argument: &TyArg) -> bool {
+    pub(super) fn is_symbolic_argument(&self, argument: &PayloadTyArg) -> bool {
         match argument {
-            TyArg::Val(_) => argument.as_residual().is_some(),
-            TyArg::Origin(..) => (self.argument_origin(argument)).is_some_and(|origin| {
-                matches!(
-                    root_and_path(self.ctx, origin).0.get(self.ctx),
-                    OriginPayload::Binder(_) | OriginPayload::SelfRef
-                )
-            }),
-            TyArg::Ty(ty) => is_symbolic_type(self.ctx, self.asked(ty)),
+            PayloadTyArg::Val(_) => argument.as_residual(self.ctx).is_some(),
+            PayloadTyArg::Origin { origin, .. } => matches!(
+                root_and_path(self.ctx, *origin).0.get(self.ctx),
+                OriginPayload::Binder(_) | OriginPayload::SelfRef
+            ),
+            PayloadTyArg::Ty(ty) => is_symbolic_type(self.ctx, AstType(*ty)),
         }
     }
 
@@ -5187,6 +5156,13 @@ impl Checker<'_> {
     /// parameterized members its application answers.
     fn is_struct_or_pointer(&self, ty: AstType) -> bool {
         ty.non_simd_struct(self.ctx).is_some()
+    }
+
+    /// The bracket argument a display or a module display constant spells, as
+    /// its literal constructor's application: the parameter value the emitter
+    /// reads, never the display's run-time value.
+    fn applied_display_argument(&self, applied: &ParamExpr) -> Result<BoundArgument, TypeError> {
+        self.value_argument(applied).map(BoundArgument::attribute)
     }
 
     /// The type the parameter expression `expr` denotes.
@@ -5220,10 +5196,11 @@ const POINTER_PARAMS: &[BuiltinParam] = &[
 ];
 /// Whether `value` is an application computing a compile-time string
 /// ([`Checker::string_parameter_application`]).
-fn computed_string_literal(value: &TyArg) -> bool {
-    matches!(value.as_residual(), Some(expression)
-        if matches!(expression.kind(), mojito_types::param_expr::ParamKind::Apply { .. })
-            && expression.meta().as_value().is_some_and(Ty::is_string_literal))
+fn computed_string_literal(ctx: &Context, value: &PayloadTyArg) -> bool {
+    value.as_key().is_some_and(|key| {
+        let read = key.get(ctx);
+        matches!(read.node, PayloadNode::Apply { .. }) && AstType(read.ty).is_string_literal(ctx)
+    })
 }
 
 /// Whether `ty`, a bound argument, is still symbolic. A literal's type is
@@ -5504,13 +5481,6 @@ fn is_hole_argument(arg: &mojito_ast::ast::ParamArg) -> bool {
     }
 }
 
-/// The bracket argument a display or a module display constant spells, as its
-/// literal constructor's application: the parameter value the emitter reads,
-/// never the display's run-time value.
-fn applied_display_argument(application: ParamExpr) -> BoundArgument {
-    BoundArgument::attribute(TyArg::expr(application))
-}
-
 /// The rejection of an index into a base that is no type-valued member.
 fn dependent_indexing_unsupported() -> TypeError {
     TypeError::Unsupported(
@@ -5548,10 +5518,8 @@ impl ParameterReplacer for SettledMembers<'_, '_> {
             .parameterized_assoc_params(base, name)
             .filter(|params| !args.is_empty() && params.len() == args.len());
         let settled = params.and_then(|params| {
-            let slots = checker.held_arguments(&args).ok()?;
-            let slots = slots.into_iter().map(Some).collect();
-            let whole = checker.whole_member_arguments(name, &params, slots, &[]);
-            checker.argument_handles(&whole.ok()?).ok()
+            let slots = args.iter().cloned().map(Some).collect();
+            (checker.whole_member_arguments(name, &params, slots, &[])).ok()
         });
         let settled = AstType::associated(ctx, base, name, settled.unwrap_or(args));
         Ok(Some(settled.0))
@@ -5589,9 +5557,7 @@ impl ParameterReplacer for ClosedMembers<'_, '_> {
             Some(ParamType(ParamTypeBody::Assoc { base, name, args })) => {
                 let base = AstType(walk.ty(*base)?);
                 let args = replaced_types(walk, args)?;
-                let closed = checker
-                    .held_arguments(&args)
-                    .and_then(|args| checker.associated_type_from_base(base, name, &args));
+                let closed = checker.associated_type_from_base(base, name, &args);
                 let closed = closed.unwrap_or_else(|_| AstType::associated(ctx, base, name, args));
                 Ok(Some(closed.0))
             }

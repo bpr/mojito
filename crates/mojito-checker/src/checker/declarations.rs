@@ -8,9 +8,11 @@ use super::*;
 use mojito_ast::ast::DeclaredParam as SpelledParam;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::declared_params::{is_open, is_spread};
 use mojito_dialect::kgen::param::boolean::read_binder;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
-use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
+use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, list};
+use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, OptionalBinder, OptionalNumber,
     OptionalType, PogDefault, VariadicKind,
@@ -27,7 +29,7 @@ use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::nominal_parts;
+use mojito_types::types::{TyArg, nominal_parts};
 use std::borrow::Cow;
 
 /// A method body as its check binds and walks it, whether the method was
@@ -513,7 +515,7 @@ pub(super) fn own_reference_binder_is_mutable(
     ctx: &Context,
     sig: &MethodSig,
     params: &DeclaredParams<'_>,
-    target: &[TyArg],
+    target: &[PayloadTyArg],
 ) -> bool {
     let own = sig.declared.generator(ctx);
     let own = DeclaredParams::new(ctx, &own);
@@ -525,24 +527,19 @@ pub(super) fn own_reference_binder_is_mutable(
     let refinement = sig
         .refined_self
         .as_ref()
-        .and_then(|instance| mojito_types::types::nominal_parts(instance.ty()))
-        .map_or_default(|(_, arguments)| arguments.into_owned());
+        .map_or_default(|instance| instance_arguments(ctx, instance.handle()));
     (params.params().iter())
         .zip(target)
         .enumerate()
         .any(|(slot, (param, argument))| {
             let names_binder = || {
-                refinement
-                    .get(slot)
-                    .and_then(TyArg::as_residual)
-                    .is_some_and(|value| {
-                        value
-                            .free_parameters()
-                            .iter()
-                            .any(|reference| is_declared_by(mutability, &reference.id))
+                (refinement.get(slot)).is_some_and(|value| {
+                    reads_any(ctx, value, |read| {
+                        read.owner == mutability.owner && read.slot == mutability.slot
                     })
+                })
             };
-            argument.as_bool() == Some(true) && (param.is(mutability) || names_binder())
+            argument.as_bool(ctx) == Some(true) && (param.is(mutability) || names_binder())
         })
 }
 
@@ -810,28 +807,28 @@ impl Checker<'_> {
                 refined.handle().display(self.printer())
             ))
         };
-        let (Some((name, own)), Some((refined_name, arguments))) = (
-            mojito_types::types::nominal_parts(self_ty),
-            mojito_types::types::nominal_parts(refined.ty()),
+        let (Some(own), Some(applied)) = (
+            self.asked(self_ty).dyn_cast::<StructType>(self.ctx),
+            refined.handle().dyn_cast::<StructType>(self.ctx),
         ) else {
             return Err(not_an_instance());
         };
-        if name != refined_name {
+        if own.symbol != applied.symbol {
             return Err(not_an_instance());
         }
-        let params = (self.structs.get(name)).map(|info| info.params.generator(self.ctx));
+        let params = (self.structs.get(&own.symbol)).map(|info| info.params.generator(self.ctx));
         let params =
             (params.as_ref()).map_or_default(|params| DeclaredParams::new(self.ctx, params));
-        let (own, arguments) = (params.view(&own), params.view(&arguments));
+        let (own, arguments) = (params.view(&own.args), params.view(&applied.args));
         let params = params.argument_view();
         for ((binder, argument), param) in own.iter().zip(arguments.iter()).zip(params.params()) {
-            if argument == binder {
+            if same_argument(self.ctx, argument, binder) {
                 continue;
             }
             if self.mentions_binder(argument, params.params()) {
                 return Err(TypeError::InvalidReceiver(format!(
-                    "cannot use Self parameter '{argument}' in constructor whose result defines \
-                     it to '{}'",
+                    "cannot use Self parameter '{}' in constructor whose result defines it to '{}'",
+                    self.printer().source(argument),
                     param.pog.name
                 )));
             }
@@ -1038,7 +1035,7 @@ impl Checker<'_> {
             if let Some(only) = tp.lone_bound()
                 && self.structs.contains_key(only)
             {
-                let ty = held(self.seam.applied(only, &[]))?;
+                let ty = self.applied(only, Vec::new());
                 let value = self.value_param(tp, &binder, ty)?;
                 self.declare_param(&mut list, value, None)?;
                 continue;
@@ -1119,7 +1116,7 @@ impl Checker<'_> {
                 .map(|bound| PayloadTyArg::Val(bound.read(self.ctx)));
             let trait_value = match bound {
                 Some(bound) => bound,
-                None => self.pack_trait(self.canonical_trait_set(&trait_bounds))?,
+                None => PayloadTyArg::pack_trait(self.ctx, self.canonical_trait_set(&trait_bounds)),
             };
             let mut declared =
                 Parameter::of_type(self.ctx, &binder, trait_bounds).passed(passing(tp));
@@ -1221,7 +1218,8 @@ impl Checker<'_> {
                     let bounds = AstType(bounds)
                         .dyn_cast::<TraitType>(self.ctx)
                         .map_or_default(|bounds| bounds.0.clone());
-                    let trait_value = self.pack_trait(self.canonical_trait_set(&bounds))?;
+                    let trait_value =
+                        PayloadTyArg::pack_trait(self.ctx, self.canonical_trait_set(&bounds));
                     self.place_pack(&mut list, index, Some(&trait_value))?;
                 }
             }
@@ -1622,7 +1620,7 @@ impl Checker<'_> {
         let trait_value = if let Some(bound) = trait_value {
             bound
         } else {
-            unbounded = self.pack_trait(Vec::new())?;
+            unbounded = PayloadTyArg::pack_trait(self.ctx, Vec::new());
             &unbounded
         };
         let moved = list
@@ -1630,11 +1628,6 @@ impl Checker<'_> {
             .map_err(param_error)?;
         self.move_trait_bounded_binders(moved);
         Ok(())
-    }
-
-    /// The trait `traits` compose, as a type pack's `TypeList` lists it.
-    fn pack_trait(&self, traits: Vec<String>) -> Result<PayloadTyArg, TypeError> {
-        held(self.seam.argument(&TyArg::pack_trait(traits)))
     }
 
     /// Whether `ty` itself names one of the origin binders `among`: a pointer
@@ -1894,7 +1887,7 @@ impl Checker<'_> {
         }
         Ok(made(CallableDefaultPayload::Symbol {
             symbol: symbol.symbol.as_str().to_string(),
-            arguments: self.argument_handles(&symbol.arguments)?,
+            arguments: held(self.seam.argument_nodes(&symbol.arguments))?,
         }))
     }
 
@@ -1975,7 +1968,7 @@ impl Checker<'_> {
             .unwrap_or_default();
         Ok(FuncSymbolRef {
             symbol: SymbolRef::new(symbol),
-            arguments: self.held_arguments(&arguments)?,
+            arguments: held(self.seam.arguments(&arguments))?,
         })
     }
 
@@ -2198,7 +2191,7 @@ impl Checker<'_> {
         assumptions.extend(self.method_propositions(
             availability,
             &DeclaredParams::new(self.ctx, &declared.generator(self.ctx)).argument_view(),
-        )?);
+        ));
         self.push_assumptions(assumptions);
         let result = (|| {
             for param in 0..m.params.len() {
@@ -2511,7 +2504,7 @@ impl Checker<'_> {
                     self.variadic_collector_ty(pty, p.convention)
                 }
                 mojito_ast::ast::ParamKind::KwVariadic => {
-                    self.kwargs_collector_ty(pty, &format!("keyword collector '{}'", p.name))?
+                    self.kwargs_collector_ty(&pty, &format!("keyword collector '{}'", p.name))?
                 }
                 mojito_ast::ast::ParamKind::Regular => pty,
             };
@@ -2939,7 +2932,7 @@ impl Checker<'_> {
         );
         self.record_constructor_reference_borrows(span, &binding.references, binding.slots);
         if let Some(constructed) = constructed {
-            self.record_construction_contract(span, binding, &effective, constructed, args)?;
+            self.record_construction_contract(span, binding, &effective, constructed, args);
         }
         if binding.raises
             && let error = self.raised_type(binding.error)
@@ -2968,18 +2961,17 @@ impl Checker<'_> {
         effective: &[Option<ArgConvention>],
         constructed: ConstructedInstance<'_>,
         args: &[Expr],
-    ) -> Result<(), TypeError> {
+    ) {
         if self.crosses_to_runtime() {
-            return Ok(());
+            return;
         }
         let Some(target) = self.fact(span, |facts| facts.overload_target.as_ref()) else {
-            return Ok(());
+            return;
         };
         let exclusivity = &binding.exclusivity;
         // A collector over its struct's type pack (`*args: *Self.Ts`) takes
         // each argument at the pack's element the instance binds; any other
         // at the element type the call bound.
-        let instance = self.held_type(constructed.instance)?;
         let pack = exclusivity
             .gathered
             .elements
@@ -2987,16 +2979,14 @@ impl Checker<'_> {
             .and_then(|(_, types)| types.first())
             .filter(|declared| declared.is_pack_spread(self.ctx))
             .map(|declared| {
-                let (owner, instance_args) = nominal_parts(&instance)?;
+                let applied = constructed.instance.dyn_cast::<StructType>(self.ctx)?;
+                let owner = applied.symbol.as_str();
                 let info = self
                     .structs
                     .get(mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner))?;
-                let collected = self.substitute_variadic_at(*declared, info, &instance_args);
-                Some(collected.map(|collected| collected.runtime_pack_elements(self.ctx)))
-            })
-            .map(Option::transpose)
-            .transpose()?
-            .map(Option::flatten);
+                self.substitute_variadic_at(*declared, info, &applied.args)
+                    .runtime_pack_elements(self.ctx)
+            });
         let gathered = exclusivity
             .gathered
             .elements
@@ -3016,7 +3006,7 @@ impl Checker<'_> {
         let Some(gathered) =
             gathered.filter(|gathered| gathered.len() == binding.collected.positions.len())
         else {
-            return Ok(());
+            return;
         };
         let by_address = self.declared_by_address_slots(
             binding.conventions,
@@ -3041,7 +3031,6 @@ impl Checker<'_> {
             },
         );
         self.record_at(span.clone()).selected_call = Some(Box::new(contract));
-        Ok(())
     }
 
     /// Each method parameter default fits its parameter's type and names no
@@ -3151,7 +3140,7 @@ impl Checker<'_> {
         name: &str,
         params: &TableParams,
         param_args: &[mojito_ast::ast::ParamArg],
-        constructed: Option<&Ty>,
+        constructed: Option<AstType>,
         patterns: &[Ty],
     ) -> Result<(), TypeError> {
         let Some(pack) = (self.inferred_construction_pack(name, params, param_args))
@@ -3192,29 +3181,26 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
-        tyargs: &[TyArg],
+        tyargs: &[PayloadTyArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<AstType, TypeError>> {
         let params = &self.structs.get(name)?.params;
         self.inferred_construction_pack(name, params, param_args)?;
-        let arguments = match self.argument_handles(tyargs) {
-            Ok(arguments) => arguments,
-            Err(error) => return Some(Err(error)),
-        };
         self.record_at(span.clone()).generic_instantiation =
             Some(mojito_checked::checked::GenericInstantiation {
                 callee: name.to_string(),
-                arguments,
+                arguments: tyargs.to_vec(),
             });
         let [list] = tyargs else {
             return None;
         };
-        let Some(pack @ CtValue::Tuple(_)) = list.as_value() else {
+        let pack = self.seam.argument_constant(list)?;
+        if !matches!(pack, CtValue::Tuple(_)) {
             return None;
-        };
+        }
         let specialization =
-            mojito_symbol::symbol::mangle(name, std::slice::from_ref(pack)).ok()?;
+            mojito_symbol::symbol::mangle(name, std::slice::from_ref(&pack)).ok()?;
         if !self.structs.contains_key(&specialization) {
             return None;
         }
@@ -3292,7 +3278,7 @@ impl Checker<'_> {
         name: &str,
         bracket: (&TableParams, &[mojito_ast::ast::ParamArg]),
         own: &TableParams,
-        (arguments, own_declared): (&[TyArg], &[TyArg]),
+        (arguments, own_declared): (&[PayloadTyArg], &[PayloadTyArg]),
     ) -> Result<(), TypeError> {
         let empty = TableParams::empty(self.ctx);
         let struct_params = (self.structs.get(name)).map_or(&empty, |info| &info.params);
@@ -3304,7 +3290,7 @@ impl Checker<'_> {
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
                 &self.seam, params, param_args, arguments,
-            )?,
+            ),
         );
         let struct_view = struct_params.argument_count(self.ctx);
         let arguments = match arguments.split_at_checked(struct_view) {
@@ -3321,7 +3307,7 @@ impl Checker<'_> {
         self.record_at(span.clone()).generic_instantiation =
             Some(mojito_checked::checked::GenericInstantiation {
                 callee: name.to_string(),
-                arguments: self.argument_handles(&arguments)?,
+                arguments,
             });
         Ok(())
     }
@@ -3351,7 +3337,7 @@ impl Checker<'_> {
             )));
         };
         let name = applied.symbol.as_str();
-        let arguments = &self.held_arguments(&applied.args)?;
+        let arguments = applied.args.as_slice();
         let no_constructor = || TypeError::BadCall {
             func: name.to_string(),
             reason: "no matching constructor for a call with no arguments".to_string(),
@@ -3380,14 +3366,14 @@ impl Checker<'_> {
                         .method_constraint_result(sig, &[], &params, arguments)
                         .is_ok()
                     && sig.refined_self.as_ref().is_none_or(|refined| {
-                        self.held_self_instance(name).is_some_and(|instance| {
+                        self.self_instance_ty(name).is_some_and(|instance| {
                             let own = sig.declared.generator(self.ctx);
                             self.refinement_admits(
-                                refined.ty(),
-                                &instance,
+                                refined.handle(),
+                                instance,
                                 &DeclaredParams::new(self.ctx, &own).argument_view(),
                                 &[],
-                                &instance,
+                                instance,
                             )
                         })
                     })
@@ -3436,9 +3422,9 @@ impl Checker<'_> {
         &self,
         name: &str,
         sig: &MethodSig,
-        method_arguments: &[TyArg],
+        method_arguments: &[PayloadTyArg],
         struct_params: &DeclaredParams<'_>,
-        struct_arguments: &[TyArg],
+        struct_arguments: &[PayloadTyArg],
     ) -> Option<TypeError> {
         if !struct_params.params().is_empty()
             && method_arguments.len() < sig.declared.argument_count(self.ctx)
@@ -3568,7 +3554,11 @@ impl Checker<'_> {
         sig: &MethodSig,
         (struct_subst, struct_values): (&SolvedTypes, &mojito_types::param_expr::ParamBindings),
         (source, argument): (AstType, Option<&Expr>),
-    ) -> Option<(AstType, Vec<TyArg>, Option<ConstructorOriginBindings>)> {
+    ) -> Option<(
+        AstType,
+        Vec<PayloadTyArg>,
+        Option<ConstructorOriginBindings>,
+    )> {
         let collected = sig.arguments.is_empty() && sig.variadic.is_some();
         let parameter = if collected {
             sig.variadic.as_ref().map(TableType::handle)?
@@ -3654,7 +3644,7 @@ impl Checker<'_> {
         let constructed = self.with_argument_memo(|| {
             self.infer_construction_ranked(span, name, constructed, param_args, args, kwargs)
         })?;
-        self.bind_constructed_origins(span, name, &self.held_type(constructed)?)?;
+        self.bind_constructed_origins(span, name, constructed)?;
         Ok(constructed)
     }
 
@@ -3673,15 +3663,15 @@ impl Checker<'_> {
     pub(super) fn construction_arguments(
         &self,
         name: &str,
-        constructed: &Ty,
+        constructed: AstType,
         (own, own_origins): (&TableParams, &HashMap<OriginParamId, OriginKey>),
-        arguments: &[TyArg],
-    ) -> Result<Vec<TyArg>, TypeError> {
+        arguments: &[PayloadTyArg],
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let Some(info) = self.structs.get(name) else {
             return Ok(arguments.to_vec());
         };
         let declared = self.joined_params(&info.params, own);
-        let mut origins = self.constructed_origins(info, name, constructed)?;
+        let mut origins = self.constructed_origins(info, name, constructed);
         origins.extend(own_origins);
         let derived = self.declared_call_arguments(&declared, arguments, &origins, None)?;
         Ok(self.constructed_prefix(info, name, constructed, derived))
@@ -3695,12 +3685,12 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        constructed: &Ty,
+        constructed: AstType,
     ) -> Result<(), TypeError> {
         let Some(info) = self.structs.get(name) else {
             return Ok(());
         };
-        let origins = self.constructed_origins(info, name, constructed)?;
+        let origins = self.constructed_origins(info, name, constructed);
         if origins.is_empty() {
             return Ok(());
         }
@@ -3715,17 +3705,16 @@ impl Checker<'_> {
         else {
             return Ok(());
         };
-        let recorded = self.held_arguments(&recorded.arguments)?;
-        let view: Vec<TyArg> = (params.aligned(&recorded).into_iter())
+        let view: Vec<PayloadTyArg> = (params.aligned(&recorded.arguments).into_iter())
             .filter(|(param, _)| param.is_argument())
             .map(|(_, argument)| argument.clone())
             .collect();
-        let bound = self.argument_handles(&self.constructed_prefix(
+        let bound = self.constructed_prefix(
             info,
             name,
             constructed,
             self.declared_call_arguments(&info.params, &view, &origins, None)?,
-        ))?;
+        );
         if let Some(instantiation) = self.record_at(span.clone()).generic_instantiation.as_mut() {
             instantiation.arguments.splice(..declared, bound);
         }
@@ -3744,23 +3733,24 @@ impl Checker<'_> {
         &self,
         info: &StructInfo,
         name: &str,
-        constructed: &Ty,
-        mut derived: Vec<TyArg>,
-    ) -> Vec<TyArg> {
+        constructed: AstType,
+        mut derived: Vec<PayloadTyArg>,
+    ) -> Vec<PayloadTyArg> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let params = params.params();
-        let Some((_, instance)) =
-            nominal_parts(constructed).filter(|(constructed, _)| *constructed == name)
+        let Some(applied) = (constructed.dyn_cast::<StructType>(self.ctx))
+            .filter(|constructed| constructed.symbol == name)
         else {
             return derived;
         };
+        let instance = &applied.args;
         if instance.len() != params.len() || derived.len() < params.len() {
             return derived;
         }
         for ((slot, argument), param) in derived.iter_mut().zip(instance.iter()).zip(params) {
-            if !argument.is_unsolved()
-                && !argument.leaves_open(&param.param_id())
+            if !is_open(self.ctx, argument)
+                && !param.leaves_open(self.ctx, argument)
                 && !self.is_unbound_argument(argument)
             {
                 slot.clone_from(argument);
@@ -3775,14 +3765,11 @@ impl Checker<'_> {
         &self,
         info: &StructInfo,
         name: &str,
-        constructed: &Ty,
-    ) -> Result<HashMap<OriginParamId, OriginKey>, TypeError> {
-        let Some((_, instance)) =
-            nominal_parts(constructed).filter(|(constructed, _)| *constructed == name)
-        else {
-            return Ok(HashMap::new());
-        };
-        held(info.instance_origin_bindings(&self.seam, &instance))
+        constructed: AstType,
+    ) -> HashMap<OriginParamId, OriginKey> {
+        (constructed.dyn_cast::<StructType>(self.ctx))
+            .filter(|constructed| constructed.symbol == name)
+            .map_or_default(|applied| info.instance_origin_bindings(self.ctx, &applied.args))
     }
 
     /// [`Self::infer_construction_of`] inside its argument memo.
@@ -3796,9 +3783,6 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<AstType, TypeError> {
-        let target = constructed;
-        let constructed = target.map(|ty| self.held_type(ty)).transpose()?;
-        let constructed = constructed.as_ref();
         let info = self.structs.get(name).ok_or_else(|| {
             TypeError::InvariantViolation(format!("constructor target '{name}' is not registered"))
         })?;
@@ -3810,19 +3794,10 @@ impl Checker<'_> {
         // once a constructor is selected.
         let mut bracket = self.struct_bracket(name, param_args)?;
         if let Some(instance) = constructed {
-            held(bind_instance_origins(
-                &self.seam,
-                &mut bracket,
-                info,
-                instance,
-            ))?;
+            bind_instance_origins(self.ctx, &mut bracket, info, instance);
         }
-        let argument_subst = instance_argument_subst(
-            &self.seam,
-            (info, name),
-            constructed,
-            &bracket.explicit.subst,
-        )?;
+        let argument_subst =
+            instance_argument_subst(self.ctx, (info, name), constructed, &bracket.explicit.subst);
         // The initializer's own list of an explicit `T.__init__[ks](…)`:
         // the construction's bracket is always the type's.
         let own_args = self.spelled_initializer_args_at(span);
@@ -3836,7 +3811,7 @@ impl Checker<'_> {
                 span,
                 name,
                 info,
-                target,
+                constructed,
                 kwargs,
                 (param_args, &bracket),
             );
@@ -4035,10 +4010,8 @@ impl Checker<'_> {
                             references: sig.references(&self.seam)?,
                             param_types: params,
                             param_decls: sig.declared.clone(),
-                            instantiation: self
-                                .optional_argument_handles(instantiation.as_deref())?,
-                            declared_instantiation: self
-                                .optional_argument_handles(declared_instantiation.as_deref())?,
+                            instantiation,
+                            declared_instantiation,
                             parameter_names: sig.names.clone(),
                             view_return_interior: sig.view_return_interior.clone(),
                             view_return: Vec::new(),
@@ -4068,15 +4041,11 @@ impl Checker<'_> {
                     (&info.params, param_args),
                     &selected.param_decls,
                     (
-                        &self.held_arguments(
-                            selected.instantiation.as_deref().unwrap_or_default(),
-                        )?,
-                        &self.held_arguments(
-                            selected
-                                .declared_instantiation
-                                .as_deref()
-                                .unwrap_or_default(),
-                        )?,
+                        selected.instantiation.as_deref().unwrap_or_default(),
+                        selected
+                            .declared_instantiation
+                            .as_deref()
+                            .unwrap_or_default(),
                     ),
                 )?;
                 let return_type = self.held_type(selected.return_type)?;
@@ -4202,8 +4171,12 @@ impl Checker<'_> {
                     &solving,
                     &arg_tys,
                 );
-                let (mut instance_patterns, mut instance_actuals) =
-                    self.constructed_unification(name, target, &solve_patterns, &solve_actuals);
+                let (mut instance_patterns, mut instance_actuals) = self.constructed_unification(
+                    name,
+                    constructed,
+                    &solve_patterns,
+                    &solve_actuals,
+                );
                 // A struct binder named only in a callable-bounded
                 // parameter's contract solves from the callable bound to it.
                 let (contracts, callables): (Vec<_>, Vec<_>) = self
@@ -4257,7 +4230,7 @@ impl Checker<'_> {
                 ));
                 // Each origin's `mut=` binder takes the mutability its bound
                 // origin decides, as upstream binds every declared parameter.
-                let mut values = solved_value_bindings(self.ctx, &info.params, &tyargs);
+                let mut values = solved_value_bindings(&self.seam, &info.params, &tyargs);
                 values.extend(self.own_mutability_values(&info.params, &pointer_origins)?);
                 let struct_subst = struct_binders_only(self.ctx, &subst, sig);
                 // The struct's own origin binders are bound before its type
@@ -4268,7 +4241,7 @@ impl Checker<'_> {
                     .take(args.len())
                     .map(|pty| {
                         let expanded = expand_bound_pack(
-                            &self.seam,
+                            self.ctx,
                             self.type_handle(pty)?,
                             &info.params,
                             &tyargs,
@@ -4398,7 +4371,7 @@ impl Checker<'_> {
                         Some(ConstructedInstance {
                             instance: constructed,
                             own: &sig.declared,
-                            own_declared: &self.argument_handles(&own.declared)?,
+                            own_declared: &own.declared,
                             call_slots: None,
                         }),
                     ),
@@ -4531,8 +4504,12 @@ impl Checker<'_> {
                     &solving,
                     &arg_tys,
                 );
-                let (mut instance_patterns, mut instance_actuals) =
-                    self.constructed_unification(name, target, &solve_patterns, &solve_actuals);
+                let (mut instance_patterns, mut instance_actuals) = self.constructed_unification(
+                    name,
+                    constructed,
+                    &solve_patterns,
+                    &solve_actuals,
+                );
                 // A struct binder named only in a callable-bounded
                 // parameter's contract (`fill_with: Some[def(Int) ->
                 // Self.T]`) solves from the callable bound to it.
@@ -4568,7 +4545,7 @@ impl Checker<'_> {
                             self.solve_refined_construction(
                                 name,
                                 (sig, &own_args),
-                                refined.ty(),
+                                refined.handle(),
                                 param_args,
                                 constructed,
                                 (&bound, literal_size),
@@ -4652,7 +4629,7 @@ impl Checker<'_> {
                     // The struct's binders only: the constructor's own are
                     // solved apart, against these. Each origin's `mut=`
                     // binder takes the mutability its bound origin decides.
-                    let mut values = solved_value_bindings(self.ctx, &info.params, &tyargs);
+                    let mut values = solved_value_bindings(&self.seam, &info.params, &tyargs);
                     values.extend(self.own_mutability_values(&info.params, &pointer_origins)?);
                     let bindings = AssocBindings {
                         types: struct_binders_only(self.ctx, &subst, sig),
@@ -4757,7 +4734,7 @@ impl Checker<'_> {
                             .map_or_else(
                                 || {
                                     let expanded = expand_bound_pack(
-                                        &self.seam,
+                                        self.ctx,
                                         self.type_handle(pty)?,
                                         &info.params,
                                         &tyargs,
@@ -4771,7 +4748,7 @@ impl Checker<'_> {
                                         )),
                                     )
                                 },
-                                |element| self.type_handle(element),
+                                |element| Ok(AstType(*element)),
                             )?;
                         let Ok(actual) = self.infer_with_expected(bound[index].0, parameter, false)
                         else {
@@ -5026,7 +5003,7 @@ impl Checker<'_> {
                         Some(ConstructedInstance {
                             instance: constructed,
                             own: &sig.declared,
-                            own_declared: &self.argument_handles(&own_declared)?,
+                            own_declared: &own_declared,
                             call_slots: None,
                         }),
                     ),
@@ -5152,7 +5129,7 @@ impl Checker<'_> {
         // from the arguments.
         self.reject_unconstrained_pack(name, &info.params, param_args, constructed, &field_tys)?;
         let (instance_patterns, instance_actuals) =
-            self.constructed_unification(name, target, &fields, &solving);
+            self.constructed_unification(name, constructed, &fields, &solving);
         let BoundParameters {
             subst,
             arguments: tyargs,
@@ -5190,7 +5167,7 @@ impl Checker<'_> {
         // application binds them beside its type parameters, each origin's
         // `mut=` binder to the mutability its bound origin decides, as
         // upstream binds every declared parameter of the instance.
-        let mut values = solved_value_bindings(self.ctx, &info.params, &tyargs);
+        let mut values = solved_value_bindings(&self.seam, &info.params, &tyargs);
         values.extend(self.own_mutability_values(&info.params, &origin_bindings)?);
         let bindings = AssocBindings {
             types: subst,
@@ -5201,7 +5178,7 @@ impl Checker<'_> {
         for (i, (aty, fty)) in arg_tys.iter().zip(&field_tys).enumerate() {
             // Origin binders first, as for a constructor's parameters.
             let expanded =
-                expand_bound_pack(&self.seam, self.type_handle(fty)?, &info.params, &tyargs);
+                expand_bound_pack(self.ctx, self.type_handle(fty)?, &info.params, &tyargs);
             let parameter = self.resolve_assoc_ty(substitute_assoc(
                 &self.seam,
                 origin_bindings.bind(&self.seam, expanded),
@@ -5267,18 +5244,19 @@ impl Checker<'_> {
     /// The values a spread of a type list binds a pack to: one type per
     /// element once every length in the list is known, and the list itself,
     /// as the one spread type, until then.
-    fn spread_pack_values(&self, operand: &Expr) -> Result<Vec<TyArg>, TypeError> {
+    fn spread_pack_values(&self, operand: &Expr) -> Result<Vec<PayloadTyArg>, TypeError> {
         let list = self.type_list_operand(operand)?.ok_or_else(|| {
             TypeError::Unsupported("a spread type argument takes a pack or a type list".to_string())
         })?;
-        mojito_types::types::spread_arguments(LangItem::Tuple.linked(), &list)
-            .map_err(param_error)
-            .map(|arguments| {
-                arguments
-                    .into_iter()
-                    .filter(|argument| matches!(argument, TyArg::Ty(_)))
-                    .collect()
-            })
+        let list = held(self.seam.key(&list))?;
+        let types = match list::elements(self.ctx, list, None).map_err(param_error)? {
+            Some(elements) => elements
+                .into_iter()
+                .map(|key| resolve(self.ctx, key))
+                .collect(),
+            None => vec![ParamType::get(self.ctx, ParamTypeBody::Expr(list)).into()],
+        };
+        Ok(types.into_iter().map(PayloadTyArg::Ty).collect())
     }
 
     /// Resolve a generic use site's parameters, returning a type-parameter
@@ -5495,7 +5473,7 @@ impl Checker<'_> {
                 .and_then(|value| self.argument_value_ty(value, declared))
         })?;
         unify_through_callable_bounds(self, params, &mut subst)?;
-        let mut inferred_packs: HashMap<String, Vec<Ty>> = HashMap::new();
+        let mut inferred_packs: HashMap<String, Vec<TypeHandle>> = HashMap::new();
         for (pattern, actual) in patterns.iter().zip(actuals) {
             if let Some(binder) = pattern.pack_binder(self.ctx)
                 && !actual.is_pack_spread(self.ctx)
@@ -5504,7 +5482,7 @@ impl Checker<'_> {
                 inferred_packs
                     .entry(binder.name.trim_start_matches('*').to_string())
                     .or_default()
-                    .push(element);
+                    .push(element.0);
             }
         }
         let mut tyargs = Vec::with_capacity(params.params().len());
@@ -5518,13 +5496,14 @@ impl Checker<'_> {
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`, its list solved for the
                     // list binder.
-                    if let (Some(list), Some(pack_value)) =
-                        (params.list_of(self.ctx, param), pack_value(self.ctx, param))
-                    {
+                    if let (Some(list), Some(pack)) = (
+                        params.list_of(self.ctx, param),
+                        param.pack_argument(self.ctx),
+                    ) {
                         if let Some(value) = value_environment.get(&list.pog.name).cloned() {
                             value_environment.insert(param.keyword().to_string(), value);
                         }
-                        tyargs.push(TyArg::value(pack_value));
+                        tyargs.push(pack);
                         continue;
                     }
                     // A value pack's list is solved under its list
@@ -5541,12 +5520,13 @@ impl Checker<'_> {
                         })
                     {
                         value_environment.insert(param.keyword().to_string(), value.clone());
-                        tyargs.push(TyArg::expr(value.clone()));
+                        tyargs.push(self.value_argument(value)?);
                     } else if let PogDefault::Value(default) = &param.pog.default {
                         let value =
                             self.default_argument(params, &typed, *default, &value_environment)?;
-                        if let Some(expr) = value.as_expr() {
-                            value_environment.insert(param.keyword().to_string(), expr.clone());
+                        if let Some(key) = value.as_key() {
+                            let bound = held(self.seam.param(key))?;
+                            value_environment.insert(param.keyword().to_string(), bound);
                         }
                         tyargs.push(value);
                     } else if let PogDefault::Callable(default) = param.pog.default {
@@ -5557,8 +5537,9 @@ impl Checker<'_> {
                             default,
                             (&value_environment, &subst),
                         )?;
-                        if let Some(expr) = value.as_expr() {
-                            value_environment.insert(param.keyword().to_string(), expr.clone());
+                        if let Some(key) = value.as_key() {
+                            let bound = held(self.seam.param(key))?;
+                            value_environment.insert(param.keyword().to_string(), bound);
                         }
                         tyargs.push(value);
                     } else {
@@ -5583,13 +5564,11 @@ impl Checker<'_> {
                                 if pack.is_pack_spread(self.ctx)
                                     && !collected_packs.contains(id) =>
                             {
-                                TyArg::Ty(self.held_type(pack)?)
+                                PayloadTyArg::Ty(pack.0)
                             }
                             // A concatenation of unpacked packs and other
                             // operands stands as the list it computes.
-                            Some(list) if concatenated.contains_key(id) => {
-                                TyArg::Ty(self.held_type(list)?)
-                            }
+                            Some(list) if concatenated.contains_key(id) => PayloadTyArg::Ty(list.0),
                             // A spread of the pack in a parameter type
                             // (`storage: Tuple[*Self.Ts]`) solved it whole
                             // against the argument's element list; its
@@ -5598,18 +5577,19 @@ impl Checker<'_> {
                                 .get(pack_name)
                                 .and_then(ParamExpr::type_list_elements)
                             {
-                                Some(elements) => TyArg::type_list(
-                                    elements
+                                Some(elements) => {
+                                    let elements = elements
                                         .iter()
                                         .map(|element| {
-                                            self.materialize_pack_element(
-                                                self.type_handle(element)?,
-                                            )
+                                            let element = self.type_handle(element)?;
+                                            self.materialize_pack_element(element).map(|ty| ty.0)
                                         })
-                                        .collect::<Result<_, _>>()?,
-                                ),
-                                None => TyArg::type_list(
-                                    inferred_packs.get(pack_name).cloned().unwrap_or_default(),
+                                        .collect::<Result<Vec<_>, TypeError>>()?;
+                                    PayloadTyArg::type_list(self.ctx, &elements)
+                                }
+                                None => PayloadTyArg::type_list(
+                                    self.ctx,
+                                    (inferred_packs.get(pack_name)).map_or(&[], Vec::as_slice),
                                 ),
                             },
                         };
@@ -5624,18 +5604,17 @@ impl Checker<'_> {
                         }
                     };
                     subst.bind(id.clone(), solved);
-                    let argument = self.held_type(solved)?;
                     for bound in param.bounds(self.ctx).unwrap_or_default() {
                         if !self.conforms_to(solved, &bound) {
                             return Err(TypeError::TraitNotSatisfied {
                                 param: pname.clone(),
-                                ty: argument.to_string(),
+                                ty: self.spelled_type(solved),
                                 reason: self.trait_failure_reason(solved, &bound),
                                 trait_name: bound,
                             });
                         }
                     }
-                    tyargs.push(TyArg::Ty(argument));
+                    tyargs.push(PayloadTyArg::Ty(solved.0));
                 }
             }
         }
@@ -5665,7 +5644,7 @@ impl Checker<'_> {
         name: &str,
         params: &DeclaredParams<'_>,
         param_args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(Vec<Option<TyArg>>, mojito_ast::call::UnboundSlots), TypeError> {
+    ) -> Result<(Vec<Option<PayloadTyArg>>, mojito_ast::call::UnboundSlots), TypeError> {
         let unbound = mojito_ast::call::bracket_unbound_slots(params.params(), param_args)
             .map_err(|error| error.into_type_error(name))?;
         if !unbound.any_open() {
@@ -5711,9 +5690,9 @@ impl Checker<'_> {
     fn declared_partial_arguments(
         &self,
         params: &DeclaredParams<'_>,
-        view: Vec<Option<TyArg>>,
+        view: Vec<Option<PayloadTyArg>>,
         origins: &[BoundOrigin],
-    ) -> Vec<Option<TyArg>> {
+    ) -> Vec<Option<PayloadTyArg>> {
         if !params.params().iter().any(DeclaredParam::is_origin) {
             return view;
         }
@@ -5729,12 +5708,13 @@ impl Checker<'_> {
                 // A raw origin binder holds the origin its sibling binds.
                 DeclExtra::Origin { origin: id, .. } => bound_origin(*id)
                     .or_else(|| bound_origin(params.raw_origin_source(param)?))
-                    .and_then(|origin| self.origin_argument(param, origin).ok()),
+                    .map(|origin| param.origin_argument(self.ctx, origin)),
                 _ if param.is_mutability => {
                     let governed = params.governed_origin_position(self.ctx, param)?;
                     let origin = bound_origin(origin_number(&params.params()[governed])?.0)?;
                     let meta = self.binder_meta(param).ok()?;
-                    Some(TyArg::expr(self.origin_mutability_slot(meta, origin, None)))
+                    self.value_argument(&self.origin_mutability_slot(meta, origin, None))
+                        .ok()
                 }
                 _ => view.next().flatten(),
             })
@@ -5785,8 +5765,8 @@ impl Checker<'_> {
                 && mojito_ast::call::unbound_marker(argument).is_none()
             {
                 let resolved = self.resolve_param_arg(param, argument)?;
-                if let TyArg::Ty(ty) = &resolved.value {
-                    (explicit.subst).bind(param.param_id(), self.type_handle(ty)?);
+                if let PayloadTyArg::Ty(ty) = &resolved.value {
+                    (explicit.subst).bind(param.param_id(), AstType(*ty));
                 }
                 explicit.insert(index, *position, resolved);
             }
@@ -5816,15 +5796,15 @@ impl Checker<'_> {
             .iter()
             .zip(actuals)
             .find_map(|(pattern, actual)| {
-                let pattern = self.held_type(*pattern).ok()?;
-                let (owner, arguments) = mojito_types::types::nominal_parts(&pattern)?;
+                let applied = pattern.dyn_cast::<StructType>(self.ctx)?;
+                let owner = applied.symbol.as_str();
                 let info = self
                     .structs
                     .get(mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner))?;
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let (declared, _) = (params.arguments_params())
-                    .zip(arguments.iter())
+                    .zip(&applied.args)
                     .find(|(_, argument)| self.mentions_binder(argument, own))?;
                 let parameter = declared.keyword();
                 let argument = mojito_ast::ast::auto_binder_owner(binder, parameter)?;
@@ -5833,7 +5813,7 @@ impl Checker<'_> {
                     callee: name.to_string(),
                     argument: argument.to_string(),
                     from: self.held_type(*actual).ok()?.to_string(),
-                    to: pattern.to_string().replace(binder, &shown),
+                    to: self.spelled_type(*pattern).replace(binder, &shown),
                     parameter: shown.into(),
                 })
             })
@@ -6101,7 +6081,7 @@ impl Checker<'_> {
         let value = self.resolve_param_arg(param, argument).ok()?.value;
         let mut evaluator = ParameterEvaluator::new();
         let (owner, slot) = param.id();
-        evaluator.set_decl_binding(owner, slot, self.seam.key(&value.value_expr()?).ok()?);
+        evaluator.set_decl_binding(owner, slot, value.bound_value(ctx)?);
         evaluator.rebound_type(ctx, declared.0).ok().map(AstType)
     }
 
@@ -6115,7 +6095,7 @@ impl Checker<'_> {
     ) -> Option<AstType> {
         let (_, argument) = arguments.first()?;
         if let Some(spread) = self.parameter_list_spread(argument) {
-            return self.seam.handle(&spread.ok()?.0).ok();
+            return spread.ok().map(|(element, _)| element);
         }
         match self.value_pack_spread(argument) {
             Some(pack) => match pack.meta() {
@@ -6203,19 +6183,17 @@ impl Checker<'_> {
             let resolve = || self.resolve_struct_use_args(name, param_args, &[], &[]);
             // The instance's origin tail is the one the bracket's origin
             // arguments bound (`W[Self.o](copy=self)`).
-            let with_tail = |arguments: Vec<TyArg>| {
+            let with_tail = |arguments: Vec<PayloadTyArg>| {
                 let view = (info.view_arguments(self.ctx, &arguments).into_owned())
                     .into_iter()
                     .take(info.params.argument_count(self.ctx));
-                self.struct_instance_type(
-                    name,
-                    &self.place_struct_origins(
-                        &info.params,
-                        view,
-                        bracket.origins.iter().copied(),
-                        &bracket.mutabilities,
-                    )?,
+                self.place_struct_origins(
+                    &info.params,
+                    view,
+                    bracket.origins.iter().copied(),
+                    &bracket.mutabilities,
                 )
+                .map(|arguments| self.struct_instance_type(name, arguments))
             };
             let instance = match constructed {
                 Some(instance) => Some(instance),
@@ -6299,20 +6277,20 @@ impl Checker<'_> {
                 self.type_handle(parameter)?,
                 &AssocBindings {
                     types: subst,
-                    values: solved_value_bindings(self.ctx, &info.params, &tyargs),
+                    values: solved_value_bindings(&self.seam, &info.params, &tyargs),
                     ids: mojito_types::param_expr::ParamBindings::new(),
                 },
             )
         } else {
             self.struct_instance_type(
                 name,
-                &self.place_struct_origins(
+                self.place_struct_origins(
                     &info.params,
                     tyargs.clone(),
                     bracket.origins.iter().copied(),
                     &bracket.mutabilities,
                 )?,
-            )?
+            )
         };
         let own = self.solve_constructor_own_params(
             name,
@@ -6354,10 +6332,8 @@ impl Checker<'_> {
             .nominal_struct(arg_ty)
             .is_some_and(|applied| applied.symbol == name);
         let origins = self.instance_origins_or(source.then_some(arg_ty), &bracket.origins);
-        self.struct_instance_type(
-            name,
-            &self.place_struct_origins(&info.params, tyargs, origins, &bracket.mutabilities)?,
-        )
+        self.place_struct_origins(&info.params, tyargs, origins, &bracket.mutabilities)
+            .map(|arguments| self.struct_instance_type(name, arguments))
     }
 
     /// Bind a hand-written constructor's struct origin binders named by its
@@ -6644,11 +6620,11 @@ impl Checker<'_> {
             self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref())?;
         if declared_arguments.len() == params.params().len() {
             for (argument, param) in declared_arguments.iter_mut().zip(params.params()) {
-                if argument.is_unsolved()
+                if is_open(self.ctx, argument)
                     && param.is_mutability
                     && let Some(value) = solved.get(&param.pog.name)
                 {
-                    *argument = TyArg::expr(value.clone());
+                    *argument = self.value_argument(value)?;
                 }
             }
         }
@@ -6705,9 +6681,9 @@ impl Checker<'_> {
         &self,
         name: &str,
         (sig, explicit): (&MethodSig, &[mojito_ast::ast::ParamArg]),
-        refined: &Ty,
+        refined: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
-        constructed: Option<&Ty>,
+        constructed: Option<AstType>,
         (bound, literal_size): (&[(AstType, AstType)], Option<usize>),
     ) -> Result<(BoundParameters, OwnParameters), TypeError> {
         let unregistered = || {
@@ -6717,38 +6693,44 @@ impl Checker<'_> {
         let declared = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
         let params = declared.argument_view();
-        let instance = self.held_self_instance(name).ok_or_else(unregistered)?;
-        let binders = mojito_types::types::nominal_parts(&instance)
-            .map_or_default(|(_, arguments)| declared.view(&arguments).into_owned());
-        let refinement = mojito_types::types::nominal_parts(refined)
-            .map_or_default(|(_, arguments)| arguments.into_owned());
+        let instance = self.self_instance_ty(name).ok_or_else(unregistered)?;
+        let binders = declared
+            .view(&instance_arguments(self.ctx, instance))
+            .into_owned();
+        let refinement = instance_arguments(self.ctx, refined);
         let refinement_view = declared.view(&refinement).into_owned();
         let defined: Vec<bool> = (0..params.params().len())
-            .map(|index| binders.get(index) != refinement_view.get(index))
+            .map(
+                |index| match (binders.get(index), refinement_view.get(index)) {
+                    (Some(binder), Some(defined)) => !same_argument(self.ctx, binder, defined),
+                    (binder, defined) => binder.is_some() || defined.is_some(),
+                },
+            )
             .collect();
-        let defining = |arguments: &[TyArg]| {
+        let defining = |arguments: &[PayloadTyArg]| {
             let types = (params.aligned(arguments).into_iter())
                 .zip(&defined)
                 .filter_map(
                     |((param, argument), defined)| match (param.decl, argument) {
-                        (DeclExtra::Type { .. }, TyArg::Ty(ty)) if *defined => {
-                            Some(self.type_handle(ty).map(|ty| (param.param_id(), ty)))
-                        }
-                        _ => None,
-                    },
-                )
-                .collect::<Result<_, _>>()?;
-            let values = (params.aligned(arguments).into_iter())
-                .zip(&defined)
-                .filter_map(
-                    |((param, argument), defined)| match (param.decl, argument) {
-                        (DeclExtra::Value { .. }, TyArg::Val(value)) if *defined => {
-                            Some((param.pog.name.clone(), value.clone()))
+                        (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) if *defined => {
+                            Some((param.param_id(), AstType(*ty)))
                         }
                         _ => None,
                     },
                 )
                 .collect();
+            let values = (params.aligned(arguments).into_iter())
+                .zip(&defined)
+                .filter_map(
+                    |((param, argument), defined)| match (param.decl, argument) {
+                        (DeclExtra::Value { .. }, PayloadTyArg::Val(value)) if *defined => {
+                            let value = held(self.seam.param(*value));
+                            Some(value.map(|value| (param.pog.name.clone(), value)))
+                        }
+                        _ => None,
+                    },
+                )
+                .collect::<Result<_, _>>()?;
             Ok::<_, TypeError>(AssocBindings {
                 types,
                 values,
@@ -6761,11 +6743,9 @@ impl Checker<'_> {
         // The instance the brackets or an alias spell over the struct's
         // whole declared list, its origins included, each slot a `_` leaves
         // to the arguments `None`.
-        let known: Option<Vec<Option<TyArg>>> = if param_args.is_empty() {
-            constructed.and_then(|ty| {
-                mojito_types::types::nominal_parts(ty)
-                    .map(|(_, arguments)| arguments.iter().cloned().map(Some).collect())
-            })
+        let known: Option<Vec<Option<PayloadTyArg>>> = if param_args.is_empty() {
+            (constructed.and_then(|ty| ty.dyn_cast::<StructType>(self.ctx)))
+                .map(|applied| applied.args.iter().cloned().map(Some).collect())
         } else {
             match self.resolve_partial_use_params(name, &declared, param_args) {
                 Ok((arguments, _)) => Some(arguments),
@@ -6777,17 +6757,17 @@ impl Checker<'_> {
                 Err(_) => None,
             }
         };
-        let masked_known = |arguments: &[TyArg], known: &[Option<TyArg>]| {
-            let masked: Vec<TyArg> = arguments
+        let unbound = PayloadTyArg::Ty(AstType::none(self.ctx).0);
+        let masked_known = |arguments: &[PayloadTyArg], known: &[Option<PayloadTyArg>]| {
+            let masked: Vec<PayloadTyArg> = arguments
                 .iter()
                 .zip(known)
                 .map(|(argument, known)| match known {
                     Some(_) => argument.clone(),
-                    None => TyArg::Ty(Ty::none()),
+                    None => unbound.clone(),
                 })
                 .collect();
-            self.instance_of(name, &masked)
-                .and_then(|instance| self.type_handle(&instance))
+            self.applied(name, masked)
         };
         // The element count a literal call binds `__literal_size__` to comes
         // first, then the instance the brackets or context spell, then the
@@ -6805,46 +6785,44 @@ impl Checker<'_> {
             )
             .map(|(count, size)| {
                 let own = std::slice::from_ref(size);
-                let mask: Vec<Option<TyArg>> = refinement
+                let mask: Vec<Option<PayloadTyArg>> = refinement
                     .iter()
                     .map(|argument| {
                         self.mentions_binder(argument, own)
                             .then(|| argument.clone())
                     })
                     .collect();
-                let count = TyArg::Val(mojito_types::param_expr::ParamExpr::of_value(
-                    CtValue::Int(count as i64),
-                ));
-                let counted: Vec<TyArg> = mask
+                let count = self.constant_argument(CtValue::Int(count as i64))?;
+                let counted: Vec<PayloadTyArg> = mask
                     .iter()
                     .map(|slot| match slot {
                         Some(_) => count.clone(),
-                        None => TyArg::Ty(Ty::none()),
+                        None => unbound.clone(),
                     })
                     .collect();
                 Ok::<_, TypeError>((
-                    masked_known(&refinement, &mask)?,
-                    masked_known(&counted, &mask)?,
+                    masked_known(&refinement, &mask),
+                    masked_known(&counted, &mask),
                 ))
-            });
+            })
+            .transpose()?;
         let refining = defining(&refinement_view)?;
         let own_patterns: Vec<(AstType, AstType)> = counted
             .into_iter()
             .chain(known.iter().map(|known| {
-                let spelled: Vec<TyArg> = known
+                let spelled: Vec<PayloadTyArg> = known
                     .iter()
-                    .map(|argument| argument.clone().unwrap_or_else(|| TyArg::Ty(Ty::none())))
+                    .map(|argument| argument.as_ref().unwrap_or(&unbound).clone())
                     .collect();
-                Ok((
-                    masked_known(&refinement, known)?,
-                    masked_known(&spelled, known)?,
-                ))
+                (
+                    masked_known(&refinement, known),
+                    masked_known(&spelled, known),
+                )
             }))
             .chain(
-                (bound.iter())
-                    .map(|(pattern, actual)| Ok((defined_at(*pattern, &refining), *actual))),
+                (bound.iter()).map(|(pattern, actual)| (defined_at(*pattern, &refining), *actual)),
             )
-            .collect::<Result<_, _>>()?;
+            .collect();
         // Which argument binders the spelled instance binds.
         let spelled_binders: Vec<bool> = known
             .iter()
@@ -6893,58 +6871,54 @@ impl Checker<'_> {
             (explicit, &SolvedTypes::default()),
             (&[], own_patterns.into_iter()),
         )?;
-        let solved = own.apply(self, self.type_handle(refined)?)?;
-        let solved = self.held_type(solved)?;
-        let solved_refinement = mojito_types::types::nominal_parts(&solved)
-            .map_or_default(|(_, arguments)| declared.view(&arguments).into_owned());
+        let solved = own.apply(self, refined)?;
+        let solved_refinement = declared
+            .view(&instance_arguments(self.ctx, solved))
+            .into_owned();
         // The defined positions bind as the solved refinement spells them;
         // a free one is solved as an unrefined construction solves it.
-        let masked = |arguments: &[TyArg]| {
-            let masked: Vec<TyArg> = arguments
+        let masked = |arguments: &[PayloadTyArg]| {
+            let masked: Vec<PayloadTyArg> = arguments
                 .iter()
                 .zip(&defined)
                 .map(|(argument, defined)| {
                     if *defined {
                         argument.clone()
                     } else {
-                        TyArg::Ty(Ty::none())
+                        unbound.clone()
                     }
                 })
                 .collect();
-            self.instance_of(name, &masked)
-                .and_then(|instance| self.type_handle(&instance))
+            self.applied(name, masked)
         };
-        let mut patterns = vec![masked(&binders)?];
-        let mut actuals = vec![masked(&solved_refinement)?];
+        let mut patterns = vec![masked(&binders)];
+        let mut actuals = vec![masked(&solved_refinement)];
         let solved_bindings = defining(&solved_refinement)?;
         for (pattern, actual) in bound {
             patterns.push(own.apply(self, defined_at(*pattern, &solved_bindings))?);
             actuals.push(*actual);
         }
-        let (patterns, actuals) = self.constructed_unification(
-            name,
-            self.optional_handle(constructed)?,
-            &patterns,
-            &actuals,
-        );
+        let (patterns, actuals) =
+            self.constructed_unification(name, constructed, &patterns, &actuals);
         let bound_parameters =
             self.resolve_use_params(name, &declared, param_args, &patterns, &actuals)?;
-        let spelled = self.canonical_arguments(name, &bound_parameters.arguments)?;
+        let spelled = self.canonical_arguments(name, bound_parameters.arguments.clone());
         for ((param, (argument, expected)), defined) in (params.params().iter())
             .zip(
                 spelled
                     .iter()
-                    .zip(&self.canonical_arguments(name, &solved_refinement)?),
+                    .zip(&self.canonical_arguments(name, solved_refinement)),
             )
             .zip(&defined)
         {
-            if *defined && argument != expected {
+            if *defined && !same_argument(self.ctx, argument, expected) {
                 return Err(TypeError::TypeMismatch {
-                    expected: argument.to_string(),
-                    found: expected.to_string(),
+                    expected: self.printer().source(argument).to_string(),
+                    found: self.printer().source(expected).to_string(),
                     context: format!(
-                        "parameter '{}' of the return type '{solved}'",
-                        param.pog.name
+                        "parameter '{}' of the return type '{}'",
+                        param.pog.name,
+                        self.spelled_type(solved)
                     ),
                 });
             }
@@ -6956,9 +6930,9 @@ impl Checker<'_> {
     /// argument (a literal binds `Int`, a string literal its declared
     /// `String`). A seam linking no `StringLiteral` declaration keeps the
     /// literal.
-    pub(super) fn materialize_pack_element(&self, ty: AstType) -> Result<Ty, TypeError> {
-        self.held_type(self.deduced_type(ty))
-            .map(|deduced| materialized_pack_element(&deduced))
+    pub(super) fn materialize_pack_element(&self, ty: AstType) -> Result<AstType, TypeError> {
+        let deduced = self.held_type(self.deduced_type(ty))?;
+        self.type_handle(&materialized_pack_element(&deduced))
     }
 
     /// The pack binders whose collector a call fills with a concatenation:
@@ -6997,22 +6971,23 @@ impl Checker<'_> {
             let mut run = Vec::new();
             for actual in operands {
                 if !unpacked(actual) {
-                    run.push(self.materialize_pack_element(actual)?);
+                    run.push(self.materialize_pack_element(actual)?.0);
                     continue;
                 }
                 if !run.is_empty() {
-                    segments.push(self.param_context.type_list(std::mem::take(&mut run)));
+                    let types = std::mem::take(&mut run);
+                    segments.push(list::type_list(self.ctx, &types));
                 }
-                segments.extend(self.pack_list_reference(actual));
+                if let Some(list) = self.pack_list_reference(actual) {
+                    segments.push(held(self.seam.key(&list))?);
+                }
             }
             if !run.is_empty() {
-                segments.push(self.param_context.type_list(run));
+                segments.push(list::type_list(self.ctx, &run));
             }
-            let list = self
-                .param_context
-                .list_concat(&segments)
+            let list = list::concat(self.ctx, &segments)
                 .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-            let spread = ParamTypeBody::Expr(held(self.seam.key(&list))?);
+            let spread = ParamTypeBody::Expr(list);
             concatenated.insert(id, AstType(ParamType::get(self.ctx, spread).into()));
         }
         Ok(concatenated)
@@ -7026,7 +7001,7 @@ impl Checker<'_> {
         id: &ParamId,
         patterns: &[AstType],
         actuals: &[AstType],
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         let collected = patterns.iter().zip(actuals).filter(|(pattern, _)| {
             pattern
                 .type_binder(self.ctx)
@@ -7035,11 +7010,11 @@ impl Checker<'_> {
         let mut elements = Vec::new();
         for (_, &actual) in collected {
             if actual.is_pack_spread(self.ctx) && !self.binds_pack_itself(actual, id) {
-                return self.held_type(actual).map(TyArg::Ty);
+                return Ok(PayloadTyArg::Ty(actual.0));
             }
-            elements.push(self.materialize_pack_element(actual)?);
+            elements.push(self.materialize_pack_element(actual)?.0);
         }
-        Ok(TyArg::type_list(elements))
+        Ok(PayloadTyArg::type_list(self.ctx, &elements))
     }
 
     /// The type parameter the pattern `pattern` is, with the traits that bound
@@ -7058,32 +7033,30 @@ impl Checker<'_> {
     /// when its arguments can solve them), which a call solves and then checks.
     pub(super) fn refinement_admits(
         &self,
-        refined: &Ty,
-        instance: &Ty,
+        refined: AstType,
+        instance: AstType,
         own: &DeclaredParams<'_>,
         own_origins: &[OriginParamId],
-        target: &Ty,
+        target: AstType,
     ) -> bool {
-        let arguments = |ty| {
-            mojito_types::types::nominal_parts(ty).map(|(_, arguments)| arguments.into_owned())
-        };
+        let arguments = |ty: AstType| ty.dyn_cast::<StructType>(self.ctx);
         let (Some(refinement), Some(binders), Some(target)) =
             (arguments(refined), arguments(instance), arguments(target))
         else {
             return false;
         };
-        refinement
-            .iter()
-            .zip(&binders)
-            .zip(&target)
+        let same = |left, right| same_argument(self.ctx, left, right);
+        (refinement.args.iter())
+            .zip(&binders.args)
+            .zip(&target.args)
             .all(|((defined, binder), argument)| {
-                defined == binder
-                    || defined == argument
+                same(defined, binder)
+                    || same(defined, argument)
                     || self.is_unbound_argument(argument)
-                    || argument == binder
-                    || argument.is_unsolved()
+                    || same(argument, binder)
+                    || is_open(self.ctx, argument)
                     || self.mentions_binder(defined, own.params())
-                    || (self.argument_origin(defined)).is_some_and(|origin| {
+                    || defined.as_origin().is_some_and(|origin| {
                         names_own_origin_binder(self.ctx, origin, own_origins)
                     })
             })
@@ -7099,21 +7072,12 @@ impl Checker<'_> {
 
     /// Whether `argument` mentions one of `params`: a type binder
     /// anywhere in a type, or a value binder in a compile-time expression.
-    fn mentions_binder(&self, argument: &TyArg, params: &[DeclaredParam<'_>]) -> bool {
-        let in_value = |value: &ParamExpr| match value.as_type() {
-            Some(ty) => self.type_mentions_binder(self.asked(ty), params),
-            None => {
-                value.as_constant().is_none()
-                    && value
-                        .free_parameters()
-                        .iter()
-                        .any(|read| params.iter().any(|param| param.has_id(&read.id)))
-            }
-        };
-        match argument {
-            TyArg::Ty(ty) => self.type_mentions_binder(self.asked(ty), params),
-            TyArg::Val(value) => in_value(value),
-            TyArg::Origin(..) => false,
+    fn mentions_binder(&self, argument: &PayloadTyArg, params: &[DeclaredParam<'_>]) -> bool {
+        match (argument.as_type()).or_else(|| argument.as_type_value(self.ctx)) {
+            Some(ty) => self.type_mentions_binder(AstType(ty), params),
+            None => reads_any(self.ctx, argument, |read| {
+                params.iter().any(|param| param.is(read))
+            }),
         }
     }
 
@@ -7127,13 +7091,7 @@ impl Checker<'_> {
             nested.non_pointer_struct(self.ctx).is_some_and(|applied| {
                 (applied.args.iter())
                     .filter(|argument| matches!(argument, PayloadTyArg::Val(_)))
-                    .filter_map(|argument| {
-                        self.seam
-                            .arguments(std::slice::from_ref(argument))
-                            .ok()?
-                            .pop()
-                    })
-                    .any(|argument| self.mentions_binder(&argument, params))
+                    .any(|argument| self.mentions_binder(argument, params))
             })
         })
     }
@@ -7141,16 +7099,10 @@ impl Checker<'_> {
     /// `arguments` as the instance of `name` they spell holds them: a bridged
     /// struct's (`SIMD`'s) arguments fold as its type does, so a bracket's
     /// `SIMDLength(1)` application and a refinement's folded `1` agree.
-    fn canonical_arguments(
-        &self,
-        name: &str,
-        arguments: &[TyArg],
-    ) -> Result<Vec<TyArg>, TypeError> {
-        let instance = held(self.seam.applied(name, arguments))?;
-        instance.dyn_cast::<StructType>(self.ctx).map_or_else(
-            || Ok(arguments.to_vec()),
-            |applied| held(self.seam.arguments(&applied.args)),
-        )
+    fn canonical_arguments(&self, name: &str, arguments: Vec<PayloadTyArg>) -> Vec<PayloadTyArg> {
+        let instance = self.applied(name, arguments.clone());
+        (instance.dyn_cast::<StructType>(self.ctx))
+            .map_or(arguments, |applied| applied.args.clone())
     }
 }
 
@@ -7165,7 +7117,7 @@ type BoundConstructorParams = Result<(Vec<AstType>, ConstructorOriginBindings), 
 /// is given.
 fn collector_takes_bound_pack(
     sig: &MethodSig,
-    pack_elements: Option<&(ParamId, Vec<Ty>)>,
+    pack_elements: Option<&(ParamId, Vec<TypeHandle>)>,
     overflow: usize,
 ) -> bool {
     let spreads_pack = sig.variadic.as_ref().is_some_and(|element| {
@@ -7245,39 +7197,57 @@ fn sibling_type(ctx: &Context, list: &ParamList, name: &str) -> Option<AstType> 
 /// `TypeList`, as upstream binds both. `environment` reads a list of
 /// values under either name.
 fn bind_pack(
-    ctx: &Context,
+    seam: &Seam<'_>,
     (params, param): (&DeclaredParams<'_>, &DeclaredParam<'_>),
-    value: TyArg,
-    tyargs: &mut Vec<TyArg>,
+    value: PayloadTyArg,
+    tyargs: &mut Vec<PayloadTyArg>,
     environment: &mut HashMap<String, ParamExpr>,
-) {
-    let (Some(list), Some(pack_value)) = (params.list_of(ctx, param), pack_value(ctx, param))
-    else {
-        if let Some(expr) = value.as_expr() {
-            environment.insert(param.keyword().to_string(), expr.clone());
-        }
+) -> Result<(), TypeError> {
+    let ctx = seam.ctx();
+    let bound = held((value.as_key()).map(|key| seam.param(key)).transpose())?;
+    if let Some(bound) = &bound {
+        environment.insert(param.keyword().to_string(), bound.clone());
+    }
+    let (Some(list), Some(pack)) = (params.list_of(ctx, param), param.pack_argument(ctx)) else {
         tyargs.push(value);
-        return;
+        return Ok(());
     };
     if let Some(slot) = (params.params().iter()).position(|other| other.id() == list.id())
         && let Some(placeholder) = tyargs.get_mut(slot)
     {
-        *placeholder = value.clone();
+        *placeholder = value;
     }
-    if let Some(expr) = value.as_expr() {
-        environment.insert(list.pog.name.clone(), expr.clone());
-        environment.insert(param.keyword().to_string(), expr.clone());
+    if let Some(bound) = bound {
+        environment.insert(list.pog.name.clone(), bound);
     }
-    tyargs.push(TyArg::value(pack_value));
+    tyargs.push(pack);
+    Ok(())
 }
 
 /// The type a pack's listed argument is: a type argument, or a type
 /// value.
-fn listed_type(argument: &TyArg) -> Option<&Ty> {
-    match argument {
-        TyArg::Ty(ty) => Some(ty),
-        _ => argument.as_type_value(),
-    }
+fn listed_type(ctx: &Context, argument: &PayloadTyArg) -> Option<AstType> {
+    argument
+        .as_type()
+        .or_else(|| argument.as_type_value(ctx))
+        .map(AstType)
+}
+
+/// The arguments of the struct application `ty`; none of any other type.
+fn instance_arguments(ctx: &Context, ty: AstType) -> Vec<PayloadTyArg> {
+    ty.dyn_cast::<StructType>(ctx)
+        .map_or_default(|applied| applied.args.clone())
+}
+
+/// Whether the value argument `argument` reads a parameter `reads` answers
+/// for.
+fn reads_any(
+    ctx: &Context,
+    argument: &PayloadTyArg,
+    reads: impl Fn(&PayloadBinder) -> bool,
+) -> bool {
+    argument.is_value()
+        && parameter_references(ctx, argument).is_ok_and(|found| found.iter().any(reads))
 }
 
 /// Solve each value binder a default's type determines (`def g[t: T =
@@ -7322,8 +7292,9 @@ fn environment_bindings(
 /// parameter in `subst`, a value one in `environment`, as a constant or a
 /// residual over the caller's binders.
 fn binds_every_read(
+    ctx: &Context,
     params: &DeclaredParams<'_>,
-    value: &TyArg,
+    value: &PayloadTyArg,
     (environment, subst): (&HashMap<String, ParamExpr>, &SolvedTypes),
 ) -> bool {
     let bound = |earlier: &DeclaredParam<'_>| match earlier.decl {
@@ -7333,7 +7304,7 @@ fn binds_every_read(
             .is_some_and(|argument| !argument.is_placeholder()),
     };
     (params.params().iter())
-        .all(|earlier| bound(earlier) || !value.names_binder(&earlier.reference()))
+        .all(|earlier| bound(earlier) || !reads_any(ctx, value, |read| earlier.is(read)))
 }
 
 impl Checker<'_> {
@@ -7346,7 +7317,7 @@ impl Checker<'_> {
         &self,
         param: &DeclaredParam<'g>,
         params: &DeclaredParams<'_>,
-        (arguments, subst): (&[TyArg], &SolvedTypes),
+        (arguments, subst): (&[PayloadTyArg], &SolvedTypes),
     ) -> DeclaredParam<'g> {
         if !param.is_value() {
             return *param;
@@ -7355,8 +7326,7 @@ impl Checker<'_> {
         let mut earlier = ParameterEvaluator::new();
         for (bound, argument) in params.aligned(arguments) {
             if bound.is_value()
-                && let Some(value) = argument.value_expr()
-                && let Ok(value) = self.seam.key(&value)
+                && let Some(value) = argument.bound_value(self.ctx)
             {
                 let (owner, slot) = bound.id();
                 earlier.set_decl_binding(owner, slot, value);
@@ -7375,7 +7345,7 @@ impl Checker<'_> {
         param: &DeclaredParam<'_>,
         default: ParamKey,
         environment: &HashMap<String, ParamExpr>,
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         let context = || format!("default for parameter '{}'", param.pog.name);
         let ty = self.declared_type(param)?;
         let default = held(self.seam.param(default))?;
@@ -7389,19 +7359,19 @@ impl Checker<'_> {
             Err(_) if default.meta().is_value_of(&ty) => {
                 let bindings = environment_bindings(params, environment);
                 let bound = self.param_context.replace(&default, &bindings);
-                return Ok(TyArg::expr(bound.unwrap_or(default)));
+                return self.value_argument(&bound.unwrap_or(default));
             }
             Err(_) => return Err(TypeError::NotComptime(context())),
         };
         let rendered = value.to_string();
         value
             .materialize_as(&ty)
-            .map(TyArg::value)
             .ok_or_else(|| TypeError::TypeMismatch {
                 expected: ty.to_string(),
                 found: rendered,
                 context: context(),
             })
+            .and_then(|value| self.constant_argument(value))
     }
 
     /// The value the omitted callable parameter `param` of `params` with the
@@ -7422,11 +7392,11 @@ impl Checker<'_> {
         (params, param): (&DeclaredParams<'_>, &DeclaredParam<'_>),
         default: CallableDefaultKey,
         bound: (&HashMap<String, ParamExpr>, &SolvedTypes),
-    ) -> Result<TyArg, TypeError> {
+    ) -> Result<PayloadTyArg, TypeError> {
         let default = held(self.seam.callable_default(default))?;
         let ty = self.declared_type(param)?;
         self.callable_default_value(params, (&default, &ty), bound)
-            .map_or_else(|| self.deferred_argument(param), Ok)
+            .map_or_else(|| Ok(self.deferred_argument(param)), Ok)
     }
 
     /// [`Self::omitted_callable_value`]'s value of `default`, or `None` when
@@ -7436,20 +7406,22 @@ impl Checker<'_> {
         params: &DeclaredParams<'_>,
         (default, ty): (&CallableDefault, &Ty),
         (environment, subst): (&HashMap<String, ParamExpr>, &SolvedTypes),
-    ) -> Option<TyArg> {
+    ) -> Option<PayloadTyArg> {
         let context = &self.param_context;
         match default {
             CallableDefault::Symbol(symbol) => {
                 let value = TyArg::value(CtValue::FuncSymbol(symbol.clone()));
+                let argument = self.seam.argument(&value).ok()?;
                 let mut bindings = environment_bindings(params, environment);
                 for (id, ty) in subst.iter() {
                     bindings.bind_type(id.clone(), self.seam.ty(ty).ok()?);
                 }
-                binds_every_read(params, &value, (environment, subst))
+                binds_every_read(self.ctx, params, &argument, (environment, subst))
                     .then(|| {
                         mojito_types::types::replace_argument_parameters(context, &value, &bindings)
                     })
                     .and_then(Result::ok)
+                    .and_then(|value| self.seam.argument(&value).ok())
             }
             CallableDefault::Parameter(earlier) => environment
                 .get(&*earlier.name)
@@ -7457,8 +7429,7 @@ impl Checker<'_> {
                     matches!(value.as_constant(), Some(CtValue::FuncSymbol(_)))
                         || value.as_decl_ref().is_some()
                 })
-                .cloned()
-                .map(TyArg::expr),
+                .and_then(|value| self.value_argument(value).ok()),
             CallableDefault::If {
                 condition,
                 then_value,
@@ -7473,20 +7444,22 @@ impl Checker<'_> {
                     // A condition over the caller's open binders selects
                     // lazily, upstream's `POC::Cond` over the two arms.
                     _ => {
-                        let read = TyArg::expr(condition.clone());
-                        if !binds_every_read(params, &read, (environment, subst)) {
+                        let read = self.value_argument(condition).ok()?;
+                        if !binds_every_read(self.ctx, params, &read, (environment, subst)) {
                             return None;
                         }
                         let bindings = environment_bindings(params, environment);
-                        let operand = |value: TyArg| match (value.as_residual(), value.as_value()) {
-                            (Some(expr), _) => Some(expr.clone()),
-                            (_, Some(closed @ CtValue::FuncSymbol(symbol)))
-                                if mojito_types::types::ct_value_is_symbolic(closed) =>
-                            {
-                                self.open_specialization(symbol)
+                        let operand = |value: PayloadTyArg| {
+                            let value = self.seam.param(value.as_key()?).ok()?;
+                            match value.as_constant() {
+                                None => Some(value),
+                                Some(closed @ CtValue::FuncSymbol(symbol))
+                                    if mojito_types::types::ct_value_is_symbolic(closed) =>
+                                {
+                                    self.open_specialization(symbol)
+                                }
+                                Some(closed) => context.constant_as(closed.clone(), ty).ok(),
                             }
-                            (_, Some(closed)) => context.constant_as(closed.clone(), ty).ok(),
-                            _ => None,
                         };
                         let operands = [
                             context.replace(condition, &bindings).ok()?,
@@ -7496,7 +7469,7 @@ impl Checker<'_> {
                         context
                             .op(mojito_types::param_expr::ParamOp::Cond, &operands)
                             .ok()
-                            .map(TyArg::expr)
+                            .and_then(|value| self.value_argument(&value).ok())
                     }
                 }
             }
@@ -7515,8 +7488,9 @@ impl Checker<'_> {
         if params.params().len() != symbol.arguments.len() {
             return None;
         }
+        let arguments = self.seam.argument_nodes(&symbol.arguments).ok()?;
         let args = (params.params().iter())
-            .zip(&symbol.arguments)
+            .zip(&arguments)
             .map(|(param, argument)| self.argument_expr(param, argument).ok().map(Some))
             .collect::<Option<Vec<_>>>()?;
         let generator = (self.param_context)
@@ -7564,12 +7538,10 @@ impl Checker<'_> {
         } = self.bound_bracket_origins(name, declared, &bound, (explicit, BracketUse::Call))?;
         let mut attributes = DeclaredAttributes::new(declared.params());
         for origin in &origins {
-            let attribute = self.attribute_handle(origin.attribute.as_ref())?;
-            attributes.bind(origin.slot, origin.position, attribute);
+            attributes.bind(origin.slot, origin.position, origin.attribute.clone());
         }
         for mutability in mutabilities {
-            let value = self.attribute_handle(Some(&mutability.value))?;
-            attributes.bind(mutability.slot, mutability.position, value);
+            attributes.bind(mutability.slot, mutability.position, Some(mutability.value));
         }
         // The argument view's binders solve; `slots` maps each to its
         // declared slot.
@@ -7636,11 +7608,11 @@ impl Checker<'_> {
                 [(position, _)],
             ) = (param.decl, arguments.as_slice())
                 && !param.is_variadic()
-                && let Some(TyArg::Ty(ty)) = explicit
+                && let Some(PayloadTyArg::Ty(ty)) = explicit
                     .resolved(slots[index], *position)
                     .map(|resolved| resolved.value)
             {
-                subst.bind_open(param.param_id(), self.type_handle(&ty)?);
+                subst.bind_open(param.param_id(), AstType(ty));
             }
         }
         unify_through_callable_bounds(self, params, &mut subst)?;
@@ -7666,14 +7638,14 @@ impl Checker<'_> {
             // identity arguments do, so later slots' types see it open; a
             // construction's is solved from its arguments below.
             if open(index) && !solve_open {
-                tyargs.push(self.own_argument(param)?);
+                tyargs.push(param.own_argument(self.ctx));
                 continue;
             }
             // A value pack's list binder is solved from the pack's own
             // arguments, which come after it: upstream infers the
             // `vs.values` binder from the visible `vs`'s.
             if param.is_pack_list() {
-                tyargs.push(TyArg::value(CtValue::Tuple(Vec::new())));
+                tyargs.push(PayloadTyArg::type_list(self.ctx, &[]));
                 continue;
             }
             if param.is_variadic() {
@@ -7689,16 +7661,16 @@ impl Checker<'_> {
                 {
                     let id = list.param_id();
                     let argument = self.collected_pack_argument(&id, patterns, actuals)?;
-                    if let TyArg::Ty(pack) = &argument {
-                        subst.bind(id, self.type_handle(pack)?);
+                    if let PayloadTyArg::Ty(pack) = &argument {
+                        subst.bind(id, AstType(*pack));
                     }
                     bind_pack(
-                        self.ctx,
+                        &self.seam,
                         (params, declared),
                         argument,
                         &mut tyargs,
                         &mut value_environment,
-                    );
+                    )?;
                     continue;
                 }
                 // A spread of a value pack that is still a parameter
@@ -7709,7 +7681,7 @@ impl Checker<'_> {
                     && type_list.is_none()
                     && let Some(list) = self
                         .value_pack_spread(argument)
-                        .map(|pack| Ok(TyArg::expr(pack)))
+                        .map(|pack| self.value_argument(&pack))
                         .or_else(|| {
                             self.parameter_list_spread(argument)
                                 .map(|spread| spread.map(|(_, raw)| raw))
@@ -7721,21 +7693,17 @@ impl Checker<'_> {
                     let attribute = match argument {
                         mojito_ast::ast::ParamArg::Value(_) => Some(value.clone()),
                         mojito_ast::ast::ParamArg::Named { .. } => {
-                            bracket_attribute(argument, &value)
+                            bracket_attribute(self.ctx, argument, &value)
                         }
                     };
-                    attributes.bind(
-                        slots[index],
-                        *position,
-                        self.attribute_handle(attribute.as_ref())?,
-                    );
+                    attributes.bind(slots[index], *position, attribute);
                     bind_pack(
-                        self.ctx,
+                        &self.seam,
                         (params, declared),
                         value,
                         &mut tyargs,
                         &mut value_environment,
-                    );
+                    )?;
                     continue;
                 }
                 // Each argument binds one value of the pack's element,
@@ -7758,13 +7726,9 @@ impl Checker<'_> {
                         continue;
                     }
                     let resolved = self.resolve_param_arg(&element, argument)?;
-                    let attribute = resolved.bracket_attribute(argument);
-                    attributes.bind(
-                        slots[index],
-                        position,
-                        self.attribute_handle(attribute.as_ref())?,
-                    );
-                    if matches!(resolved.value, TyArg::Origin(..)) {
+                    let attribute = resolved.bracket_attribute(self.ctx, argument);
+                    attributes.bind(slots[index], position, attribute);
+                    if matches!(resolved.value, PayloadTyArg::Origin { .. }) {
                         return Err(TypeError::Unsupported(
                             "an origin argument cannot bind a type or value parameter".to_string(),
                         ));
@@ -7773,54 +7737,51 @@ impl Checker<'_> {
                 }
                 // A spread of a pack that is still a parameter forwards
                 // that pack whole, as `Self`'s own argument spells it.
-                let spread = self.type_handles(values.iter().filter_map(listed_type))?;
+                let spread: Vec<_> = (values.iter())
+                    .filter_map(|value| listed_type(self.ctx, value))
+                    .collect();
                 self.reject_mixed_spread(name, &spread)?;
                 if let [single] = values.as_slice()
-                    && let Some(pack) = listed_type(single)
-                    && (mojito_types::types::pack_spread(std::slice::from_ref(pack)).is_some()
-                        || mojito_types::types::list_spread(pack).is_some())
+                    && let Some(pack) = listed_type(self.ctx, single)
+                    && is_spread(self.ctx, pack.0)
                 {
                     if let Some(list) = type_list {
-                        subst.bind(list.param_id(), self.type_handle(pack)?);
+                        subst.bind(list.param_id(), pack);
                     }
                     bind_pack(
-                        self.ctx,
+                        &self.seam,
                         (params, declared),
-                        TyArg::Ty((*pack).clone()),
+                        PayloadTyArg::Ty(pack.0),
                         &mut tyargs,
                         &mut value_environment,
-                    );
+                    )?;
                     continue;
                 }
-                let list = TyArg::value_list(values).ok_or_else(|| {
+                let list = PayloadTyArg::value_list(self.ctx, &values).ok_or_else(|| {
                     TypeError::InvariantViolation("a pack lists an origin".to_string())
                 })?;
                 bind_pack(
-                    self.ctx,
+                    &self.seam,
                     (params, declared),
                     list,
                     &mut tyargs,
                     &mut value_environment,
-                );
+                )?;
                 continue;
             }
             let tyarg = if let Some((position, argument)) = arguments.first() {
                 let resolved = explicit
                     .resolved(slots[index], *position)
                     .map_or_else(|| self.resolve_param_arg(param, argument), Ok)?;
-                let attribute = resolved.bracket_attribute(argument);
-                attributes.bind(
-                    slots[index],
-                    *position,
-                    self.attribute_handle(attribute.as_ref())?,
-                );
+                let attribute = resolved.bracket_attribute(self.ctx, argument);
+                attributes.bind(slots[index], *position, attribute);
                 resolved.value
             } else if let Some(solved) = trait_solutions.get(&param.param_id()) {
-                TyArg::expr(solved.clone())
+                self.value_argument(solved)?
             } else if param.is_value()
                 && let Some(solved) = value_solutions.get(&param.pog.name)
             {
-                TyArg::expr(solved.clone())
+                self.value_argument(solved)?
             } else if open(index) && param.is_value() {
                 return Err(self.unsolved_binder(name, param, patterns, actuals));
             } else if let PogDefault::Callable(default) = param.pog.default {
@@ -7842,19 +7803,20 @@ impl Checker<'_> {
                         reason: self.trait_failure_reason(inferred, bound),
                     });
                 }
-                TyArg::Ty(self.held_type(inferred)?)
+                PayloadTyArg::Ty(inferred.0)
             } else if !open(index)
                 && let PogDefault::Type(default) = param.pog.default
             {
-                self.type_argument(AstType(default))?
+                PayloadTyArg::Ty(default)
             } else {
                 return Err(self.unsolved_binder(name, param, patterns, actuals));
             };
-            if let (DeclExtra::Type { .. }, TyArg::Ty(ty)) = (param.decl, &tyarg) {
-                subst.bind(param.param_id(), self.type_handle(ty)?);
+            if let (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) = (param.decl, &tyarg) {
+                subst.bind(param.param_id(), AstType(*ty));
             }
-            if let Some(value) = tyarg.as_expr() {
-                value_environment.insert(param.keyword().to_string(), value.clone());
+            if let Some(value) = tyarg.as_key() {
+                let value = held(self.seam.param(value))?;
+                value_environment.insert(param.keyword().to_string(), value);
             }
             tyargs.push(tyarg);
         }
@@ -7868,7 +7830,7 @@ impl Checker<'_> {
                 if !unbound.kept.contains(&position) {
                     let solved =
                         (declared.argument_position(slot)).and_then(|index| tyargs.get(index));
-                    attributes.bind(slot, position, self.attribute_handle(solved)?);
+                    attributes.bind(slot, position, solved.cloned());
                 }
             }
         }
@@ -7927,10 +7889,10 @@ struct OwnParameters {
     subst: SolvedTypes,
     values: DependentValues,
     /// The solution over the own list's argument view.
-    arguments: Vec<TyArg>,
+    arguments: Vec<PayloadTyArg>,
     /// The solution over the own whole declared list, origin binders and
     /// their `mut=` binders in place ([`Checker::declared_call_arguments`]).
-    declared: Vec<TyArg>,
+    declared: Vec<PayloadTyArg>,
     /// The own origin binders the explicit `T.__init__[ks]` list bound.
     bracket: HashMap<OriginParamId, OriginKey>,
     /// The own origin binders the arguments' places bound.
@@ -7968,12 +7930,12 @@ struct GenericConstructorMatch {
     /// parameter (`CallableOverloadMatch::simd_erasures`).
     simd_erasures: usize,
     sig: MethodSig,
-    tyargs: Vec<TyArg>,
+    tyargs: Vec<PayloadTyArg>,
     /// The selected `__init__`'s own compile-time parameters.
-    own_arguments: Vec<TyArg>,
+    own_arguments: Vec<PayloadTyArg>,
     /// [`Self::own_arguments`] over the own whole declared list
     /// ([`OwnParameters::declared`]).
-    own_declared: Vec<TyArg>,
+    own_declared: Vec<PayloadTyArg>,
     /// The error the selected `__init__` raises, at the struct's and its
     /// own solved parameters.
     error: Option<AstType>,
@@ -8081,31 +8043,21 @@ struct ConstructorExclusivity<'a> {
 /// pick the origin. A slot the instance binds to the receiver's symbolic
 /// origin (`origin_of(self)` in a signature) is the receiver argument's to
 /// bind, as it names no place of its own.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
 fn bind_instance_origins(
-    seam: &Seam<'_>,
+    ctx: &Context,
     bracket: &mut super::type_resolution::StructBracket,
     info: &StructInfo,
-    instance: &Ty,
-) -> Result<(), String> {
-    let Some((_, arguments)) = nominal_parts(instance) else {
-        return Ok(());
-    };
-    let origins = arguments.iter().filter_map(|argument| match argument {
-        TyArg::Origin(origin, ..) => Some(origin),
-        _ => None,
-    });
-    let params = info.params.generator(seam.ctx());
-    let declared = DeclaredParams::new(seam.ctx(), &params);
+    instance: AstType,
+) {
+    let arguments = instance_arguments(ctx, instance);
+    let origins = arguments.iter().filter_map(PayloadTyArg::as_origin);
+    let params = info.params.generator(ctx);
+    let declared = DeclaredParams::new(ctx, &params);
     let binders = (declared.params().iter().enumerate())
         .filter_map(|(slot, param)| origin_number(param).map(|id| (slot, id)));
     for (tail, ((slot, id), origin)) in binders.zip(origins).enumerate() {
-        let origin = seam.origin_key(origin)?;
         if matches!(
-            origin.get(seam.ctx()),
+            origin.get(ctx),
             OriginPayload::Unbound | OriginPayload::SelfRef
         ) || bracket.bound.iter().any(|explicit| explicit.id == id)
         {
@@ -8125,7 +8077,6 @@ fn bind_instance_origins(
             *entry = origin;
         }
     }
-    Ok(())
 }
 
 /// The substitution a construction of `name` types its arguments under:
@@ -8137,28 +8088,28 @@ fn bind_instance_origins(
 /// (`{[1, 2], [3]}` at `Set[List[Int]]`). The type counterpart of
 /// [`bind_instance_origins`]; an argument still holding `_` is the solve's.
 fn instance_argument_subst(
-    seam: &Seam<'_>,
+    ctx: &Context,
     (info, name): (&StructInfo, &str),
-    constructed: Option<&Ty>,
+    constructed: Option<AstType>,
     explicit: &SolvedTypes,
-) -> Result<SolvedTypes, TypeError> {
+) -> SolvedTypes {
     let mut subst = explicit.clone();
     let instance = constructed
-        .and_then(nominal_parts)
-        .filter(|(owner, _)| *owner == name);
-    if let Some((_, arguments)) = instance {
+        .and_then(|constructed| constructed.dyn_cast::<StructType>(ctx))
+        .filter(|applied| applied.symbol == name);
+    if let Some(applied) = instance {
         let instance = SolvedTypes::of_instance(
-            seam,
-            &DeclaredParams::new(seam.ctx(), &info.params.generator(seam.ctx())),
-            &arguments,
-        )?;
+            ctx,
+            &DeclaredParams::new(ctx, &info.params.generator(ctx)),
+            &applied.args,
+        );
         for (id, ty) in instance.iter() {
-            if !ty.contains_infer(seam.ctx()) {
+            if !ty.contains_infer(ctx) {
                 subst.bind_open(id.clone(), ty);
             }
         }
     }
-    Ok(subst)
+    subst
 }
 
 /// The error of infer-only parameter `tp` whose type reads a parameter of

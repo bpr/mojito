@@ -1282,8 +1282,7 @@ impl Checker<'_> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let declared = params.argument_view();
-        let arguments = self.held_arguments(&instance.args).ok()?;
-        let arguments = &*params.view(&arguments);
+        let arguments = &*params.view(&instance.args);
         let raw = (declared.params().iter()).any(|param| {
             param.is_value()
                 && !param.is_variadic()
@@ -1295,10 +1294,11 @@ impl Checker<'_> {
         let spelled = (declared.aligned(arguments).into_iter())
             .map(|(param, argument)| {
                 let value = match (param.decl, argument) {
-                    (_, TyArg::Origin(..)) => return None,
+                    (_, PayloadTyArg::Origin { .. }) => return None,
                     _ if param.is_variadic() => return None,
-                    (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
-                        ParamArg::Value(mojito_types::ct::source_operand(ty, applied.span)?)
+                    (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                        let ty = self.held_type(AstType(*ty)).ok()?;
+                        ParamArg::Value(mojito_types::ct::source_operand(&ty, applied.span)?)
                     }
                     _ => ParamArg::Value(Expr::new(
                         ExprKind::Member {

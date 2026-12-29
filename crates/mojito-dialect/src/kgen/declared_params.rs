@@ -19,7 +19,7 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::{ApplicationArgument, Ty, binds_pack_elementwise};
+use mojito_types::types::{Ty, binds_pack_elementwise};
 
 use super::param::boolean::read_binder;
 use super::param::domain::{closed_type, is_function, value_type};
@@ -159,12 +159,12 @@ impl<'g> DeclaredParams<'g> {
     /// An application that carries no origin leaves its origin parameters out,
     /// and one of the arguments a call binds leaves out an origin's `mut=`
     /// parameter too.
-    pub fn aligned<'a, A: ApplicationArgument>(
+    pub fn aligned<'a>(
         &self,
-        arguments: &'a [A],
-    ) -> Vec<(&DeclaredParam<'g>, &'a A)> {
+        arguments: &'a [PayloadTyArg],
+    ) -> Vec<(&DeclaredParam<'g>, &'a PayloadTyArg)> {
         let declares_origins = self.0.iter().any(DeclaredParam::is_origin);
-        let erased = declares_origins && !arguments.iter().any(A::is_origin_argument);
+        let erased = declares_origins && !arguments.iter().any(is_origin);
         let mut paired: Vec<_> = self
             .0
             .iter()
@@ -175,7 +175,7 @@ impl<'g> DeclaredParams<'g> {
         }
         let arguments = arguments
             .iter()
-            .filter(|argument| declares_origins || !argument.is_origin_argument());
+            .filter(|argument| declares_origins || !is_origin(argument));
         paired.into_iter().zip(arguments).collect()
     }
 
@@ -309,7 +309,7 @@ impl<'g> DeclaredParams<'g> {
 
     /// Give each raw origin binder the origin its sibling holds in `arguments`,
     /// one for each parameter, as upstream infers `o._mlir_origin` from `o`.
-    pub fn place_raw_origins<A: ApplicationArgument>(&self, arguments: &mut [A]) {
+    pub fn place_raw_origins(&self, arguments: &mut [PayloadTyArg]) {
         if arguments.len() != self.0.len() {
             return;
         }
@@ -322,7 +322,7 @@ impl<'g> DeclaredParams<'g> {
             });
             if let Some(origin) = source
                 .map(|source| &arguments[source])
-                .filter(|argument| argument.is_origin_argument())
+                .filter(|argument| is_origin(argument))
             {
                 arguments[index] = origin.clone();
             }
@@ -433,12 +433,12 @@ impl<'g> DeclaredParams<'g> {
     /// The argument `arguments` gives the parameter at `index` as a source
     /// parameter reads it: a value pack's list, which its implicit list
     /// parameter holds, and any other's own.
-    pub fn source_argument<'a, A: ApplicationArgument>(
+    pub fn source_argument<'a>(
         &self,
         ctx: &Context,
-        arguments: &'a [A],
+        arguments: &'a [PayloadTyArg],
         index: usize,
-    ) -> Option<&'a A> {
+    ) -> Option<&'a PayloadTyArg> {
         let aligned = self.aligned(arguments);
         let list = self.0.get(index)?.pack_list(ctx).and_then(|list| {
             let slot = self.0.iter().position(|param| param.is(&list))?;
@@ -458,7 +458,7 @@ impl<'g> DeclaredParams<'g> {
 
     /// The arguments `arguments`, one for each parameter, give the
     /// [`Self::arguments_params`]; as they stand when they are no whole list.
-    pub fn whole_view<A: ApplicationArgument>(&self, arguments: &[A]) -> Vec<A> {
+    pub fn whole_view(&self, arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
         if arguments.len() != self.0.len() {
             return arguments.to_vec();
         }
@@ -518,19 +518,19 @@ impl<'g> DeclaredParams<'g> {
 
     /// The arguments an application's `arguments` give the type and value
     /// parameters: all but the origins and their `mut=` arguments.
-    pub fn view<'a, A: ApplicationArgument>(&self, arguments: &'a [A]) -> Cow<'a, [A]> {
+    pub fn view<'a>(&self, arguments: &'a [PayloadTyArg]) -> Cow<'a, [PayloadTyArg]> {
         if self.0.iter().any(|param| param.is_mutability) {
             self.aligned(arguments)
                 .into_iter()
                 .filter(|(param, _)| param.is_argument())
                 .map(|(_, argument)| argument.clone())
                 .collect()
-        } else if !arguments.iter().any(A::is_origin_argument) {
+        } else if !arguments.iter().any(is_origin) {
             arguments.into()
         } else {
             arguments
                 .iter()
-                .filter(|argument| !argument.is_origin_argument())
+                .filter(|argument| !is_origin(argument))
                 .cloned()
                 .collect()
         }
@@ -857,6 +857,11 @@ impl DeclaredParam<'_> {
         })
     }
 
+    /// [`Self::pack_value`] as the argument that holds it.
+    pub fn pack_argument(&self, ctx: &Context) -> Option<PayloadTyArg> {
+        elaborated_constant(ctx, self.pack_value(ctx)?).map(PayloadTyArg::Val)
+    }
+
     /// The value a type pack's visible parameter holds, its `TypeList`.
     pub fn visible_pack(&self, ctx: &Context) -> PayloadTyArg {
         let list = PayloadValue::Struct {
@@ -896,15 +901,12 @@ impl DeclaredParam<'_> {
                 };
                 PayloadTyArg::Ty(ParamType::get(ctx, own).into())
             }
-            DeclExtra::Origin { origin, .. } => PayloadTyArg::Origin {
-                origin: Uniqued::new(ctx, OriginPayload::Binder(*origin)),
-                kind: self.origin_kind(ctx),
-            },
-            DeclExtra::Value { .. } => PayloadTyArg::Val(
-                self.pack_value(ctx)
-                    .and_then(|value| elaborated_constant(ctx, value))
-                    .unwrap_or_else(|| self.own_read(ctx)),
-            ),
+            DeclExtra::Origin { origin, .. } => {
+                self.origin_argument(ctx, Uniqued::new(ctx, OriginPayload::Binder(*origin)))
+            }
+            DeclExtra::Value { .. } => {
+                (self.pack_argument(ctx)).unwrap_or_else(|| PayloadTyArg::Val(self.own_read(ctx)))
+            }
         }
     }
 
@@ -964,10 +966,7 @@ impl DeclaredParam<'_> {
         if !self.is_origin() {
             return PayloadTyArg::Val(self.own_read(ctx));
         }
-        PayloadTyArg::Origin {
-            origin: Uniqued::new(ctx, OriginPayload::Unbound),
-            kind: self.origin_kind(ctx),
-        }
+        self.origin_argument(ctx, Uniqued::new(ctx, OriginPayload::Unbound))
     }
 
     /// The argument that leaves the parameter for a later argument to decide
@@ -999,6 +998,12 @@ impl DeclaredParam<'_> {
         } else {
             PayloadOriginKind::Origin
         }
+    }
+
+    /// `origin` as the origin parameter's argument, of the kind it takes.
+    pub fn origin_argument(&self, ctx: &Context, origin: OriginKey) -> PayloadTyArg {
+        let kind = self.origin_kind(ctx);
+        PayloadTyArg::Origin { origin, kind }
     }
 
     /// Bind the parameter to `argument`, one that is not closed included, and

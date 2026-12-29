@@ -65,9 +65,9 @@ impl Checker<'_> {
         recv: AstType,
         name: &str,
         args: &[AstType],
-    ) -> Option<(&'a StructInfo, &'a MethodSig, Vec<TyArg>)> {
+    ) -> Option<(&'a StructInfo, &'a MethodSig, Vec<PayloadTyArg>)> {
         let applied = self.nominal_struct(recv)?;
-        let targs = self.held_arguments(&applied.args).ok()?;
+        let targs = applied.args.clone();
         let info = self.structs.get(applied.symbol.as_str())?;
         let candidates = info.methods.get(name)?;
         let same_arity = || {

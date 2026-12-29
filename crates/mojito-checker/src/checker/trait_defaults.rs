@@ -964,7 +964,7 @@ impl Checker<'_> {
         let declared = signature.declared.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
         assumptions
-            .extend(self.method_propositions(&signature.availability, &declared.argument_view())?);
+            .extend(self.method_propositions(&signature.availability, &declared.argument_view()));
         self.push_assumptions(assumptions);
         let result = self.check_default_wrapper_body(self_ty, wrapper, &signature, effect_key);
         self.pop_assumptions();
@@ -998,10 +998,10 @@ impl Checker<'_> {
                     }),
                     ParamKind::KwVariadic => signature
                         .kw_variadic
-                        .clone()
+                        .as_ref()
                         .map(|element| {
                             self.kwargs_collector_ty(
-                                element.into_ty(),
+                                element.ty(),
                                 &format!("keyword collector '{}'", param.name),
                             )
                         })

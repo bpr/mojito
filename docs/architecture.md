@@ -308,8 +308,12 @@ A type expression is built of handles too, as upstream's `emitExprType` gives an
 struct's application, an associated type, a dependent type's resolution, and an
 MLIR type each resolve to an `AstType`, built with the dialects' constructors and
 in the canonical form the elaborator reads (`lit::application`). A row that
-declares one pairs it with its `Ty` (`Checker::table_row`). An application's
-arguments are bound as `TyArg`s and imported where they enter it.
+declares one pairs it with its `Ty` (`Checker::table_row`). An argument is
+bound as the attribute the application holds, a `PayloadTyArg`
+(`kgen/argument.rs`), as upstream's `ParamInf` binds each parameter to a
+`TypedAttr`. It is made of a `ParamExpr` only where the resolver folds one
+(`Checker::value_argument`). A function symbol's arguments are still `TyArg`s,
+since a `CtValue` holds the symbol.
 
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one

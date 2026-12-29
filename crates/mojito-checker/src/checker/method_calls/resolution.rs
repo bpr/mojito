@@ -33,7 +33,7 @@ impl Checker<'_> {
             return self
                 .resolve_struct_candidates(
                     site,
-                    (&applied.symbol, &self.held_arguments(&applied.args)?),
+                    (&applied.symbol, &applied.args),
                     (std::slice::from_ref(&bound), Some(site.method)),
                     availability_failure,
                 )
@@ -133,8 +133,7 @@ impl Checker<'_> {
             && let Some(info) = self.structs.get(applied.symbol.as_str())
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
-            let targs = self.held_arguments(&applied.args)?;
-            let field_ty = self.substitute_at(field_ty.handle(), info, &targs);
+            let field_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
             if field_ty.callable_contract(self.ctx).is_some() {
                 return self.infer_field_invocation(span.clone(), object, field_ty, args, kwargs);
             }
@@ -171,13 +170,13 @@ impl Checker<'_> {
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
-    ) -> Result<(), TypeError> {
+    ) {
         let MethodCallSite {
             span, call, obj_ty, ..
         } = site;
         let param_args = call.param_args;
         let Some(arguments) = &resolved.instantiation else {
-            return Ok(());
+            return;
         };
         // A call through a bound applies its requirement's parameters as a
         // struct method call applies its own: each written bracket argument
@@ -189,9 +188,8 @@ impl Checker<'_> {
             .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol);
         let nominal = self.nominal_struct(obj_ty).is_some();
         if !nominal && !through_bound {
-            return Ok(());
+            return;
         }
-        let arguments = &self.held_arguments(arguments)?;
         let declared = resolved.whole_instantiation().unwrap_or_default();
         self.record_dtype_parameter_arguments(param_args, arguments);
         self.record_folded_bracket_attributes(
@@ -201,7 +199,7 @@ impl Checker<'_> {
                 &resolved.param_decls,
                 param_args,
                 arguments,
-            )?,
+            ),
         );
         if nominal {
             self.record_at(span.clone()).method_instantiation = Some(declared.to_vec());
@@ -209,7 +207,6 @@ impl Checker<'_> {
         if through_bound {
             self.record_at(span.clone()).bound_instantiation = Some(declared.to_vec());
         }
-        Ok(())
     }
 
     /// A nominal struct's declared method, substituted at the receiver's type
@@ -229,7 +226,7 @@ impl Checker<'_> {
         };
         self.resolve_struct_candidates(
             site,
-            (sname, &self.held_arguments(&applied.args)?),
+            (sname, &applied.args),
             (sigs, None),
             availability_failure,
         )
@@ -241,7 +238,7 @@ impl Checker<'_> {
     fn resolve_struct_candidates(
         &self,
         site: MethodCallSite<'_>,
-        (sname, targs): (&str, &[TyArg]),
+        (sname, targs): (&str, &[PayloadTyArg]),
         (sigs, member): (&[MethodSig], Option<&str>),
         availability_failure: &mut Option<String>,
     ) -> Result<MethodSelection, TypeError> {
@@ -279,7 +276,6 @@ impl Checker<'_> {
                 .variadic
                 .as_ref()
                 .map(|ty| self.substitute_variadic_at(ty.handle(), info, targs))
-                .transpose()?
                 .map(|ty| self.resolve_assoc_ty(ty));
             let receiver_kw_variadic =
                 (sig.kw_variadic.as_ref()).map(|ty| at_arguments(ty.handle()));
@@ -336,7 +332,7 @@ impl Checker<'_> {
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
             );
-            let enclosing = held(info.instance_substitution(&self.seam, targs))?;
+            let enclosing = info.instance_substitution(self.ctx, targs);
             let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
             let MethodInstantiation {
                 params,
@@ -384,7 +380,7 @@ impl Checker<'_> {
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
                 let expanded = super::super::generics::expand_solved_packs(
-                    &self.seam,
+                    self.ctx,
                     declared_ret,
                     &sig.declared,
                     &method_arguments,
@@ -440,9 +436,8 @@ impl Checker<'_> {
                             &close_space,
                         )
                     }),
-                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
-                    declared_instantiation: self
-                        .optional_argument_handles(declared_instantiation.as_deref())?,
+                    instantiation,
+                    declared_instantiation,
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
@@ -649,9 +644,8 @@ impl Checker<'_> {
                 }),
                 param_types: params,
                 param_decls: sig.declared.clone(),
-                instantiation: self.optional_argument_handles(instantiation.as_deref())?,
-                declared_instantiation: self
-                    .optional_argument_handles(declared_instantiation.as_deref())?,
+                instantiation,
+                declared_instantiation,
                 parameter_names: Vec::new(),
                 view_return_interior: Vec::new(),
                 view_return: Vec::new(),

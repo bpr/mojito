@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The check binds a parameter to the attribute the dialects hold (R3763), as
+  upstream's parser does, where it bound a `TyArg` and converted each one as it
+  entered an application. This covers the arguments of a bracket, a call, a
+  construction, and a trait's members. `PayloadTyArg` has the constructors and
+  queries for it (`mojito-dialect/src/kgen/argument.rs`). No program's output
+  changes. `Seam::applied` and `TyArg::as_origin` are removed, and `DeclaredParams`
+  pairs a list with `PayloadTyArg`s alone.
+
 - The rules of a bracket and a declaration read a parameter list as the generator
   the dialects hold (R3774), as upstream's parser does, where they read a list of
   `ParamDecl`s made from it. `mojito_checked::ast_type::TableParams` is that

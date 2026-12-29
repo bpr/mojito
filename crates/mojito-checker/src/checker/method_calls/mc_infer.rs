@@ -180,7 +180,7 @@ impl Checker<'_> {
             ..
         } = call;
         self.record_declared_attributes(span.clone(), &resolved.bracket_attributes);
-        self.record_method_call_instantiation(site, resolved)?;
+        self.record_method_call_instantiation(site, resolved);
         self.type_runtime_param_args(call.param_args, &resolved.bracket_attributes.source_order())?;
         if parameterized_syntax {
             self.record_at(span.clone()).parameterized_method_call =
@@ -239,9 +239,10 @@ impl Checker<'_> {
             .declared_return
             .map(|declared| self.held_type(declared))
             .transpose()?;
-        let result = self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object);
+        let result =
+            self.held_type(self.rebase_self_struct_result(resolved.return_type, object))?;
         let result = self.rebase_self_place_pointer(result, object, declared_return.as_ref());
-        self.type_handle(&self.bind_call_result_origins(span, result))
+        Ok(self.bind_call_result_origins(span, self.type_handle(&result)?))
     }
 }
 

@@ -753,7 +753,7 @@ impl Checker<'_> {
                 .position(|param| param.kind == mojito_ast::ast::ParamKind::KwVariadic)
             {
                 this.kwargs_collector_ty(
-                    all_types[index].clone(),
+                    &all_types[index],
                     &format!("trait method '{}.{}' keyword collector", name, m.name),
                 )?;
             }
@@ -2165,10 +2165,9 @@ impl Checker<'_> {
             let Some(info) = checker.structs.get(current_name) else {
                 return Ok(());
             };
-            let arguments = held(checker.seam.arguments(&applied.args))?;
             let params = info.params.generator(checker.ctx);
             let params = DeclaredParams::new(checker.ctx, &params);
-            let subst = SolvedTypes::of_instance(&checker.seam, &params, &arguments)?;
+            let subst = SolvedTypes::of_instance(checker.ctx, &params, &applied.args);
             for (_, field_ty) in &info.fields {
                 let field_ty = subst.rebound_type(checker.ctx, field_ty.handle());
                 visit_field(checker, root, field_ty, visiting)?;
@@ -2419,7 +2418,7 @@ impl Checker<'_> {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(self.origin_attribute(untracked(self.ctx, false)))
+                                Some(PayloadTyArg::origin(untracked(self.ctx, false)))
                             }
                             constraints::AssocParamKind::Type => {
                                 Some(self.placeholder_argument(param))
@@ -2427,12 +2426,12 @@ impl Checker<'_> {
                             constraints::AssocParamKind::Value => None,
                         },
                     )
-                    .collect::<Option<Result<Vec<_>, _>>>()
+                    .collect::<Option<Vec<_>>>()
                     .map(|explicit| {
                         self.member_application_arguments(
                             member,
                             &parameterized.params,
-                            explicit?,
+                            explicit,
                             &[],
                         )
                     })
@@ -2611,14 +2610,11 @@ impl Checker<'_> {
             // Copyable proof strong enough to change a method ABI.
             return false;
         };
-        let Ok(arguments) = self.seam.arguments(&applied.args) else {
-            return false;
-        };
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let own = params.argument_view();
         let arguments =
-            positional_pack_arguments(self.ctx, &own, &params.view(&arguments)).into_owned();
+            positional_pack_arguments(self.ctx, &own, &params.view(&applied.args)).into_owned();
         let environment = ConstraintEnvironment::declared(&own, &arguments);
         if let Some(methods) = info.methods.get("__copyinit__") {
             // A declared copy initializer suppresses the fieldwise copy
@@ -2786,14 +2782,11 @@ impl Checker<'_> {
                 let Ok(condition) = condition.compiled() else {
                     return false;
                 };
-                let Ok(args) = self.seam.arguments(&applied.args) else {
-                    return false;
-                };
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let own = params.argument_view();
-                let args =
-                    positional_pack_arguments(self.ctx, &own, &params.view(&args)).into_owned();
+                let args = positional_pack_arguments(self.ctx, &own, &params.view(&applied.args))
+                    .into_owned();
                 let environment = ConstraintEnvironment::declared(&own, &args);
                 self.eval_constraint_under_assumption(condition, &environment, assumption, visiting)
             })
@@ -2819,10 +2812,12 @@ impl Checker<'_> {
                 trait_name,
             } => self.constraint_value(operand, environment).is_some_and(
                 |argument| match &argument {
-                    TyArg::Val(_) if let Some(types) = argument.type_list_elements() => {
+                    PayloadTyArg::Val(_)
+                        if let Some(types) = argument.type_list_elements(self.ctx) =>
+                    {
                         types.iter().all(|ty| {
                             self.conforms_to_under_assumption_inner(
-                                self.asked(ty),
+                                AstType(*ty),
                                 trait_name,
                                 assumption,
                                 visiting,
@@ -2832,13 +2827,13 @@ impl Checker<'_> {
                     // A pack bound to another declaration's pack that is
                     // still a parameter (`Tuple[*Self.Ts]`): its elements
                     // are that pack's, whose bound or the premise decides.
-                    TyArg::Ty(pack) => {
-                        let pack = self.asked(pack);
+                    PayloadTyArg::Ty(pack) => {
+                        let pack = AstType(*pack);
                         pack.is_pack_spread(self.ctx)
                             && (self.conforms_to(pack, trait_name)
                                 || self.binder_assumed(pack, trait_name, assumption))
                     }
-                    TyArg::Val(_) | TyArg::Origin(..) => false,
+                    PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => false,
                 },
             ),
             Conforms {
@@ -2847,13 +2842,13 @@ impl Checker<'_> {
             } => {
                 self.constraint_value(operand, environment)
                     .is_some_and(|argument| match argument {
-                        TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
-                            self.asked(&ty),
+                        PayloadTyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
+                            AstType(ty),
                             trait_name,
                             assumption,
                             visiting,
                         ),
-                        TyArg::Val(_) | TyArg::Origin(..) => false,
+                        PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => false,
                     })
             }
             And(left, right) => {
@@ -3559,7 +3554,7 @@ impl Checker<'_> {
             Some(_) => (name, args),
             None => match mojito_symbol::symbol::demangle_specialization(name) {
                 Some((template, values)) if self.structs.contains_key(template) => {
-                    let baked = |value| self.seam.argument(&TyArg::value(value));
+                    let baked = |value| self.constant_argument(value);
                     let Ok(values) = values.into_iter().map(baked).collect::<Result<Vec<_>, _>>()
                     else {
                         return Conformance::Refuted;
@@ -3591,7 +3586,7 @@ impl Checker<'_> {
         args: &[PayloadTyArg],
         condition: &HeaderCondition,
     ) -> Conformance {
-        let (Ok(condition), Ok(args)) = (condition.compiled(), self.seam.arguments(args)) else {
+        let Ok(condition) = condition.compiled() else {
             return Conformance::Refuted;
         };
         // A sole variadic parameter binds every positional argument as one
@@ -3599,7 +3594,7 @@ impl Checker<'_> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let own = params.argument_view();
-        let arguments = positional_pack_arguments(self.ctx, &own, &params.view(&args)).into_owned();
+        let arguments = positional_pack_arguments(self.ctx, &own, &params.view(args)).into_owned();
         let environment = ConstraintEnvironment::declared(&own, &arguments);
         match self.constraint_verdict(condition, &environment) {
             Ok(ConstraintVerdict::Proven) => Conformance::Proven,
@@ -4066,15 +4061,14 @@ impl Checker<'_> {
             // value itself is trivial.
             return true;
         }
-        let instance = (self.structs.get(name)).zip(self.seam.arguments(&applied.args).ok());
-        let result = instance.is_some_and(|(info, args)| {
+        let result = self.structs.get(name).is_some_and(|info| {
             // A declared hook decides the facet at these arguments.
             if let Some(hook) = info
                 .associated
                 .get(mojito_types::types::trivial_hook_name(kind))
             {
                 return self
-                    .struct_member_at(info, &args, hook)
+                    .struct_member_at(info, &applied.args, hook)
                     .is_ok_and(|value| value.as_bool() == Some(true));
             }
             // Fields are stored at the declaration's parameters;
@@ -4082,7 +4076,7 @@ impl Checker<'_> {
             // payload field answers for the concrete element.
             !user_lifecycle_defeats(info, kind)
                 && info.fields.iter().all(|(_, field_ty)| {
-                    let field_ty = self.substitute_at(field_ty.handle(), info, &args);
+                    let field_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
                     self.trivial_lifecycle(kind, field_ty, visiting)
                 })
         });
@@ -4311,7 +4305,7 @@ impl Checker<'_> {
     /// The type argument an instantiation of an associated type's template is
     /// checked with for its type parameter `param`: a parameter of its own,
     /// bounded as `param` is.
-    fn placeholder_argument(&self, param: &mojito_ast::ast::TypeParam) -> Result<TyArg, TypeError> {
+    fn placeholder_argument(&self, param: &mojito_ast::ast::TypeParam) -> PayloadTyArg {
         let binder = synthetic_binder(&format!("$placeholder:{}", param.name));
         let placeholder = ParamType::get(
             self.ctx,
@@ -4322,7 +4316,7 @@ impl Checker<'_> {
                 trait_param: None,
             },
         );
-        held(self.seam.ty(AstType(placeholder.into()))).map(TyArg::Ty)
+        PayloadTyArg::Ty(placeholder.into())
     }
 
     /// The conformances an `enum`'s payloads owe, as upstream's declaration

@@ -118,13 +118,11 @@ pub(super) fn rebind_generator_result(
 /// Whether two compile-time arguments are equal: values as the one folder
 /// compares them, and a value it does not compare (a tuple, a frozen struct)
 /// structurally.
-pub(super) fn ty_args_equal(left: &TyArg, right: &TyArg) -> bool {
-    match (left.as_value(), right.as_value()) {
-        (Some(left), Some(right)) => {
-            comparison_holds(InfixOp::Eq, left, right).unwrap_or(left == right)
-        }
-        _ => left == right,
-    }
+pub(super) fn ty_args_equal(seam: &Seam<'_>, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
+    (seam.argument_constant(left))
+        .zip(seam.argument_constant(right))
+        .and_then(|(left, right)| comparison_holds(InfixOp::Eq, &left, &right))
+        .unwrap_or_else(|| same_argument(seam.ctx(), left, right))
 }
 
 /// Whether resolved signatures `a` and `b` are one member of a struct's

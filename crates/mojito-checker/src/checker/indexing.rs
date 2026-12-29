@@ -133,13 +133,12 @@ impl Checker<'_> {
             }
             ExprKind::Member { object, field } => self.infer(object).ok().and_then(|base| {
                 let applied = base.non_pointer_struct(self.ctx)?;
-                let arguments = self.held_arguments(&applied.args).ok()?;
                 let info = self.structs.get(applied.symbol.as_str())?;
                 let (_, field_ty) = info
                     .fields
                     .iter()
                     .find(|(candidate, _)| candidate == field)?;
-                Some(self.substitute_at(field_ty.handle(), info, &arguments))
+                Some(self.substitute_at(field_ty.handle(), info, &applied.args))
             }),
             ExprKind::Index { object, index } => self.index_storage_ty(object, index),
             _ => None,
@@ -433,7 +432,7 @@ impl Checker<'_> {
         let ExprKind::SliceLiteral { step, .. } = &expression.kind else {
             return None;
         };
-        self.slice_literal_default_type(step.as_deref()).ok()
+        Some(self.slice_literal_default_type(step.as_deref()))
     }
 
     /// The type `T` the slice literal `literal` constructs to bind a
@@ -451,7 +450,7 @@ impl Checker<'_> {
         };
         let operands = [lower.as_deref(), upper.as_deref(), step.as_deref()];
         let target = if expected.is_type_parameter(self.ctx) {
-            let default = self.slice_literal_default_type(operands[2])?;
+            let default = self.slice_literal_default_type(operands[2]);
             if !self.value_coerces(default, expected) {
                 return Ok(None);
             }
@@ -1324,12 +1323,10 @@ impl Checker<'_> {
         match ty.non_pointer_struct(self.ctx) {
             Some(applied) if self.conforms_to(ty, LangItem::Indexer.linked()) => {
                 let name = applied.symbol.as_str();
-                let arguments = self.seam.arguments(&applied.args).ok()?;
                 let info = self.structs.get(name)?;
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
-                let substitution =
-                    SolvedTypes::of_instance(&self.seam, &params, &arguments).ok()?;
+                let substitution = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
@@ -1576,7 +1573,7 @@ impl Checker<'_> {
         };
         if let Some(applied) = nominal {
             let sname = applied.symbol.as_str();
-            let targs = &self.held_arguments(&applied.args)?;
+            let targs = applied.args.as_slice();
             let info = self.structs.get(sname).ok_or_else(|| {
                 TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
             })?;
@@ -2197,13 +2194,13 @@ impl Checker<'_> {
     /// no parameter type is in play, as upstream's `getDefaultType` picks
     /// it: `ContiguousSlice` when the stride is omitted or `None`, `Slice`
     /// otherwise.
-    fn slice_literal_default_type(&self, stride: Option<&Expr>) -> Result<AstType, TypeError> {
+    fn slice_literal_default_type(&self, stride: Option<&Expr>) -> AstType {
         let item = if stride.is_none_or(|stride| matches!(stride.kind, ExprKind::None)) {
             LangItem::ContiguousSlice
         } else {
             LangItem::Slice
         };
-        held(self.seam.applied(item.linked(), &[]))
+        self.applied(item.linked(), Vec::new())
     }
 
     /// Whether exactly one of `target`'s `__slice_literal__` constructors
@@ -2220,7 +2217,7 @@ impl Checker<'_> {
             return Ok(false);
         };
         let name = applied.symbol.as_str();
-        let arguments = &held(self.seam.arguments(&applied.args))?;
+        let arguments = applied.args.as_slice();
         let Some(info) = self.structs.get(name) else {
             return Ok(false);
         };
@@ -2230,7 +2227,7 @@ impl Checker<'_> {
         let struct_params = info.params.generator(self.ctx);
         let struct_params = DeclaredParams::new(self.ctx, &struct_params);
         let struct_view = struct_params.argument_view();
-        let substitution = SolvedTypes::of_instance(&self.seam, &struct_params, arguments)?;
+        let substitution = SolvedTypes::of_instance(self.ctx, &struct_params, arguments);
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
             self.ctx,
             &struct_view,

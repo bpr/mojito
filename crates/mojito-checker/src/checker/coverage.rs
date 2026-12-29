@@ -19,6 +19,7 @@ use super::patterns::Step;
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::Warning;
+use mojito_dialect::lit::types::StructType;
 
 /// One command of a case's pattern as coverage reads it, at its path from
 /// the match subject: an equality test with its literal operand's spelling,
@@ -237,15 +238,16 @@ impl Checker<'_> {
             }
             return Ok(true);
         }
-        let Some((name, arguments)) = ty.kind().as_non_pointer_struct() else {
+        let ty = self.type_handle(ty)?;
+        let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return Ok(false);
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return Ok(false);
         };
         for (field, field_ty) in &info.fields {
             let field_ty =
-                self.held_type(self.substitute_at(field_ty.handle(), info, arguments))?;
+                self.held_type(self.substitute_at(field_ty.handle(), info, &applied.args))?;
             if !self.finite_dims(child(Step::Field(field.clone())), &field_ty, dims)? {
                 return Ok(false);
             }
@@ -269,12 +271,13 @@ impl Checker<'_> {
                 })
                 .collect()
         });
-        let Some((name, arguments)) = mojito_types::types::nominal_parts(ty) else {
+        let ty = self.type_handle(ty)?;
+        let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };
-        let flag = match self.structs.get(name) {
+        let flag = match self.structs.get(applied.symbol.as_str()) {
             Some(info) => self
-                .struct_value_member(info, &arguments, "_enum_is_exhaustive")
+                .struct_value_member(info, &applied.args, "_enum_is_exhaustive")
                 .transpose()?,
             None => None,
         };

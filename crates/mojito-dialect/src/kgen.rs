@@ -25,6 +25,7 @@
 //! ([`comptime`]). What a type mentions is [`utils`]'s to answer.
 
 pub mod aggregate;
+pub mod argument;
 pub(crate) mod bytecode;
 pub mod call;
 pub mod comptime;

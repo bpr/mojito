@@ -11,7 +11,7 @@ use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SpelledArgument};
 use mojito_dialect::kgen::param::PayloadBinder;
-use mojito_dialect::kgen::param::boolean::read_binder;
+use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
@@ -20,6 +20,7 @@ use mojito_dialect::lit::origin::{
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
+use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::same_space;
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
@@ -51,19 +52,12 @@ pub(super) fn binder_callee(id: &ParamId) -> Option<String> {
 /// A type over a pack still open, or of a struct with no pack, is returned as
 /// it is.
 pub(super) fn expand_bound_pack(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
     params: &TableParams,
-    targs: &[TyArg],
+    targs: &[PayloadTyArg],
 ) -> AstType {
-    let bound = bound_pack_elements(seam.ctx(), params, targs);
-    bind_packs(
-        seam,
-        ty,
-        bound
-            .iter()
-            .map(|(pack, elements)| (pack.clone(), elements.clone())),
-    )
+    bind_packs(ctx, ty, bound_pack_elements(ctx, params, targs))
 }
 
 /// `ty` with every spread of a pack the callable itself declares expanded to
@@ -73,25 +67,19 @@ pub(super) fn expand_bound_pack(
 /// Bool]`. A pack still open, or forwarded from the caller's, keeps its
 /// spread.
 pub(super) fn expand_solved_packs(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
     params: &TableParams,
-    tyargs: &[TyArg],
+    tyargs: &[PayloadTyArg],
 ) -> AstType {
-    let params = params.generator(seam.ctx());
-    let solved: Vec<_> = (DeclaredParams::new(seam.ctx(), &params)
-        .aligned(tyargs)
-        .iter())
-    .filter(|(param, _)| param.is_type_pack())
-    .filter_map(|(param, argument)| Some((param.param_id(), argument.type_list_elements()?)))
-    .collect();
-    bind_packs(
-        seam,
-        ty,
-        solved
-            .iter()
-            .map(|(pack, elements)| (pack.clone(), elements.clone())),
-    )
+    let params = params.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
+    let solved = (params.aligned(tyargs).into_iter())
+        .filter(|(param, _)| param.is_type_pack())
+        .filter_map(|(param, argument)| {
+            Some((param.param_id(), argument.type_list_elements(ctx)?))
+        });
+    bind_packs(ctx, ty, solved)
 }
 
 /// The pack a closed application of a variadic struct binds, with its
@@ -102,8 +90,8 @@ pub(super) fn expand_solved_packs(
 pub(super) fn bound_pack_elements(
     ctx: &Context,
     params: &TableParams,
-    targs: &[TyArg],
-) -> Option<(ParamId, Vec<Ty>)> {
+    targs: &[PayloadTyArg],
+) -> Option<(ParamId, Vec<TypeHandle>)> {
     let declared = params.generator(ctx);
     let declared = DeclaredParams::new(ctx, &declared);
     [declared.params().len(), declared.arguments_params().count()]
@@ -112,7 +100,7 @@ pub(super) fn bound_pack_elements(
             (declared.aligned(targs).iter())
                 .filter(|(param, _)| param.is_type_pack())
                 .find_map(|(param, argument)| {
-                    Some((param.param_id(), argument.type_list_elements()?))
+                    Some((param.param_id(), argument.type_list_elements(ctx)?))
                 })
         })
         .flatten()
@@ -120,7 +108,7 @@ pub(super) fn bound_pack_elements(
             positional_pack_binding(ctx, &declared.argument_view(), targs).and_then(
                 |(pack, binding)| {
                     binding
-                        .type_list_elements()
+                        .type_list_elements(ctx)
                         .map(|elements| (pack, elements))
                 },
             )
@@ -128,15 +116,16 @@ pub(super) fn bound_pack_elements(
 }
 
 /// The value-parameter bindings a resolved application implies: each
-/// value parameter paired with its solved `TyArg::Val` argument, and each
-/// type pack with its element list, which a dependent `Ts[i]` reads.
+/// value parameter paired with its solved value argument, and each type pack
+/// with its element list, which a dependent `Ts[i]` reads.
 pub(super) fn solved_value_bindings(
-    ctx: &Context,
+    seam: &Seam<'_>,
     params: &TableParams,
-    tyargs: &[TyArg],
+    tyargs: &[PayloadTyArg],
 ) -> HashMap<String, ParamExpr> {
     // A type pack's list binder is keyed as the pack, `*Ts`, whose
     // visible binder's `TypeList` binds nothing a type reads.
+    let ctx = seam.ctx();
     let params = params.generator(ctx);
     (DeclaredParams::new(ctx, &params).aligned(tyargs).iter())
         .filter(|(param, _)| {
@@ -145,7 +134,7 @@ pub(super) fn solved_value_bindings(
         .filter_map(|(param, argument)| {
             Some((
                 param.reference().name.to_string(),
-                argument.as_expr()?.clone(),
+                seam.param(argument.as_key()?).ok()?,
             ))
         })
         .collect()
@@ -161,7 +150,7 @@ pub(super) enum CallableValueSource<'n> {
     Static {
         owner: &'n str,
         method: &'n str,
-        receiver: &'n [TyArg],
+        receiver: &'n [PayloadTyArg],
     },
 }
 
@@ -505,9 +494,14 @@ impl Checker<'_> {
 
     /// Substitute a member template type at a receiver's type arguments: type
     /// parameters via [`substitute`], value parameters via the receiver's
-    /// `TyArg::Val` bindings — `other: Self` on an `Array[Int, 3]` receiver
+    /// value arguments — `other: Self` on an `Array[Int, 3]` receiver
     /// becomes `Array[Int, 3]`, not `Array[Int, length]`.
-    pub(super) fn substitute_at(&self, ty: AstType, info: &StructInfo, targs: &[TyArg]) -> AstType {
+    pub(super) fn substitute_at(
+        &self,
+        ty: AstType,
+        info: &StructInfo,
+        targs: &[PayloadTyArg],
+    ) -> AstType {
         self.substitute_at_with(ty, info, targs, None)
     }
 
@@ -521,8 +515,8 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         info: &StructInfo,
-        targs: &[TyArg],
-    ) -> Result<AstType, TypeError> {
+        targs: &[PayloadTyArg],
+    ) -> AstType {
         let ctx = self.ctx;
         let params = info.params.generator(ctx);
         let params = DeclaredParams::new(ctx, &params);
@@ -531,20 +525,20 @@ impl Checker<'_> {
                 .find(|param| param.is(&binder) && param.is_variadic() && !param.is_value())
         });
         let Some(pack) = pack else {
-            return Ok(self.substitute_at(ty, info, targs));
+            return self.substitute_at(ty, info, targs);
         };
         let bounds = AstType(pack.input).dyn_cast::<TraitType>(ctx);
         let bounds = bounds.as_ref().map_or(&[][..], |bounds| &bounds.0);
         let retyped = |ty: AstType| AstType(spread_bounded_by(ctx, ty.0, bounds));
         match bound_pack_elements(ctx, &info.params, &info.view_arguments(self.ctx, targs)) {
             Some((_, elements)) => {
-                let mut elements = self.type_handles(&elements)?;
+                let mut elements: Vec<_> = elements.into_iter().map(AstType).collect();
                 if let [element] = elements.as_mut_slice() {
                     *element = retyped(*element);
                 }
-                Ok(AstType::runtime_pack(ctx, elements))
+                AstType::runtime_pack(ctx, elements)
             }
-            None => Ok(retyped(self.substitute_at(ty, info, targs))),
+            None => retyped(self.substitute_at(ty, info, targs)),
         }
     }
 
@@ -560,7 +554,7 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
     ) -> AstType {
         self.substitute_at_with(
             ty,
@@ -576,17 +570,16 @@ impl Checker<'_> {
     /// pointer whose `mut` reads a binder still undecided keeps that binder.
     /// Every parameter of the instance binds at once, each origin's `mut=`
     /// binder among them ([`Self::bind_instance_mutabilities`]), as
-    /// upstream substitutes the whole instance into a member's type. `ty`
-    /// itself where the seam refuses one of them.
+    /// upstream substitutes the whole instance into a member's type.
     fn substitute_at_with(
         &self,
         ty: AstType,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
         binder_mutability: Option<super::origins::BinderMutability<'_>>,
     ) -> AstType {
         let view = info.view_arguments(self.ctx, targs);
-        let expanded = expand_bound_pack(&self.seam, ty, &info.params, &view);
+        let expanded = expand_bound_pack(self.ctx, ty, &info.params, &view);
         // The receiver's origin tail binds the struct's own origin binders in
         // struct-typed positions (`other: Self`, `-> Self`, a `RefBox[Self.o]`
         // parameter), so a member instantiated on `P[origin_of(xs)]` names that
@@ -594,26 +587,21 @@ impl Checker<'_> {
         // before the type arguments go in: a caller's origin binder inside a type
         // argument (`Span[Span[Int, o], _]`) shares the id space of the struct's
         // own slots, and must not be captured by them.
-        let Ok(mut tails) = info.instance_substitution(&self.seam, targs) else {
-            return ty;
-        };
+        let mut tails = info.instance_substitution(self.ctx, targs);
         if let Some(binder_mutability) = binder_mutability {
             tails.infer_mutabilities(self.ctx, binder_mutability);
         }
         tails.infer_mutabilities(self.ctx, &|_, origin| self.rooted_binder_mutability(origin));
         let bound = replace_struct_origins(self.ctx, expanded, &tails);
         let bound = self.bind_instance_mutabilities(bound, info, targs);
-        // Each argument of an instance has a type the dialects hold, so a
-        // refused one leaves the member type as its declaration spells it.
         let declared = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
-        let types = SolvedTypes::of_instance(&self.seam, &declared, &view);
         substitute_assoc(
             &self.seam,
             bound,
             &AssocBindings {
-                types: types.unwrap_or_default(),
-                values: solved_value_bindings(self.ctx, &info.params, targs),
+                types: SolvedTypes::of_instance(self.ctx, &declared, &view),
+                values: solved_value_bindings(&self.seam, &info.params, targs),
                 ids: mojito_types::param_expr::ParamBindings::new(),
             },
         )
@@ -630,7 +618,7 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
     ) -> AstType {
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
         let open = self.instance_mutability_bindings(info, targs, &mut bindings);
@@ -648,14 +636,14 @@ impl Checker<'_> {
     pub(super) fn instance_mutability_bindings(
         &self,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
         bindings: &mut mojito_types::param_expr::ParamBindings,
     ) -> Vec<mojito_types::param_expr::ParamId> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let whole = targs.len() == params.params().len();
         let origins: Vec<_> = (params.origin_numbers())
-            .zip(targs.iter().filter_map(TyArg::as_origin))
+            .zip(targs.iter().filter_map(PayloadTyArg::as_origin))
             .collect();
         let mut open = Vec::new();
         for (index, param) in params.params().iter().enumerate() {
@@ -664,20 +652,17 @@ impl Checker<'_> {
             }
             let own = (whole.then(|| &targs[index]))
                 .filter(|argument| {
-                    argument.is_value()
-                        && !argument.is_unsolved()
-                        && !argument.leaves_open(&param.param_id())
+                    !is_open(self.ctx, argument) && !param.leaves_open(self.ctx, argument)
                 })
-                .cloned();
+                .and_then(|argument| self.seam.bound_value(argument));
             let value = own.or_else(|| {
                 let governed =
                     &params.params()[params.governed_origin_position(self.ctx, param)?];
                 let governed = origin_number(governed)?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed.0)?;
-                let origin = self.seam.origin_key(origin).ok()?;
-                self.slot_mutability(origin, None).map(TyArg::expr)
+                self.slot_mutability(*origin, None)
             });
-            match value.and_then(|value| value.value_expr()) {
+            match value {
                 Some(read) => bindings.bind(param.param_id(), read),
                 None => open.push(param.param_id()),
             }
@@ -922,7 +907,7 @@ impl Checker<'_> {
         name: &str,
         callable: AstType,
         arguments: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(AstType, Vec<TyArg>), TypeError> {
+    ) -> Result<(AstType, Vec<PayloadTyArg>), TypeError> {
         self.bind_generic_callable_value(name, callable, arguments)
             .map(|bound| (bound.contract, bound.view))
     }
@@ -963,7 +948,7 @@ impl Checker<'_> {
         let declared = self.declared_symbol_arguments(&params, &tyargs, &origins)?;
         let values = self.call_values((&params, &declared), &tyargs);
         let resolve = |ty: AstType| {
-            let expanded = expand_solved_packs(&self.seam, ty, &params, &tyargs);
+            let expanded = expand_solved_packs(self.ctx, ty, &params, &tyargs);
             let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
             self.resolve_call_dependent_ty(substituted, &values)
         };
@@ -989,9 +974,9 @@ impl Checker<'_> {
     fn declared_symbol_arguments(
         &self,
         params: &TableParams,
-        view: &[TyArg],
+        view: &[PayloadTyArg],
         origins: &[BoundOrigin],
-    ) -> Result<Vec<TyArg>, TypeError> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let placed: Vec<_> = super::origins::declared_origin_binders(self.ctx, params)
             .map(|id| {
                 (origins.iter().find(|bound| bound.id == id))
@@ -1009,7 +994,7 @@ impl Checker<'_> {
         name: &str,
         arguments: &[mojito_ast::ast::ParamArg],
         callable: AstType,
-    ) -> Result<(AstType, Vec<TyArg>), TypeError> {
+    ) -> Result<(AstType, Vec<PayloadTyArg>), TypeError> {
         // The pinned compiler accepts explicit Origin specialization of a
         // stateless nested function as a value but rejects materializing one
         // that has a capture environment.
@@ -1165,7 +1150,7 @@ impl Checker<'_> {
             CallableValueSource::Static { receiver, .. } => self.with_declared_defaults(
                 &FuncSymbolRef {
                     symbol: SymbolRef::new(target.clone()),
-                    arguments: receiver.to_vec(),
+                    arguments: held(self.seam.arguments(receiver))?,
                 },
                 &instance_arguments,
                 selected,
@@ -1179,7 +1164,7 @@ impl Checker<'_> {
                 self.record_at(span.clone()).generic_instantiation =
                     Some(mojito_checked::checked::GenericInstantiation {
                         callee: target.clone(),
-                        arguments: self.argument_handles(&instance_arguments)?,
+                        arguments: instance_arguments,
                     });
             }
             self.record_at(span.clone()).overload_target = Some(target);
@@ -1197,7 +1182,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         target: &str,
-        own: &[TyArg],
+        own: &[PayloadTyArg],
         ty: AstType,
     ) -> Result<AstType, TypeError> {
         if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
@@ -1234,7 +1219,7 @@ impl Checker<'_> {
     pub(super) fn with_declared_defaults(
         &self,
         declared: &FuncSymbolRef,
-        own: &[TyArg],
+        own: &[PayloadTyArg],
         ty: AstType,
     ) -> Result<AstType, TypeError> {
         if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
@@ -1244,10 +1229,10 @@ impl Checker<'_> {
         match ty.generic_func(self.ctx) {
             Some(generic) if own.is_empty() => {
                 let own = DeclaredParams::new(self.ctx, &generic).own_arguments(self.ctx);
-                function.arguments.extend(self.held_arguments(&own)?);
+                (function.arguments).extend(held(self.seam.arguments(&own))?);
             }
             None if own.is_empty() => function = self.shared_defaults(function, None, ty),
-            _ => function.arguments.extend_from_slice(own),
+            _ => (function.arguments).extend(held(self.seam.arguments(own))?),
         }
         self.holding_defaults(ty, &function)
     }
@@ -1258,7 +1243,7 @@ impl Checker<'_> {
         ty: AstType,
         function: &FuncSymbolRef,
     ) -> Result<AstType, TypeError> {
-        let arguments = self.argument_handles(&function.arguments)?;
+        let arguments = held(self.seam.argument_nodes(&function.arguments))?;
         Ok(ty.declaring_defaults(self.ctx, &function.symbol, &arguments))
     }
 
@@ -1272,7 +1257,7 @@ impl Checker<'_> {
         arguments: &[mojito_ast::ast::ParamArg],
         expected: Option<AstType>,
         record: bool,
-    ) -> Result<Option<(AstType, Vec<TyArg>, String)>, TypeError> {
+    ) -> Result<Option<(AstType, Vec<PayloadTyArg>, String)>, TypeError> {
         let Some(CallableValueCandidates {
             name,
             callable,
@@ -1503,20 +1488,17 @@ impl Checker<'_> {
         let kw_variadic = kw_variadic.map(bind);
         // A custom receiver type is argument 0's declared type, at the
         // receiver instance's own arguments (`Self.T` is the receiver's).
-        let custom_receiver = receiver
-            .and_then(|(receiver_ty, _)| {
-                let declared = signature.custom_self.as_ref()?.handle();
-                let applied = self.nominal_struct(receiver_ty);
-                let owner = applied
-                    .as_ref()
-                    .and_then(|applied| Some((applied, self.structs.get(&applied.symbol)?)));
-                let at_receiver = owner.map_or(Ok(declared), |(applied, info)| {
-                    self.held_arguments(&applied.args)
-                        .map(|targs| self.substitute_at(declared, info, &targs))
-                });
-                Some(at_receiver.map(|ty| (bind(self.resolve_assoc_ty(ty)), receiver_ty)))
-            })
-            .transpose()?;
+        let custom_receiver = receiver.and_then(|(receiver_ty, _)| {
+            let declared = signature.custom_self.as_ref()?.handle();
+            let applied = self.nominal_struct(receiver_ty);
+            let owner = applied
+                .as_ref()
+                .and_then(|applied| Some((applied, self.structs.get(&applied.symbol)?)));
+            let at_receiver = owner.map_or(declared, |(applied, info)| {
+                self.substitute_at(declared, info, &applied.args)
+            });
+            Some((bind(self.resolve_assoc_ty(at_receiver)), receiver_ty))
+        });
         if signature.declared.is_empty(self.ctx) {
             if let Some(receiver) = custom_receiver {
                 check_custom_receiver(self.ctx, self.printer(), name, receiver)?;
@@ -1743,10 +1725,10 @@ impl Checker<'_> {
                 let params = signature.declared.generator(self.ctx);
                 let index = (DeclaredParams::new(self.ctx, &params).arguments_params())
                     .position(|param| param.is(&binder))?;
-                tyargs.get(index)?.type_list_elements()
+                tyargs.get(index)?.type_list_elements(self.ctx)
             });
         let resolved_variadic = match pack {
-            Some(types) => Some(AstType::runtime_pack(self.ctx, self.type_handles(&types)?)),
+            Some(types) => Some(AstType(RuntimePackType::get(self.ctx, types).into())),
             None => variadic.map(resolve).transpose()?,
         };
         let list = signature.declared.generator(self.ctx);
@@ -1776,10 +1758,10 @@ impl Checker<'_> {
     pub(super) fn instantiated_ty(
         &self,
         signature: &MethodSig,
-        (tyargs, subst, values): (&[TyArg], &SolvedTypes, &super::origins::CallValues),
+        (tyargs, subst, values): (&[PayloadTyArg], &SolvedTypes, &super::origins::CallValues),
         ty: AstType,
     ) -> Result<AstType, TypeError> {
-        let expanded = expand_solved_packs(&self.seam, ty, &signature.declared, tyargs);
+        let expanded = expand_solved_packs(self.ctx, ty, &signature.declared, tyargs);
         let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
         self.resolve_call_dependent_ty(substituted, values)
     }
@@ -1796,7 +1778,7 @@ impl Checker<'_> {
         &self,
         signature: &MethodSig,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
     ) -> Result<Option<MethodSig>, TypeError> {
         if targs.is_empty() {
             return Ok(None);
@@ -1821,7 +1803,7 @@ impl Checker<'_> {
         &self,
         param: &DeclaredParam<'_>,
         info: &StructInfo,
-        targs: &[TyArg],
+        targs: &[PayloadTyArg],
     ) -> Result<Parameter, TypeError> {
         let mut at_receiver = Parameter::of(param);
         let receiver_argument = |binder: &PayloadBinder| {
@@ -1833,6 +1815,7 @@ impl Checker<'_> {
         let owner = info.params.generator(self.ctx);
         let mut values = mojito_types::param_expr::ParamBindings::new();
         bind_value_arguments(
+            &self.seam,
             &mut values,
             &DeclaredParams::new(self.ctx, &owner),
             &info.view_arguments(self.ctx, targs),
@@ -1856,8 +1839,8 @@ impl Checker<'_> {
                 // (`Some[Self.Tr]`) is bounded by the trait the receiver
                 // binds it to.
                 if let OptionalBinder::Some(binder) = trait_param
-                    && let Some(CtValue::Trait(traits)) =
-                        receiver_argument(binder).and_then(TyArg::as_value)
+                    && let Some(PayloadValue::Trait(traits)) = receiver_argument(binder)
+                        .and_then(|argument| argument.as_constant(self.ctx))
                 {
                     at_receiver.input = TraitType::get(self.ctx, traits.clone()).into();
                     *trait_param = OptionalBinder::Absent;
@@ -1878,12 +1861,14 @@ impl Checker<'_> {
                     }
                     _ => None,
                 };
-                let mutability = argument.and_then(|argument| match argument.as_value() {
-                    Some(CtValue::Bool(fixed)) => Some(Ok(OriginMutSlot::Known(*fixed))),
-                    _ => (argument.as_decl_ref()).map(|read| self.binder_mutability(read.clone())),
+                let mutability = argument.and_then(|argument| {
+                    (argument.as_bool(self.ctx).map(OriginMutSlot::Known)).or_else(|| {
+                        let binder = argument.as_binder(self.ctx)?;
+                        Some(OriginMutSlot::Expr(mutability_read(self.ctx, binder)))
+                    })
                 });
                 if let Some(mutability) = mutability {
-                    at_receiver.input = OriginType::get(self.ctx, mutability?).into();
+                    at_receiver.input = OriginType::get(self.ctx, mutability).into();
                 }
             }
         }
@@ -1924,12 +1909,12 @@ impl Checker<'_> {
     pub(super) fn record_dtype_parameter_arguments(
         &self,
         param_args: &[mojito_ast::ast::ParamArg],
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
     ) {
         if !arguments
             .iter()
-            .filter_map(TyArg::as_value)
-            .any(|value| mojito_types::types::dtype_of_value(value).is_some())
+            .filter_map(|argument| self.seam.argument_constant(argument))
+            .any(|value| mojito_types::types::dtype_of_value(&value).is_some())
         {
             return;
         }
@@ -1957,9 +1942,9 @@ impl Checker<'_> {
     pub(super) fn method_constraints_apply(
         &self,
         signature: &MethodSig,
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
         struct_params: &DeclaredParams<'_>,
-        struct_arguments: &[TyArg],
+        struct_arguments: &[PayloadTyArg],
     ) -> bool {
         self.method_constraint_result(signature, arguments, struct_params, struct_arguments)
             .is_ok()
@@ -1977,9 +1962,9 @@ impl Checker<'_> {
     pub(super) fn method_constraint_result<'signature>(
         &self,
         signature: &'signature MethodSig,
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
         struct_params: &DeclaredParams<'_>,
-        struct_arguments: &[TyArg],
+        struct_arguments: &[PayloadTyArg],
     ) -> Result<(), ConstraintFailure<'signature>> {
         let struct_arguments = positional_pack_arguments(self.ctx, struct_params, struct_arguments);
         let declared = signature.declared.generator(self.ctx);
@@ -2074,7 +2059,7 @@ impl Checker<'_> {
         &self,
         owner: &str,
         method: &str,
-        receiver: &[TyArg],
+        receiver: &[PayloadTyArg],
     ) -> Result<Option<CallableValueCandidates>, TypeError> {
         let synthesized;
         let signatures = if let Some(signatures) = self
@@ -2090,7 +2075,7 @@ impl Checker<'_> {
         // An initializer's `out self` is its result, as upstream's
         // `__init__` is a function returning the struct it initializes; an
         // instance method's receiver is its first parameter.
-        let instance = held(self.seam.applied(owner, receiver))?;
+        let instance = self.applied(owner, receiver.to_vec());
         let statics = signatures.iter().collect::<Vec<_>>();
         let info = self.structs.get(owner);
         let mut types = statics
@@ -2221,8 +2206,7 @@ impl Checker<'_> {
                 // is no attribute of the annotation's application.
                 let attribute = (strictness == super::StorageStrictness::Off
                     || !matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                .then(|| self.origin_attribute(origin))
-                .transpose()?;
+                .then(|| PayloadTyArg::origin(origin));
                 (origin, mutability, attribute)
             }
             BracketUse::Call => {
@@ -2245,7 +2229,8 @@ impl Checker<'_> {
                 } else {
                     origin
                 };
-                let attribute = bracket_attribute(argument, &self.origin_attribute(origin)?);
+                let attribute =
+                    bracket_attribute(self.ctx, argument, &PayloadTyArg::origin(origin));
                 (origin, own, attribute)
             }
         };
@@ -2276,10 +2261,10 @@ impl Checker<'_> {
         let origin = self
             .origin_set_argument(value)
             .ok_or_else(|| self.origin_set_argument_error(name, param, value, use_))??;
-        let set = held(self.seam.origin(origin)).map(TyArg::origin_set)?;
+        let set = param.origin_argument(self.ctx, origin);
         let attribute = match use_ {
             BracketUse::Type(_) => Some(set),
-            BracketUse::Call => bracket_attribute(argument, &set),
+            BracketUse::Call => bracket_attribute(self.ctx, argument, &set),
         };
         Ok(BoundOrigin {
             slot: index,
@@ -2359,7 +2344,7 @@ impl Checker<'_> {
                     bound.origin = mut_cast(self.ctx, bound.origin, OriginMutSlot::Known(false));
                     bound.mutability = Some(OriginMutSlot::Known(false));
                     if let Some(attribute) = &mut bound.attribute {
-                        *attribute = self.origin_attribute(bound.origin)?;
+                        *attribute = PayloadTyArg::origin(bound.origin);
                     }
                 }
             }
@@ -2369,8 +2354,8 @@ impl Checker<'_> {
             id: binder.param_id(),
             position,
             value: value.map_or_else(
-                || self.unsolved_argument(binder),
-                |value| Ok(TyArg::expr(value)),
+                || Ok(self.unsolved_argument(binder)),
+                |value| self.value_argument(&value),
             )?,
         })
     }
@@ -2597,8 +2582,8 @@ fn is_span_struct_name(name: &str) -> bool {
 pub(super) fn method_instantiation_arguments(
     ctx: &Context,
     signature: &MethodSig,
-    arguments: &[TyArg],
-) -> Option<Vec<TyArg>> {
+    arguments: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
     (!signature.declared.is_empty(ctx) && arguments.len() == signature.declared.argument_count(ctx))
         .then(|| arguments.to_vec())
 }
@@ -2609,9 +2594,9 @@ pub(super) fn method_instantiation_arguments(
 pub(super) fn method_declared_arguments(
     ctx: &Context,
     signature: &MethodSig,
-    arguments: &[TyArg],
-    declared: &[TyArg],
-) -> Option<Vec<TyArg>> {
+    arguments: &[PayloadTyArg],
+    declared: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
     method_instantiation_arguments(ctx, signature, arguments)
         .map(|_| declared.to_vec())
         .filter(|declared| declared.len() == signature.declared.len(ctx))
@@ -2623,9 +2608,9 @@ struct BoundCallableValue {
     /// The function type at what the bracket bound.
     contract: AstType,
     /// The bracket's arguments over the callee's argument view.
-    view: Vec<TyArg>,
+    view: Vec<PayloadTyArg>,
     /// The bracket's arguments over the callee's whole declared list.
-    declared: Vec<TyArg>,
+    declared: Vec<PayloadTyArg>,
     /// The origin binders the bracket left open.
     open: Vec<ParamId>,
 }

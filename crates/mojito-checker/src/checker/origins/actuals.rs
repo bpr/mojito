@@ -512,7 +512,11 @@ impl Checker<'_> {
     /// and `fill(keep)` over `-> List[RefBox[origin_of(source)]]` a
     /// `List[RefBox[origin_of(keep)]]`. A slot the contract did not resolve
     /// keeps its declared entry.
-    pub(in crate::checker) fn bind_call_result_origins(&self, span: &SourceSpan, ty: Ty) -> Ty {
+    pub(in crate::checker) fn bind_call_result_origins(
+        &self,
+        span: &SourceSpan,
+        ty: AstType,
+    ) -> AstType {
         let recorded = self.call_result_origins.borrow();
         let Some(slots) = recorded.get(span) else {
             return ty;
@@ -858,16 +862,16 @@ impl Checker<'_> {
                 {
                     return Some(origin);
                 }
-                let inferred = self.held_type(self.infer(object).ok()?).ok()?;
-                let (name, arguments) = inferred.kind().as_non_pointer_struct()?;
-                let info = self.structs.get(name)?;
+                let inferred = self.infer(object).ok()?;
+                let applied = inferred.non_pointer_struct(self.ctx)?;
+                let info = self.structs.get(applied.symbol.as_str())?;
                 let signature = info
                     .methods
                     .get(method)?
                     .iter()
                     .find(|signature| signature.returns_reference)?;
                 let references = signature
-                    .references_at(&self.seam, &info.params, arguments)
+                    .references_at(&self.seam, &info.params, &applied.args)
                     .ok()?;
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
@@ -884,7 +888,7 @@ impl Checker<'_> {
                 let mut origin = instantiate_bound_origin(
                     self.ctx,
                     declared.origin.origin,
-                    &(info.instance_origin_bindings(&self.seam, arguments)).ok()?,
+                    &info.instance_origin_bindings(self.ctx, &applied.args),
                 );
                 // Origin arguments erase from struct type identity, so the
                 // callee's origin binder usually stays symbolic in its own
@@ -1024,11 +1028,7 @@ impl Checker<'_> {
         let Some(applied) = self.nominal_struct(inferred) else {
             return origin;
         };
-        let Ok(arguments) = self.held_arguments(&applied.args) else {
-            return origin;
-        };
-        let (name, arguments) = (applied.symbol.as_str(), arguments.as_slice());
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return origin;
         };
         // The receiver type's own origin tail binds the struct's binders
@@ -1037,9 +1037,7 @@ impl Checker<'_> {
         // `Span[T, Self.origin]`) names that binder. An unbound slot,
         // or a call result's not-yet-resolved `origin_of(self)`, falls back to
         // the aggregate's construction-time facts.
-        let Ok(tail) = info.instance_origin_bindings(&self.seam, arguments) else {
-            return origin;
-        };
+        let tail = info.instance_origin_bindings(self.ctx, &applied.args);
         let field_origins = self.aggregate_field_origins(object);
         let flat = self.aggregate_origins(object);
         // The concrete origin(s) the receiver's field carrying origin parameter
@@ -1231,10 +1229,8 @@ impl Checker<'_> {
         let info = self.structs.get(name)?;
         let signature = (info.methods.get(method)?.iter())
             .find(|signature| signature.overload.as_deref() == qualifier)?;
-        let applied = self.held_type(inferred).ok()?;
-        let (_, arguments) = applied.kind().as_non_pointer_struct()?;
         let declared = signature
-            .references_at(&self.seam, &info.params, arguments)
+            .references_at(&self.seam, &info.params, &applied.args)
             .ok()?;
         if !declared.result_is_self_rooted(self.ctx) {
             return None;
@@ -1252,19 +1248,20 @@ impl Checker<'_> {
     /// `ty` as it is.
     fn bind_result_origin_at(
         &self,
-        ty: Ty,
+        ty: AstType,
         path: &[usize],
         slot: OriginParamId,
         origin: OriginKey,
         mutability: Option<&OriginMutSlot>,
-    ) -> Ty {
-        let Some((name, arguments)) = ty.kind().as_non_pointer_struct() else {
+    ) -> AstType {
+        let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return ty;
         };
+        let name = applied.symbol.as_str();
         let Some(info) = self.structs.get(name) else {
             return ty;
         };
-        let mut arguments = arguments.clone();
+        let mut arguments = applied.args.clone();
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let whole = arguments.len() == params.params().len();
@@ -1280,28 +1277,27 @@ impl Checker<'_> {
                 arguments
                     .iter()
                     .enumerate()
-                    .filter(|(_, argument)| matches!(argument, TyArg::Ty(_)))
+                    .filter(|(_, argument)| matches!(argument, PayloadTyArg::Ty(_)))
                     .nth(nth)
                     .map(|(position, _)| position)
             };
-            let Some(TyArg::Ty(inner)) = position.and_then(|position| arguments.get_mut(position))
+            let Some(PayloadTyArg::Ty(inner)) =
+                position.and_then(|position| arguments.get_mut(position))
             else {
                 return ty;
             };
-            *inner = self.bind_result_origin_at(inner.clone(), rest, slot, origin, mutability);
-            return self.instance_of(name, &arguments).unwrap_or(ty);
+            let bound = self.bind_result_origin_at(AstType(*inner), rest, slot, origin, mutability);
+            *inner = bound.into();
+            return self.applied(name, arguments);
         }
         let Some(position) = (params.origin_numbers()).position(|number| number == slot.0) else {
             return ty;
         };
         if let Some(argument) = arguments
             .iter_mut()
-            .filter(|argument| matches!(argument, TyArg::Origin(..)))
+            .filter(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
             .nth(position)
         {
-            let Ok(origin) = self.seam.origin(origin) else {
-                return ty;
-            };
             *argument = argument.with_origin(origin);
         }
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
@@ -1311,12 +1307,14 @@ impl Checker<'_> {
                 .and_then(|origin| params.governing_mutability(self.ctx, origin))
             && let Some(index) =
                 (params.params().iter()).position(|param| param.id() == governing.id())
-            && arguments[index].is_unsolved()
+            && is_open(self.ctx, &arguments[index])
             && let Ok(meta) = self.binder_meta(governing)
+            && let Ok(value) =
+                self.value_argument(&self.origin_mutability_slot(meta, origin, mutability))
         {
-            arguments[index] = TyArg::expr(self.origin_mutability_slot(meta, origin, mutability));
+            arguments[index] = value;
         }
-        self.instance_of(name, &arguments).unwrap_or(ty)
+        self.applied(name, arguments)
     }
 
     /// Whether `expr` names a local `comptime` binding of a requested

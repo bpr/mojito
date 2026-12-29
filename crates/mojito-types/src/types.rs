@@ -5037,14 +5037,6 @@ impl TyArg {
         }
     }
 
-    /// The origin this argument holds, of either attribute type.
-    pub const fn as_origin(&self) -> Option<&crate::origin::Origin> {
-        match self {
-            Self::Origin(origin, _) => Some(origin),
-            _ => None,
-        }
-    }
-
     /// Whether this is an origin argument, of either attribute type.
     pub const fn is_origin(&self) -> bool {
         matches!(self, Self::Origin(..))

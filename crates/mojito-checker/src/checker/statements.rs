@@ -1221,13 +1221,12 @@ impl Checker<'_> {
                 let index = i64::try_from(index).map_err(|_| {
                     TypeError::InvariantViolation("tuple element index overflows Int".into())
                 })?;
-                element.instantiated_args =
-                    self.argument_handles(&self.declared_call_arguments(
-                        &accessor.declared,
-                        &[TyArg::value(CtValue::Int(index))],
-                        &HashMap::new(),
-                        receiver.as_ref(),
-                    )?)?;
+                element.instantiated_args = self.declared_call_arguments(
+                    &accessor.declared,
+                    &[self.constant_argument(CtValue::Int(index))?],
+                    &HashMap::new(),
+                    receiver.as_ref(),
+                )?;
                 // A reference-valued element forwards its own handle. Any
                 // other is at the element the accessor's result names
                 // (`origin_of(self)._get_element[idx]`); an untracked origin
@@ -3565,7 +3564,7 @@ impl Checker<'_> {
                             self.variadic_collector_ty(ty.clone(), param.convention)
                         }
                         mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
-                            ty.clone(),
+                            ty,
                             &format!("keyword collector '{}'", param.name),
                         )?,
                         mojito_ast::ast::ParamKind::Regular => {
@@ -4658,8 +4657,8 @@ impl Checker<'_> {
         let arguments = storage
             .origin_arguments
             .iter()
-            .map(|origin| self.origin_attribute(*origin))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|origin| PayloadTyArg::origin(*origin))
+            .collect();
         let mut methods = MethodTable::default();
         let declared = match storage.contract.generic_func(self.ctx) {
             Some(generator) => TableParams::of(self.ctx, ParamList::of(&generator)),
@@ -4703,7 +4702,7 @@ impl Checker<'_> {
             },
         );
         self.closure_sites.insert(name.clone(), site.clone());
-        self.instance_of(&name, &arguments).map(Some)
+        self.held_type(self.applied(&name, arguments)).map(Some)
     }
 
     /// Register the type a function of type `signature` inflates to where
@@ -4834,7 +4833,7 @@ impl Checker<'_> {
                         )
                     }
                     mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
-                        resolved.clone(),
+                        &resolved,
                         &format!("keyword collector '{}'", parameter.name),
                     )?,
                     mojito_ast::ast::ParamKind::Regular => resolved.clone(),

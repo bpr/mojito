@@ -95,8 +95,12 @@ impl Checker<'_> {
     /// takes that origin's mutability. A pointer result is
     /// [`Self::rebase_self_place_pointer`]'s, and a receiver with no
     /// reference passes the result through.
-    pub(in crate::checker) fn rebase_self_struct_result(&self, ty: Ty, receiver: &Expr) -> Ty {
-        if ty.pointer_lit_ref().is_some() {
+    pub(in crate::checker) fn rebase_self_struct_result(
+        &self,
+        ty: AstType,
+        receiver: &Expr,
+    ) -> AstType {
+        if ty.pointer_lit_ref(self.ctx).is_some() {
             return ty;
         }
         let Some(origin) = self.receiver_self_origin(receiver) else {
@@ -107,7 +111,7 @@ impl Checker<'_> {
         // only the `mut=` slots it governs take the receiver's.
         let module_root = place_owner(self.ctx, uncast(self.ctx, origin))
             .is_some_and(|owner| self.owner_scope(owner) == Some(0));
-        self.rebase_self_origins(&ty, origin, !module_root)
+        self.rebase_self_origins(ty, origin, !module_root)
     }
 
     /// The origin a call's `origin_of(self)` binds for `receiver`: a
@@ -187,24 +191,21 @@ impl Checker<'_> {
     /// ([`Self::settle_member_mutabilities`]).
     pub(in crate::checker) fn rebase_self_origins(
         &self,
-        ty: &Ty,
+        ty: AstType,
         receiver: OriginKey,
         rebase_origins: bool,
-    ) -> Ty {
-        let rebased = mojito_types::types::map_struct_arguments(ty, &|name, mut arguments| {
+    ) -> AstType {
+        let rule = StructArguments(|name: &str, mut arguments: Vec<PayloadTyArg>| {
             let Some(info) = self.structs.get(name) else {
-                return arguments;
+                return Ok(arguments);
             };
             if arguments.len() != info.params.len(self.ctx) {
-                return arguments;
+                return Ok(arguments);
             }
             let params = info.params.generator(self.ctx);
             let declared = DeclaredParams::new(self.ctx, &params);
             for (index, param) in declared.params().iter().enumerate() {
-                let TyArg::Origin(origin, ..) = &arguments[index] else {
-                    continue;
-                };
-                let Ok(origin) = self.seam.origin_key(origin) else {
+                let Some(origin) = arguments[index].as_origin() else {
                     continue;
                 };
                 let base = root_and_path(self.ctx, uncast(self.ctx, origin)).0;
@@ -215,30 +216,28 @@ impl Checker<'_> {
                 if let Some(mutability) = declared.governing_mutability(self.ctx, param)
                     && let Some(slot) = (declared.params().iter())
                         .position(|candidate| candidate.id() == mutability.id())
-                    && arguments[slot].is_unsolved()
+                    && is_open(self.ctx, &arguments[slot])
                     && let Ok(meta) = self.binder_meta(mutability)
                 {
-                    arguments[slot] = TyArg::expr(self.origin_mutability_slot(meta, bound, None));
+                    let value = self.origin_mutability_slot(meta, bound, None);
+                    arguments[slot] = self.seam.value_argument(&value)?;
                 }
-                if rebase_origins && let Ok(bound) = self.seam.origin(bound) {
+                if rebase_origins {
                     arguments[index] = arguments[index].with_origin(bound);
                 }
             }
-            arguments
+            Ok(arguments)
         });
-        if rebase_origins {
-            rewritten(&self.seam, &rebased, |rebased| {
-                let bound = crate::checker::origins::bind_self_origin_arguments(
-                    self.ctx,
-                    rebased,
-                    receiver,
-                    self.origin_of_reference(receiver),
-                );
-                Ok(self.settle_member_mutabilities(bound))
-            })
-        } else {
-            rebased
+        let rebased = replaced(self.ctx, ty, &rule);
+        if !rebase_origins {
+            return rebased;
         }
+        self.settle_member_mutabilities(crate::checker::origins::bind_self_origin_arguments(
+            self.ctx,
+            rebased,
+            receiver,
+            self.origin_of_reference(receiver),
+        ))
     }
 
     /// Apply the implicit conversions selected while scoring one concrete method
@@ -291,11 +290,7 @@ impl Checker<'_> {
                 if element.list_spread(self.ctx).is_some() {
                     let actual = self.infer(expression)?;
                     let materialized = self.materialize_pack_element(actual)?;
-                    self.record_implicit_conversion(
-                        expression,
-                        actual,
-                        self.type_handle(&materialized)?,
-                    )?;
+                    self.record_implicit_conversion(expression, actual, materialized)?;
                     continue;
                 }
                 let expected = self.collected_type(element, pack_index).unwrap_or(element);
@@ -594,8 +589,7 @@ impl Checker<'_> {
             if spread_binding == Some(SpreadBinding::Concatenated)
                 && let Some(bound) = &bound
             {
-                let bound = self.held_types(bound.clone())?;
-                return Err(Self::concatenation_into_bound_pack("method", &bound));
+                return Err(self.concatenation_into_bound_pack("method", bound));
             }
             let bound_arity = |bound: &[AstType]| TypeError::ArityMismatch {
                 name: "method".to_string(),
@@ -616,7 +610,7 @@ impl Checker<'_> {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
                         let element = self.materialize_pack_element(actual)?;
-                        score += self.conversions(actual, self.type_handle(&element)?);
+                        score += self.conversions(actual, element);
                     }
                     continue;
                 }

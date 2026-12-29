@@ -16,7 +16,7 @@ use mojito_ast::ast::{
 };
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OwnerId, is_specialized_within, stepped, without_subtree,
+    OriginKey, OriginParamId, OwnerId, is_specialized_within, stepped, uncast, without_subtree,
 };
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_types::origin::{
@@ -220,17 +220,19 @@ impl Checker<'_> {
             object_type: ty.to_string(),
             field: field.to_string(),
         };
-        let (name, arguments) =
-            mojito_types::types::nominal_parts(&ty).ok_or_else(no_such_field)?;
-        let info = self.structs.get(name).ok_or_else(no_such_field)?;
+        let applied = self.type_handle(&ty)?;
+        let applied = applied
+            .dyn_cast::<StructType>(self.ctx)
+            .ok_or_else(no_such_field)?;
+        let info = (self.structs.get(applied.symbol.as_str())).ok_or_else(no_such_field)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         if let Some(origin) = (params.params().iter())
             .filter(|param| param.is_origin())
-            .zip(arguments.iter().filter_map(TyArg::as_origin))
+            .zip(applied.args.iter().filter_map(PayloadTyArg::as_origin))
             .find_map(|(param, origin)| (param.pog.name == field).then_some(origin))
         {
-            return Ok(AccessPath::origin(origin.uncast().clone()));
+            return held(self.seam.origin(uncast(self.ctx, origin))).map(AccessPath::origin);
         }
         let (_, field_ty) = info
             .fields
@@ -241,7 +243,7 @@ impl Checker<'_> {
             origin: base
                 .origin
                 .map(|origin| project(origin, OriginSeg::Field(field.to_string()))),
-            ty: Some(self.held_type(self.substitute_at(field_ty.handle(), info, &arguments))?),
+            ty: Some(self.held_type(self.substitute_at(field_ty.handle(), info, &applied.args))?),
         })
     }
 

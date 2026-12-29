@@ -828,13 +828,12 @@ impl Checker<'_> {
         let receiver = self
             .infer_reference_value(receiver)
             .map(|reference| AstType(reference.referent))
-            .or_else(|| self.infer(receiver).ok())
-            .and_then(|receiver| self.held_type(receiver).ok())?;
-        let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
-        let info = self.structs.get(name)?;
+            .or_else(|| self.infer(receiver).ok())?;
+        let applied = receiver.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(applied.symbol.as_str())?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        SolvedTypes::of_instance(&self.seam, &params, arguments).ok()
+        Some(SolvedTypes::of_instance(self.ctx, &params, &applied.args))
     }
 }
 
