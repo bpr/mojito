@@ -132,12 +132,12 @@ pub struct ParamDeclAttr {
 }
 
 impl ParamDeclAttr {
-    /// The declaration of `binder` with the meta-type `meta`.
-    pub fn new(ctx: &Context, binder: &ParamRef, meta: &MetaTy) -> Result<Self> {
-        Ok(Self {
+    /// The declaration of `binder`, whose value has the type `ty`.
+    pub fn new(binder: &ParamRef, ty: TypeHandle) -> Self {
+        Self {
             binder: PayloadBinder::from_ref(binder),
-            ty: import_meta(ctx, meta)?,
-        })
+            ty,
+        }
     }
 
     /// The binder declared.

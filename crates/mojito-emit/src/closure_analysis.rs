@@ -8,15 +8,14 @@
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
 use mojito_checked::ast_type::{AstType, Seam, TableParams};
+use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
-use mojito_dialect::types::{
-    PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_ty_args,
-};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast};
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
@@ -31,7 +30,7 @@ use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_types::origin::{OriginParamId, OwnerId};
-use mojito_types::types::{ParamDecl, TyArg};
+use mojito_types::types::ParamDecl;
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
 
@@ -400,7 +399,7 @@ pub fn analyze_root_children(
         None => checked.tables().nested_defs(ctx, ids),
         Some(returned) => checked
             .tables()
-            .lifted_lambda_defs(returned)
+            .lifted_lambda_defs(ctx, returned)
             .into_iter()
             .map(|node| NestedDefSite {
                 node,
@@ -686,14 +685,12 @@ fn closure_storage<S: BuildHasher>(
     registry: &HashMap<OwnerId, NestedInfo, S>,
 ) -> Option<ClosureStorage> {
     let uses = declared.uses.as_ref()?;
-    let seam = Seam::new(ctx);
-    let recorded =
-        |list: Option<AstType>| list.map_or(Some(Vec::new()), |list| seam.declared(list).ok());
-    let binders = recorded(uses.binders)?;
-    let parameters = recorded(uses.parameters)?;
+    let mut declared_list = TableParams::of_recorded(ctx, uses.binders).list(ctx);
+    let parameters = TableParams::of_recorded(ctx, uses.parameters);
+    let count = declared_list.len();
     // The origin parameters follow the binders among the struct's
     // parameters, which number them.
-    let origin_param = |origin: OriginParamId| OriginParamId(binders.len() as u32 + origin.0);
+    let origin_param = |origin: OriginParamId| OriginParamId(count as u32 + origin.0);
     let fields: Vec<(String, AstType)> = declared
         .fields
         .iter()
@@ -711,25 +708,27 @@ fn closure_storage<S: BuildHasher>(
             Some((field.name.clone(), ty))
         })
         .collect::<Option<_>>()?;
-    let param_decls: Vec<ParamDecl> = binders
-        .iter()
-        .chain(&parameters[binders.len()..])
-        .cloned()
-        .collect();
-    let own = |decls: &[ParamDecl]| -> Option<Vec<PayloadTyArg>> {
-        let arguments: Vec<TyArg> = decls.iter().map(ParamDecl::own_argument).collect();
-        import_ty_args(ctx, &arguments).ok()
-    };
+    let own = |list: &ParamList| list.params(ctx).own_arguments(ctx);
     let applied = |arguments| AstType(application(ctx, &declared.name, arguments));
-    let mut arguments = own(&binders)?;
+    let mut arguments = own(&declared_list);
     arguments.extend(
         (declared.origin_arguments.iter()).map(|origin| PayloadTyArg::Origin {
             origin: *origin,
             kind: PayloadOriginKind::Origin,
         }),
     );
+    let mut position = 0..;
+    let own_origins =
+        (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
+    declared_list.extend(own_origins.generator());
+    let ty = applied(own(&declared_list));
+    let seam = Seam::new(ctx);
+    let param_decls = seam
+        .declared(TableParams::of(ctx, declared_list).handle())
+        .ok()?;
+    let parameters = seam.declared(parameters.handle()).ok()?;
     Some(ClosureStorage {
-        ty: applied(own(&param_decls)?),
+        ty,
         instance_ty: applied(arguments),
         fields,
         param_decls,

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3781**.
+Next free ID: **R3785**.
 
 ## Ordered Work
 
@@ -1471,27 +1471,83 @@ and a handle's `Ty`. It asks a rule that takes any type through
 Track: `waist-w7c`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
-some 1,800 mentions of an origin, and the parameters and values its facts still
-hold as Rust values. The `waist-w7a` track's intro holds the stage's rules.
+some 1,800 mentions of an origin, and what still holds a parameter or a value as
+a Rust value. The checked facts hold the dialects' attributes (R3585,
+2026-12-29). The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3585 The emitter imports the parameters, values, and origins the
-  check hands it**
+- [ ] **R3781 A lowered declaration holds its parameter list and its members'
+  values as Rust values**
 
-  Slice W7.20 of `docs/pliron-backend-pivot-plan.md`.
-  - The facts hold attributes, and `import_param`, `import_value`, and
-    `import_origin` lose their callers.
-  - `mojito_checked::ast_type::Seam`, whose last callers are the solves' over
-    `ParamExpr`s and `Origin`s, goes too.
-  - `import_reference` (`mojito_dialect::types`) goes with the `RefTy`s, and so
-    does the `TyRewrite` half of the closures' rewrite
-    (`checked/rewrite_types.rs`).
-  - The `Ty` entry points of `mojito-symbol` go with them.
-  - A package has two type sections until then: the dialects'
-    (`mojito_dialect::bytecode`) and the one of `Ty`s
-    (`mojito_types::type_section`), whose last readers are a unit's parameters,
-    values, and origins. Delete the second.
+  Slice W7.20b of `docs/pliron-backend-pivot-plan.md`. A checked fact holds the
+  dialects' attributes (R3585), and the emitter makes Rust values of them only to
+  fill a declaration, whose op imports them again.
+  - `declaration.rs` holds a `ParamDecl` list for a function, a struct, a trait,
+    and a requirement, a `ParamExpr` for an associated value, a
+    `GenericConstraint` for a clause, and a `RefTy` for `receiver_ref`.
+  - Filled at: `Seam::{declared, param, constraint, reference_record}` in the
+    emitter's `declare.rs`, `declare/nested.rs`, `closure_analysis.rs`
+    (`ClosureStorage`), and `storage_binders.rs`.
+  - Read at: `declared_params` and `around_bindings` (`call_defaults.rs`),
+    `Emitter::imported_params` (`places.rs`), `storage_members.rs`,
+    `checker/interface.rs`, `mojito-dialect`'s `declarations.rs`, and the ops'
+    imports (`kgen/decl.rs`, `lit/structs.rs`, `lit/traits.rs`).
+  - Hold what R3762 holds a type as: the list's generator, a `ParamKey`, and a
+    `ConstraintKey`, or have the reader ask the op.
+  - Done when `declaration.rs` names no type of `mojito-types`'s lattice.
+  - Depends on R3762 (W7.14d).
+  - Model: Opus, Planned.
+
+- [ ] **R3782 A rule of the dialects spells a closed type as a Rust `Ty` and
+  imports it**
+
+  Slice W7.20c of `docs/pliron-backend-pivot-plan.md`.
+  - `kgen::param::domain::closed_type` imports a `Ty` such as `Ty::int()`. Its
+    callers are 38 lines in 15 files, most in `kgen/param/{operator,list}.rs` and
+    `transforms/verify_parameters.rs`. `IntDomain::ty` answers with a `Ty`.
+  - `pop::scalar::index_scalar` imports an `Int`'s storage, and a constructor is
+    asked of its type at `pop/scalar.rs:573`.
+  - `lit/application.rs` (`closed`), `kgen/param/{scalar,target}.rs`, and
+    `reflected_names.rs` (`baked_arguments`) make a `CtValue` and import it.
+  - Build each from the dialects' own constructors, as `AstType::int` does, which
+    sits above them in `mojito-checked`.
+  - Done when `closed_type` is gone, and `import_type` and `import_value` are
+    called only by an import.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3783 `mojito-comptime` reads a package's parameters and spells a KGEN
+  type as Rust types**
+
+  Slice W7.20d of `docs/pliron-backend-pivot-plan.md`.
+  - `comptime/auto_parameterize/parameters.rs` (`Parameter::of_checked`) reads a
+    package's struct or alias as its `ParamDecl`s, and spells each one's `Ty` as
+    syntax.
+  - `comptime/synth.rs` (`KgenTypeFold`, `spelled_kgen_type`) holds a `Ty` for a
+    type an alias names.
+  - R3623 and R3624 delete both files, but in stage W10, after R3586 deletes `Ty`.
+  - `mojito-comptime` may take an edge to `mojito-dialect`, approved for R3584,
+    which did not need it.
+  - Done when no file of `mojito-comptime` names a type of the lattice.
+  - Depends on R3781 (W7.20b), which changes what the package holds.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3784 The way between a Rust type and its node stays for its last
+  callers**
+
+  Slice W7.20e of `docs/pliron-backend-pivot-plan.md`. Delete what the slices
+  before it leave with no caller.
+  - `mojito_checked::ast_type::Seam`, `Checker::{seam, asked, held_type}`, and
+    `seam/`.
+  - `import_type`, `import_param`, `import_value`, `import_origin`,
+    `import_generator`, `import_reference`, `import_ty_args`, `import_meta`, and
+    `import_constraint`, with the tests that compare an import with the check's
+    form.
+  - `mojito_types::type_section`, a package's second type section, which its
+    declarations alone use. The package format changes.
+  - The entry points of `mojito-symbol` that take a `Ty` or a `CtValue`
+    (`symbol.rs`, and `TyForm` in `type_key.rs`).
   - Done when no `import_*` of a type or an attribute has a caller.
-  - Depends on R3582 (W7.17), R3584 (W7.19).
+  - Depends on R3761 (W7.14c), R3766, R3782 (W7.20c), R3783 (W7.20d).
   - Model: Opus, Not Planned.
 
 - [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
@@ -1511,7 +1567,7 @@ hold as Rust values. The `waist-w7a` track's intro holds the stage's rules.
     `specialization_template` in the checker, the emitter, the elaborator, and
     the dialects ask about names that do not exist. Delete all four.
   - Done when a type, a parameter, a value, and an origin each have one form.
-  - Depends on R3585 (W7.20), R3761 (W7.14c), R3766.
+  - Depends on R3784 (W7.20e).
   - Model: Opus, Not Planned.
 
 - [ ] **R3587 Every parameter expression is one attribute class, where
@@ -6180,7 +6236,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `CtValue::Deferred` and the elaborator has nothing to bind.
   - `ct::FuncSymbolRef` has no receiver: it needs one, as
     `Const::FunctionInstance` holds (`static_value_receiver`), mapped
-    through `Const::of_parameter_value`, the specialization encoding's
+    through `Constant::of_param`, the specialization encoding's
     `C` code, and `substitute_func_ref`.
   - Probe: the program above, with `def run[f: def() thin -> Int]() ->
     Int: return f()`; the pin prints `5`.

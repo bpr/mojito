@@ -88,31 +88,6 @@ fn each_part_comes_back_from_its_node() {
     let origin = Origin::union([Origin::Static, Origin::Param(OriginParamId(1))]);
     let key = seam.origin_key(&origin).expect("a node");
     assert_eq!(seam.origin(key), Ok(origin.clone()));
-    let typed = seam.typed(&origin, &Mutability::Immutable).expect("a node");
-    assert_eq!(seam.reference(&typed), Ok((origin, Mutability::Immutable)));
-}
-
-/// What the check builds over a use's parts is the type it would spell.
-#[test]
-fn a_type_is_built_over_its_parts() {
-    let ctx = registered_context();
-    let seam = Seam::new(&ctx);
-    let elements = [Ty::int(), Ty::bool()];
-    assert_eq!(
-        seam.runtime_pack(&elements),
-        Ok(TyKind::RuntimePack(elements.to_vec()).into())
-    );
-    assert_eq!(
-        seam.tuple_storage(&elements),
-        Ok(TyKind::Tuple(elements.to_vec()).into())
-    );
-    let reference = RefTy {
-        referent: Ty::int(),
-        origin: Origin::Static,
-        mutability: Mutability::Immutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    };
-    assert_eq!(seam.reference_ty(&reference), Ok(Ty::lit_ref(reference)));
 }
 
 /// The struct metatype of a trait has no node, and is asked as a function that

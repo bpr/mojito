@@ -32,8 +32,8 @@
 //! [`crate::variant_ops`]', and walruses [`crate::walruses`]'. Any other
 //! implicit operation, and every other expression, is refused by its op.
 
-use mojito_checked::ast_type::{AstType, Seam};
-use mojito_dialect::kgen::types::StructType as LiteralStructType;
+use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::kgen::types::{StringType, StructType as LiteralStructType};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -50,12 +50,12 @@ use mojito_checked::checked::{
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
-use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
-use mojito_dialect::kgen::constant::{
-    IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
-};
-use mojito_dialect::kgen::param::domain::{is_numeric_literal, storage};
+use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp};
+use mojito_dialect::kgen::constant::{Constant, IsRunInComptimeInterpreterOp, ParamConstantOp};
+use mojito_dialect::kgen::param::domain::{holds_value, is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
+use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
@@ -73,12 +73,8 @@ use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
-use mojito_types::param_expr::{ParamExpr, ParamKind};
+use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    SimdDtype, dtype_of_value, dtype_value, is_nominal_string, simd_length_of_image,
-};
 
 use crate::emitter::{EmitError, Emitter};
 use crate::operators::contracted;
@@ -522,9 +518,7 @@ impl<'a> Emitter<'a> {
         constant: &Const,
     ) -> Result<Value, EmitError> {
         let ty = self.node_ty(node.id);
-        let typed = constant
-            .value_ty(ctx, ty)
-            .map_err(|error| self.failed(&error))?;
+        let typed = constant.value_ty(ctx, ty);
         self.constant_at(ctx, &node.location(), (typed, ty), constant)
     }
 
@@ -540,7 +534,8 @@ impl<'a> Emitter<'a> {
         let Some(ty) = typed.or(fallback) else {
             return self.refuse("expr.untyped");
         };
-        let op = self.param_constant_op(ctx, ty, constant)?;
+        let attribute = Constant::of(ctx, constant, ty);
+        let op = ParamConstantOp::new(ctx, attribute, ty).get_operation();
         let result = self.fresh(location, None);
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
@@ -559,7 +554,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        value: &ParamExpr,
+        value: ParamKey,
         literal_target: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let location = node.location();
@@ -569,18 +564,6 @@ impl<'a> Emitter<'a> {
             value,
             literal_target,
         )
-    }
-
-    /// The `kgen.param_constant` of `constant` typed `ty`, not yet
-    /// appended.
-    pub fn param_constant_op(
-        &self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-        constant: &Const,
-    ) -> Result<Ptr<Operation>, EmitError> {
-        let attribute = import_constant(ctx, constant, ty).map_err(|error| self.failed(&error))?;
-        Ok(ParamConstantOp::new(ctx, attribute, ty).get_operation())
     }
 
     /// Literal `value` materialized at `target`, at `location`: at a `SIMD`,
@@ -713,65 +696,30 @@ impl<'a> Emitter<'a> {
     }
 
     /// The lane dtype `dtype` a SIMD type's `dtype` read, node `node`, reads:
-    /// a known one's constant; a symbolic one's binder read, a closed
-    /// `DType`'s constant, or the parameter constant the elaborator answers.
-    /// Any other is refused.
+    /// a binder's read, a closed `DType`'s constant, or the parameter constant
+    /// the elaborator answers. Any other is refused.
     pub fn dtype_constant(
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        dtype: &SimdDtype,
+        dtype: ParamKey,
     ) -> Result<Value, EmitError> {
-        let expr = match dtype {
-            SimdDtype::Known(dtype) => {
-                return self.constant(ctx, node, &Const::Value(dtype_value(*dtype)));
-            }
-            SimdDtype::Expr(expr) => expr,
-        };
         let location = node.location();
-        match expr.kind() {
-            ParamKind::DeclRef(reference) => {
-                let Some(ty) = self
-                    .binders
-                    .values
-                    .iter()
-                    .rfind(|(binder, _)| binder == reference)
-                    .map(|(_, ty)| ty.clone())
-                    .or_else(|| self.binders.callable_binder(reference))
-                else {
+        let ty = dtype.get(ctx).ty;
+        match &dtype.get(ctx).node {
+            PayloadNode::DeclRef(reference) => {
+                let Some(ty) = self.binders.declared_type(ctx, reference) else {
                     return self.refuse("dtype.unsupported");
                 };
-                let ty = self.handle_of(ctx, &ty)?;
-                self.param_constant_at(ctx, (&location, Some(ty)), expr, None)
+                self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
             }
-            ParamKind::Constant(value) if let Some(dtype) = dtype_of_value(value) => self
-                .constant_at(
-                    ctx,
-                    &location,
-                    (Some(AstType::dtype(ctx).0), None),
-                    &Const::Value(dtype_value(dtype)),
-                ),
-            ParamKind::ListGet { .. } | ParamKind::Apply { .. }
-                if let Some(ty) = expr.meta().as_value() =>
-            {
-                let ty = self.handle_of(ctx, ty)?;
-                self.constant_at(
-                    ctx,
-                    &location,
-                    (Some(ty), None),
-                    &Const::Param(expr.clone()),
-                )
+            PayloadNode::Constant(value) => {
+                let typed = (Some(AstType::dtype(ctx).0), None);
+                let constant = Const::Value(value.clone());
+                self.constant_at(ctx, &location, typed, &constant)
             }
-            _ if simd_length_of_image(expr).is_some()
-                && let Some(ty) = expr.meta().as_value() =>
-            {
-                let ty = self.handle_of(ctx, ty)?;
-                self.constant_at(
-                    ctx,
-                    &location,
-                    (Some(ty), None),
-                    &Const::Param(expr.clone()),
-                )
+            PayloadNode::ListGet { .. } | PayloadNode::Apply { .. } if holds_value(ctx, ty) => {
+                self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))
             }
             _ => self.refuse("dtype.unsupported"),
         }
@@ -782,7 +730,7 @@ impl<'a> Emitter<'a> {
     pub fn assertions<'e>(
         &self,
         expression: &'e HirExpr,
-    ) -> (Vec<(&'a ParamExpr, &'a str)>, &'e HirExpr) {
+    ) -> (Vec<(TableParam, &'a str)>, &'e HirExpr) {
         let mut assertions = Vec::new();
         let mut operand = expression;
         while let Some(CheckedOp::Implicit {
@@ -791,7 +739,7 @@ impl<'a> Emitter<'a> {
         }) = self.tables.expression(operand.node).map(|node| &node.op)
             && let Some(child) = operand.children.first()
         {
-            assertions.push((value, message.as_str()));
+            assertions.push((*value, message.as_str()));
             operand = child;
         }
         (assertions, operand)
@@ -938,11 +886,10 @@ impl<'a> Emitter<'a> {
             .map(CheckedExpr::location);
         self.at(location, |this| {
             for (value, message) in assertions.into_iter().rev() {
-                let value = this.comptime_test(Some(value))?;
+                let cond = this.comptime_test(ctx, Some(value))?;
                 let message = Const::Str(message.to_string());
-                let (cond, message) = import_assertion(ctx, &value, Some(&message))
-                    .map_err(|error| this.failed(&error))?;
-                let op = ParamAssertOp::new(ctx, cond, message, false).get_operation();
+                let message = Constant::of(ctx, &message, StringType::get(ctx).into());
+                let op = ParamAssertOp::new(ctx, cond, Some(message), false).get_operation();
                 this.define(ctx, op, &[]);
             }
             Ok(())
@@ -990,7 +937,7 @@ impl<'a> Emitter<'a> {
                 value,
                 literal_target,
                 ..
-            } => self.param_constant(ctx, node, value, literal_target.map(TypeHandle::from)),
+            } => self.param_constant(ctx, node, value.key(), literal_target.map(TypeHandle::from)),
             CheckedOp::Identifier(name, _) => self.name_read(ctx, node, name, uses),
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
@@ -1076,7 +1023,7 @@ impl<'a> Emitter<'a> {
             }
             CheckedOp::IfExpr { comptime, .. } => match expression.children.as_slice() {
                 [cond, then, orelse] => {
-                    self.conditional(ctx, node, (cond, comptime.as_ref()), (then, orelse))
+                    self.conditional(ctx, node, (cond, *comptime), (then, orelse))
                 }
                 _ => self.refuse("expr.IfExpr"),
             },
@@ -1090,27 +1037,25 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (location, ty): (&SourceSpan, Option<TypeHandle>),
-        value: &ParamExpr,
+        value: ParamKey,
         literal_target: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
-        let constant = match value.kind() {
-            ParamKind::Constant(CtValue::Int(n)) => Const::Int(*n),
-            ParamKind::Constant(CtValue::IntLiteral(n)) => Const::IntLiteral(n.clone()),
-            ParamKind::Constant(CtValue::Bool(b)) => Const::Bool(*b),
-            ParamKind::Constant(CtValue::Str(text))
-                if !value.meta().as_value().is_some_and(is_nominal_string) =>
-            {
+        let constant = match value.get(ctx).node.as_constant() {
+            Some(PayloadValue::Int(n)) => Const::Int(*n),
+            Some(PayloadValue::IntLiteral(digits)) => {
+                Const::IntLiteral(int_literal(digits).map_err(|error| self.failed(&error))?)
+            }
+            Some(PayloadValue::Bool(b)) => Const::Bool(*b),
+            Some(PayloadValue::Str(text)) if !AstType(value.get(ctx).ty).is_nominal_string(ctx) => {
                 Const::Str(text.clone())
             }
-            ParamKind::Constant(CtValue::Float(bits)) => Const::Float(f64::from_bits(*bits)),
-            ParamKind::Constant(CtValue::FloatLiteral(literal)) => {
-                Const::FloatLiteral(literal.clone())
+            Some(PayloadValue::Float(bits)) => Const::Float(f64::from_bits(*bits)),
+            Some(PayloadValue::FloatLiteral(text)) => {
+                Const::FloatLiteral(float_literal(text).map_err(|error| self.failed(&error))?)
             }
-            _ => Const::Param(value.clone()),
+            _ => Const::Param(value),
         };
-        let typed = constant
-            .value_ty(ctx, ty)
-            .map_err(|error| self.failed(&error))?;
+        let typed = constant.value_ty(ctx, ty);
         let mut value = self.constant_at(ctx, location, (typed, ty), &constant)?;
         if let Some(ty) = ty {
             value = self.materialize_at(ctx, value, ty, location)?;
@@ -1322,17 +1267,9 @@ impl<'a> Emitter<'a> {
             .callee()
             .and_then(|callee| callee.instantiated_args.clone())
             .unwrap_or_default();
-        let seam = Seam::new(ctx);
-        let failed = |message| EmitError::Failed {
-            body: self.name.to_string(),
-            message,
-        };
-        let arguments = seam.arguments(&arguments).map_err(failed)?;
         let receiver = self
             .static_value_receiver(ctx, expression)
-            .map(|receiver| seam.ty(receiver))
-            .transpose()
-            .map_err(failed)?;
+            .map(|receiver| receiver.0);
         let constant = if arguments.is_empty() && receiver.is_none() {
             Const::Function(function)
         } else {
@@ -1391,8 +1328,8 @@ impl<'a> Emitter<'a> {
         if let Some(function) = self.function_name(node, name) {
             return self.constant(ctx, node, &Const::Function(SymbolRef::new(function)));
         }
-        if let Some(value) = self.denoted_name(node) {
-            return self.param_constant(ctx, node, &value, None);
+        if let Some(value) = self.denoted_name(ctx, node) {
+            return self.param_constant(ctx, node, value, None);
         }
         let slot = self.local_slot(node)?;
         if let Some(loan) = self.aliases.get(&slot).cloned() {

@@ -27,31 +27,26 @@ use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::CtValue;
 use mojito_types::ffi::{self, CType};
 
 use super::memory::{holds_reference, index_attr, pointer_struct};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
-use crate::kgen::constant::{
-    Constant, ConstantAttr, constant_of, import_constant, replace_constant,
-};
+use crate::kgen::constant::{Constant, ConstantAttr, constant_of, replace_constant};
+use crate::kgen::param::ParamAttr;
 use crate::kgen::param::domain::{int_literal_slot, is_struct, known, spelled_type, vector};
-use crate::kgen::param::value::{PayloadValue, import_value};
-use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{NoneType, StringType, StructType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types as lit;
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
 use crate::types::{dyn_cast, isa};
-use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`
@@ -90,23 +85,15 @@ impl ExternalCallOp {
         symbol: &str,
         args: Vec<Value>,
         results: Vec<TypeHandle>,
-    ) -> Result<Self> {
-        let func = ParamAttr(Uniqued::new(
-            ctx,
-            ParamPayload {
-                ty: StringType::get(ctx).into(),
-                node: PayloadNode::Constant(import_value(
-                    ctx,
-                    &CtValue::KgenString(symbol.to_string()),
-                )?),
-            },
-        ));
+    ) -> Self {
+        let name = PayloadValue::KgenString(symbol.to_string());
+        let func = ParamAttr::constant(ctx, StringType::get(ctx).into(), name);
         let op: Self = new_op(ctx, results, args, 0);
         op.get_operation()
             .deref_mut(ctx)
             .attributes
             .set(ATTR_KEY_FUNC.clone(), func);
-        Ok(op)
+        op
     }
 
     /// The C function the call names.
@@ -220,18 +207,14 @@ impl CallLlvmIntrinsicOp {
     /// side-effect flag `has_side_effect`, spreading operand `spread`.
     pub fn new(
         ctx: &mut Context,
-        (intrinsic, has_side_effect): (&Const, &Const),
+        (intrinsic, has_side_effect): (&Constant, &Constant),
         args: Vec<Value>,
         results: Vec<TypeHandle>,
         spread: Option<usize>,
-    ) -> Result<Self> {
+    ) -> Self {
         let op: Self = new_op(ctx, results, args, 0);
-        let i1 = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        op.set_intrinsic(
-            ctx,
-            &import_constant(ctx, intrinsic, StringType::get(ctx).into())?,
-        );
-        op.set_side_effect(ctx, &import_constant(ctx, has_side_effect, i1)?);
+        op.set_intrinsic(ctx, intrinsic);
+        op.set_side_effect(ctx, has_side_effect);
         if let Some(position) = spread {
             let pack = index_attr(ctx, position as u64);
             op.get_operation()
@@ -239,7 +222,7 @@ impl CallLlvmIntrinsicOp {
                 .attributes
                 .set(ATTR_KEY_EXPAND_PACK_OPERAND_IDX.clone(), pack);
         }
-        Ok(op)
+        op
     }
 
     /// Set the intrinsic's name to `intrinsic`, at `!kgen.string`.

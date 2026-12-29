@@ -59,7 +59,7 @@ impl Checker<'_> {
             && param_args.is_empty()
             && let Some(pack) = self.collector_pack(object)
         {
-            self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length)?;
+            self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length);
             return Ok(Some(AstType::int(self.ctx)));
         }
         // A heterogeneous pack that is still a parameter answers its length;
@@ -73,7 +73,7 @@ impl Checker<'_> {
                 // Upstream's `__len__` forwards to the static
                 // `Self.Ts.length`: the call reads no runtime value.
                 if let Some(pack) = self.collector_pack(object) {
-                    self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length)?;
+                    self.record_pack_query_value(span.clone(), pack, PayloadPackQuery::Length);
                 }
                 return Ok(Some(AstType::int(self.ctx)));
             }

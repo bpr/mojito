@@ -9,6 +9,7 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
+use mojito_checked::checked::FunctionReference;
 use mojito_dialect::call_contract::{CallShape, CalleeResults};
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
 use mojito_dialect::kgen::param::boolean::truth;
@@ -116,7 +117,7 @@ impl Checker<'_> {
                     });
                 };
                 let value = self.conformance_query(subject, traits)?;
-                self.record_member_value(span, value)?;
+                self.record_member_value(span, value);
                 Ok(AstType::bool(self.ctx))
             }
             _ if !kwargs.is_empty() => Err(TypeError::BadCall {
@@ -1195,7 +1196,7 @@ impl Checker<'_> {
                 Some((contract, arguments));
         }
         self.reject_trait_callable_call(ty)?;
-        self.record_callable_defaults(&span, ty)?;
+        self.record_callable_defaults(&span, ty);
         let (ret, _, error, _, attributes, ty) = self.infer_callable_ty(
             &span,
             name,
@@ -1488,19 +1489,13 @@ impl Checker<'_> {
 
     /// Record on the call at `span` of a value of type `ty` the function whose
     /// defaults its type holds.
-    pub(super) fn record_callable_defaults(
-        &self,
-        span: &SourceSpan,
-        ty: AstType,
-    ) -> Result<(), TypeError> {
+    pub(super) fn record_callable_defaults(&self, span: &SourceSpan, ty: AstType) {
         if let Some((symbol, arguments)) = ty.declared_defaults(self.ctx) {
-            self.record_at(span.clone()).callable_defaults =
-                Some(Box::new(mojito_types::ct::FuncSymbolRef {
-                    symbol: SymbolRef::new(symbol),
-                    arguments: held(self.seam.arguments(&arguments))?,
-                }));
+            self.record_at(span.clone()).callable_defaults = Some(Box::new(FunctionReference {
+                symbol: SymbolRef::new(symbol),
+                arguments,
+            }));
         }
-        Ok(())
     }
 
     /// Reject invoking a value whose type is a non-`thin` `def(...)`: that

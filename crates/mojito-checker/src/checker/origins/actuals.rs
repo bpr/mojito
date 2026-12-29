@@ -475,18 +475,16 @@ impl Checker<'_> {
         span: SourceSpan,
         value: ParamKey,
         literal_target: Option<AstType>,
-    ) -> Result<(), TypeError> {
-        let value = held(self.seam.param(value))?;
+    ) {
         let mut record = self.record_at(span);
         record.materialized_temporary = None;
         // The parameter read is the occurrence's one operation record.
         record.construction = None;
         record.spelled_construction = None;
         record.operation = Some(Box::new(DecidedOp::ParamConstant {
-            value,
+            value: value.into(),
             literal_target,
         }));
-        Ok(())
     }
 
     /// Whether the check compiled `expr` to its parameter value: a

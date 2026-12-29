@@ -35,6 +35,7 @@ use pliron::uniqued_any::Uniqued;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::kgen::param::ParamAttr;
 use crate::package_declarations::LibraryRoot;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
 use mojito_types::type_section::EntryTable;
@@ -496,13 +497,18 @@ impl<'de> Deserialize<'de> for PayloadTyArg {
 macro_rules! bytecode {
     ($(struct $name:ident { $($field:ident),* $(,)? })*) => { $(
         impl $crate::bytecode::Bytecode for $name {
-            fn write(&self, writer: &mut $crate::bytecode::Writer<'_>) -> Result<(), String> {
+            fn write(
+                &self,
+                writer: &mut $crate::bytecode::Writer<'_>,
+            ) -> std::result::Result<(), String> {
                 let Self { $($field),* } = self;
                 $($crate::bytecode::Bytecode::write($field, writer)?;)*
                 Ok(())
             }
 
-            fn read(reader: &mut $crate::bytecode::Reader<'_>) -> Result<Self, String> {
+            fn read(
+                reader: &mut $crate::bytecode::Reader<'_>,
+            ) -> std::result::Result<Self, String> {
                 $(let $field = $crate::bytecode::Bytecode::read(reader)?;)*
                 Ok(Self { $($field),* })
             }
@@ -514,7 +520,10 @@ macro_rules! bytecode {
             $({ $($field:ident $(: $path:ident)?),* })?
     ),* $(,)? })*) => { $(
         impl $crate::bytecode::Bytecode for $name {
-            fn write(&self, writer: &mut $crate::bytecode::Writer<'_>) -> Result<(), String> {
+            fn write(
+                &self,
+                writer: &mut $crate::bytecode::Writer<'_>,
+            ) -> std::result::Result<(), String> {
                 match self { $(
                     Self::$case $(( $($item),* ))? $({ $($field),* })? => {
                         writer.code($code);
@@ -525,7 +534,9 @@ macro_rules! bytecode {
                 Ok(())
             }
 
-            fn read(reader: &mut $crate::bytecode::Reader<'_>) -> Result<Self, String> {
+            fn read(
+                reader: &mut $crate::bytecode::Reader<'_>,
+            ) -> std::result::Result<Self, String> {
                 Ok(match reader.code()? {
                     $($code => {
                         $($(let $item = $crate::bytecode::Bytecode::read(reader)?;)*)?
@@ -656,6 +667,16 @@ impl<T: AttributeEntry> Bytecode for Uniqued<T> {
     fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
         let child = reader.child()?;
         reader.table.attribute_at(reader.ctx, child)
+    }
+}
+
+impl Bytecode for ParamAttr {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+        self.0.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+        Bytecode::read(reader).map(Self)
     }
 }
 

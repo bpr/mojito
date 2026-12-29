@@ -20,7 +20,6 @@ use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::mojito::variant::{VariantTagOp, VariantTakeOp};
 use mojito_dialect::place::UseMode;
 use mojito_hir::hir::HirExpr;
-use mojito_types::types::VariantIndex;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
@@ -67,19 +66,17 @@ impl Emitter<'_> {
             }
             VariantOp::Get { index, .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
-                    let index = GepIndex::import(ctx, index)?;
-                    Ok(VariantGetOp::new(ctx, variant, index, ty).get_operation())
+                    VariantGetOp::new(ctx, variant, index.clone(), ty).get_operation()
                 })
             }
             VariantOp::Is { index, .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
-                    let index = GepIndex::import(ctx, index)?;
-                    Ok(VariantIsOp::new(ctx, variant, index, ty).get_operation())
+                    VariantIsOp::new(ctx, variant, index.clone(), ty).get_operation()
                 })
             }
             VariantOp::Tag { .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
-                    Ok(VariantTagOp::new(ctx, variant, ty).get_operation())
+                    VariantTagOp::new(ctx, variant, ty).get_operation()
                 })
             }
             VariantOp::Take { index, .. } => {
@@ -91,8 +88,7 @@ impl Emitter<'_> {
                 let variant = self.move_place_into(ctx, &place, moved)?;
                 let dest = self.fresh(&node.location(), None);
                 self.interior_invalidations(ctx, expression)?;
-                let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
-                let op = VariantTakeOp::new(ctx, variant, index, ty).get_operation();
+                let op = VariantTakeOp::new(ctx, variant, index.clone(), ty).get_operation();
                 self.define(ctx, op, &[dest]);
                 Ok(op.deref(ctx).get_result(0))
             }
@@ -127,11 +123,11 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (operand, node): (&HirExpr, &CheckedExpr),
         ty: TypeHandle,
-        build: impl FnOnce(&mut Context, Value, TypeHandle) -> pliron::result::Result<Ptr<Operation>>,
+        build: impl FnOnce(&mut Context, Value, TypeHandle) -> Ptr<Operation>,
     ) -> Result<Value, EmitError> {
         let variant = self.value(ctx, operand)?;
         let dest = self.fresh(&node.location(), None);
-        let op = build(ctx, variant, ty).map_err(|error| self.failed(&error))?;
+        let op = build(ctx, variant, ty);
         self.define(ctx, op, &[dest]);
         Ok(op.deref(ctx).get_result(0))
     }
@@ -142,7 +138,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (alternatives, index): (&[AstType], &VariantIndex),
+        (alternatives, index): (&[AstType], &GepIndex),
         payload: Value,
     ) -> Result<Value, EmitError> {
         let dest = self.fresh(&node.location(), None);
@@ -151,13 +147,12 @@ impl Emitter<'_> {
             .map(|alternative| alternative.0)
             .collect();
         let into = VariantType::get(ctx, held).into();
-        let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
         let payload_ty = index.known().and_then(|at| alternatives.get(at));
         let moved_by = match payload_ty.copied().map(TypeHandle::from) {
             Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
             None => None,
         };
-        let op = VariantCreateOp::new(ctx, payload, index, moved_by, into).get_operation();
+        let op = VariantCreateOp::new(ctx, payload, index.clone(), moved_by, into).get_operation();
         self.define(ctx, op, &[dest]);
         Ok(op.deref(ctx).get_result(0))
     }

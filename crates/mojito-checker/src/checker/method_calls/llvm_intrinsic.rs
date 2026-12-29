@@ -119,8 +119,8 @@ impl Checker<'_> {
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
-                intrinsic: held(self.seam.param(intrinsic))?,
-                has_side_effect: held(self.seam.param(has_side_effect))?,
+                intrinsic: intrinsic.into(),
+                has_side_effect: has_side_effect.into(),
                 spread,
             },
         );
@@ -162,7 +162,7 @@ impl Checker<'_> {
         if !args.is_empty() || !kwargs.is_empty() {
             return Err(invalid("op requires zero operands".to_string()));
         }
-        let constant = |value| held(self.seam.param(self.ct_param(value)?));
+        let constant = |value| self.ct_param(value).map(TableParam::from);
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::LlvmIntrinsic {

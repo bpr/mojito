@@ -5,8 +5,9 @@
 //! `SIMD` methods the check reads as one lane op, a parameter member read
 //! through a value, and `external_call` are the same node.
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::place::place_handle_ty;
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -22,29 +23,32 @@ use mojito_dialect::import::{
     AtomicAttributes, atomic_op, binary_op, builtin_cast, pointer_conversion, pop_op, unary_op,
 };
 use mojito_dialect::kgen::aggregate::{StructExtractOp, StructLoadIndirectOp};
-use mojito_dialect::kgen::constant::{Constant, SourceLocOp, import_constant};
+use mojito_dialect::kgen::constant::{Constant, SourceLocOp};
+use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::param::domain::is_struct;
-use mojito_dialect::kgen::types::{DeferredType, NoneType, ParamType, PointerType, SimdType};
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::{
+    DeferredType, NoneType, ParamType, PointerType, SimdType, StringType,
+};
 use mojito_dialect::lit::ownership::{MarkDestroyedOp, MarkInitializedOp};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::constant::SourceSitesAttr;
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
+use mojito_dialect::pop::atomic::Ordering;
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::memory::{ArrayGepOp, GlobalConstantOp, PointerBitcastOp};
 use mojito_dialect::pop::scalar::{SelectOp, set_fastmath};
 use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
-    SimdSelectOp, SplatOp, import_mask,
+    SimdSelectOp, SplatOp,
 };
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
-use mojito_types::param_expr::ParamExpr;
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -71,24 +75,20 @@ impl Emitter<'_> {
         match op {
             MlirOpKind::ParamMember { value } => {
                 self.parameter_receiver(ctx, expression)?;
-                self.param_constant(ctx, node, value, None)
+                self.param_constant(ctx, node, value.key(), None)
             }
             MlirOpKind::DtypeConstant { dtype } => {
                 self.parameter_receiver(ctx, expression)?;
-                self.dtype_constant(ctx, node, dtype)
+                self.dtype_constant(ctx, node, dtype.key())
             }
             MlirOpKind::ExternalCall { symbol } => {
                 self.external_call(ctx, expression, node, (symbol, nodes))
             }
             MlirOpKind::Pop { op, fastmath } => {
                 let values = self.values(ctx, operands)?;
-                let flags = fastmath
-                    .as_ref()
-                    .map(|flags| {
-                        import_constant(ctx, &attribute(flags), DeferredType::get(ctx).into())
-                    })
-                    .transpose()
-                    .map_err(|error| self.failed(&error))?;
+                let flags = fastmath.map(|flags| {
+                    Constant::of_param(ctx, flags.key(), DeferredType::get(ctx).into())
+                });
                 self.lane_op(ctx, *op, (values, flags), at)
             }
             MlirOpKind::Pointer(op) => self.pointer_op(ctx, *op, operands, at),
@@ -98,11 +98,17 @@ impl Emitter<'_> {
                 failure_ordering,
                 syncscope,
             } => {
-                let attributes = (
-                    attribute(ordering),
-                    failure_ordering.as_ref().map(attribute),
-                    syncscope.as_ref().map(attribute),
-                );
+                let ordered = |ordering: TableParam| {
+                    let deferred = DeferredType::get(ctx).into();
+                    Ordering::of(ctx, &Constant::of_param(ctx, ordering.key(), deferred))
+                };
+                let attributes = AtomicAttributes {
+                    ordering: ordered(*ordering),
+                    failure_ordering: failure_ordering.map(ordered),
+                    syncscope: syncscope.map(|scope| {
+                        Constant::of_param(ctx, scope.key(), StringType::get(ctx).into())
+                    }),
+                };
                 self.atomic(ctx, (*op, attributes), operands, at)
             }
             MlirOpKind::LlvmIntrinsic {
@@ -110,10 +116,10 @@ impl Emitter<'_> {
                 has_side_effect,
                 spread,
             } => {
-                let named = (&attribute(intrinsic), &attribute(has_side_effect));
+                let named = (*intrinsic, *has_side_effect);
                 self.llvm_intrinsic(ctx, (named, *spread), operands, at)
             }
-            MlirOpKind::StructExtract { index } => self.struct_extract(ctx, index, operands, at),
+            MlirOpKind::StructExtract { index } => self.struct_extract(ctx, *index, operands, at),
             MlirOpKind::StructLoadIndirect => {
                 let [pack] = self.values(ctx, operands)?[..] else {
                     return self.refuse("mlir.operands");
@@ -122,12 +128,12 @@ impl Emitter<'_> {
                 self.yielded(ctx, op, at)
             }
             MlirOpKind::Rebind => self.rebind_op(ctx, operands, at),
-            MlirOpKind::SourceLoc { inline_count } => self.source_loc(ctx, inline_count, at),
+            MlirOpKind::SourceLoc { inline_count } => self.source_loc(ctx, *inline_count, at),
             MlirOpKind::SimdShuffle { mask } => {
                 let [value, other] = self.values(ctx, operands)?[..] else {
                     return self.refuse("mlir.operands");
                 };
-                let mask = import_mask(ctx, mask).map_err(|error| self.failed(&error))?;
+                let mask = ParamAttr(mask.key());
                 let op = ShuffleOp::new(ctx, value, other, mask, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
@@ -136,8 +142,8 @@ impl Emitter<'_> {
             | MlirOpKind::ArrayReplace { .. }
             | MlirOpKind::ArrayGep => self.array_op(ctx, op, operands, at),
             MlirOpKind::GlobalConstant { value } => {
-                let value = GlobalConstantOp::import_value(ctx, &attribute(value), ty)
-                    .map_err(|error| self.failed(&error))?;
+                let element = GlobalConstantOp::element(ctx, ty);
+                let value = Constant::of_param(ctx, value.key(), element);
                 let op = GlobalConstantOp::new(ctx, value, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
@@ -192,11 +198,6 @@ impl Emitter<'_> {
             .iter()
             .map(|operand| self.value(ctx, operand))
             .collect()
-    }
-
-    /// The `index` attribute `value` is.
-    fn index_attribute(&self, ctx: &Context, value: &Const) -> Result<Constant, EmitError> {
-        import_constant(ctx, value, IndexType::get(ctx).into()).map_err(|error| self.failed(&error))
     }
 
     /// Append `op`, and give its one result, typed `ty` at `location`, else
@@ -299,7 +300,7 @@ impl Emitter<'_> {
     fn llvm_intrinsic(
         &mut self,
         ctx: &mut Context,
-        (named, spread): ((&Const, &Const), Option<usize>),
+        ((name, effects), spread): ((TableParam, TableParam), Option<usize>),
         operands: &[HirExpr],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
@@ -309,8 +310,10 @@ impl Emitter<'_> {
         } else {
             vec![at.1]
         };
-        let op = CallLlvmIntrinsicOp::new(ctx, named, values, results, spread)
-            .map_err(|error| self.failed(&error))?
+        let name = Constant::of_param(ctx, name.key(), StringType::get(ctx).into());
+        let flag = IntegerType::get(ctx, 1, Signedness::Signless);
+        let effects = Constant::of_param(ctx, effects.key(), flag.into());
+        let op = CallLlvmIntrinsicOp::new(ctx, (&name, &effects), values, results, spread)
             .get_operation();
         self.yielded(ctx, op, at)
     }
@@ -321,22 +324,27 @@ impl Emitter<'_> {
     fn struct_extract(
         &mut self,
         ctx: &mut Context,
-        index: &ParamExpr,
+        index: TableParam,
         operands: &[HirExpr],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let [base] = self.values(ctx, operands)?[..] else {
             return self.refuse("mlir.operands");
         };
-        let index = match attribute(index) {
-            Const::Value(CtValue::IntLiteral(literal)) => Const::Value(
-                literal
-                    .to_i64()
-                    .map_or(CtValue::IntLiteral(literal), CtValue::Index),
-            ),
-            index => index,
+        let literal = match index.key().get(ctx).node.as_constant() {
+            Some(PayloadValue::IntLiteral(digits)) => digits.parse().ok(),
+            _ => None,
         };
-        let index = self.index_attribute(ctx, &index)?;
+        let index = literal.map_or_else(
+            || index_attribute(ctx, index),
+            |literal| {
+                Constant::of_value(
+                    ctx,
+                    IndexType::get(ctx).into(),
+                    PayloadValue::Index(literal),
+                )
+            },
+        );
         let ty = at.1;
         let op = StructExtractOp::new(ctx, base, index, ty).get_operation();
         self.yielded(ctx, op, at)
@@ -363,10 +371,10 @@ impl Emitter<'_> {
     fn source_loc(
         &mut self,
         ctx: &mut Context,
-        count: &ParamExpr,
+        count: TableParam,
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let count = self.index_attribute(ctx, &attribute(count))?;
+        let count = index_attribute(ctx, count);
         let sites = SourceSitesAttr::import(&[at.0.clone().without_syntax()], self.locate);
         let ty = at.1;
         let op = SourceLocOp::new(ctx, count, (sites, 0), ty).get_operation();
@@ -428,7 +436,7 @@ impl Emitter<'_> {
     fn atomic(
         &mut self,
         ctx: &mut Context,
-        (op, attributes): (AtomicOp, (Const, Option<Const>, Option<Const>)),
+        (op, attributes): (AtomicOp, AtomicAttributes),
         operands: &[HirExpr],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
@@ -450,12 +458,6 @@ impl Emitter<'_> {
             None
         } else {
             Some(at.1)
-        };
-        let (ordering, failure_ordering, syncscope) = &attributes;
-        let attributes = AtomicAttributes {
-            ordering,
-            failure_ordering: failure_ordering.as_ref(),
-            syncscope: syncscope.as_ref(),
         };
         let op = atomic_op(
             ctx,
@@ -493,11 +495,11 @@ impl Emitter<'_> {
         let op = match (op, values.as_slice()) {
             (MlirOpKind::ArrayRepeat, [_]) => ArrayRepeatOp::new(ctx, values, ty).get_operation(),
             (MlirOpKind::ArrayGet { index }, [array]) => {
-                let index = self.index_attribute(ctx, &attribute(index))?;
+                let index = index_attribute(ctx, *index);
                 ArrayGetOp::new(ctx, *array, index, ty).get_operation()
             }
             (MlirOpKind::ArrayReplace { index }, [value, array]) => {
-                let index = self.index_attribute(ctx, &attribute(index))?;
+                let index = index_attribute(ctx, *index);
                 ArrayReplaceOp::new(ctx, *value, *array, index, ty).get_operation()
             }
             (MlirOpKind::ArrayGep, [array, index]) => {
@@ -647,13 +649,9 @@ impl Emitter<'_> {
     }
 }
 
-/// An op's attribute `value`: a closed one's value, or the parameter
-/// constant the elaborator closes.
-fn attribute(value: &ParamExpr) -> Const {
-    value.as_constant().map_or_else(
-        || Const::Param(value.clone()),
-        |closed| Const::Value(closed.clone()),
-    )
+/// The `index` attribute `value` is.
+fn index_attribute(ctx: &Context, value: TableParam) -> Constant {
+    Constant::of_param(ctx, value.key(), IndexType::get(ctx).into())
 }
 
 /// The untracked reference to a `referent`.

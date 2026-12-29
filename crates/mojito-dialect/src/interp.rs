@@ -3,7 +3,7 @@
 //!
 //! [`UninitMemAttr`] is `#interp.uninitmem`, the value of a promoted slot no
 //! store reached, which a `kgen.param_constant` materializes
-//! ([`crate::value::Const::UninitMem`]).
+//! ([`crate::kgen::constant::Constant::uninit_mem`]).
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;

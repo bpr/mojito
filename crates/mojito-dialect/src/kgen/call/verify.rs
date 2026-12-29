@@ -83,7 +83,7 @@ use crate::type_facts::{
     ReferencePermission, is_abstract_self, nests_unbound_origin, replace_abstract_self,
     types_compatible,
 };
-use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 use crate::variadic_list::{is_variadic_list, pack_owned};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
@@ -1301,7 +1301,7 @@ fn own_application(
 fn verify_declarations(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-            let own = trait_self(ctx, declaration)?;
+            let own = trait_self(ctx, declaration);
             for requirement in declaration.body(ctx).deref(ctx).iter(ctx) {
                 let signature = Signature::of(ctx, requirement)?;
                 let (name, declared) = (&signature.symbol, signature.func_type_generator);
@@ -1332,11 +1332,10 @@ fn verify_declarations(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> 
 }
 
 /// What `Self` is in a member of `declaration`, its `_Self` parameter.
-fn trait_self(ctx: &Context, declaration: TraitDeclOp) -> Result<Option<TypeHandle>> {
+fn trait_self(ctx: &Context, declaration: TraitDeclOp) -> Option<TypeHandle> {
     declaration
         .symbol(ctx)
-        .map(|name| import_type(ctx, &TraitDeclaration::self_type(&name)))
-        .transpose()
+        .map(|name| TraitDeclaration::self_handle(ctx, &name))
 }
 
 /// What `Self` is in the function `symbol` when it is a member: its struct
@@ -1349,7 +1348,7 @@ fn member_self(ctx: &Context, symbol: &str, info: &TypeDeclInfo) -> Result<Optio
         return Ok(structure.self_type(ctx));
     }
     match info.module().lookup_trait(owner)? {
-        Some(declaration) => trait_self(ctx, declaration),
+        Some(declaration) => Ok(trait_self(ctx, declaration)),
         None => Ok(None),
     }
 }

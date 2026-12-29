@@ -20,8 +20,8 @@
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
-use mojito_checked::ast_type::{AstType, Seam};
-use mojito_dialect::kgen::types::{DeferredType, ParamListType};
+use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::kgen::types::{DeferredType, ParamListType, StringType};
 use mojito_dialect::lit::origin::place_parts;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -33,8 +33,8 @@ use pliron::value::Value;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ComptimeSequence, ConversionMaterialization, ImplicitOp,
-    InteriorInvalidation, MaterializedTemporary,
+    CheckedStmtOp, ComptimeIteration, ConversionMaterialization, ImplicitOp, InteriorInvalidation,
+    MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::slot::VarId;
@@ -46,10 +46,11 @@ use mojito_dialect::hlcf::ops::{
     new_op, set_label,
 };
 use mojito_dialect::instantiation::default_literal;
-use mojito_dialect::kgen::comptime::{ParamAssertOp, import_assertion};
-use mojito_dialect::kgen::constant::import_const;
+use mojito_dialect::kgen::comptime::ParamAssertOp;
+use mojito_dialect::kgen::constant::{Constant, condition};
 use mojito_dialect::kgen::param::domain::is_function;
-use mojito_dialect::kgen::param::{ParamDeclAttr, import_param};
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::{ParamAttr, ParamDeclAttr};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::ops::{
@@ -74,7 +75,6 @@ use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::ParamExpr;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
@@ -460,8 +460,12 @@ impl Emitter<'_> {
 
     /// A compile-time test's value, as its op's `i1` attribute takes it
     /// ([`crate::binders::EnclosingBinders::comptime_test_value`]).
-    pub fn comptime_test(&self, value: Option<&ParamExpr>) -> Result<Const, EmitError> {
-        match value.and_then(|value| self.binders.comptime_test_value(value)) {
+    pub fn comptime_test(
+        &self,
+        ctx: &Context,
+        value: Option<TableParam>,
+    ) -> Result<ParamAttr, EmitError> {
+        match value.and_then(|value| self.binders.comptime_test_value(ctx, value.key())) {
             Some(value) => Ok(value),
             None => self.refuse("comptime.unrecorded"),
         }
@@ -617,10 +621,7 @@ impl Emitter<'_> {
             } => {
                 let conds = values
                     .iter()
-                    .map(|value| {
-                        let value = self.comptime_test(value.as_ref())?;
-                        import_const(ctx, &value).map_err(|error| self.failed(&error))
-                    })
+                    .map(|value| self.comptime_test(ctx, *value))
                     .collect::<Result<_, _>>()?;
                 let op = ComptimeIfOp::new(ctx, Vec::new(), conds).get_operation();
                 for (index, arm) in arms.iter().enumerate() {
@@ -631,10 +632,8 @@ impl Emitter<'_> {
                 Ok(())
             }
             HirInstr::ComptimeAssert { value, message } => {
-                let value = self.comptime_test(value.as_ref())?;
-                let message = message.as_ref().map(assertion_message);
-                let (cond, message) = import_assertion(ctx, &value, message.as_ref())
-                    .map_err(|error| self.failed(&error))?;
+                let cond = self.comptime_test(ctx, *value)?;
+                let message = message.map(|message| assertion_message(ctx, message));
                 let op = ParamAssertOp::new(ctx, cond, message, false).get_operation();
                 self.define(ctx, op, &[]);
                 Ok(())
@@ -802,35 +801,27 @@ impl Emitter<'_> {
         binding: Option<OwnerId>,
         (body, orelse): (&HirRegion, &HirRegion),
     ) -> Result<(), EmitError> {
-        let source = ComptimeSequence {
-            initial: iteration.initial.clone(),
-            has_next: iteration.has_next.clone(),
-            next_iter: iteration.next_iter.clone(),
-            next_value: iteration.next_value.clone(),
+        let [initial, has_next, get_next_iter, next_value] = [
+            iteration.initial,
+            iteration.has_next,
+            iteration.next_iter,
+            iteration.next_value,
+        ]
+        .map(|value| ParamAttr(value.key()));
+        let sequence = ComptimeForSequence {
+            param_decl: ParamDeclAttr::new(&iteration.binder, initial.payload(ctx).ty),
+            initial,
+            has_next,
+            get_next_iter,
+            next_value,
         };
-        let sequence = (|| {
-            Ok(ComptimeForSequence {
-                initial: import_param(ctx, &source.initial)?,
-                has_next: import_param(ctx, &source.has_next)?,
-                get_next_iter: import_param(ctx, &source.next_iter)?,
-                param_decl: ParamDeclAttr::new(ctx, &iteration.binder, &source.binder_meta())?,
-                next_value: import_param(ctx, &source.next_value)?,
-            })
-        })()
-        .map_err(|error| self.failed(&error))?;
-        let test = import_const(ctx, &Const::Param(source.has_next))
-            .map_err(|error| self.failed(&error))?;
+        let test = condition(ctx, iteration.has_next.key());
         let op = ComptimeForOp::new(ctx, Vec::new(), Vec::new(), sequence).get_operation();
         let index = LoopIndex::of(ctx, iteration, binding);
         self.in_region(ctx, (op, 0), |this, ctx| {
             let test = ComptimeIfOp::new(ctx, Vec::new(), vec![test]).get_operation();
             let outer = this.binders.clone();
-            this.binders = outer
-                .with_loops(&Seam::new(ctx), std::slice::from_ref(&index))
-                .map_err(|message| EmitError::Failed {
-                    body: this.name.to_string(),
-                    message,
-                })?;
+            this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
             let arms = this
                 .in_region(ctx, (test, 0), |this, ctx| this.region(ctx, body))
                 .and_then(|()| {
@@ -1611,10 +1602,11 @@ pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
 }
 
 /// A compile-time assertion's message, a string when the check closed it.
-fn assertion_message(message: &ParamExpr) -> Const {
-    match message.as_constant() {
-        Some(mojito_types::ct::CtValue::Str(text)) => Const::Str(text.clone()),
-        _ => Const::Param(message.clone()),
+fn assertion_message(ctx: &Context, message: TableParam) -> Constant {
+    let ty = StringType::get(ctx).into();
+    match message.key().get(ctx).node.as_constant() {
+        Some(PayloadValue::Str(text)) => Constant::of(ctx, &Const::Str(text.clone()), ty),
+        _ => Constant::of(ctx, &Const::Param(message.key()), ty),
     }
 }
 

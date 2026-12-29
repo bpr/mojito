@@ -356,8 +356,8 @@ macro_rules! define_carry_ops {
             }
 
             /// Move a stale pass's facts into a carry for the next pass.
-            pub(crate) fn into_carry(self) -> Result<PassCarry, TypeError> {
-                let result = carried_result(&self)?;
+            pub(crate) fn into_carry(self) -> PassCarry {
+                let result = carried_result(&self);
                 let internal = InternalStores {
                     transfer_effects: self.transfer_effects.into_inner(),
                     call_through_effects: self.call_through_effects.into_inner(),
@@ -387,13 +387,13 @@ macro_rules! define_carry_ops {
                     })
                     .collect();
                 range_starts.sort_unstable();
-                Ok(PassCarry {
+                PassCarry {
                     result,
                     internal,
                     records,
                     range_starts,
                     next_owner: self.fresh_owner_cursor.get().max(self.next_owner.get()),
-                })
+                }
             }
         }
     };
@@ -405,21 +405,17 @@ impl Checker<'_> {
     /// `explicit_destroy_types` as the destruction facts the pass
     /// established and `conformances` as the conformance facts later phases
     /// decide a `where` clause from.
-    ///
-    /// # Errors
-    ///
-    /// A lifted application no fact can hold.
     pub(crate) fn into_handoff(
         self,
         explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
         conformances: ConformanceFacts,
-    ) -> Result<HandoffStores, TypeError> {
-        Ok(HandoffStores {
+    ) -> HandoffStores {
+        HandoffStores {
             desugars: self.statement_desugars.take().into_inner(),
             explicit_destroy_types,
             conformances,
-            ..carried_result(&self)?
-        })
+            ..carried_result(&self)
+        }
     }
 
     /// Record that the body being checked read `callee`'s effect entry.
@@ -587,9 +583,9 @@ impl Checker<'_> {
 /// The checked-handoff fields of a checker, moved out once its lifted
 /// applications are recorded; the desugars and the facts only the final
 /// pass establishes are empty here.
-fn carried_result(checker: &Checker) -> Result<HandoffStores, TypeError> {
-    checker.record_lifted_applications()?;
-    Ok(HandoffStores {
+fn carried_result(checker: &Checker) -> HandoffStores {
+    checker.record_lifted_applications();
+    HandoffStores {
         desugars: HashMap::new(),
         explicit_destroy_types: HashMap::new(),
         struct_destructors: checker
@@ -622,7 +618,7 @@ fn carried_result(checker: &Checker) -> Result<HandoffStores, TypeError> {
         default_wrappers: checker.checked_default_wrappers(),
         trait_members: checker.checked_trait_members(),
         declaration_symbols: checker.declaration_symbols.take(),
-    })
+    }
 }
 
 fn copy_map<K: Eq + Hash + Clone, V: Clone>(

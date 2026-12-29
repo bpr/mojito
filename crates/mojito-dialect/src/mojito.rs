@@ -87,8 +87,8 @@ pliron::dict_key!(
 
 pliron::dict_key!(
     /// The key of an `hlcf.comptime_for`'s loop-variable value over its
-    /// binder (a [`crate::kgen::param::ParamAttr`]),
-    /// `ComptimeSequence::next_value`, which no upstream slot holds.
+    /// binder (a [`crate::kgen::param::ParamAttr`]), which no upstream slot
+    /// holds.
     ATTR_KEY_MOJITO_NEXT_VALUE,
     "mojito_next_value"
 );

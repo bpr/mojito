@@ -298,10 +298,11 @@ check, which rewrites each type naming a closure, does so on handles
 dialects' own section and reads them into its importer's context
 (`Package::unit`). A declaration's parameter list is its generator's handle
 (`CheckedSignature::parameters`, `CheckedProgram::generic_parameters_at`), which
-the emitter reads through `Seam::declared`. So is the list a call's fact holds
-of its callee, and a closure's of the parameters its body names. A fact still
-holds a parameter expression, or the function a callable's defaults come from,
-as a Rust value (R3585).
+the emitter reads as a `ParamList`. So is the list a call's fact holds of its
+callee, and a closure's of the parameters its body names. A parameter expression
+is the attribute the check compiled (`ast_type::TableParam`), and the emitter
+puts it in the op as it is. A lowered declaration still holds a `ParamDecl` list
+(R3781), which `Seam::declared` gives the emitter.
 
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
@@ -337,7 +338,7 @@ The compile-time call of a callable is a key as well
 attributes. A closed value is the constant such a key holds, a `PayloadValue`
 (`Checker::constant` reads one, `Checker::ct_param` makes the key), so a module
 constant, a default, and an `__mlir_attr` are never a `CtValue` in the check. A
-fact still holds a `ParamExpr` (R3585), converted where it is recorded.
+fact holds the same key.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and
@@ -482,8 +483,8 @@ import (every compilation that links the bundled library):
   compile's, attached before its first lookup, and the package's, which its
   bodies are finished in.
 - **The type section** (`mojito_types::type_section`) holds every `Ty`
-  the other records hold once, for the check and the emitter, until stage
-  W7 of `docs/pliron-backend-pivot-plan.md` moves its last reader. A record
+  a declaration's record holds once. No checked fact holds one, and the
+  section goes with the lowered declarations' `Ty`s (R3781, R3784). A record
   refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
@@ -9721,7 +9722,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   walk, each region a scope, in which the allocation holds nothing, a
   store binds its current value, and each use of a load reads that value
   instead (`replaceAllUsesWith`), or an `uninitmem` constant
-  (`Const::UninitMem`, upstream's `currValueOrUndef`) where it holds
+  (`Constant::uninit_mem`, upstream's `currValueOrUndef`) where it holds
   nothing, which the VM reads as uninitialized storage and the native
   backend as `llvm.undef`. A store inside a region op makes the allocation
   variant across each op between the store and the allocation's own

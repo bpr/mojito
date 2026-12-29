@@ -49,8 +49,7 @@ use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
-    Constant, ConstantAttr, ParamConstantOp, constant_of, import_constant, replace_constant,
-    set_constant,
+    Constant, ConstantAttr, ParamConstantOp, constant_of, replace_constant, set_constant,
 };
 use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
 use crate::kgen::param::domain::is_struct;
@@ -64,7 +63,6 @@ use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::type_facts::{accessible_as, atomic_holds};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, import_type, isa};
-use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -566,12 +564,6 @@ impl GlobalConstantOp {
             &ATTR_KEY_VALUE,
             &ATTR_KEY_MOJITO_CONST_FORM,
         )
-    }
-
-    /// The value attribute standing for `value` on a `pop.global_constant`
-    /// yielding `result`: typed as the element its result addresses.
-    pub fn import_value(ctx: &Context, value: &Const, result: TypeHandle) -> Result<Constant> {
-        import_constant(ctx, value, Self::element(ctx, result))
     }
 
     /// The type of the value a `pop.global_constant` yielding `result` copies.

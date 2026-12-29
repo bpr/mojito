@@ -66,7 +66,7 @@ impl Emitter<'_> {
                 let arguments =
                     declared_struct(ctx, key_ty).map_or_default(|literal| literal.args.clone());
                 let text = Const::Str((*keyword).to_string());
-                let (key, _) = this.filled_constant(ctx, (key_ty, &text), location)?;
+                let (key, _) = this.filled_constant(ctx, (key_ty, &text), location);
                 let receiver = this.filled_slot_reference(
                     ctx,
                     slot,

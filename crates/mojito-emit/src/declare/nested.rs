@@ -14,6 +14,7 @@
 //! compile-time expression its application does not declare, are declared
 //! no further: the body's emission reports each.
 
+use pliron::context::Context;
 use std::collections::HashMap;
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
@@ -32,8 +33,7 @@ use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKin
 
 use super::{
     DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_ty, error_or_record,
-    fieldwise_declaration, or_record, params_or_record, runtime_variadic_index,
-    synthesized_declaration,
+    fieldwise_declaration, params_or_record, runtime_variadic_index, synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{
@@ -46,18 +46,15 @@ use crate::storage_binders::StorageBinders;
 /// The binders in scope of the nested declaration `node`, declared where
 /// `enclosing` are: those, the indices of the `comptime for` loops around
 /// it, and its own.
-///
-/// # Errors
-///
-/// Those of [`Seam::declared`].
 pub fn nested_binders(
-    seam: &Seam<'_>,
+    ctx: &Context,
     enclosing: &EnclosingBinders,
     node: &NestedNode,
     signature: &CheckedSignature,
-) -> Result<EnclosingBinders, String> {
-    let own = signature.argument_decls(seam)?;
-    Ok(enclosing.with_loops(seam, &node.loop_indices)?.with(&own))
+) -> EnclosingBinders {
+    enclosing
+        .with_loops(ctx, &node.loop_indices)
+        .with(ctx, &signature.argument_list(ctx))
 }
 
 /// The default of each regular parameter of the nested declaration `node`,
@@ -136,7 +133,7 @@ pub(super) fn declare_module_thunks(
 ) {
     let scope = Scope {
         name: MODULE_INITIALIZER,
-        binders: &EnclosingBinders::default(),
+        binders: &EnclosingBinders::new(seam.ctx()),
         registry: &HashMap::new(),
     };
     declare_thunks(
@@ -252,11 +249,7 @@ fn declare_nested(
     let info = scope.registry.get(&node.binding);
     let storage = info.and_then(|info| info.storage.as_ref());
     let symbol = info.map_or(&node.mangled, |info| &info.mangled);
-    let binders = or_record(
-        nested_binders(seam, scope.binders, node, &def.signature),
-        &format!("function '{symbol}'"),
-        invariant_errors,
-    );
+    let binders = nested_binders(seam.ctx(), scope.binders, node, &def.signature);
     let from = Declared::at(declarations);
     if let Some(storage) = storage {
         declare_storage(

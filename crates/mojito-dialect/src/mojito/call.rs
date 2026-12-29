@@ -40,13 +40,13 @@ use crate::kgen::call::{
     RaiseEdgeInterface, registers_held, verify_attribute_arguments, verify_call_method,
 };
 use crate::kgen::func::PayloadConvention;
-use crate::kgen::param::{ParamKey, import_key};
+use crate::kgen::param::ParamKey;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
 use crate::types::{PayloadTyArg, isa};
-use crate::value::{CallParamArg, CheckedResultAdapter, RefinedBound, Reg, ResultAdapter};
+use crate::value::{CheckedResultAdapter, RefinedBound, ResultAdapter};
 
 pliron::dict_key!(
     /// The key of a `kgen.call`'s [`CallAttr`].
@@ -230,9 +230,17 @@ pub struct MethodCallAttr {
     pub param_args: Vec<PayloadParamArg>,
 }
 
-/// One compile-time argument ([`CallParamArg`]): the declaration it binds,
-/// whether it holds a run-time register (the call's next trailing
-/// operand), and its expression over the caller's binders.
+/// One compile-time argument of a call, named by the declared parameter it
+/// binds.
+///
+/// Upstream's call op holds one attribute per declared parameter, so no
+/// consumer binds an argument again: `name` is the declaration's (each
+/// element of a pack names the pack, an origin argument its origin
+/// binder), absent for an argument the check bound to no declaration.
+/// `value` says whether it holds a run-time register, the call's next
+/// trailing operand, and `expr` is the expression a subscript's index denotes
+/// over the caller's binders, which the elaborator evaluates under the caller
+/// instance's bindings.
 #[format("`<` $name `, ` $value `, ` $expr `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadParamArg {
@@ -459,30 +467,6 @@ pub fn import_spread(position: Option<usize>) -> Result<OptionalNumber> {
                 Ok,
             )
     })
-}
-
-/// `arguments` as payloads, with the run-time registers they hold, in
-/// order.
-pub fn import_param_args(
-    ctx: &Context,
-    arguments: &[CallParamArg],
-) -> Result<(Vec<PayloadParamArg>, Vec<Reg>)> {
-    let mut registers = Vec::new();
-    let payloads = arguments
-        .iter()
-        .map(|argument| {
-            registers.extend(argument.value);
-            Ok(PayloadParamArg {
-                name: optional_name(argument.name.as_deref()),
-                value: argument.value.is_some(),
-                expr: match &argument.expr {
-                    Some(expr) => OptionalParam::Some(import_key(ctx, expr)?),
-                    None => OptionalParam::Absent,
-                },
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok((payloads, registers))
 }
 
 /// The payload of an optional symbol.

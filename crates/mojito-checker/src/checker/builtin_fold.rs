@@ -208,21 +208,21 @@ impl Checker<'_> {
     /// (`checked[-1](x)`) stays a call, which the instance judges, and so does
     /// one whose value is of a numeric literal type (`(12).__neg__()`), whose
     /// recorded value the emitter does not materialize.
-    pub(super) fn record_folded_builtin_call(&self, expr: &Expr) -> Result<(), TypeError> {
+    pub(super) fn record_folded_builtin_call(&self, expr: &Expr) {
         if !self.crosses_to_runtime() {
-            return Ok(());
+            return;
         }
         let spelling = match &expr.kind {
             ExprKind::Call { name, .. } => name.as_str(),
             ExprKind::MethodCall { method, .. } => method.as_str(),
             ExprKind::Invoke { callee, .. } => match &callee.kind {
                 ExprKind::Member { field, .. } => field.as_str(),
-                _ => return Ok(()),
+                _ => return,
             },
-            _ => return Ok(()),
+            _ => return,
         };
         if !self.spells_asserting_builtin(spelling) || self.reads_run_time_value(expr) {
-            return Ok(());
+            return;
         }
         let span = expr.source_span();
         let cached = self.folded_builtin_calls.borrow().get(&span).copied();
@@ -248,9 +248,8 @@ impl Checker<'_> {
                 .insert(span.clone(), folded);
             folded
         });
-        match folded {
-            Some(value) => self.record_member_value(span, value),
-            None => Ok(()),
+        if let Some(value) = folded {
+            self.record_member_value(span, value);
         }
     }
 

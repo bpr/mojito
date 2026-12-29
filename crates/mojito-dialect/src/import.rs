@@ -73,6 +73,7 @@ use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
+use crate::kgen::constant::Constant;
 use crate::kgen::decl::import_declaration;
 use crate::kgen::memory::GepIndex;
 use crate::kgen::module::{
@@ -95,8 +96,7 @@ use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
 use crate::place::{Place, Proj};
 use crate::pop::atomic::{
-    AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, import_syncscope, set_access_ordering,
-    set_syncscope,
+    AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, set_access_ordering, set_syncscope,
 };
 use crate::pop::memory::{LoadOp, StoreOp};
 use crate::pop::scalar::{
@@ -107,7 +107,7 @@ use crate::pop::scalar::{
 };
 use crate::rewriter::nested_ops;
 use crate::transforms::remove_unused_params::clone_without_removed_arguments;
-use crate::value::{Const, RefinedBound, Reg};
+use crate::value::{RefinedBound, Reg};
 
 /// The symbol of a program's module.
 pub const MODULE_NAME: &str = "main";
@@ -776,11 +776,10 @@ pub fn pop_op(
 }
 
 /// The attributes of an atomic op, each closed or a parameter constant.
-#[derive(Clone, Copy)]
-pub struct AtomicAttributes<'a> {
-    pub ordering: &'a Const,
-    pub failure_ordering: Option<&'a Const>,
-    pub syncscope: Option<&'a Const>,
+pub struct AtomicAttributes {
+    pub ordering: Ordering,
+    pub failure_ordering: Option<Ordering>,
+    pub syncscope: Option<Constant>,
 }
 
 /// The op computing atomic operation `op` of body `body` at `address` over
@@ -799,24 +798,23 @@ pub fn atomic_op(
     ctx: &mut Context,
     (op, body): (AtomicOp, &str),
     (address, values): (Option<Value>, &[Value]),
-    attributes: AtomicAttributes<'_>,
+    AtomicAttributes {
+        ordering,
+        failure_ordering,
+        syncscope,
+    }: AtomicAttributes,
     result: Option<TypeHandle>,
 ) -> Result<Ptr<Operation>> {
     let mnemonic = op.mnemonic();
     let refuse = |what: &str| input_err_noloc!("`{body}`'s `atomic {mnemonic}` {what}");
-    let failure = match (op, attributes.failure_ordering) {
-        (AtomicOp::Cmpxchg { .. }, Some(failure)) => Some(Ordering::import(ctx, failure)?),
+    let failure = match (op, failure_ordering) {
+        (AtomicOp::Cmpxchg { .. }, Some(failure)) => Some(failure),
         (AtomicOp::Cmpxchg { .. }, None) => {
             return refuse("has no failure ordering, which no lowering spells");
         }
         (_, Some(_)) => return refuse("carries a failure ordering, which only a cmpxchg takes"),
         (_, None) => None,
     };
-    let ordering = Ordering::import(ctx, attributes.ordering)?;
-    let scope = attributes
-        .syncscope
-        .map(|scope| import_syncscope(ctx, scope))
-        .transpose()?;
     let operation = match (op, address, values, failure, result) {
         (AtomicOp::Load, Some(address), [], None, Some(ty)) => {
             let operation = LoadOp::new(ctx, address, ty).get_operation();
@@ -850,7 +848,7 @@ pub fn atomic_op(
         (AtomicOp::Fence, None, [], None, None) => FenceOp::new(ctx, ordering).get_operation(),
         _ => return refuse("does not hold the address, values, and result its op names"),
     };
-    if let Some(scope) = scope {
+    if let Some(scope) = syncscope {
         set_syncscope(ctx, operation, scope);
     }
     Ok(operation)

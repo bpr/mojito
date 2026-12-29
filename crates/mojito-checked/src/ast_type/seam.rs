@@ -17,23 +17,22 @@ mod signatures;
 
 use std::cell::RefCell;
 
-use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
-use mojito_dialect::kgen::pog::{CallableDefaultKey, ConstraintKey, import_constraint};
+use mojito_dialect::kgen::param::{ParamKey, import_param};
+use mojito_dialect::kgen::pog::{ConstraintKey, import_constraint};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
 use mojito_dialect::pop::types as pop;
 use mojito_dialect::types::{
-    PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_ty_args, import_type,
-    isa,
+    PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_type, isa,
 };
 use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
-use mojito_types::param_expr::{MetaTy, ParamExpr};
+use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, CallableDefault, DependentType, GenericConstraint, OriginKind,
-    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, GenericConstraint, OriginKind, ParamDecl,
+    SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -135,29 +134,6 @@ impl<'c> Seam<'c> {
         Ok(list.generator_params().map_or_default(<[_]>::to_vec))
     }
 
-    /// The collector over the element types `elements`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn runtime_pack(&self, elements: &[Ty]) -> Result<Ty, String> {
-        self.handles_of(elements).and_then(|elements| {
-            self.ty(AstType(
-                mojito::RuntimePackType::get(self.ctx, elements).into(),
-            ))
-        })
-    }
-
-    /// The storage of a tuple of the element types `elements`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn tuple_storage(&self, elements: &[Ty]) -> Result<Ty, String> {
-        self.handles_of(elements)
-            .and_then(|elements| self.ty(AstType(kgen::StructType::get(self.ctx, elements).into())))
-    }
-
     /// The reference `reference` is the record of.
     ///
     /// # Errors
@@ -169,60 +145,6 @@ impl<'c> Seam<'c> {
             origin: self.typed(&reference.origin, &reference.mutability)?,
             address_space: self.address_space(&reference.address_space)?,
         })
-    }
-
-    /// The type of the reference `reference` describes.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn reference_ty(&self, reference: &RefTy) -> Result<Ty, String> {
-        self.reference_to(
-            self.handle(&reference.referent)?,
-            (&reference.origin, &reference.mutability),
-            &reference.address_space,
-        )
-        .and_then(|reference| self.ty(reference))
-    }
-
-    /// The type of a reference to `referent` at `origin`, of the permission
-    /// `mutability`, in `address_space`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn reference_to(
-        &self,
-        referent: AstType,
-        (origin, mutability): (&Origin, &Mutability),
-        address_space: &AddressSpaceSlot,
-    ) -> Result<AstType, String> {
-        let space = self.address_space(address_space)?;
-        let origin = self.typed(origin, mutability)?;
-        Ok(AstType(
-            lit::RefType::get(self.ctx, referent.0, origin, space).into(),
-        ))
-    }
-
-    /// The `Pointer` to `element` at `origin`, of the permission `mutability`,
-    /// in `address_space`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn pointer_to(
-        &self,
-        element: AstType,
-        (origin, mutability): (&Origin, &Mutability),
-        address_space: &AddressSpaceSlot,
-    ) -> Result<AstType, String> {
-        let reference = lit::RefType {
-            referent: element.0,
-            origin: self.typed(origin, mutability)?,
-            address_space: self.address_space(address_space)?,
-        };
-        AstType::pointer_over(self.ctx, &reference)
-            .ok_or_else(|| format!("no `Pointer` holds a reference at `{origin}`"))
     }
 
     /// `space` as the dialects hold it.
@@ -249,15 +171,6 @@ impl<'c> Seam<'c> {
         })
     }
 
-    /// `meta`, the type of a parameter, as the dialects hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn meta_type(&self, meta: &MetaTy) -> Result<TypeHandle, String> {
-        import_meta(self.ctx, meta).map_err(|error| error.disp(self.ctx).to_string())
-    }
-
     /// The reference `ty` is the type of. `None` for a type that is no
     /// `!lit.ref`.
     #[must_use]
@@ -276,31 +189,6 @@ impl<'c> Seam<'c> {
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 
-    /// `argument` as the dialects hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn argument(&self, argument: &TyArg) -> Result<PayloadTyArg, String> {
-        if let TyArg::Ty(ty) = argument {
-            return self.handle(ty).map(|ty| PayloadTyArg::Ty(ty.0));
-        }
-        import_ty_args(self.ctx, std::slice::from_ref(argument))
-            .map(|mut arguments| arguments.remove(0))
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// `arguments` as the dialects hold them.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn argument_nodes(&self, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, String> {
-        (arguments.iter())
-            .map(|argument| self.argument(argument))
-            .collect()
-    }
-
     /// The arguments that `arguments` are the nodes of.
     ///
     /// # Errors
@@ -309,15 +197,6 @@ impl<'c> Seam<'c> {
     pub fn arguments(&self, arguments: &[PayloadTyArg]) -> Result<Vec<TyArg>, String> {
         self.exported_arguments(arguments)
             .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// The value argument `expr` is ([`PayloadTyArg::value`]).
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn value_argument(&self, expr: &ParamExpr) -> Result<PayloadTyArg, String> {
-        self.key(expr).map(|key| PayloadTyArg::value(self.ctx, key))
     }
 
     /// `expr` as the dialects hold it.
@@ -360,16 +239,6 @@ impl<'c> Seam<'c> {
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 
-    /// The default of a callable parameter that `default` is the node of.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn callable_default(&self, default: CallableDefaultKey) -> Result<CallableDefault, String> {
-        self.exported_callable(default)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
     /// `origin` as the dialects hold it.
     ///
     /// # Errors
@@ -386,16 +255,6 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::ty`].
     pub fn origin(&self, key: OriginKey) -> Result<Origin, String> {
         self.exported_origin(key)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// The origin of a reference and the permission its type holds.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn reference(&self, typed: &TypedOrigin) -> Result<(Origin, Mutability), String> {
-        self.typed_origin(typed)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 
@@ -446,13 +305,6 @@ impl<'c> Seam<'c> {
     pub fn typed(&self, origin: &Origin, mutability: &Mutability) -> Result<TypedOrigin, String> {
         TypedOrigin::import(self.ctx, origin, mutability)
             .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    fn handles_of(&self, types: &[Ty]) -> Result<Vec<TypeHandle>, String> {
-        types
-            .iter()
-            .map(|ty| self.handle(ty).map(|ty| ty.0))
-            .collect()
     }
 
     fn exported(&self, handle: TypeHandle) -> pliron::result::Result<Ty> {

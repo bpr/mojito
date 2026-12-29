@@ -15,13 +15,13 @@
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, TableParams};
 use mojito_checked::checked::{
     CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedProgram, CheckedSignature,
     CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod,
     DeclarationEffect, GenericSite, ImplicitOp, SignatureParam,
 };
-use mojito_checked::unit::{LoweringUnit, MemberOwner};
+use mojito_checked::unit::{LoweringUnit, MemberOwner, trait_scope};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{
     CheckedConst, ExplicitDestroyObligation, FunctionDeclaration, FunctionProvenance, InlineLevel,
@@ -48,7 +48,7 @@ pub mod nested;
 
 use nested::{declare_body, declare_module_thunks, declare_thunk};
 
-use crate::binders::{EnclosingBinders, value_and_type_binders};
+use crate::binders::EnclosingBinders;
 
 /// A program's declarations, and the violations of the checked-program
 /// contract found building them.
@@ -546,7 +546,7 @@ pub enum ParameterDefault {
     /// A folded literal, or a recorded conversion of one.
     Constant(CheckedConst),
     /// Any other default: the zero-parameter function lifted from it.
-    Evaluated(LiftedThunk),
+    Evaluated(Box<LiftedThunk>),
 }
 
 impl ParameterDefault {
@@ -564,14 +564,14 @@ impl ParameterDefault {
             return Ok(Some(Self::Constant(constant)));
         }
         Ok(site.ty.map(|ty| {
-            Self::Evaluated(LiftedThunk {
+            Self::Evaluated(Box::new(LiftedThunk {
                 name: mojito_symbol::symbol::lifted_default_name(site.owner, site.parameter),
                 node,
                 binders: site
                     .binders
                     .read_by(seam.ctx(), site.checked.tables(), node),
                 ty,
-            })
+            }))
         }))
     }
 
@@ -625,7 +625,12 @@ impl LiftedThunk {
             kw_variadic_convention: None,
             positional_only: None,
             keyword_only: None,
-            param_decls: self.binders.declarations.clone(),
+            param_decls: params_or_record(
+                seam,
+                TableParams::of(seam.ctx(), self.binders.declarations.clone()).recorded(seam.ctx()),
+                &format!("function '{}'", self.name),
+                invariant_errors,
+            ),
             has_receiver: false,
             receiver_convention: None,
             param_conventions: Vec::new(),
@@ -651,56 +656,32 @@ impl LiftedThunk {
     }
 }
 
-/// The binders in scope of a module `def` with `signature`: every binder
-/// but an origin, each origin's `mut=` binder among them, which its types
-/// and lifted expressions read.
-///
-/// # Errors
-///
-/// Those of [`Seam::declared`].
-pub fn function_binders(
-    seam: &Seam<'_>,
-    signature: &CheckedSignature,
-) -> Result<EnclosingBinders, String> {
-    let declared = signature.param_decls(seam)?;
-    Ok(EnclosingBinders::of(value_and_type_binders(&declared)))
+/// The binders in scope of a module `def` with `signature`.
+pub fn function_binders(ctx: &Context, signature: &CheckedSignature) -> EnclosingBinders {
+    EnclosingBinders::of(ctx, &signature.param_list(ctx))
 }
 
-/// The binders in scope of a member with `signature` of the struct or
-/// trait whose binders are `owner_binders`: `Self`'s, then the member's
-/// own.
-///
-/// # Errors
-///
-/// Those of [`Seam::declared`].
+/// The binders in scope of a member with `signature` of `owner`: `Self`'s,
+/// then the member's own.
 pub fn member_binders(
-    seam: &Seam<'_>,
-    owner_binders: &[ParamDecl],
+    ctx: &Context,
+    checked: &CheckedProgram,
+    owner: MemberOwner<'_>,
     signature: &CheckedSignature,
-) -> Result<EnclosingBinders, String> {
-    let declared = signature.param_decls(seam)?;
-    Ok(EnclosingBinders::of(
-        value_and_type_binders(owner_binders).chain(value_and_type_binders(&declared)),
-    ))
+) -> EnclosingBinders {
+    EnclosingBinders::of(ctx, &owner.binders(ctx, checked)).with(ctx, &signature.param_list(ctx))
 }
 
 /// The binders in scope of the requirement `method` of the trait
 /// `trait_name`: its trait's `_Self` (a default's `Self`) and the
 /// requirement's own.
-///
-/// # Errors
-///
-/// Those of [`Seam::declared`].
 pub fn requirement_binders(
-    seam: &Seam<'_>,
+    ctx: &Context,
     trait_name: &str,
     method: &CheckedTraitMethod,
-) -> Result<EnclosingBinders, String> {
-    let declared = method.signature.param_decls(seam)?;
-    Ok(
-        EnclosingBinders::of(&[TraitDeclaration::self_binder(trait_name)])
-            .with(value_and_type_binders(&declared)),
-    )
+) -> EnclosingBinders {
+    EnclosingBinders::of(ctx, &trait_scope(ctx, trait_name))
+        .with(ctx, &method.signature.param_list(ctx))
 }
 
 /// The declaration of the fieldwise `__init__` the compiler synthesizes
@@ -1128,7 +1109,7 @@ fn declare_function(
         &format!("function '{name}'"),
         invariant_errors,
     );
-    let binders = EnclosingBinders::of(value_and_type_binders(&param_decls));
+    let binders = function_binders(seam.ctx(), signature);
     let position = |p: &CheckedFnParam| {
         params
             .iter()
@@ -1292,14 +1273,7 @@ fn declare_member<P: DeclaredParam>(
     let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let method_params = format!("method '{source_mangled}'");
     let own = params_or_record(seam, signature.parameters, &method_params, invariant_errors);
-    let owner_binders = or_record(
-        owner.binders(seam, checked),
-        &method_params,
-        invariant_errors,
-    );
-    let binders = EnclosingBinders::of(
-        value_and_type_binders(&owner_binders).chain(value_and_type_binders(&own)),
-    );
+    let binders = member_binders(seam.ctx(), checked, owner, signature);
     let mut param_decls = own;
     if mojito_symbol::symbol::is_initializer_member(m.name) {
         // A constructor's compile-time interface is the struct's
@@ -1344,13 +1318,11 @@ fn declare_member<P: DeclaredParam>(
     // ([`Declarations::initializer_byref_result`]) or returned as the value.
     let out_self = m.out_self();
     let byref_result = out_self && declarations.initializer_byref_result(name, effect.raises);
-    let self_type = owner
-        .self_type(seam.ctx(), &owner_binders)
-        .and_then(|self_type| seam.ty(self_type))
-        .unwrap_or_else(|error| {
-            invariant_errors.push(format!("`Self` of method '{source_mangled}': {error}"));
-            Ty::none()
-        });
+    let self_type = owner.self_type(seam.ctx(), &owner.binders(seam.ctx(), checked));
+    let self_type = seam.ty(self_type).unwrap_or_else(|error| {
+        invariant_errors.push(format!("`Self` of method '{source_mangled}': {error}"));
+        Ty::none()
+    });
     let receiver = signature.receiver.map(|receiver| {
         checked_or_record(
             seam,
@@ -1456,11 +1428,7 @@ fn declare_requirement_defaults(
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let binders = or_record(
-        requirement_binders(seam, name, m),
-        &format!("requirement '{name}.{}'", m.name),
-        invariant_errors,
-    );
+    let binders = requirement_binders(seam.ctx(), name, m);
     let regular: Vec<(usize, &CheckedFnParam)> = m
         .params
         .iter()
@@ -1471,7 +1439,7 @@ fn declare_requirement_defaults(
         })
         .collect();
     let ctx = seam.ctx();
-    let self_type = seam.asked(&TraitDeclaration::self_type(name));
+    let self_type = AstType(TraitDeclaration::self_handle(ctx, name));
     let defaults: Vec<Option<CheckedConst>> = regular
         .iter()
         .map(|(position, param)| {
@@ -1608,8 +1576,18 @@ fn struct_declaration(
         associated_values: conformances
             .associated_values
             .get(name)
-            .cloned()
-            .unwrap_or_default(),
+            .into_iter()
+            .flatten()
+            .filter_map(|(member, value)| match seam.param(value.key()) {
+                Ok(value) => Some((member.clone(), value)),
+                Err(message) => {
+                    invariant_errors.push(format!(
+                        "`{member}` of struct '{name}' has no value: {message}"
+                    ));
+                    None
+                }
+            })
+            .collect(),
         parameterized_associated_values: conformances
             .parameterized_values
             .get(name)

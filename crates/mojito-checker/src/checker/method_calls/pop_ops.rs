@@ -15,6 +15,7 @@ use mojito_dialect::kgen::param::domain::{known_dtype, known_width};
 use mojito_dialect::kgen::param::operator::infix;
 use mojito_dialect::kgen::types::{DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot};
 use mojito_dialect::mojito::IndexType;
+use mojito_dialect::pop::simd::known_mask;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::PayloadDtype;
 use mojito_types::mlir::{
@@ -161,9 +162,7 @@ impl Checker<'_> {
             span.clone(),
             mojito_checked::checked::MlirOpKind::Pop {
                 op,
-                fastmath: fastmath
-                    .map(|flags| held(self.seam.param(flags)))
-                    .transpose()?,
+                fastmath: fastmath.map(TableParam::from),
             },
         );
         self.record_symbolic_lane_rule(span, name, op, &operands)?;
@@ -225,7 +224,7 @@ impl Checker<'_> {
                 "unable to infer result type from MLIR operation '{name}'"
             )));
         };
-        let (mask, count) = self.shuffle_mask(name, mask)?;
+        let ShuffleMask { mask, lanes, count } = self.shuffle_mask(name, mask)?;
         if args.len() != 2 {
             return Err(invalid(format!(
                 "op expected 2 operands, but found {}",
@@ -237,17 +236,17 @@ impl Checker<'_> {
             .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         let result = self.mlir_result_type(result_type)?;
-        self.shuffle_result(&operands, result, mask.known().unwrap_or_default(), count)
+        self.shuffle_result(&operands, result, &lanes.unwrap_or_default(), count)
             .map_err(invalid)?;
         self.record_mlir_op(
             span.clone(),
-            mojito_checked::checked::MlirOpKind::SimdShuffle { mask },
+            mojito_checked::checked::MlirOpKind::SimdShuffle { mask: mask.into() },
         );
         Ok(result)
     }
 
-    /// `pop.simd.shuffle`'s `mask` attribute and its element count, when
-    /// its type names one. The verifier reads the attribute's type, as the
+    /// `pop.simd.shuffle`'s `mask` attribute, its lanes when it is closed, and
+    /// its element count, when its type names one. The verifier reads the attribute's type, as the
     /// pin's does: a closed type is a compile-time `!pop.array<n, index>`
     /// (a `#pop.array` attribute, or a constant holding one), and an open
     /// one (`Array[SIMDLength, n]`'s storage) the instance lowers. A
@@ -257,7 +256,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         mask: &mojito_ast::ast::ParamArg,
-    ) -> Result<(mojito_types::types::LaneMask, Option<usize>), TypeError> {
+    ) -> Result<ShuffleMask, TypeError> {
         let not_indices = || TypeError::BadCall {
             func: name.to_string(),
             reason: "op expected mask to be a list of indices".to_string(),
@@ -283,13 +282,13 @@ impl Checker<'_> {
         {
             return Err(not_indices());
         }
-        let mask = match self.constant(built) {
-            Some(value) => {
-                mojito_types::types::LaneMask::Known(value.mask_lanes().ok_or_else(not_indices)?)
-            }
-            None => mojito_types::types::LaneMask::Attribute(held(self.seam.param(built))?),
-        };
-        Ok((mask, count))
+        let lanes = (self.constant(built))
+            .map(|value| value.mask_lanes().ok_or_else(not_indices))
+            .transpose()?;
+        let mask = lanes
+            .as_deref()
+            .map_or(built, |lanes| known_mask(self.ctx, lanes).0);
+        Ok(ShuffleMask { mask, lanes, count })
     }
 
     /// A lane rule over a dtype still a parameter (`pop.mul` in `SIMD`'s
@@ -330,13 +329,11 @@ impl Checker<'_> {
             })
             .reduce(|left, right| infix(self.ctx, InfixOp::And, left?, right?).map_err(param_error))
             .transpose()?;
-        value.map_or(Ok(()), |value| {
-            self.record_instance_constraint(
-                span,
-                value,
-                &mojito_types::types::operand_verification_message(name, lanes.describe()),
-            )
-        })
+        if let Some(value) = value {
+            let message = mojito_types::types::operand_verification_message(name, lanes.describe());
+            self.record_instance_constraint(span, value, &message);
+        }
+        Ok(())
     }
 
     /// The type a `_type` attribute names: a type annotation, or an
@@ -818,6 +815,17 @@ pub(in crate::checker) fn mlir_attribute(value: &mojito_ast::ast::ParamArg) -> O
     };
     matches!(&object.kind, ExprKind::Identifier(name) if name == "__mlir_attr")
         .then_some(field.as_str())
+}
+
+/// A shuffle's mask as its bracket writes it.
+struct ShuffleMask {
+    /// The mask's attribute: a known one's lanes, or a template's own
+    /// expression.
+    mask: ParamKey,
+    /// The lanes of a known mask.
+    lanes: Option<Vec<usize>>,
+    /// How many lanes the mask's type holds, where it says.
+    count: Option<usize>,
 }
 
 /// Why a `pop` op's operands do not type: upstream's verifier rejects them,

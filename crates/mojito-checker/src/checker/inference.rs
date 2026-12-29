@@ -7,10 +7,11 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::param::PayloadPackQuery;
+use mojito_checked::checked::GepIndex;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::{ParamAttr, PayloadPackQuery};
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
 use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
@@ -534,7 +535,7 @@ impl Checker<'_> {
             {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
-            self.record_folded_builtin_call(expr)?;
+            self.record_folded_builtin_call(expr);
             self.record_at(expr.source_span()).ty = Some(found);
             self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
@@ -884,7 +885,7 @@ impl Checker<'_> {
                 }
                 self.reject_trait_callable_call(callable)?;
                 let target = self.indirect_callable_target(callable);
-                self.record_callable_defaults(&expr.source_span(), callable)?;
+                self.record_callable_defaults(&expr.source_span(), callable);
                 let (ret, _, error, _, attributes, _) = self.infer_callable_ty(
                     &expr.source_span(),
                     &callee_label(callee),
@@ -1014,14 +1015,13 @@ impl Checker<'_> {
                     .or_else(|| self.module_constant_value(name))
                     .or_else(|| self.local_comptime_application(name))
                 {
-                    let read = held(self.seam.param(value))?;
                     let recorded = self.has_fact(&expr.source_span(), |facts| {
                         facts
                             .param_constant()
-                            .is_some_and(|(recorded, _)| *recorded == read)
+                            .is_some_and(|(recorded, _)| same(self.ctx, recorded.key(), value))
                     });
                     if !recorded {
-                        self.record_param_read(expr.source_span(), value, None)?;
+                        self.record_param_read(expr.source_span(), value, None);
                     }
                 }
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
@@ -1035,7 +1035,7 @@ impl Checker<'_> {
                         ));
                     }
                     if let Some(value) = self.value_parameter_in_scope(name) {
-                        self.record_param_read(expr.source_span(), value, None)?;
+                        self.record_param_read(expr.source_span(), value, None);
                     }
                 }
                 if self.lookup_overloads(name).is_some() {
@@ -1063,7 +1063,7 @@ impl Checker<'_> {
                             None => self
                                 .infer_type_list_binding_read(expr, name)
                                 .or_else(|| self.type_name_metatype(expr, name))
-                                .or_else(|| self.signature_binder_read(expr, name))
+                                .or_else(|| self.signature_binder_read(expr, name).map(Ok))
                                 .unwrap_or_else(|| {
                                     // A module `comptime` still to settle is
                                     // demanded where it is read, as upstream
@@ -1087,7 +1087,7 @@ impl Checker<'_> {
             }
             ExprKind::Prefix(op, operand) => {
                 let ty = self.infer_prefix(&expr.source_span(), *op, operand)?;
-                self.record_folded_simd_prefix(expr, *op, operand)?;
+                self.record_folded_simd_prefix(expr, *op, operand);
                 Ok(ty)
             }
             // A `&` composition of traits is a trait read as a value.
@@ -1096,7 +1096,7 @@ impl Checker<'_> {
             }
             ExprKind::Infix(op, left, right) => {
                 let ty = self.infer_infix(Some(expr.source_span()), *op, left, right)?;
-                self.record_folded_simd_operator(expr, *op, left, right)?;
+                self.record_folded_simd_operator(expr, *op, left, right);
                 Ok(ty)
             }
             ExprKind::Call {
@@ -1587,7 +1587,7 @@ impl Checker<'_> {
         &self,
         variant: AstType,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(VariantIndex, AstType), TypeError> {
+    ) -> Result<(GepIndex, AstType), TypeError> {
         if args.len() != 1 {
             return Err(TypeError::WrongTypeArgCount {
                 name: "Variant operation".to_string(),
@@ -1599,7 +1599,7 @@ impl Checker<'_> {
         let alternatives = variant.variant_alternatives(self.ctx).unwrap_or_default();
         self.variant_index(&alternatives, requested, |alternative| {
             alternative.is_equal_canon(self.ctx, requested)
-        })?
+        })
         .map(|index| (index, requested))
         .ok_or_else(|| TypeError::TypeMismatch {
             expected: format!("one of {}", variant.display(self.printer())),
@@ -1617,22 +1617,22 @@ impl Checker<'_> {
         alternatives: &[AstType],
         selected: AstType,
         selects: impl Fn(AstType) -> bool,
-    ) -> Result<Option<VariantIndex>, TypeError> {
+    ) -> Option<GepIndex> {
         let pack = match alternatives {
             [pack] => self.pack_list_reference(*pack),
             _ => None,
         };
-        Ok(match pack {
+        match pack {
             Some(pack) => {
                 let query = PayloadPackQuery::IndexOf(self.shape(selected));
                 let index = list::pack_query(self.ctx, pack, query, None);
-                Some(VariantIndex::Expr(held(self.seam.param(index))?))
+                Some(GepIndex::Expr(ParamAttr(index)))
             }
             None => alternatives
                 .iter()
                 .position(|alternative| selects(*alternative))
-                .map(VariantIndex::Known),
-        })
+                .map(|index| GepIndex::Known(index as u64)),
+        }
     }
 
     /// Infer a collection display against an expected collection type. Empty
@@ -2269,7 +2269,7 @@ impl Checker<'_> {
             (self.constant_int(case)).and_then(|case| usize::try_from(case).ok())
         {
             (
-                VariantIndex::Known(known),
+                GepIndex::Known(known as u64),
                 alternatives.get(known).copied().ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "enum case {known} is out of range for {} case(s)",
@@ -2282,7 +2282,7 @@ impl Checker<'_> {
             let bound = self.binder_trait_type(&[]).0;
             let selected = list::select(self.ctx, &types, case, bound).map_err(param_error)?;
             (
-                VariantIndex::Expr(held(self.seam.param(case))?),
+                GepIndex::Expr(ParamAttr(case)),
                 AstType(resolve(self.ctx, selected)),
             )
         };
@@ -2352,7 +2352,7 @@ impl Checker<'_> {
             span,
             mojito_checked::checked::VariantOp::Make {
                 alternatives,
-                index: VariantIndex::Known(index),
+                index: GepIndex::Known(index as u64),
             },
         );
         Ok(storage)
@@ -2387,7 +2387,7 @@ impl Checker<'_> {
                 Some(ret) => self
                     .variant_index(&alternatives, ret, |alternative| {
                         self.converts_by_origins(ret, alternative)
-                    })?
+                    })
                     .map(|index| (index, ret)),
                 None => None,
             };
@@ -2433,7 +2433,7 @@ impl Checker<'_> {
         {
             let payload = actual.default_literal(self.ctx);
             let index = self
-                .variant_index(&alternatives, payload, |_| false)?
+                .variant_index(&alternatives, payload, |_| false)
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(
                         "a pack-spread Variant selects a symbolic alternative".to_string(),
@@ -2511,7 +2511,7 @@ impl Checker<'_> {
             span,
             mojito_checked::checked::VariantOp::Make {
                 alternatives: alternatives.clone(),
-                index: VariantIndex::Known(index),
+                index: GepIndex::Known(index as u64),
             },
         );
         Ok(variant)
@@ -2589,14 +2589,14 @@ impl Checker<'_> {
     /// the read its parameter value. A body binds its binders as variables
     /// first; an enclosing struct's own parameter is read through `Self`.
     /// `None` when `name` is no value binder in scope.
-    fn signature_binder_read(&self, expr: &Expr, name: &str) -> Option<Result<AstType, TypeError>> {
+    fn signature_binder_read(&self, expr: &Expr, name: &str) -> Option<AstType> {
         if self.is_enclosing_struct_param(name) {
             return None;
         }
         let value = self.value_parameter_in_scope(name)?;
         let ty = AstType(spellable_type(self.ctx, value.get(self.ctx).ty)?);
-        let recorded = self.record_param_read(expr.source_span(), value, None);
-        Some(recorded.map(|()| ty))
+        self.record_param_read(expr.source_span(), value, None);
+        Some(ty)
     }
 
     /// `found`, unless `value` is a run-time call returning `!kgen.deferred`

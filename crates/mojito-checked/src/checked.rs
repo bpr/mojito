@@ -1,6 +1,6 @@
 //! Checked semantic handoff between the frontend and lowering.
 
-use crate::ast_type::{AstType, Seam};
+use crate::ast_type::{AstType, TableParam, TableParams};
 use mojito_ast::ast::{
     ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
     PrefixOp,
@@ -8,6 +8,10 @@ use mojito_ast::ast::{
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
+use mojito_dialect::kgen::declared_params::DeclaredParam;
+pub use mojito_dialect::kgen::memory::GepIndex;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::types::NeverType;
 use mojito_dialect::lit::application::application;
@@ -20,15 +24,12 @@ use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::SimdDtype;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 mod encoding;
 mod rewrite_types;
-
-pub(crate) use rewrite_types::Rewrite;
 
 /// Stable identity within one checked program. Unlike a source span this remains
 /// unique for synthesized nodes and for multiple semantic nodes at one location.
@@ -601,54 +602,10 @@ pub struct InteriorInvalidation {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ComptimeIteration {
     pub binder: mojito_types::param_expr::ParamRef,
-    pub initial: mojito_types::param_expr::ParamExpr,
-    pub has_next: mojito_types::param_expr::ParamExpr,
-    pub next_iter: mojito_types::param_expr::ParamExpr,
-    pub next_value: mojito_types::param_expr::ParamExpr,
-}
-
-/// What a `comptime for` iterates, as upstream's `kgen.param.for` steps an
-/// iterator.
-///
-/// From `initial`, the iterable's `__iter__()`, while `has_next` over the
-/// binder holds, the binder takes `next_iter` over it. The binder is the
-/// iterator, and `next_value` over it the element each copy's variable
-/// aliases.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ComptimeSequence {
-    pub initial: mojito_types::param_expr::ParamExpr,
-    pub has_next: mojito_types::param_expr::ParamExpr,
-    pub next_iter: mojito_types::param_expr::ParamExpr,
-    pub next_value: mojito_types::param_expr::ParamExpr,
-}
-
-impl ComptimeSequence {
-    /// The meta-type of the loop's binder: the iterator.
-    pub fn binder_meta(&self) -> mojito_types::param_expr::MetaTy {
-        self.initial.meta().clone()
-    }
-
-    /// Every parameter expression the sequence holds.
-    pub fn expressions(&self) -> Vec<&mojito_types::param_expr::ParamExpr> {
-        vec![
-            &self.initial,
-            &self.has_next,
-            &self.next_iter,
-            &self.next_value,
-        ]
-    }
-}
-
-impl std::fmt::Display for ComptimeSequence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            initial,
-            has_next,
-            next_iter,
-            next_value,
-        } = self;
-        write!(f, "iter({initial}; {has_next}; {next_iter}; {next_value})")
-    }
+    pub initial: TableParam,
+    pub has_next: TableParam,
+    pub next_iter: TableParam,
+    pub next_value: TableParam,
 }
 
 /// What one link of a chained comparison dispatched.
@@ -803,10 +760,7 @@ pub enum ImplicitOp {
     /// `message` the string it fails with. A compile-time position folds
     /// the application and drops it, so the check records none there. The
     /// value is its operand's, where it lies.
-    ParamAssert {
-        value: mojito_types::param_expr::ParamExpr,
-        message: String,
-    },
+    ParamAssert { value: TableParam, message: String },
 }
 
 impl ImplicitOp {
@@ -957,7 +911,7 @@ pub enum ConversionSource {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReflectedFieldStep {
     Named(String),
-    At(mojito_types::param_expr::ParamExpr),
+    At(TableParam),
 }
 
 /// The op the check decided an occurrence is, without its operands.
@@ -985,7 +939,7 @@ pub enum DecidedOp {
     /// syntax it replaces ([`Self::operands`] answers none, and the seal
     /// never consults it for this op).
     ParamConstant {
-        value: mojito_types::param_expr::ParamExpr,
+        value: TableParam,
         /// The type a literal value (`comptime K = 3`) converts to where it
         /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
         /// conversion applies at the use, and the alias stays the literal.
@@ -1034,7 +988,7 @@ impl DecidedOp {
                 value,
                 literal_target,
             } => CheckedOp::ParamConstant {
-                value: value.clone(),
+                value: *value,
                 literal_target: *literal_target,
                 applications: operands,
                 lifted: None,
@@ -1123,7 +1077,8 @@ pub enum VariantOp {
     /// `index`. Its operand is the payload.
     Make {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
     },
     /// `__VariantStorage[*Ts](init_with=factory)`: placement construction.
     /// The zero-parameter factory's result, of type `payload`, becomes the
@@ -1131,7 +1086,8 @@ pub enum VariantOp {
     /// operand is the factory.
     MakeInitWith {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
         payload: AstType,
     },
     /// `storage.get_discriminant()`: the index of the active alternative.
@@ -1139,14 +1095,16 @@ pub enum VariantOp {
     /// `storage.isa[T]()`: whether alternative `index` is active.
     Is {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
     },
     /// `storage[T]`, or an enum storage's `storage[id]`: the place of
     /// alternative `index`'s payload inside the storage, the storage's
     /// `value` interior region where the check recorded one.
     Project {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
         #[serde(with = "mojito_dialect::bytecode::recorded")]
         interior: Option<OriginKey>,
     },
@@ -1154,7 +1112,8 @@ pub enum VariantOp {
     /// where it lies; as a place, the payload's place.
     Get {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
     },
     /// `storage^.unwrap[T]()`: consume the storage and move out alternative
     /// `index`'s payload, whatever the active tag, as upstream's
@@ -1162,7 +1121,8 @@ pub enum VariantOp {
     /// the tag first.
     Take {
         alternatives: Vec<AstType>,
-        index: mojito_types::types::VariantIndex,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        index: GepIndex,
     },
 }
 
@@ -1203,9 +1163,9 @@ impl VariantOp {
     /// construction's storage type arguments (`__VariantStorage[*Ts]`), and
     /// each alternative an operation selects (`isa[T]`, `storage[T]`), a
     /// symbolic one as the parameter expression each instance closes.
-    pub fn attributes(&self) -> (Vec<&AstType>, Vec<&mojito_types::param_expr::ParamExpr>) {
+    pub fn attributes(&self) -> (Vec<&AstType>, Vec<ParamKey>) {
         let alternatives = self.alternatives();
-        let selected: Vec<&mojito_types::types::VariantIndex> = match self {
+        let selected: Vec<&GepIndex> = match self {
             Self::Make { alternatives, .. } | Self::MakeInitWith { alternatives, .. } => {
                 return (alternatives.iter().collect(), Vec::new());
             }
@@ -1219,10 +1179,10 @@ impl VariantOp {
         let mut exprs = Vec::new();
         for index in selected {
             match index {
-                mojito_types::types::VariantIndex::Known(known) => {
-                    types.extend(alternatives.get(*known));
+                GepIndex::Known(_) => {
+                    types.extend(index.known().and_then(|at| alternatives.get(at)));
                 }
-                mojito_types::types::VariantIndex::Expr(expr) => exprs.push(expr),
+                GepIndex::Expr(expr) => exprs.push(expr.0),
             }
         }
         (types, exprs)
@@ -1256,7 +1216,7 @@ pub enum MlirOpKind {
     /// [`mojito_types::mlir::MlirOp::takes_fastmath_flags`] ops carry.
     Pop {
         op: mojito_types::mlir::MlirOp,
-        fastmath: Option<mojito_types::param_expr::ParamExpr>,
+        fastmath: Option<TableParam>,
     },
     /// An op over a `!kgen.pointer` or a `!lit.ref`
     /// (``__mlir_op.`lit.ref.to_pointer`(r)``,
@@ -1274,9 +1234,9 @@ pub enum MlirOpKind {
     /// scope. The emitter emits it as its `pop` atomic op through the address.
     Atomic {
         op: mojito_types::mlir::AtomicOp,
-        ordering: mojito_types::param_expr::ParamExpr,
-        failure_ordering: Option<mojito_types::param_expr::ParamExpr>,
-        syncscope: Option<mojito_types::param_expr::ParamExpr>,
+        ordering: TableParam,
+        failure_ordering: Option<TableParam>,
+        syncscope: Option<TableParam>,
     },
     /// ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
     /// hasSideEffects=…](operands)``: a call of the LLVM intrinsic `intrinsic`
@@ -1285,8 +1245,8 @@ pub enum MlirOpKind {
     /// (upstream's loaded `!kgen.pack`), whose elements the instance passes in
     /// its place. The emitter emits it as `pop.call_llvm_intrinsic`.
     LlvmIntrinsic {
-        intrinsic: mojito_types::param_expr::ParamExpr,
-        has_side_effect: mojito_types::param_expr::ParamExpr,
+        intrinsic: TableParam,
+        has_side_effect: TableParam,
         spread: Option<usize>,
     },
     /// ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``:
@@ -1296,9 +1256,7 @@ pub enum MlirOpKind {
     /// element. ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` is one too:
     /// element reference `index` of the reference pack `p`, upstream's
     /// `!lit.ref.pack`, read the same way.
-    StructExtract {
-        index: mojito_types::param_expr::ParamExpr,
-    },
+    StructExtract { index: TableParam },
     /// ``__mlir_op.`kgen.struct.load_indirect`(p)``: the literal struct of the
     /// values the `!kgen.struct` of `!kgen.pointer`s `p` addresses, as the
     /// bundled `VariadicPack` loads its elements. The emitter emits it as
@@ -1312,14 +1270,12 @@ pub enum MlirOpKind {
     /// _type=…]()``: the `(line, column, file)` of the call site
     /// `inline_count` (the compile-time `Int` the attribute casts) inlined
     /// frames out from the op. The emitter emits it as `kgen.source_loc`.
-    SourceLoc {
-        inline_count: mojito_types::param_expr::ParamExpr,
-    },
+    SourceLoc { inline_count: TableParam },
     /// ``__mlir_op.`pop.simd.shuffle`[mask=…, _type=…](a, b)``: the lanes of
     /// `a` followed by those of `b`, gathered by the `mask` attribute's
     /// indices into the `_type` vector. The emitter emits it as a two-operand
     /// `pop.simd_shuffle`.
-    SimdShuffle { mask: mojito_types::types::LaneMask },
+    SimdShuffle { mask: TableParam },
     /// ``__mlir_op.`pop.array.repeat`[_type=…](v)``: the `_type` `!pop.array`
     /// holding `v` in every element. The emitter emits it as
     /// `pop.array_repeat`.
@@ -1327,15 +1283,11 @@ pub enum MlirOpKind {
     /// ``__mlir_op.`pop.array.get`[_type=…, index=i.__mlir_index__()](a)``:
     /// element `index` (an `index`-valued expression) of the `!pop.array` `a`.
     /// The emitter emits it as `pop.array_get`.
-    ArrayGet {
-        index: mojito_types::param_expr::ParamExpr,
-    },
+    ArrayGet { index: TableParam },
     /// ``__mlir_op.`pop.array.replace`[_type=…, index=…](v, a)``: the
     /// `!pop.array` `a` with element `index` replaced by `v`. The emitter
     /// emits it as `pop.array_replace`.
-    ArrayReplace {
-        index: mojito_types::param_expr::ParamExpr,
-    },
+    ArrayReplace { index: TableParam },
     /// ``__mlir_op.`pop.array.gep`(p, i)``: the `!kgen.pointer` to element `i`
     /// (a run-time `!kgen.scalar<index>` operand) of the `!pop.array` the
     /// `!kgen.pointer` `p` addresses. The emitter emits it as `pop.array_gep`.
@@ -1351,16 +1303,14 @@ pub enum MlirOpKind {
     /// laid out once per program (upstream's `global_constant` body). The
     /// emitter emits it as `pop.global_constant` over `v`, which an instance
     /// closes.
-    GlobalConstant {
-        value: mojito_types::param_expr::ParamExpr,
-    },
+    GlobalConstant { value: TableParam },
     /// `DType.<name>` read as a runtime value, or the `dtype` of a `SIMD`
     /// type or value (`Int32.dtype`, `v.dtype`): upstream's
     /// `kgen.param.constant` of the lane-dtype parameter, lowered as a
     /// dtype constant when known and as a read of its binder in a
     /// generator. Its operand is the member's object, a value receiver of
     /// which still lowers for its effects.
-    DtypeConstant { dtype: SimdDtype },
+    DtypeConstant { dtype: TableParam },
     /// A parameter of a value's type, or a compile-time member of it, read
     /// through the value: `v.length` on a SIMD value or type (its
     /// `SIMDLength`), or `make().n` on a call result. Upstream emits the
@@ -1368,9 +1318,7 @@ pub enum MlirOpKind {
     /// lowered as that parameter value after the receiver. Its operand is
     /// the member's object, a value receiver of which still lowers for its
     /// effects.
-    ParamMember {
-        value: mojito_types::param_expr::ParamExpr,
-    },
+    ParamMember { value: TableParam },
     /// ``__mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(place))``:
     /// the place is initialized from here, with nothing written, so a
     /// constructor may write its storage through pointers (`Tuple.__init__`).
@@ -1389,7 +1337,7 @@ impl MlirOpKind {
     /// The parameter expressions among the op's attributes, which a
     /// template's instance closes: what the op reads of its enclosing
     /// declaration's binders.
-    pub fn attributes(&self) -> Vec<&mojito_types::param_expr::ParamExpr> {
+    pub fn attributes(&self) -> Vec<&TableParam> {
         match self {
             Self::Pop { fastmath, .. } => fastmath.iter().collect(),
             Self::Atomic {
@@ -1409,23 +1357,17 @@ impl MlirOpKind {
             Self::StructExtract { index }
             | Self::ArrayGet { index }
             | Self::ArrayReplace { index } => vec![index],
+            Self::SimdShuffle { mask } => vec![mask],
+            Self::DtypeConstant { dtype } => vec![dtype],
             Self::SourceLoc { inline_count } => vec![inline_count],
             Self::GlobalConstant { value } => vec![value],
             Self::ParamMember { value } => vec![value],
-            Self::SimdShuffle {
-                mask: mojito_types::types::LaneMask::Attribute(mask),
-            } => vec![mask],
-            Self::DtypeConstant {
-                dtype: SimdDtype::Expr(dtype),
-            } => vec![dtype],
             Self::Pointer(_)
             | Self::StructLoadIndirect
             | Self::Rebind
             | Self::ArrayRepeat
             | Self::ArrayGep
             | Self::ExternalCall { .. }
-            | Self::SimdShuffle { .. }
-            | Self::DtypeConstant { .. }
             | Self::MarkInitialized
             | Self::MarkDestroyed => Vec::new(),
         }
@@ -1655,6 +1597,14 @@ impl CheckedExpr {
     }
 }
 
+/// A function with the arguments its reference applies it to, in its
+/// declaration order, none of them for the function itself.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FunctionReference {
+    pub symbol: SymbolRef,
+    pub arguments: Vec<PayloadTyArg>,
+}
+
 /// The callee a call-shaped op applies, with what the check selected for
 /// it.
 ///
@@ -1694,8 +1644,8 @@ pub struct CheckedCallee {
     pub callable_contract: Option<(AstType, Vec<PayloadTyArg>)>,
     /// The function whose declared defaults fill the arguments a call through a
     /// function value leaves out, as the value's type names it
-    /// ([`FuncTy::defaults`](mojito_types::types::FuncTy::defaults)).
-    pub callable_defaults: Option<Box<mojito_types::ct::FuncSymbolRef>>,
+    /// ([`AstType::declared_defaults`]).
+    pub callable_defaults: Option<Box<FunctionReference>>,
     /// The effective conventions the callee binds the call's run-time
     /// arguments by, one per argument, a `*args` collector's elements
     /// included, for a call that records no `contract` (whose
@@ -1861,7 +1811,7 @@ pub enum CheckedOp {
     /// lifts for it returns its value. It is the op's one value operand.
     /// `None` for a read of a compile-time value.
     ParamConstant {
-        value: mojito_types::param_expr::ParamExpr,
+        value: TableParam,
         literal_target: Option<AstType>,
         applications: Vec<CheckedNodeId>,
         lifted: Option<CheckedNodeId>,
@@ -2019,7 +1969,7 @@ pub enum CheckedOp {
         then_branch: CheckedNodeId,
         else_branch: CheckedNodeId,
         result: ResultConvention,
-        comptime: Option<mojito_types::param_expr::ParamExpr>,
+        comptime: Option<TableParam>,
     },
     /// A chained comparison `a < b < c`, and the dunder each link calls,
     /// in link order, as the check selected it: each link is its lone
@@ -2561,7 +2511,7 @@ impl CheckedOp {
                 applications,
                 lifted,
             } => Self::ParamConstant {
-                value: value.clone(),
+                value: *value,
                 literal_target: *literal_target,
                 applications: values(map, applications),
                 lifted: lifted.map(|lifted| map.expression(lifted)),
@@ -2754,7 +2704,7 @@ impl CheckedOp {
                 then_branch: map.expression(*then_branch),
                 else_branch: map.expression(*else_branch),
                 result: *result,
-                comptime: comptime.clone(),
+                comptime: *comptime,
             },
             Self::Compare { first, rest, links } => Self::Compare {
                 first: map.expression(*first),
@@ -3188,7 +3138,7 @@ pub enum CheckedStmtOp {
         /// The application a local binding denotes, as upstream's alias
         /// attribute: the binding has no storage, and each read is a
         /// materialization of it.
-        denotes: Option<mojito_types::param_expr::ParamExpr>,
+        denotes: Option<TableParam>,
         /// The sequence a local display binding denotes (`comptime L = [n, n +
         /// 1]`), typed and not closed by the check, as upstream's alias holds
         /// its value as its attribute: a list of the elements of the
@@ -3198,7 +3148,7 @@ pub enum CheckedStmtOp {
         /// expression that reads it; a loop over the name iterates it, and a
         /// type or a parameter argument reading an element or the length
         /// carries it.
-        display: Option<mojito_types::param_expr::ParamExpr>,
+        display: Option<TableParam>,
     },
     /// `comptime if`, upstream's `hlcf.comptime.if`: `values` holds each
     /// branch's `Bool` parameter value, in branch order, the `i1` attribute
@@ -3206,7 +3156,7 @@ pub enum CheckedStmtOp {
     /// for a condition the check recorded no value for).
     ComptimeIf {
         branches: Vec<(CheckedCondition, Vec<CheckedStmtId>)>,
-        values: Vec<Option<mojito_types::param_expr::ParamExpr>>,
+        values: Vec<Option<TableParam>>,
         orelse: Option<Vec<CheckedStmtId>>,
     },
     /// `comptime for`, upstream's `hlcf.comptime.for`: `iteration` is the
@@ -3233,8 +3183,8 @@ pub enum CheckedStmtOp {
     ComptimeAssert {
         cond: CheckedNodeId,
         message: Option<CheckedNodeId>,
-        value: Option<mojito_types::param_expr::ParamExpr>,
-        denotes: Option<mojito_types::param_expr::ParamExpr>,
+        value: Option<TableParam>,
+        denotes: Option<TableParam>,
         fails: bool,
     },
     /// `comptime match`, upstream's `hlcf.comptime.if` over its cases: the
@@ -3505,7 +3455,7 @@ impl CheckedStmtOp {
     /// but a `comptime if` arm no instance takes
     /// ([`CheckedTables::comptime_arms_taken`]), a case earlier ones cover,
     /// and a `comptime match`'s cases after the one that always matches.
-    pub fn lowered_bodies(&self) -> Vec<&[CheckedStmtId]> {
+    pub fn lowered_bodies(&self, ctx: &Context) -> Vec<&[CheckedStmtId]> {
         fn case_bodies(case: &CheckedMatchCase) -> impl Iterator<Item = &[CheckedStmtId]> {
             case.statements()
                 .into_iter()
@@ -3517,7 +3467,7 @@ impl CheckedStmtOp {
                 values,
                 orelse,
             } => {
-                let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(values);
+                let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(ctx, values);
                 branches
                     .iter()
                     .zip(taken)
@@ -3700,8 +3650,8 @@ impl CheckedStmtOp {
                 name: name.clone(),
                 where_clauses: values(map, where_clauses),
                 value: map.expression(*value),
-                denotes: denotes.clone(),
-                display: display.clone(),
+                denotes: *denotes,
+                display: *display,
             },
             Self::ComptimeIf {
                 branches: arms,
@@ -3739,8 +3689,8 @@ impl CheckedStmtOp {
             } => Self::ComptimeAssert {
                 cond: map.expression(*cond),
                 message: message.map(|message| map.expression(message)),
-                value: value.clone(),
-                denotes: denotes.clone(),
+                value: *value,
+                denotes: *denotes,
                 fails: *fails,
             },
             Self::While { cond, body, orelse } => Self::While {
@@ -3912,7 +3862,7 @@ pub struct CheckedSignature {
     /// Its own compile-time parameters, its [`GenericSite`] row: the whole
     /// declared list, its origin binders in place, as a declaration table
     /// holds one ([`crate::ast_type::TableParams::handle`]). `None` when it
-    /// has no row. A call binds [`Self::argument_decls`] by position.
+    /// has no row. A call binds [`Self::argument_list`] by position.
     pub parameters: Option<AstType>,
     /// Each declared parameter's checked type, in declaration order (the
     /// receiver excluded), aligned with the declaration's parameters.
@@ -3931,31 +3881,16 @@ pub struct CheckedSignature {
 }
 
 impl CheckedSignature {
-    /// The `ParamDecl`s of [`Self::parameters`].
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Seam::declared`].
-    pub fn param_decls(
-        &self,
-        seam: &Seam<'_>,
-    ) -> Result<Vec<mojito_types::types::ParamDecl>, String> {
-        (self.parameters).map_or(Ok(Vec::new()), |list| seam.declared(list))
+    /// [`Self::parameters`] as an open list.
+    pub fn param_list(&self, ctx: &Context) -> ParamList {
+        TableParams::of_recorded(ctx, self.parameters).list(ctx)
     }
 
-    /// The parameters a call binds by position
-    /// ([`mojito_types::types::ParamDecl::argument_binders`]): a call
-    /// infers the origins from places.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Seam::declared`].
-    pub fn argument_decls(
-        &self,
-        seam: &Seam<'_>,
-    ) -> Result<Vec<mojito_types::types::ParamDecl>, String> {
-        let declared = self.param_decls(seam)?;
-        Ok(mojito_types::types::ParamDecl::argument_decls(&declared))
+    /// The parameters a call binds by position ([`DeclaredParam::is_argument`]):
+    /// a call infers the origins from places.
+    pub fn argument_list(&self, ctx: &Context) -> ParamList {
+        self.param_list(ctx)
+            .filtered(ctx, DeclaredParam::is_argument)
     }
 
     /// The checked type of the declared parameter at `index`.
@@ -4329,7 +4264,7 @@ pub struct CheckedMatchCase {
     /// The `Bool` parameter value of `condition`, the `i1` attribute
     /// upstream's `hlcf.comptime.if` takes for the case: none when the case
     /// has no compile-time condition or the check recorded no value for it.
-    pub condition_value: Option<mojito_types::param_expr::ParamExpr>,
+    pub condition_value: Option<TableParam>,
     pub body: Vec<CheckedStmtId>,
     /// Whether earlier cases cover every value the case matches: it is
     /// checked, and sealed unreached, as upstream's `hlcf.unreachable`.
@@ -4387,7 +4322,7 @@ impl CheckedMatchCase {
             reads,
             guard,
             condition,
-            condition_value: self.condition_value.clone(),
+            condition_value: self.condition_value,
             body,
             unreachable: self.unreachable,
         }
@@ -5411,16 +5346,12 @@ impl CheckedTables {
     /// `markRegionDeadDueToConstantCond` does: one closed `False` is dead,
     /// and one closed `True` leaves every later arm dead. An arm over open
     /// conditions stays for the elaborator.
-    pub fn comptime_arms_taken(
-        values: &[Option<mojito_types::param_expr::ParamExpr>],
-    ) -> (Vec<bool>, bool) {
+    pub fn comptime_arms_taken(ctx: &Context, values: &[Option<TableParam>]) -> (Vec<bool>, bool) {
         let mut decided = false;
         let taken = values
             .iter()
             .map(|value| {
-                let closed = value
-                    .as_ref()
-                    .and_then(mojito_types::param_expr::ParamExpr::as_bool);
+                let closed = value.and_then(|value| truth(ctx, value.key()));
                 let taken = !decided && closed != Some(false);
                 decided |= closed == Some(true);
                 taken
@@ -5634,7 +5565,7 @@ impl CheckedTables {
                     values,
                     orelse,
                 } => {
-                    let (taken, orelse_taken) = Self::comptime_arms_taken(values);
+                    let (taken, orelse_taken) = Self::comptime_arms_taken(ctx, values);
                     branches
                         .iter()
                         .zip(taken)
@@ -5898,7 +5829,7 @@ pub struct ConformanceFacts {
     /// sorted by member, each a parameter expression over the struct's own
     /// binders (`Self.n + 1`). The elaborator answers `T.K` from them once
     /// `T` is bound to an instance.
-    pub associated_values: HashMap<String, Vec<(String, mojito_types::param_expr::ParamExpr)>>,
+    pub associated_values: HashMap<String, Vec<(String, TableParam)>>,
     /// Each struct's parameterized compile-time value members (`get` of
     /// `comptime get[idx: Int]: Int`), sorted by member; see
     /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_values`].
@@ -6111,7 +6042,7 @@ impl CheckedProgram {
     ///
     /// # Errors
     ///
-    /// Those of [`Seam::declared`], for a declaration's parameter list.
+    /// A closure whose uses cannot be collected, which names it.
     pub fn new(
         ctx: &Context,
         tables: CheckedTables,
@@ -6685,7 +6616,7 @@ pub(crate) fn implicit_ops(ctx: &Context, facts: &NodeFacts) -> Vec<ImplicitOp> 
         .iter()
         .flatten()
         .map(|(value, message)| ImplicitOp::ParamAssert {
-            value: value.clone(),
+            value: *value,
             message: message.clone(),
         });
     assertions
@@ -6803,7 +6734,7 @@ pub(crate) fn implicit_node(
 /// rvalue of the operand's type at the operand's occurrence.
 pub(crate) fn lifted_node(
     id: CheckedNodeId,
-    application: mojito_types::param_expr::ParamExpr,
+    application: TableParam,
     operand: &CheckedExpr,
 ) -> CheckedExpr {
     CheckedExpr {
@@ -7225,7 +7156,7 @@ node_facts! {
         /// The application a local `comptime` binding denotes, which each
         /// of its reads materializes, or the parameter expression a
         /// `comptime assert` message denotes.
-        comptime_value: Box<mojito_types::param_expr::ParamExpr>,
+        comptime_value: Box<TableParam>,
         /// A nested declaration's explicit captures.
         captures: Vec<CheckedCapture>,
         /// The storage struct a capture-list closure's captures make it.
@@ -7242,7 +7173,7 @@ node_facts! {
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (AstType, Vec<PayloadTyArg>),
         /// See [`CheckedCallee::callable_defaults`].
-        callable_defaults: Box<mojito_types::ct::FuncSymbolRef>,
+        callable_defaults: Box<FunctionReference>,
         /// See [`CheckedSubscriptLValue::Set`].
         setter_value_keyword: String,
         /// See [`CheckedStmtOp::For`]'s `protocol`.
@@ -7267,10 +7198,10 @@ node_facts! {
         /// bindings carry one application, as the pin identifies them by
         /// structure. The seal makes it the outermost
         /// [`CheckedOp::ParamConstant`] over the occurrence ([`lifted_node`]).
-        lifted_application: Box<mojito_types::param_expr::ParamExpr>,
+        lifted_application: Box<TableParam>,
         /// The sequence a local display binding denotes, recorded on its
         /// statement ([`CheckedStmtOp::Comptime`]'s `display`).
-        comptime_display: Box<mojito_types::param_expr::ParamExpr>,
+        comptime_display: Box<TableParam>,
         /// See [`CheckedCallee::construction`]. Like the operation record
         /// it stands beside, recording either replaces the other.
         construction: Box<CheckedConstruction>,
@@ -7337,11 +7268,11 @@ node_facts! {
         /// [`CheckedStmtOp::ComptimeAssert`]'s `value`,
         /// [`CheckedMatchCase::condition_value`], [`CheckedOp::IfExpr`]'s
         /// `comptime`), beside the condition's own operation record.
-        comptime_condition: mojito_types::param_expr::ParamExpr,
+        comptime_condition: TableParam,
         /// The `comptime assert`s of the builtins the occurrence applies, in
         /// application order, each its `Bool` parameter value and message
         /// ([`ImplicitOp::ParamAssert`]).
-        instance_assertions: Vec<(mojito_types::param_expr::ParamExpr, String)>,
+        instance_assertions: Vec<(TableParam, String)>,
         /// What the binder of a call or type application bound each bracket
         /// argument to, keyed by declaration: an attribute for a
         /// type-shaped one or a value-shaped one the check bound to a type,
@@ -7450,9 +7381,7 @@ impl NodeFacts {
 
     /// The compile-time value the occurrence reads as a run-time value,
     /// and its literal target ([`DecidedOp::ParamConstant`]).
-    pub fn param_constant(
-        &self,
-    ) -> Option<(&mojito_types::param_expr::ParamExpr, Option<&AstType>)> {
+    pub fn param_constant(&self) -> Option<(&TableParam, Option<&AstType>)> {
         match self.operation.as_deref() {
             Some(DecidedOp::ParamConstant {
                 value,
@@ -7463,12 +7392,7 @@ impl NodeFacts {
     }
 
     /// [`Self::param_constant`], to rewrite in place.
-    pub fn param_constant_mut(
-        &mut self,
-    ) -> Option<(
-        &mut mojito_types::param_expr::ParamExpr,
-        &mut Option<AstType>,
-    )> {
+    pub fn param_constant_mut(&mut self) -> Option<(&mut TableParam, &mut Option<AstType>)> {
         match self.operation.as_deref_mut() {
             Some(DecidedOp::ParamConstant {
                 value,

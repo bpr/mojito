@@ -1632,7 +1632,7 @@ R3053 landed MIR's constant family (`crates/mojito-dialect`:
   `Str`, `Dtype`, and `None` are the `CtValue` of their name, a function
   and a function instance a `#kgen.func.symbol`, and `Const::Value` its
   value. A `Const::Param` is its own expression, typed by its meta-type,
-  and `Const::UninitMem` is upstream's `#interp.uninitmem : T`, which
+  and `Constant::uninit_mem` is upstream's `#interp.uninitmem : T`, which
   brings in the `interp` dialect.
 - **A compile-time string list read at an `Array`** (R3089). MIR keeps
   `reflect[T].field_names()` as the list of names (a `ComptimeTuple` of

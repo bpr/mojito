@@ -20,7 +20,7 @@
 //! ([`Emitter::unstored_place`]). A `rebind`'s place is its operand's
 //! retyped. A subscript through an accessor is refused by label.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -36,7 +36,6 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
-use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::{GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
@@ -48,7 +47,7 @@ use mojito_dialect::slots::MATERIALIZED_SLOT;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::ParamDecl;
 
 use crate::call_defaults::declared_params;
 use crate::conversions::fresh_temporary;
@@ -473,18 +472,6 @@ impl Emitter<'_> {
         self.tables.expression(node)?.ty.map(|ty| ty.0)
     }
 
-    /// The dialect's type of `ty`, the type a compile-time parameter, a
-    /// parameter expression, or a reference's referent is held at.
-    pub fn handle_of(&self, ctx: &Context, ty: &Ty) -> Result<TypeHandle, EmitError> {
-        Seam::new(ctx)
-            .handle(ty)
-            .map(TypeHandle::from)
-            .map_err(|message| EmitError::Failed {
-                body: self.name.to_string(),
-                message,
-            })
-    }
-
     /// The parameters `decls` declare, as the input list of a generator.
     pub fn imported_params(
         &self,
@@ -642,10 +629,7 @@ impl Emitter<'_> {
                 let Some(ty) = node.place_ty.or(node.ty) else {
                     return self.refuse("place.untyped");
                 };
-                let step = Proj::Variant(
-                    GepIndex::import(reach.ctx(), index).map_err(|error| self.failed(&error))?,
-                );
-                place.project(step, ty.0);
+                place.project(Proj::Variant(index.clone()), ty.0);
                 Ok(place)
             }
             CheckedOp::Index { .. } if node.op.selected_call().is_none() => {

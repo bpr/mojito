@@ -1438,7 +1438,7 @@ impl Checker<'_> {
                 // binder reads alike, as a value of its `Origin` type.
                 Some(read) => {
                     let ty = self.value_type(read);
-                    self.record_member_value(span, read)?;
+                    self.record_member_value(span, read);
                     ty.ok_or_else(|| TypeError::UnknownSelfParam(field.to_string()))
                 }
                 _ => self
@@ -1476,7 +1476,7 @@ impl Checker<'_> {
             && let Some(list) = self.type_list_operand(object)?
         {
             let value = list::length(self.ctx, list).map_err(param_error)?;
-            self.record_param_read(span, value, None)?;
+            self.record_param_read(span, value, None);
             return Ok(AstType::int(self.ctx));
         }
         if let Some(read) = self.read_type_member(span.clone(), object, field) {
@@ -1497,7 +1497,7 @@ impl Checker<'_> {
             let value = value?;
             if let Some(ty) = self.value_type(value) {
                 self.consume_parameter_read(object);
-                self.record_param_read(span, value, None)?;
+                self.record_param_read(span, value, None);
                 return Ok(ty);
             }
         }
@@ -1607,12 +1607,12 @@ impl Checker<'_> {
                         TypeError::InvariantViolation(format!("member '{field}' is not a value"))
                     })?;
                 if names_place(object) {
-                    self.record_member_value(span, value)?;
+                    self.record_member_value(span, value);
                 } else {
                     self.record_mlir_op(
                         span,
                         mojito_checked::checked::MlirOpKind::ParamMember {
-                            value: held(self.seam.param(value))?,
+                            value: value.into(),
                         },
                     );
                 }
@@ -1711,7 +1711,8 @@ impl Checker<'_> {
             )));
         }
         let ty = AstType(spellable_type(self.ctx, ty)?);
-        Some(self.record_member_value(span, value).map(|()| ty))
+        self.record_member_value(span, value);
+        Some(Ok(ty))
     }
 
     /// A generic alias or a struct's parameterized `comptime` member applied
@@ -1733,8 +1734,8 @@ impl Checker<'_> {
                 context: "a compile-time application read as a runtime value".to_string(),
             }));
         };
-        let recorded = self.record_member_value(expr.source_span(), value);
-        Some(recorded.map(|()| ty))
+        self.record_member_value(expr.source_span(), value);
+        Some(Ok(ty))
     }
 
     /// Record `value` as the type member value read at `span`.
@@ -1755,7 +1756,7 @@ impl Checker<'_> {
         {
             return Err(super::comptime_validation::kgen_deferred_runtime_read());
         }
-        self.record_member_value(span, value)?;
+        self.record_member_value(span, value);
         Ok(ty)
     }
 
@@ -1785,19 +1786,14 @@ impl Checker<'_> {
 
     /// Record `value` as the member read at `span`. A read re-inferred
     /// keeps the conversion its use already applied to the literal.
-    pub(super) fn record_member_value(
-        &self,
-        span: SourceSpan,
-        value: ParamKey,
-    ) -> Result<(), TypeError> {
-        let recorded = held(self.seam.param(value))?;
+    pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamKey) {
         let literal_target = self.fact(&span, |facts| {
             facts
                 .param_constant()
-                .filter(|(held, _)| **held == recorded)
+                .filter(|(held, _)| same(self.ctx, held.key(), value))
                 .and_then(|(_, literal_target)| literal_target)
         });
-        self.record_param_read(span, value, literal_target)
+        self.record_param_read(span, value, literal_target);
     }
 
     /// A dtype constant read as a value: the `dtype` of a `SIMD` type operand
@@ -1812,10 +1808,11 @@ impl Checker<'_> {
     fn simd_length_read(&self, span: SourceSpan, ty: AstType) -> Option<AstType> {
         let length = self.simd_length_of(ty)?;
         let read = self.value_type(length)?;
-        let value = self.seam.param(length).ok()?;
         self.record_mlir_op(
             span,
-            mojito_checked::checked::MlirOpKind::ParamMember { value },
+            mojito_checked::checked::MlirOpKind::ParamMember {
+                value: length.into(),
+            },
         );
         Some(read)
     }
@@ -2028,12 +2025,10 @@ impl Checker<'_> {
     }
 
     /// The `DType` value `dtype` as a checked fact holds it.
-    fn recorded_dtype(&self, dtype: ParamKey) -> Result<SimdDtype, TypeError> {
+    fn recorded_dtype(&self, dtype: ParamKey) -> Result<TableParam, TypeError> {
         match dtype_slot(self.ctx, dtype).map_err(param_error)? {
-            SimdDtypeSlot::Known(dtype) => Ok(SimdDtype::Known(dtype.0)),
-            SimdDtypeSlot::Address | SimdDtypeSlot::Expr(_) => {
-                Ok(SimdDtype::Expr(held(self.seam.param(dtype))?))
-            }
+            SimdDtypeSlot::Known(dtype) => self.dtype_key(dtype.0).map(TableParam::from),
+            SimdDtypeSlot::Address | SimdDtypeSlot::Expr(_) => Ok(dtype.into()),
         }
     }
 

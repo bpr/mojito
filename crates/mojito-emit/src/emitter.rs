@@ -11,8 +11,9 @@
 //! takes the type the walk gave it once the body is built, that of the binding
 //! stored into it.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::CalleeResults;
+use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::OriginMutSlot;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,7 @@ use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::OwnerId;
 
-use crate::binders::{EnclosingBinders, value_and_type_binders};
+use crate::binders::EnclosingBinders;
 use crate::calls::AwaitedSetup;
 use crate::closure_analysis::CaptureSlots;
 use crate::closure_storage::StorageReceiver;
@@ -139,20 +140,6 @@ pub fn failed(body: &str, message: String) -> Emitted {
     (body.to_string(), Err(error))
 }
 
-/// The functions of `frame`, the body `body`'s, or the failure that left it
-/// without one.
-pub fn emit_frame(
-    ctx: &mut Context,
-    input: &EmitInput<'_>,
-    body: &str,
-    frame: Result<Frame, String>,
-) -> Vec<Emitted> {
-    match frame {
-        Ok(frame) => frame.emit(ctx, input),
-        Err(message) => vec![failed(body, message)],
-    }
-}
-
 /// A refusal of `construct` in the body `body`.
 pub fn refused(body: &str, construct: &str) -> EmitError {
     EmitError::Refused {
@@ -193,7 +180,7 @@ pub fn emit_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_
 /// declares, as [`emit_unit`] orders them.
 pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
     let statements = input.checked.module_initializer();
-    let binders = EnclosingBinders::default();
+    let binders = EnclosingBinders::new(ctx);
     let scope = match ClosureScope::of_unit(ctx, input.checked, &statements, binders) {
         Ok(scope) => scope,
         Err(message) => {
@@ -1405,17 +1392,14 @@ impl<P: DeclaredParam> Callable<'_, P> {
         if captures {
             return refuse("frame.captures");
         }
-        let seam = &Seam::new(ctx);
-        let owner_binders = owner
-            .map_or(Ok(Vec::new()), |owner| owner.binders(seam, input.checked))
-            .map_err(failed)?;
+        let owner_binders = owner.map(|owner| owner.binders(ctx, input.checked));
         let convention = receiver.and_then(|Receiver(convention)| convention);
         let out_self = convention == Some(ArgConvention::Out);
         let receiver_ty = match (receiver, owner) {
             (None, _) => None,
-            (Some(_), Some(owner)) => Some(match signature.receiver {
-                Some(receiver) => receiver,
-                None => owner.self_type(ctx, &owner_binders).map_err(failed)?,
+            (Some(_), Some(owner)) => signature.receiver.or_else(|| {
+                let binders = owner_binders.as_ref()?;
+                Some(owner.self_type(ctx, binders))
             }),
             (Some(_), None) => return Err(failed("has a receiver but no owner".to_string())),
         };
@@ -1518,16 +1502,12 @@ impl<P: DeclaredParam> Callable<'_, P> {
         let scope = if let Some(scope) = scope {
             scope
         } else {
-            let declared = signature.param_decls(&Seam::new(ctx)).map_err(failed)?;
-            ClosureScope::of_unit(
-                ctx,
-                input.checked,
-                statements,
-                EnclosingBinders::of(
-                    value_and_type_binders(&owner_binders).chain(value_and_type_binders(&declared)),
-                ),
-            )
-            .map_err(failed)?
+            let enclosing = owner_binders.map_or_else(
+                || EnclosingBinders::new(ctx),
+                |list| EnclosingBinders::of(ctx, &list),
+            );
+            let binders = enclosing.with(ctx, &signature.param_list(ctx));
+            ClosureScope::of_unit(ctx, input.checked, statements, binders).map_err(failed)?
         };
         Ok(Frame {
             name: symbol.to_string(),
@@ -1564,10 +1544,7 @@ fn unit_functions(
     let checked = input.checked;
     Some(match UnitFrame::of(unit, checked)? {
         UnitFrame::Function(def) => {
-            let binders = match function_binders(&Seam::new(ctx), &def.signature) {
-                Ok(binders) => binders,
-                Err(message) => return Some(vec![failed(&def.symbol, message)]),
-            };
+            let binders = function_binders(ctx, &def.signature);
             let sites = def
                 .params
                 .iter()
@@ -1599,19 +1576,9 @@ fn unit_functions(
         UnitFrame::Requirement {
             trait_name, method, ..
         } => {
-            let binders = match requirement_binders(&Seam::new(ctx), trait_name, method) {
-                Ok(binders) => binders,
-                Err(message) => return Some(vec![failed(&method.symbol, message)]),
-            };
+            let binders = requirement_binders(ctx, trait_name, method);
             // A requirement's defaults are typed at the trait's own `Self`.
-            let owner = MemberOwner::Trait {
-                module: None,
-                name: trait_name,
-            };
-            let self_type = match owner.self_type(ctx, &[]) {
-                Ok(self_type) => self_type,
-                Err(message) => return Some(vec![failed(&method.symbol, message)]),
-            };
+            let self_type = TraitDeclaration::self_handle(ctx, trait_name);
             let sites: Vec<_> = method
                 .params
                 .iter()
@@ -1625,35 +1592,25 @@ fn unit_functions(
                     ty: method
                         .signature
                         .default_param(position)
-                        .map(|ty| AstType(replace_abstract_self(ctx, ty.0, self_type.0))),
+                        .map(|ty| AstType(replace_abstract_self(ctx, ty.0, self_type))),
                 })
                 .collect();
             emit_defaults(ctx, input, sites.into_iter())
         }
         UnitFrame::Fieldwise(structure) => {
             let parameters = structure.fieldwise_parameters();
-            let symbol = format!("{}.__init__", structure.declaration.name);
-            let declared = match structure.param_decls(&Seam::new(ctx)) {
-                Ok(declared) => declared,
-                Err(message) => return Some(vec![failed(&symbol, message)]),
-            };
-            let owner = SynthesizedOwner::of(&structure, &declared);
+            let owner = SynthesizedOwner::of(ctx, &structure);
             let frame = fieldwise_frame(ctx, input, &owner, &parameters);
-            emit_frame(ctx, input, &symbol, frame)
+            frame.emit(ctx, input)
         }
         UnitFrame::Lifecycle(structure, member) => {
-            let symbol = member.symbol(&structure.declaration.name);
-            let declared = match structure.param_decls(&Seam::new(ctx)) {
-                Ok(declared) => declared,
-                Err(message) => return Some(vec![failed(&symbol, message)]),
-            };
-            let owner = SynthesizedOwner::of(&structure, &declared);
+            let owner = SynthesizedOwner::of(ctx, &structure);
             let frame = lifecycle_frame(ctx, input, &owner, &structure.fields(), member);
-            emit_frame(ctx, input, &symbol, frame)
+            frame.emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
             let cfg = Cfg::build_checked_fn(ctx, checked, &[], &[root]);
-            match ComptimeThunks::of(ctx, &cfg, MODULE_INITIALIZER, &EnclosingBinders::default()) {
+            match ComptimeThunks::of(ctx, &cfg, MODULE_INITIALIZER, &EnclosingBinders::new(ctx)) {
                 Ok(thunks) => emit_thunks(ctx, input, &thunks, &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],
             }
@@ -1668,13 +1625,7 @@ fn member_functions<P: DeclaredParam>(
     owner: MemberOwner<'_>,
     member: &StructMember<'_, P>,
 ) -> Vec<Emitted> {
-    let seam = &Seam::new(ctx);
-    let binders = (owner.binders(seam, input.checked))
-        .and_then(|owner| member_binders(seam, &owner, member.signature));
-    let binders = match binders {
-        Ok(binders) => binders,
-        Err(message) => return vec![failed(member.lowered, message)],
-    };
+    let binders = member_binders(ctx, input.checked, owner, member.signature);
     let sites = member
         .params
         .iter()

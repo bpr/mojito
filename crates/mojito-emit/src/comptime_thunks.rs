@@ -9,9 +9,17 @@
 //! builds an op of it ([`ComptimeThunks::of`]), and the declaration pass
 //! before any body ([`ComptimeThunks::declared`]).
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::kgen::param::boolean::read_binder;
+use mojito_dialect::kgen::param::domain::holds_value;
+use mojito_dialect::kgen::param::operator::{self, infix};
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+use mojito_dialect::kgen::param::{ParamAttr, ParamKey, PayloadNode, list};
+use mojito_dialect::kgen::param_list::ParamList;
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::SimdWidthSlot;
 use pliron::context::Context;
+use pliron::printable::Printable;
 use std::collections::{HashMap, HashSet};
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -22,10 +30,8 @@ use mojito_checked::checked::{
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_hir::hir::Cfg;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
-use mojito_types::ct::CtValue;
 use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
-use mojito_types::types::{ParamDecl, simd_length_image};
+use mojito_types::param_expr::ParamOp;
 
 use crate::binders::{EnclosingBinders, comptime_binding_value};
 use crate::declare::LiftedThunk;
@@ -64,7 +70,7 @@ pub struct ComptimeThunks {
     evaluated: Vec<EvaluatedBinding>,
     /// The body's local bindings of a parameter expression, and its
     /// `comptime for` variables ([`Self::bound_value`]).
-    bound_values: Vec<(OwnerId, ParamExpr)>,
+    bound_values: Vec<(OwnerId, ParamKey)>,
     /// The binders in scope at each block of the body, one entry per
     /// distinct set: the owner's, and those under each nest of `comptime
     /// for` loops.
@@ -163,7 +169,7 @@ impl ComptimeThunks {
 
     /// The expression the local `comptime` binding or `comptime for`
     /// variable `owner` denotes.
-    pub fn bound_value(&self, owner: OwnerId) -> Option<ParamExpr> {
+    pub fn bound_value(&self, owner: OwnerId) -> Option<ParamKey> {
         comptime_binding_value(&self.bound_values, owner)
     }
 
@@ -198,20 +204,20 @@ impl ComptimeThunks {
     /// of the function this body lifts for it, or an expression that applies
     /// one (`lt(4, h(n))`). `None` inside that function, which computes the
     /// expression.
-    pub fn application(&self, node: &CheckedExpr) -> Option<ParamExpr> {
+    pub fn application(&self, ctx: &Context, node: &CheckedExpr) -> Option<ParamKey> {
         match &node.op {
             CheckedOp::ParamConstant {
                 value,
                 lifted: Some(_),
                 ..
-            } => self.applied(value),
+            } => self.applied(ctx, value.key()),
             _ => None,
         }
     }
 
     /// The parameter expression node `id` of the body `cfg` holds is over
     /// `binders`, through the shared typed builder: names resolve here, and
-    /// operator semantics and canonical form are [`ParamContext`]'s. A
+    /// operator semantics and canonical form are [`operator`]'s. A
     /// lifted expression's constant, under its consumer's uses, is its
     /// expression, carrying the application. `None` for an expression the
     /// parameter domain does not express.
@@ -221,7 +227,7 @@ impl ComptimeThunks {
         cfg: &Cfg,
         id: CheckedNodeId,
         binders: &EnclosingBinders,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         let tables = &cfg.checked;
         // A literal's materialization denotes the literal's value.
         let core = tables.expression(tables.core(id))?;
@@ -234,7 +240,7 @@ impl ComptimeThunks {
             return self.operation(ctx, cfg, core, None, binders);
         };
         let node = tables.expression(tables.core(*operand))?;
-        self.operation(ctx, cfg, node, Some(value), binders)
+        self.operation(ctx, cfg, node, Some(value.key()), binders)
     }
 
     /// The bindings and lifted functions of the body `body` of `tables`
@@ -289,16 +295,15 @@ impl ComptimeThunks {
                     // iterator, which the body's parameter arguments and the
                     // functions lifted in it read.
                     if let Some(owner) = statement.binding {
-                        self.bound_values
-                            .push((owner, iteration.next_value.clone()));
+                        self.bound_values.push((owner, iteration.next_value.key()));
                     }
                     let index = LoopIndex::of(ctx, iteration, statement.binding);
-                    let inner = binders.with_loops(&Seam::new(ctx), &[index])?;
+                    let inner = binders.with_loops(ctx, &[index]);
                     self.enter_scope(&inner);
                     self.bind(ctx, (tables, cfg), body, &inner, live)?;
                 }
                 op => {
-                    for body in op.lowered_bodies() {
+                    for body in op.lowered_bodies(ctx) {
                         self.bind(ctx, (tables, cfg), body, binders, live)?;
                     }
                 }
@@ -347,7 +352,8 @@ impl ComptimeThunks {
             let Some(ty) = node.ty else {
                 return Ok(());
             };
-            let request = self.display_request(name, (value, ty), sequence, binders)?;
+            let request =
+                self.display_request(ctx, name, (value, ty), (sequence.key(), binders))?;
             self.requests.push(request);
             self.evaluated.push(evaluated);
             self.displays.push(DisplayBinding {
@@ -366,7 +372,7 @@ impl ComptimeThunks {
             return Ok(());
         };
         match denotes
-            .clone()
+            .map(TableParam::key)
             .or_else(|| self.bound_expression(ctx, cfg, node, binders))
         {
             Some(denoted) => self.bound_values.push((owner, denoted)),
@@ -383,10 +389,10 @@ impl ComptimeThunks {
         cfg: &Cfg,
         node: &CheckedExpr,
         binders: &EnclosingBinders,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         // An `Int` or a `Bool` read off a display binding (`comptime e =
         // L[1]`), or one the check lifted (`comptime b = n > 2`).
-        if let Some(application) = self.application(node) {
+        if let Some(application) = self.application(ctx, node) {
             return Some(application);
         }
         // A literal a vector annotation splats (`comptime v: SIMD[DType.int32,
@@ -413,35 +419,24 @@ impl ComptimeThunks {
     /// argument order.
     fn display_request(
         &self,
+        ctx: &Context,
         name: &str,
         (value, ty): (CheckedNodeId, AstType),
-        sequence: &ParamExpr,
-        binders: &EnclosingBinders,
+        (sequence, binders): (ParamKey, &EnclosingBinders),
     ) -> Result<ThunkRequest, String> {
-        let ParamKind::Apply { function, args, .. } = sequence.kind() else {
+        let PayloadNode::Apply { function, args, .. } = &sequence.get(ctx).node else {
             return Err(format!(
-                "comptime display `{name}` denotes `{sequence}`, not an application"
+                "comptime display `{name}` denotes `{}`, not an application",
+                ParamAttr(sequence).disp(ctx)
             ));
         };
-        let declarations = args
-            .iter()
-            .map(|arg| {
-                arg.as_decl_ref()
-                    .and_then(|reference| {
-                        binders
-                            .declarations
-                            .iter()
-                            .find(|declaration| declaration.binder().id == reference.id)
-                    })
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!(
-                            "comptime display `{name}` is applied to `{arg}`, which is no \
-                             binder in scope"
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let declarations =
+            arguments_declared(ctx, args, &[&binders.declarations]).map_err(|argument| {
+                format!(
+                    "comptime display `{name}` is applied to `{}`, which is no binder in scope",
+                    ParamAttr(argument).disp(ctx)
+                )
+            })?;
         Ok(self.request(function, value, ty, (declarations, binders)))
     }
 
@@ -452,7 +447,7 @@ impl ComptimeThunks {
         name: &str,
         node: CheckedNodeId,
         ty: AstType,
-        (declarations, scope): (Vec<ParamDecl>, &EnclosingBinders),
+        (declarations, scope): (ParamList, &EnclosingBinders),
     ) -> ThunkRequest {
         ThunkRequest {
             name: name.to_string(),
@@ -469,13 +464,14 @@ impl ComptimeThunks {
     }
 
     fn enter_scope(&mut self, binders: &EnclosingBinders) {
+        let entered = binders.declarations.generator();
         let known = |scope: &EnclosingBinders| {
-            scope.declarations.len() == binders.declarations.len()
-                && scope
-                    .declarations
-                    .iter()
-                    .zip(&binders.declarations)
-                    .all(|(known, entered)| known.binder().id == entered.binder().id)
+            let scope = scope.declarations.generator();
+            scope
+                .decls
+                .iter()
+                .map(DeclExtra::id)
+                .eq(entered.decls.iter().map(DeclExtra::id))
         };
         if !self.scopes.iter().any(known) {
             self.scopes.push(binders.clone());
@@ -503,7 +499,8 @@ impl ComptimeThunks {
             let Some(node) = tables.expression(node) else {
                 continue;
             };
-            let ParamKind::Apply { function, args, .. } = application.kind() else {
+            let application = application.get(ctx);
+            let PayloadNode::Apply { function, args, .. } = &application.node else {
                 continue;
             };
             // A call the check applied by the callee's own name lifts
@@ -520,26 +517,14 @@ impl ComptimeThunks {
             }
             // A display constant's function returns the display at its own
             // type, whatever list the application denotes.
-            let Some(ty) = (match application.meta().as_value() {
-                Some(ty) => Seam::new(ctx).handle(ty).ok(),
-                None => node.ty,
-            }) else {
+            let applied = holds_value(ctx, application.ty).then_some(AstType(application.ty));
+            let Some(ty) = applied.or(node.ty) else {
                 continue;
             };
             // A callable binder is an argument like any other value binder:
             // the function takes it as a parameter and calls its constant.
             let declared = |scope: &EnclosingBinders| {
-                args.iter()
-                    .map(|arg| {
-                        let reference = arg.as_decl_ref()?;
-                        scope
-                            .declarations
-                            .iter()
-                            .chain(&scope.callables)
-                            .find(|declaration| declaration.binder().id == reference.id)
-                            .cloned()
-                    })
-                    .collect::<Option<Vec<_>>>()
+                arguments_declared(ctx, args, &[&scope.declarations, &scope.callables]).ok()
             };
             let Some((scope, declarations)) = self
                 .scopes
@@ -555,10 +540,10 @@ impl ComptimeThunks {
     }
 
     /// `application`, unless it applies the function the body is of.
-    fn applied(&self, application: &ParamExpr) -> Option<ParamExpr> {
-        let own = matches!(application.kind(),
-            ParamKind::Apply { function, .. } if *function == self.owner);
-        (!own).then(|| application.clone())
+    fn applied(&self, ctx: &Context, application: ParamKey) -> Option<ParamKey> {
+        let own = matches!(&application.get(ctx).node,
+            PayloadNode::Apply { function, .. } if *function == self.owner);
+        (!own).then_some(application)
     }
 
     /// [`Self::denotation`] of `node`, which the check lifted as `lifted`
@@ -568,25 +553,26 @@ impl ComptimeThunks {
         ctx: &Context,
         cfg: &Cfg,
         node: &CheckedExpr,
-        lifted: Option<&ParamExpr>,
+        lifted: Option<ParamKey>,
         binders: &EnclosingBinders,
-    ) -> Option<ParamExpr> {
-        let context = ParamContext::shared();
+    ) -> Option<ParamKey> {
         // A compile-time query the check recorded (`Self.Ts.length`, a
         // `comptime for` index) is its parameter expression.
         if let CheckedOp::ParamConstant { value, .. } = &node.op {
-            return Some(value.clone());
+            return Some(value.key());
         }
-        if let Some(value) = lifted.and_then(|lifted| self.applied(lifted)) {
+        if let Some(value) = lifted.and_then(|lifted| self.applied(ctx, lifted)) {
             return Some(value);
         }
         let operand = |id| self.operand(ctx, cfg, id, binders);
         match &node.op {
-            CheckedOp::Int(value) => context.constant(CtValue::IntLiteral(value.clone())).ok(),
+            CheckedOp::Int(value) => {
+                constant_of(ctx, PayloadValue::IntLiteral(value.to_string())).ok()
+            }
             // A binder, or a local `comptime` binding of an expression over
             // them, which a lifted function's binders carry.
             CheckedOp::Identifier(name, _) => binders
-                .value(cfg.spelling(node.id, name), false)
+                .value(ctx, cfg.spelling(node.id, name), false)
                 .or_else(|| {
                     let owner = node.binding?;
                     binders
@@ -599,9 +585,11 @@ impl ComptimeThunks {
                         if cfg.spelling(object.id, name) == "Self")
                 }) =>
             {
-                binders.value(field, true)
+                binders.value(ctx, field, true)
             }
-            CheckedOp::Prefix(PrefixOp::Neg, value, ..) => context.neg(&operand(*value)?).ok(),
+            CheckedOp::Prefix(PrefixOp::Neg, value, ..) => {
+                operator::get(ctx, ParamOp::Neg, &[operand(*value)?]).ok()
+            }
             CheckedOp::Infix(
                 op @ (InfixOp::Add
                 | InfixOp::Sub
@@ -613,7 +601,7 @@ impl ComptimeThunks {
                 left,
                 right,
                 ..,
-            ) => context.infix(*op, &operand(*left)?, &operand(*right)?).ok(),
+            ) => infix(ctx, *op, operand(*left)?, operand(*right)?).ok(),
             _ => None,
         }
     }
@@ -627,7 +615,7 @@ impl ComptimeThunks {
         cfg: &Cfg,
         id: CheckedNodeId,
         binders: &EnclosingBinders,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         let tables = &cfg.checked;
         let value = self.denotation(ctx, cfg, id, binders)?;
         let id = tables.unlifted(id);
@@ -645,7 +633,7 @@ impl ComptimeThunks {
         if !converts {
             return Some(value);
         }
-        simd_length_image(&ParamContext::shared(), &value).ok()
+        list::lane_count(ctx, value).ok()
     }
 }
 
@@ -669,6 +657,29 @@ impl ThunkRequest {
         statements.reverse();
         statements
     }
+}
+
+/// The parameter of `lists` each of `args`, the arguments of a lifted
+/// function's application, reads, with its `where` clauses, in their order.
+///
+/// # Errors
+///
+/// The argument that reads none.
+fn arguments_declared(
+    ctx: &Context,
+    args: &[ParamKey],
+    lists: &[&ParamList],
+) -> Result<ParamList, ParamKey> {
+    let mut declared = ParamList::new(ctx);
+    for argument in args {
+        let read = read_binder(ctx, *argument).ok_or(*argument)?;
+        let own = (lists.iter())
+            .map(|list| list.filtered(ctx, |param| param.is(read)))
+            .find(|own| !own.is_empty())
+            .ok_or(*argument)?;
+        declared.extend(own.generator());
+    }
+    Ok(declared)
 }
 
 /// The checked bindings the name nodes at and under node `node` read.
@@ -699,7 +710,7 @@ fn lifted_applications(
     tables: &CheckedTables,
     body: &[CheckedStmtId],
     live: &HashSet<CheckedStmtId>,
-) -> Vec<(CheckedNodeId, ParamExpr)> {
+) -> Vec<(CheckedNodeId, ParamKey)> {
     let mut found = Vec::new();
     let mut iterations = HashMap::new();
     tables.walk(body, &mut |reached| match reached {
@@ -713,7 +724,7 @@ fn lifted_applications(
                 iteration: Some(iteration),
                 ..
             } => {
-                iterations.insert(tables.core(*iter), iteration.initial.clone());
+                iterations.insert(tables.core(*iter), iteration.initial.key());
                 WalkResult::Advance
             }
             _ => WalkResult::Advance,
@@ -725,7 +736,7 @@ fn lifted_applications(
                 ..
             } = &node.op
             {
-                found.push((*operand, value.clone()));
+                found.push((*operand, value.key()));
             }
             found.extend(
                 iterations

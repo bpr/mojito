@@ -129,10 +129,10 @@ impl Checker<'_> {
         }
         let op = match (name, index) {
             (POP_ARRAY_GET, Some(index)) => MlirOpKind::ArrayGet {
-                index: held(self.seam.param(index))?,
+                index: index.into(),
             },
             (POP_ARRAY_REPLACE, Some(index)) => MlirOpKind::ArrayReplace {
-                index: held(self.seam.param(index))?,
+                index: index.into(),
             },
             _ => MlirOpKind::ArrayRepeat,
         };

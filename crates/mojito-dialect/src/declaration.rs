@@ -6,6 +6,9 @@
 //! its explicit-destruction obligation, a parameter's constant default, and a
 //! callable's loan-transfer effects.
 
+use crate::kgen::param::PayloadBinder;
+use crate::kgen::param_list::Parameter;
+use crate::kgen::types::{ParamType, ParamTypeBody};
 use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, Expr, ExprKind, PrefixOp};
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_common::error::TypeError;
@@ -19,6 +22,8 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ApplicationArgument, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, substitute_origin_params,
 };
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -655,6 +660,12 @@ impl TraitDeclaration {
         }
     }
 
+    /// [`Self::self_binder`] as a parameter list declares it.
+    pub fn self_parameter(ctx: &Context, name: &str) -> Parameter {
+        let binder = Self::self_binder(name).binder();
+        Parameter::of_type(ctx, &binder, vec![name.to_string()])
+    }
+
     /// The type trait `name`'s members name `Self` by: its
     /// [`Self::self_binder`]'s parameter type.
     pub fn self_type(name: &str) -> Ty {
@@ -665,6 +676,17 @@ impl TraitDeclaration {
             trait_param: None,
         }
         .into()
+    }
+
+    /// [`Self::self_type`] as the dialects hold it.
+    pub fn self_handle(ctx: &Context, name: &str) -> TypeHandle {
+        let own = ParamTypeBody::Binder {
+            binder: PayloadBinder::from_ref(&Self::self_binder(name).binder()),
+            bounds: vec![name.to_string()],
+            callable_bound: None,
+            trait_param: None,
+        };
+        ParamType::get(ctx, own).into()
     }
 
     /// `Copyable`'s initializer requirement, `__init__(out self, *, copy:

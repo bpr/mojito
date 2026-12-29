@@ -736,136 +736,6 @@ pub fn simd_length_of_image(lanes: &ParamExpr) -> Option<&ParamExpr> {
         .then_some(base)
 }
 
-/// An operation's index attribute: a known position, or a parameter expression
-/// of a template that each instantiation closes. Concrete ops hold only
-/// `Known`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum IndexAttr {
-    Known(usize),
-    Expr(ParamExpr),
-}
-
-/// The alternative a `Variant` storage operation selects: the index
-/// attribute upstream's `pop.variant` operations take, computed by
-/// `_get_type_index[T, *Ts]()`.
-///
-/// An operation in a template over the variant's pack, or over a method's
-/// own type parameter, keeps that query, which each instantiation closes;
-/// one naming no alternative fails the instance, as upstream's
-/// `Variant._check[T]()` does.
-pub type VariantIndex = IndexAttr;
-
-/// The field a `kgen.struct.gep` addresses.
-///
-/// A template's index is a parameter (`reflect[T].field_ref[idx]`'s `idx`,
-/// or a `comptime for` variable), which each instantiation closes, as
-/// upstream's `lit.ref.struct.ger` at a parameter index lowers.
-pub type FieldIndex = IndexAttr;
-
-impl IndexAttr {
-    pub const fn known(&self) -> Option<usize> {
-        match self {
-            Self::Known(index) => Some(*index),
-            Self::Expr(_) => None,
-        }
-    }
-
-    pub const fn is_symbolic(&self) -> bool {
-        matches!(self, Self::Expr(_))
-    }
-
-    /// Whether two operations may select the same alternative: two
-    /// distinct known positions never do, and a symbolic one may fold to
-    /// any position (two binders may bind one type, and a pack may repeat
-    /// one).
-    pub fn may_equal(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Known(left), Self::Known(right)) => left == right,
-            _ => true,
-        }
-    }
-}
-
-impl fmt::Display for IndexAttr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Known(index) => write!(f, "{index}"),
-            Self::Expr(expr) => write!(f, "{expr}"),
-        }
-    }
-}
-
-/// A lane gather's mask (`pop.simd.shuffle`'s mask parameter): result lane
-/// `i` reads lane `mask[i]` of the source lanes, the first operand's
-/// followed by the second's.
-///
-/// A `pop.simd.shuffle` op's mask a template computes from its parameters
-/// (`_shuffle_list`'s, which `shuffle` and `join` reach) is an `Attribute`,
-/// which each instance closes and the op's verifier judges. Concrete ops hold
-/// only `Known`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum LaneMask {
-    Known(Vec<usize>),
-    /// A `pop.simd.shuffle` mask a template computes from its parameters
-    /// (`_shuffle_list`'s `mask._array`), a `!pop.array` attribute
-    /// each instance closes ([`Self::attribute_lanes`]).
-    Attribute(ParamExpr),
-}
-
-impl LaneMask {
-    pub fn known(&self) -> Option<&[usize]> {
-        match self {
-            Self::Known(mask) => Some(mask),
-            Self::Attribute(_) => None,
-        }
-    }
-
-    pub const fn is_symbolic(&self) -> bool {
-        !matches!(self, Self::Known(_))
-    }
-
-    /// The lanes of the closed `pop.simd.shuffle` mask attribute `value`: a
-    /// `#pop.array` of `index` elements, each a single-field struct lowered
-    /// to its field down to an `index` (an `Array[SIMDLength, n]`'s
-    /// storage), as the pin lowers a struct attribute before its verifier
-    /// reads the mask. `None` when an element lowers to no `index` (an
-    /// `Int`, `!pop.scalar<index>` at the pin).
-    pub fn attribute_lanes(value: &CtValue) -> Option<Vec<usize>> {
-        fn lane(mut element: &CtValue) -> Option<usize> {
-            loop {
-                match element {
-                    CtValue::Index(lane) => return usize::try_from(*lane).ok(),
-                    CtValue::Struct { fields, .. } if fields.len() == 1 => {
-                        element = &fields[0].1;
-                    }
-                    _ => return None,
-                }
-            }
-        }
-        let CtValue::PopArray { elements, .. } = value else {
-            return None;
-        };
-        elements.iter().map(lane).collect()
-    }
-
-    /// The parameter expressions the mask reads.
-    pub fn expressions(&self) -> Vec<&ParamExpr> {
-        match self {
-            Self::Known(_) => Vec::new(),
-            Self::Attribute(value) => vec![value],
-        }
-    }
-}
-
-impl fmt::Display for LaneMask {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Known(mask) => write!(f, "{mask:?}"),
-            Self::Attribute(value) => write!(f, "attribute({value})"),
-        }
-    }
-}
-
 /// A scalar kind the compiler builds in: the width-one `SIMD` applications
 /// `Int`, `UInt`, and `Float64`, `Bool`, and the three literal types.
 ///
@@ -4769,21 +4639,6 @@ impl ParamDecl {
         self.value_element_ty().is_some_and(Ty::is_function)
     }
 
-    /// Whether a call by name reads this binder as its parameter constant:
-    /// a value binder with a callable default, or one of callables that is
-    /// neither a value pack nor a pack's list binder.
-    pub fn is_callable_binder(&self) -> bool {
-        match self {
-            Self::Value {
-                callable_default, ..
-            } => {
-                callable_default.is_some()
-                    || (self.binds_callables() && !self.is_value_pack() && !self.is_pack_list())
-            }
-            Self::Type { .. } | Self::Origin { .. } => false,
-        }
-    }
-
     /// The reference a use of this binder carries: its identity with its
     /// spelling attached.
     ///
@@ -7908,7 +7763,7 @@ pub fn rewrite_tyargs(
 }
 
 /// [`rewrite_tyargs`] over a function reference's applied arguments.
-pub fn rewrite_func_ref(
+fn rewrite_func_ref(
     function: &crate::ct::FuncSymbolRef,
     rewrite: &mut dyn TyRewrite,
 ) -> Result<crate::ct::FuncSymbolRef, ParamError> {
@@ -7923,7 +7778,7 @@ pub fn rewrite_func_ref(
 
 /// [`rewrite_ty`] over a compile-time value: embedded types, a function
 /// symbol's arguments, and every aggregate child.
-pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtValue, ParamError> {
+fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtValue, ParamError> {
     let all = |values: &[CtValue], rewrite: &mut dyn TyRewrite| {
         values
             .iter()
@@ -9068,10 +8923,7 @@ fn substitute_address_space(slot: &AddressSpaceSlot, subst: &TySubst) -> Address
 
 /// [`rewrite_ty`] over a binder declaration: its type, callable bound,
 /// and defaults. Its constraints pass through.
-pub fn rewrite_decl(
-    decl: &ParamDecl,
-    rewrite: &mut dyn TyRewrite,
-) -> Result<ParamDecl, ParamError> {
+fn rewrite_decl(decl: &ParamDecl, rewrite: &mut dyn TyRewrite) -> Result<ParamDecl, ParamError> {
     let optional = |ty: &Option<Ty>, rewrite: &mut dyn TyRewrite| {
         ty.as_ref().map(|ty| rewrite_ty(ty, rewrite)).transpose()
     };

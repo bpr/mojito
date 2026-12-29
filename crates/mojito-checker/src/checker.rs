@@ -43,7 +43,7 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::domain::{dtype_constant, holds_value, known_dtype, value_type};
 use mojito_dialect::kgen::param::operator::closed_value;
-use mojito_dialect::kgen::param::order::{same_argument, same_origin, same_type};
+use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_type};
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
@@ -71,8 +71,8 @@ use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ScalarKind, SimdDtype, Ty, VariantIndex, array_element, array_type, contains_infer,
-    dict_elements, list_element, tuple_elements, tuple_type as nominal_tuple_type,
+    ScalarKind, Ty, array_element, array_type, contains_infer, dict_elements, list_element,
+    tuple_elements, tuple_type as nominal_tuple_type,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
@@ -101,7 +101,7 @@ use mojito_ast::call::{
 };
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
-use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamOp, ParamRef};
+use mojito_types::param_expr::{ParamError, ParamId, ParamOp, ParamRef};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
@@ -295,7 +295,7 @@ fn check_program_carrying(
                 callable,
             });
         }
-        previous = Some(checker.into_carry()?);
+        previous = Some(checker.into_carry());
     };
     // A package build exports its interfaces; an importer's check exports
     // nothing.
@@ -322,7 +322,7 @@ fn check_program_carrying(
         checker.conformance_facts()?
     };
     let _carry = timing::span("carry");
-    checker.into_handoff(explicit_destroy_types, conformances)
+    Ok(checker.into_handoff(explicit_destroy_types, conformances))
 }
 
 mod argument_memo;
@@ -3468,7 +3468,7 @@ impl<'c> Checker<'c> {
     fn expect_bool(&self, expr: &Expr, context: &str) -> Result<(), TypeError> {
         let ty = self.infer(expr)?;
         let tested = self.condition_truthiness(ty, context)?;
-        if self.record_constant_condition(expr)? {
+        if self.record_constant_condition(expr) {
             return Ok(());
         }
         if tested {
@@ -3479,15 +3479,15 @@ impl<'c> Checker<'c> {
 
     /// Record condition `expr` as the `Bool` constant it always is
     /// ([`Self::constant_condition`]). Whether it is one.
-    fn record_constant_condition(&self, expr: &Expr) -> Result<bool, TypeError> {
+    fn record_constant_condition(&self, expr: &Expr) -> bool {
         let Some(value) = self.constant_condition(expr) else {
-            return Ok(false);
+            return false;
         };
         let span = expr.source_span();
         let value = bool_constant(self.ctx, BoolDomain::Bool, value);
-        self.record_param_read(span.clone(), value, None)?;
+        self.record_param_read(span.clone(), value, None);
         self.record_at(span).ty = Some(AstType::bool(self.ctx));
-        Ok(true)
+        true
     }
 
     /// Record truthiness test `operand`, of type `ty` other than `Bool`, as

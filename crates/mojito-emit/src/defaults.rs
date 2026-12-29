@@ -29,7 +29,7 @@ use mojito_checked::checked::CheckedKwArg;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
-use mojito_dialect::kgen::constant::{Constant, ParamConstantOp, import_constant};
+use mojito_dialect::kgen::constant::{Constant, ParamConstantOp};
 use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
@@ -453,7 +453,7 @@ impl Emitter<'_> {
         else {
             let literal_ty = literal_type(ctx, default);
             let constant = literal_constant(ctx, default).map_err(|error| self.failed(&error))?;
-            let literal = self.filled_constant(ctx, (literal_ty, &constant), location)?;
+            let literal = self.filled_constant(ctx, (literal_ty, &constant), location);
             return Ok(self.materialize_filled(ctx, literal, (literal_ty, ty), location));
         };
         let at = match parameter {
@@ -477,9 +477,9 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (ty, constant): (TypeHandle, &Const),
         location: &SourceSpan,
-    ) -> Result<(Value, usize), EmitError> {
-        let attribute = import_constant(ctx, constant, ty).map_err(|error| self.failed(&error))?;
-        Ok(self.filled_attribute(ctx, (ty, attribute), location))
+    ) -> (Value, usize) {
+        let attribute = Constant::of(ctx, constant, ty);
+        self.filled_attribute(ctx, (ty, attribute), location)
     }
 
     /// [`Self::filled_constant`] of the constant `attribute`.

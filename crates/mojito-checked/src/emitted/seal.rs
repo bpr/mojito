@@ -15,6 +15,7 @@
 //! order.
 
 use super::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedStmt, Unsealed, substituted};
+use crate::ast_type::TableParam;
 use crate::checked::{
     CheckedCommand, CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedCondition,
     CheckedDef, CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase, CheckedMethod,
@@ -29,7 +30,6 @@ use crate::checked::{
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::param_expr::ParamExpr;
 use pliron::context::Context;
 use std::cell::RefCell;
 
@@ -371,7 +371,7 @@ impl<'a> Seal<'a> {
                 .iter()
                 .rposition(|op| !op.is_consumer_use())
                 .map_or(0, |last| last + 1);
-            (application.clone(), ops.split_off(kept))
+            (*application, ops.split_off(kept))
         });
         let mut outer = self.implicit(id, ops);
         if let Some((application, uses)) = uses {
@@ -904,8 +904,8 @@ impl<'a> Seal<'a> {
                 name: name.clone(),
                 where_clauses: where_clauses.clone(),
                 value: *value,
-                denotes: facts.comptime_value.as_deref().cloned(),
-                display: facts.comptime_display.as_deref().cloned(),
+                denotes: facts.comptime_value.as_deref().copied(),
+                display: facts.comptime_display.as_deref().copied(),
             },
             CheckedStmtOp::ComptimeAssert { cond, message, .. } => CheckedStmtOp::ComptimeAssert {
                 cond: *cond,
@@ -915,7 +915,7 @@ impl<'a> Seal<'a> {
                     self.expression_facts(message)
                         .comptime_value
                         .as_deref()
-                        .cloned()
+                        .copied()
                 }),
                 fails: self.expression_facts(*cond).failing_assertion,
             },
@@ -1046,8 +1046,8 @@ impl<'a> Seal<'a> {
     /// The `Bool` parameter value the check recorded for the compile-time
     /// test whose condition is the emitted node `slot`: the `i1` attribute
     /// of the op testing it.
-    fn comptime_condition(&self, slot: CheckedNodeId) -> Option<ParamExpr> {
-        self.expression_facts(slot).comptime_condition.clone()
+    fn comptime_condition(&self, slot: CheckedNodeId) -> Option<TableParam> {
+        self.expression_facts(slot).comptime_condition
     }
 
     fn expression_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {

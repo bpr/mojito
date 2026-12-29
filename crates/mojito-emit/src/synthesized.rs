@@ -7,7 +7,7 @@
 //! None has checked statements, so the frame carries what each field takes
 //! ([`SynthesizedBody`]) and the body is built from that.
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, TableParams};
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::{Context, Ptr};
@@ -30,7 +30,6 @@ use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_hir::hir::Cfg;
-use mojito_types::types::ParamDecl;
 
 use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
@@ -46,35 +45,25 @@ pub struct SynthesizedBody {
     location: SourceSpan,
 }
 
-/// The struct a synthesized member is of: its name, its compile-time
-/// parameters, and its location.
+/// The struct a synthesized member is of: its name, its own `Self`, and its
+/// location.
 pub struct SynthesizedOwner<'a> {
     pub name: &'a str,
-    pub parameters: &'a [ParamDecl],
+    pub self_type: AstType,
     pub location: &'a SourceSpan,
 }
 
 impl<'a> SynthesizedOwner<'a> {
-    /// The checked struct `structure`, whose list declares `parameters`.
-    pub fn of(structure: &'a SynthesizedStruct<'_>, parameters: &'a [ParamDecl]) -> Self {
+    /// The checked struct `structure`.
+    pub fn of(ctx: &Context, structure: &'a SynthesizedStruct<'_>) -> Self {
+        let name = &structure.declaration.name;
+        let parameters = TableParams::of_recorded(ctx, structure.parameters).list(ctx);
+        let owner = MemberOwner::Struct { module: None, name };
         Self {
-            name: &structure.declaration.name,
-            parameters,
+            name,
+            self_type: owner.self_type(ctx, &parameters),
             location: &structure.location,
         }
-    }
-
-    /// The struct's own `Self`.
-    ///
-    /// # Errors
-    ///
-    /// Parameters no dialect holds.
-    fn self_type(&self, ctx: &Context) -> Result<AstType, String> {
-        let owner = MemberOwner::Struct {
-            module: None,
-            name: self.name,
-        };
-        owner.self_type(ctx, self.parameters)
     }
 }
 
@@ -88,7 +77,7 @@ pub fn fieldwise_frame(
     input: &EmitInput<'_>,
     owner: &SynthesizedOwner<'_>,
     parameters: &[FieldwiseParameter<'_>],
-) -> Result<Frame, String> {
+) -> Frame {
     let fields = parameters
         .iter()
         .enumerate()
@@ -125,7 +114,7 @@ pub fn lifecycle_frame(
     owner: &SynthesizedOwner<'_>,
     fields: &[(String, AstType)],
     member: SynthesizedMember,
-) -> Result<Frame, String> {
+) -> Frame {
     let step = match member {
         SynthesizedMember::Copy => Some(FieldStep::Copied),
         SynthesizedMember::Move => Some(FieldStep::Moved),
@@ -138,7 +127,7 @@ pub fn lifecycle_frame(
             .collect()
     });
     let source = member.source_parameter().map_or("self", |(name, _)| name);
-    let self_type = owner.self_type(ctx)?;
+    let self_type = owner.self_type;
     synthesized_frame(
         ctx,
         input,
@@ -310,8 +299,8 @@ fn synthesized_frame(
     (symbol, initializer): (String, bool),
     (mut names, mut types): (Vec<String>, Vec<AstType>),
     fields: Vec<(String, AstType, FieldStep)>,
-) -> Result<Frame, String> {
-    let self_type = initializer.then(|| owner.self_type(ctx)).transpose()?;
+) -> Frame {
+    let self_type = initializer.then_some(owner.self_type);
     let named_result = self_type.map(|ty| {
         let result = NamedResult {
             slot: names.len() as VarId,
@@ -328,11 +317,11 @@ fn synthesized_frame(
         }
         result
     });
-    Ok(Frame {
+    Frame {
         name: symbol,
         cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
         params: types,
-        scope: ClosureScope::default(),
+        scope: ClosureScope::synthesized(ctx),
         error: None,
         reference_params: HashSet::new(),
         read_params: HashSet::new(),
@@ -344,5 +333,5 @@ fn synthesized_frame(
             fields,
             location: owner.location.clone(),
         }),
-    })
+    }
 }

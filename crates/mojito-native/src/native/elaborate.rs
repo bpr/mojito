@@ -273,7 +273,7 @@ use mojito_dialect::pop::atomic::{
 use mojito_dialect::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, CallLlvmIntrinsicOp};
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
-use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, import_mask, known_lanes};
+use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, known_lanes, known_mask};
 use mojito_dialect::slots::signature_returns_out_self;
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
@@ -288,7 +288,7 @@ use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::types::{LaneMask, laneless_simd_message};
+use mojito_types::types::laneless_simd_message;
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver,
@@ -1874,21 +1874,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 return Ok(false);
             }
         };
-        match import_mask(self.ctx, &LaneMask::Known(lanes)) {
-            Ok(mask) => {
-                shuffle
-                    .get_operation()
-                    .deref_mut(self.ctx)
-                    .attributes
-                    .set(ATTR_KEY_MASK.clone(), mask);
-                Ok(true)
-            }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::ParameterAttribute, detail);
-                Ok(false)
-            }
-        }
+        let mask = known_mask(self.ctx, &lanes);
+        shuffle
+            .get_operation()
+            .deref_mut(self.ctx)
+            .attributes
+            .set(ATTR_KEY_MASK.clone(), mask);
+        Ok(true)
     }
 
     /// Decide the `kgen.param_assert` `assert` under `bindings` and erase

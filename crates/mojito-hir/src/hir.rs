@@ -18,11 +18,11 @@
 //! terminator jumps between blocks, and every region is one block. A local name resolves to its slot once, here, recorded per node in
 //! [`Cfg::slots`].
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
     CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, ImplicitOp, MatchEmission,
+    CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, GepIndex, ImplicitOp, MatchEmission,
     ResidualCase,
 };
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -65,7 +65,7 @@ pub struct HirPlaceProjection {
 pub enum HirPlaceProjectionKind {
     Field(String),
     Index(CheckedNodeId),
-    Variant(mojito_types::types::VariantIndex),
+    Variant(GepIndex),
 }
 
 /// One opaque checked statement, lowered whole by Stage 5.
@@ -203,7 +203,7 @@ pub enum HirInstr {
     /// every arm that completes ends in [`Terminator::ComptimeYield`]. The
     /// elaborator keeps one arm, after ownership has decided all of them.
     ComptimeIf {
-        values: Vec<Option<mojito_types::param_expr::ParamExpr>>,
+        values: Vec<Option<TableParam>>,
         arms: Vec<HirRegion>,
         orelse: HirRegion,
     },
@@ -213,8 +213,8 @@ pub enum HirInstr {
     /// The elaborator judges it per reached instance. One the check proved
     /// to fail ends its block in [`Terminator::Unreachable`].
     ComptimeAssert {
-        value: Option<mojito_types::param_expr::ParamExpr>,
-        message: Option<mojito_types::param_expr::ParamExpr>,
+        value: Option<TableParam>,
+        message: Option<TableParam>,
     },
     /// `hlcf.loop`, labeled `label` (unique in its function, as
     /// `LowerSemanticCF` numbers loops): `body` runs until a
@@ -1032,8 +1032,8 @@ impl Lower<'_> {
                 ..
             } => {
                 self.push(HirInstr::ComptimeAssert {
-                    value: value.clone(),
-                    message: denotes.clone(),
+                    value: *value,
+                    message: *denotes,
                 });
                 if *fails {
                     self.seal(Terminator::Unreachable);
@@ -1838,14 +1838,14 @@ impl Lower<'_> {
         &mut self,
         id: CheckedStmtId,
         branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
-        values: &[Option<mojito_types::param_expr::ParamExpr>],
+        values: &[Option<TableParam>],
         orelse: Option<&[CheckedStmtId]>,
     ) {
         if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
             self.push_statement(id);
             return;
         }
-        let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(values);
+        let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(self.ctx, values);
         let arms = branches
             .iter()
             .zip(taken)
@@ -1888,7 +1888,7 @@ impl Lower<'_> {
         let values = tested
             .iter()
             .filter(|case| case.condition.is_some())
-            .map(|case| case.condition_value.clone())
+            .map(|case| case.condition_value)
             .collect();
         let arms = tested
             .iter()

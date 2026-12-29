@@ -6,7 +6,7 @@
 //! whose applications are lifted. It lowers to one function (none for a
 //! constant or a requirement) and every function lifted from it.
 
-use crate::ast_type::{AstType, Seam};
+use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
     AnnotationSite, CheckedDefaultWrapper, CheckedProgram, CheckedStmtId, CheckedStmtOp,
     CheckedStruct, CheckedTables, DeclarationEffect, DeclarationSites, GenericSite, StructShell,
@@ -14,10 +14,12 @@ use crate::checked::{
 };
 use crate::package::{ProgramConstants, ProgramOverloads};
 use mojito_common::token::SyntaxId;
-use mojito_dialect::declaration::{StructDeclaration, TraitDeclaration};
+use mojito_dialect::declaration::TraitDeclaration;
+use mojito_dialect::kgen::param_list::ParamList;
+use mojito_dialect::lit::application::application;
 use mojito_dialect::package_declarations::LibraryRoot;
 use mojito_types::origin::encoding_packaged_owners;
-use mojito_types::types::{GenericConstraint, ParamDecl};
+use mojito_types::types::GenericConstraint;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -179,39 +181,38 @@ impl<'a> MemberOwner<'a> {
 
     /// The compile-time parameters enclosing its members: a struct's
     /// declared ones, a trait's `_Self`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Seam::declared`].
-    pub fn binders(
-        &self,
-        seam: &Seam<'_>,
-        checked: &CheckedProgram,
-    ) -> Result<Vec<ParamDecl>, String> {
+    pub fn binders(&self, ctx: &Context, checked: &CheckedProgram) -> ParamList {
         match self {
-            Self::Trait { name, .. } => Ok(vec![TraitDeclaration::self_binder(name)]),
-            Self::Struct { module, name } => checked
-                .generic_parameters_at(&GenericSite::Struct {
+            Self::Trait { name, .. } => trait_scope(ctx, name),
+            Self::Struct { module, name } => {
+                let declared = checked.generic_parameters_at(&GenericSite::Struct {
                     module: module.cloned(),
                     declaration: (*name).to_string(),
-                })
-                .map_or(Ok(Vec::new()), |list| seam.declared(list)),
+                });
+                TableParams::of_recorded(ctx, declared).list(ctx)
+            }
         }
     }
 
     /// The type a member's `self` names when its signature records none:
-    /// a struct's [`StructDeclaration::self_type`] over `binders`, its
-    /// [`Self::binders`], a trait's [`TraitDeclaration::self_type`].
-    ///
-    /// # Errors
-    ///
-    /// Binders no dialect holds.
-    pub fn self_type(&self, ctx: &Context, binders: &[ParamDecl]) -> Result<AstType, String> {
-        Seam::new(ctx).handle(&match self {
-            Self::Trait { name, .. } => TraitDeclaration::self_type(name),
-            Self::Struct { name, .. } => StructDeclaration::self_type(name, binders),
-        })
+    /// a struct's applied to `binders`, its [`Self::binders`], and a trait's
+    /// `_Self` parameter's own type.
+    pub fn self_type(&self, ctx: &Context, binders: &ParamList) -> AstType {
+        match self {
+            Self::Trait { name, .. } => AstType(TraitDeclaration::self_handle(ctx, name)),
+            Self::Struct { name, .. } => {
+                let own = binders.params(ctx).own_arguments(ctx);
+                AstType(application(ctx, name, own))
+            }
+        }
     }
+}
+
+/// The list the scope of trait `name` declares, its one parameter `_Self`.
+pub fn trait_scope(ctx: &Context, name: &str) -> ParamList {
+    let mut list = ParamList::new(ctx);
+    list.declare(TraitDeclaration::self_parameter(ctx, name));
+    list
 }
 
 impl CheckedProgram {
@@ -940,7 +941,7 @@ mod tests {
     };
     use mojito_ast::ast::{Expr, ExprKind, Stmt, StmtKind};
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
-    use mojito_dialect::types::PayloadTyArg;
+    use mojito_dialect::types::{PayloadTyArg, import_ty_args};
     use mojito_types::origin::Origin;
     use mojito_types::param_expr::ParamContext;
     use mojito_types::types::{Ty, TyArg, list_type};
@@ -995,14 +996,12 @@ mod tests {
     #[test]
     fn a_unit_round_trips_the_types_it_holds() {
         let ctx = &mut Context::new();
-        let seam = Seam::new(ctx);
         let arguments = [
             TyArg::Ty(list_type(Ty::int())),
             TyArg::Val(ParamContext::shared().boolean(true)),
             TyArg::origin(Origin::Static),
-        ]
-        .map(|argument| seam.argument(&argument).expect("the argument is held"))
-        .to_vec();
+        ];
+        let arguments = import_ty_args(ctx, &arguments).expect("the arguments are held");
         let callee = CheckedCallee {
             instantiated_args: Some(arguments.clone()),
             ..CheckedCallee::default()

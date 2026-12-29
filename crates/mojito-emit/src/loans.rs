@@ -178,7 +178,7 @@ impl Emitter<'_> {
                     None => self.refuse("bind.aggregate_borrow"),
                 }
             }
-            CheckedOp::Identifier(..) if self.comptime_name(node) => Ok(Vec::new()),
+            CheckedOp::Identifier(..) if self.comptime_name(ctx, node) => Ok(Vec::new()),
             CheckedOp::Identifier(..) => {
                 let slot = self.local_slot(node)?;
                 let through =
@@ -224,7 +224,7 @@ impl Emitter<'_> {
             CheckedOp::Identifier(name, _)
                 if self.function_name(node, name).is_none()
                     && self.named_closure(node).is_none()
-                    && !self.comptime_name(node) =>
+                    && !self.comptime_name(ctx, node) =>
             {
                 let slot = self.local_slot(node)?;
                 let held = match self.aggregate_loans.get(&slot) {

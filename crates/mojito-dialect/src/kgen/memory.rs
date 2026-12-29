@@ -22,11 +22,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::FieldIndex;
-
+use super::param::ParamAttr;
 use super::param::scalar::integer_value;
-use super::param::{ParamAttr, import_param};
 use super::types::{ParamType, PointerType, StructType};
+use crate::bytecode::bytecode;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::utils::is_parametric;
@@ -75,13 +74,12 @@ impl GepIndex {
             _ => true,
         }
     }
+}
 
-    /// The attribute standing for `index`.
-    pub fn import(ctx: &Context, index: &FieldIndex) -> Result<Self> {
-        Ok(match index {
-            FieldIndex::Known(index) => Self::Known(*index as u64),
-            FieldIndex::Expr(expr) => Self::Expr(import_param(ctx, expr)?),
-        })
+bytecode! {
+    enum GepIndex {
+        0 Known(index),
+        1 Expr(expr),
     }
 }
 

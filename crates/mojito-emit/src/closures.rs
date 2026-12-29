@@ -20,7 +20,7 @@
 //! storage, and `closure.unregistered` for a declaration no scope
 //! registers.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::types::PayloadTyArg;
 use std::collections::HashMap;
 
@@ -57,7 +57,6 @@ use crate::thunks::emit_defaults;
 /// The closures a body sees: the binders its declaration begins with,
 /// which a closure it declares extends, the closures in scope by the
 /// binding each declares, and the body's own declarations not emitted yet.
-#[derive(Default)]
 pub struct ClosureScope {
     pub binders: EnclosingBinders,
     /// The body's own closures, then those of the declarations enclosing
@@ -69,6 +68,16 @@ pub struct ClosureScope {
 }
 
 impl ClosureScope {
+    /// The scope of a body the compiler synthesizes, which declares no
+    /// closure and reads no binder by name.
+    pub fn synthesized(ctx: &Context) -> Self {
+        Self {
+            binders: EnclosingBinders::new(ctx),
+            registry: HashMap::new(),
+            children: Vec::new(),
+        }
+    }
+
     /// The scope of a lowering unit's body, whose statements are
     /// `statements` and whose declaration binds `binders`.
     ///
@@ -384,14 +393,7 @@ impl Emitter<'_> {
             return;
         };
         let def = def_of(self.program, node.node);
-        let binders =
-            match nested_binders(&Seam::new(ctx), &self.scope.binders, &node, &def.signature) {
-                Ok(binders) => binders,
-                Err(message) => {
-                    (self.closures).push((place, vec![failed(&info.mangled, message)]));
-                    return;
-                }
-            };
+        let binders = nested_binders(ctx, &self.scope.binders, &node, &def.signature);
         let input = EmitInput {
             checked: self.program,
             declarations: self.declarations,

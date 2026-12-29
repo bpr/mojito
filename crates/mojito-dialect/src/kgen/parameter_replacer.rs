@@ -398,6 +398,24 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         })
     }
 
+    /// A reference to the function `symbol` at `arguments` with its parts
+    /// replaced.
+    ///
+    /// # Errors
+    ///
+    /// Arguments that no longer make the reference.
+    pub fn symbol(
+        &mut self,
+        symbol: &str,
+        arguments: &[PayloadTyArg],
+    ) -> Result<(String, Vec<PayloadTyArg>), ParamError> {
+        let replacer = self.replacer;
+        match replacer.try_replace_symbol(self, symbol, arguments)? {
+            Some(replaced) => Ok(replaced),
+            None => Ok((symbol.to_string(), self.ty_args(arguments)?)),
+        }
+    }
+
     /// `ty`, the type of a parameter, with its parts replaced: `!kgen.type`
     /// for a type value whose trait became no trait.
     pub fn declared(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
@@ -1046,20 +1064,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             pogs,
             body_constraints,
         })
-    }
-
-    /// A reference to the function `symbol` at `arguments` with its parts
-    /// replaced.
-    fn symbol(
-        &mut self,
-        symbol: &str,
-        arguments: &[PayloadTyArg],
-    ) -> Result<(String, Vec<PayloadTyArg>), ParamError> {
-        let replacer = self.replacer;
-        match replacer.try_replace_symbol(self, symbol, arguments)? {
-            Some(replaced) => Ok(replaced),
-            None => Ok((symbol.to_string(), self.ty_args(arguments)?)),
-        }
     }
 
     pub(in crate::kgen) fn callable_default(

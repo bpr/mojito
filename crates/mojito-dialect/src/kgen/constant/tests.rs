@@ -16,10 +16,11 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, nominal_type};
 
 use super::{
-    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_constant, resolve_source_loc,
+    Constant, IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, resolve_source_loc,
 };
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
+use crate::kgen::param::import_param;
 use crate::kgen::param::value::PayloadValue;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
@@ -28,7 +29,7 @@ use crate::mojito::constant::{
 };
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::types::import_type;
+use crate::types::{PayloadDtype, PayloadTyArg, import_type};
 use crate::value::Const;
 
 /// The form gap rides on the constants whose value alone reads as another
@@ -41,12 +42,14 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let ctx = registered();
     let params = ParamContext::shared();
     let constant = |value| params.constant(value).expect("a constant");
+    let key = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
     let instance = |arguments, receiver| Const::FunctionInstance {
         function: SymbolRef::new("g"),
         arguments,
         receiver,
     };
-    let three = || vec![TyArg::Val(constant(CtValue::Int(3)))];
+    let three = || vec![PayloadTyArg::Val(key(&constant(CtValue::Int(3))))];
+    let int = import_type(&ctx, &Ty::int()).unwrap();
     let index = Ty::new(TyKind::Index);
     let string = Ty::new(TyKind::KgenString);
     let subject = params.type_shape(Ty::int());
@@ -74,23 +77,29 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
         (Const::Str("text".into()), Ty::int(), false),
         (Const::Function(SymbolRef::new("g")), Ty::int(), false),
         (instance(three(), None), Ty::int(), false),
-        (instance(three(), Some(Ty::int())), Ty::int(), true),
+        (instance(three(), Some(int)), Ty::int(), true),
         (instance(Vec::new(), None), Ty::int(), true),
-        (Const::Dtype(Dtype::Float32), Ty::int(), false),
         (Const::None, Ty::none_type(), false),
-        (Const::Value(CtValue::Index(4)), index, false),
-        (Const::Value(CtValue::KgenString("k".into())), string, false),
-        (Const::Param(constant(CtValue::Int(5))), Ty::int(), true),
-        (Const::UninitMem, Ty::int(), false),
+        (Const::Value(PayloadValue::Index(4)), index, false),
         (
-            Const::Param(names),
+            Const::Value(PayloadValue::KgenString("k".into())),
+            string,
+            false,
+        ),
+        (
+            Const::Param(key(&constant(CtValue::Int(5)))),
+            Ty::int(),
+            true,
+        ),
+        (
+            Const::Param(key(&names)),
             string_array(constant(CtValue::Int(2))),
             true,
         ),
-        (Const::Param(query), string_array(count), true),
+        (Const::Param(key(&query)), string_array(count), true),
     ] {
         let ty = import_type(&ctx, &ty).unwrap();
-        let imported = import_constant(&ctx, &k, ty).unwrap();
+        let imported = Constant::of(&ctx, &k, ty);
         assert_eq!(imported.form.is_some(), gap, "{k:?}");
     }
 }
@@ -100,15 +109,18 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = registered();
     for value in [
-        CtValue::Int(9),
-        CtValue::Bool(false),
-        CtValue::Dtype(Dtype::Int8),
-        CtValue::FuncSymbol(mojito_types::ct::FuncSymbolRef::bare("g")),
-        CtValue::None,
+        PayloadValue::Int(9),
+        PayloadValue::Bool(false),
+        PayloadValue::Dtype(PayloadDtype(Dtype::Int8)),
+        PayloadValue::FuncSymbol {
+            symbol: "g".to_string(),
+            arguments: Vec::new(),
+        },
+        PayloadValue::None,
     ] {
         let k = Const::Value(value);
         let ty = import_type(&ctx, &Ty::int()).unwrap();
-        let constant = import_constant(&ctx, &k, ty).unwrap();
+        let constant = Constant::of(&ctx, &k, ty);
         assert_eq!(
             constant.form,
             Some(ConstFormAttr(PayloadConstForm::Value)),

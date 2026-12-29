@@ -59,13 +59,12 @@ impl Checker<'_> {
                 TypeError::InvariantViolation("a comptime for iterator names no function".into())
             })?;
         self.record_spelled_construction(source, call, iterator_ty)?;
-        let recorded = |value| held(self.seam.param(value));
         let iteration = mojito_checked::checked::ComptimeIteration {
             binder: reference.clone(),
-            initial: recorded(initial)?,
-            has_next: recorded(has_next)?,
-            next_iter: recorded(next_iter)?,
-            next_value: recorded(element)?,
+            initial: initial.into(),
+            has_next: has_next.into(),
+            next_iter: next_iter.into(),
+            next_value: element.into(),
         };
         self.record_at(source.source_span()).comptime_iteration = Some(Box::new(iteration));
         let before = self.uninitialized.borrow().clone();

@@ -250,7 +250,7 @@ pub fn address_space_slot(
 
 /// The integer a closed count is, that of an operator kept unfolded
 /// (`4 // 2`) among them.
-pub(crate) fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
+pub fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
     let closed = closed_value(ctx, count)?;
     integer_value(closed.get(ctx).node.as_constant()?)?.to_i64()
 }

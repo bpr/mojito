@@ -47,7 +47,7 @@ use super::memory::address_element;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::constant::{Constant, ConstantAttr, constant_of, import_constant, set_constant};
+use crate::kgen::constant::{Constant, ConstantAttr, constant_of, set_constant};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{
     DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, StructType as KgenStructType,
@@ -58,7 +58,6 @@ use crate::mojito::foreign::{
 };
 use crate::type_facts::atomic_holds;
 use crate::types::{PayloadDtype, dyn_cast};
-use crate::value::Const;
 
 pliron::dict_key!(
     /// The key of an atomic op's ordering ([`Ordering`]): a `pop.load`'s, a
@@ -196,15 +195,9 @@ pub enum Ordering {
 }
 
 impl Ordering {
-    /// The ordering standing for `k`: a closed `#pop.atomic_ordering<…>`
+    /// The ordering `constant` stands for: a closed `#pop.atomic_ordering<…>`
     /// is its attribute, any other constant its value attribute, typed
     /// `!kgen.deferred` as an untyped `__mlir_attr` is.
-    pub fn import(ctx: &Context, k: &Const) -> Result<Self> {
-        import_constant(ctx, k, DeferredType::get(ctx).into())
-            .map(|constant| Self::of(ctx, &constant))
-    }
-
-    /// The ordering `constant` stands for, as [`Self::import`] reads one.
     pub fn of(ctx: &Context, constant: &Constant) -> Self {
         if let Some(PayloadValue::MlirAttr(attribute)) = constant.closed(ctx)
             && let Some(ordering) = AtomicOrdering::parse(attribute)
@@ -296,12 +289,6 @@ pub fn set_syncscope(ctx: &Context, op: Ptr<Operation>, scope: Constant) {
         &ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
         scope,
     );
-}
-
-/// The constant standing for the synchronization scope `k`, typed
-/// `!kgen.string`.
-pub fn import_syncscope(ctx: &Context, k: &Const) -> Result<Constant> {
-    import_constant(ctx, k, StringType::get(ctx).into())
 }
 
 /// Upstream's verifier of an atomic `pop.load` or `pop.store` (`access`):

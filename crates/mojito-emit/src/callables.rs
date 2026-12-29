@@ -44,7 +44,7 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::mojito::slot::{self, PayloadUseMode, VarUseAttr};
 use mojito_dialect::place::{Place, Proj, UseMode};
-use mojito_dialect::types::{PayloadTyArg, import_ty_args};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 
@@ -88,8 +88,8 @@ impl Emitter<'_> {
     /// Whether the call by name `node`, spelled `name`, calls a value: a
     /// local or a parameter of this frame, or a callable binder of a
     /// declaration enclosing it.
-    pub fn names_value(&self, node: &CheckedExpr, name: &str) -> bool {
-        self.names_local(node, name) || self.binders.callable(name).is_some()
+    pub fn names_value(&self, ctx: &Context, node: &CheckedExpr, name: &str) -> bool {
+        self.names_local(node, name) || self.binders.callable(ctx, name).is_some()
     }
 
     /// The call `node`, which `expression` evaluates, of the value `name`
@@ -107,11 +107,10 @@ impl Emitter<'_> {
         self.refuse_call_shapes(node, result)?;
         let location = node.location();
         if !self.names_local(node, name) {
-            let Some((constant, ty)) = self.binders.callable(name) else {
+            let Some((constant, ty)) = self.binders.callable(ctx, name) else {
                 return self.refuse("callee.name");
             };
             let constant = Const::Param(constant);
-            let ty = self.handle_of(ctx, &ty)?;
             let value = self.constant_at(ctx, &location, (Some(ty), None), &constant)?;
             let callee = ValueCallee {
                 value,
@@ -357,17 +356,14 @@ impl Emitter<'_> {
             }
         };
         let bindings = match (declared, &shape) {
-            (Some((source, declared)), Some(shape)) => import_ty_args(ctx, &source.arguments)
-                .and_then(|arguments| {
-                    value_bindings(
-                        ctx,
-                        (&source.symbol, &arguments),
-                        (declared, shape),
-                        self.name,
-                        self.declarations,
-                    )
-                })
-                .map_err(|error| self.failed(&error))?,
+            (Some((source, declared)), Some(shape)) => value_bindings(
+                ctx,
+                (&source.symbol, &source.arguments),
+                (declared, shape),
+                self.name,
+                self.declarations,
+            )
+            .map_err(|error| self.failed(&error))?,
             _ => DefaultBindings::default(),
         };
         let filled = self.place_value_operands(

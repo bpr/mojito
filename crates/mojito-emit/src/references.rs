@@ -29,7 +29,7 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
 };
 use mojito_common::slot::VarId;
-use mojito_dialect::kgen::param::import_param;
+use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::origin::{OriginKey, place_owner, places};
 use mojito_dialect::lit::types::RefType;
@@ -127,7 +127,7 @@ impl<'a> Emitter<'a> {
                 CheckedOp::IfExpr { comptime, .. }
                     if let [cond, then, orelse] = call.children.as_slice() =>
                 {
-                    let condition = (cond, comptime.as_ref());
+                    let condition = (cond, *comptime);
                     this.conditional_reference(ctx, node, condition, [then, orelse], reference)
                 }
                 _ => this.refuse(&producer_label(node)),
@@ -152,9 +152,7 @@ impl<'a> Emitter<'a> {
         };
         let step = match step {
             ReflectedFieldStep::Named(name) => Proj::Field(name.clone()),
-            ReflectedFieldStep::At(index) => {
-                Proj::FieldAt(import_param(ctx, index).map_err(|error| self.failed(&error))?)
-            }
+            ReflectedFieldStep::At(index) => Proj::FieldAt(ParamAttr(index.key())),
         };
         let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
@@ -203,7 +201,7 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let awaited = !self.calls_function(node) && self.awaits_setup_read(node.id);
+        let awaited = !self.calls_function(ctx, node) && self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
         let reference = reference.handle(ctx);
         self.held_reference_place(

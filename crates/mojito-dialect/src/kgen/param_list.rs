@@ -401,7 +401,7 @@ impl ParamList {
     pub fn filtered<'l>(
         &'l self,
         ctx: &Context,
-        keep: impl Fn(&DeclaredParam<'l>) -> bool,
+        mut keep: impl FnMut(&DeclaredParam<'l>) -> bool,
     ) -> Self {
         let kept: Vec<usize> = (self.params(ctx).params().iter().enumerate())
             .filter(|(_, param)| keep(param))

@@ -3200,7 +3200,7 @@ impl Checker<'_> {
         let associated_values = own
             .iter()
             .map(|(name, info)| {
-                let mut members: Vec<(String, ParamExpr)> = info
+                let mut members: Vec<(String, TableParam)> = info
                     .associated
                     .iter()
                     .filter(|(_, value)| {
@@ -3208,9 +3208,7 @@ impl Checker<'_> {
                             && (self.constant(value.key()))
                                 .is_none_or(|constant| !is_symbolic(self.ctx, constant, false))
                     })
-                    .filter_map(|(member, value)| {
-                        Some((member.clone(), self.seam.param(value.key()).ok()?))
-                    })
+                    .map(|(member, value)| (member.clone(), *value))
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -5271,10 +5269,8 @@ impl Checker<'_> {
     /// The one parameter `_Self` the scope of trait `name` declares.
     pub(super) fn trait_self_params(&self, name: &str) -> TableParams {
         use mojito_dialect::declaration::TraitDeclaration;
-        let binder = TraitDeclaration::self_binder(name).binder();
         let mut list = ParamList::new(self.ctx);
-        let bounds = vec![name.to_string()];
-        list.declare(Parameter::of_type(self.ctx, &binder, bounds));
+        list.declare(TraitDeclaration::self_parameter(self.ctx, name));
         TableParams::of(self.ctx, list)
     }
 }

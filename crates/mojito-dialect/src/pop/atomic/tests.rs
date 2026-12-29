@@ -6,19 +6,19 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_types::ct::CtValue;
 use mojito_types::mlir::AtomicOrdering;
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::param_expr::{ParamId, ParamRef};
 
 use super::{AtomicCmpxchgOp, AtomicRmwOp, ConstantAttr, Ordering};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
-use crate::kgen::param::import_param;
+use crate::kgen::constant::Constant;
+use crate::kgen::param::value::{PayloadValue, decl_ref};
+use crate::kgen::param::{ParamAttr, PayloadBinder};
+use crate::kgen::types::DeferredType;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::transforms::translation_check::atomic_ordering;
-use crate::value::Const;
 
 /// Each atomic op reads and writes, as an atomic load and store do, so none is
 /// dead when nothing reads it.
@@ -34,18 +34,21 @@ fn each_op_declares_its_effects() {
 fn an_ordering_is_its_attribute_or_its_expression() {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
-    let params = ParamContext::shared();
-    let closed = order(AtomicOrdering::AcqRel);
-    let ordering = Ordering::import(&ctx, &closed).unwrap();
+    let deferred = DeferredType::get(&ctx).into();
+    let spelled = AtomicOrdering::AcqRel.mnemonic();
+    let closed = PayloadValue::MlirAttr(format!("#pop.atomic_ordering<{spelled}>"));
+    let ordering = Ordering::of(&ctx, &Constant::of_value(&ctx, deferred, closed));
     assert_eq!(ordering, Ordering::Known(AtomicOrdering::AcqRel));
-    let deferred = MetaTy::value(Ty::new(TyKind::KgenDeferred));
-    let template = params.decl_ref(ParamId::new("f", 0), "ordering", deferred);
-    let expression = import_param(&ctx, &template).unwrap();
-    let ordering = Ordering::import(&ctx, &Const::Param(template)).unwrap();
+    let binder = ParamRef {
+        id: ParamId::new("f", 0),
+        name: "ordering".into(),
+    };
+    let template = decl_ref(&ctx, PayloadBinder::from_ref(&binder), deferred);
+    let ordering = Ordering::of(&ctx, &Constant::of_param(&ctx, template, deferred));
     let Ordering::Constant(constant) = ordering else {
         panic!("a template's ordering is no closed one");
     };
-    assert_eq!(constant.value, ConstantAttr::Param(expression));
+    assert_eq!(constant.value, ConstantAttr::Param(ParamAttr(template)));
 }
 
 /// LLVM's verifier refuses these orderings, not the op's: an rmw that is
@@ -70,12 +73,4 @@ fn translation_refuses_an_ordering_llvm_does() {
             Some("cmpxchg failure ordering cannot include release semantics".to_string()),
         ]
     );
-}
-
-/// `ordering` as a constant spells it.
-fn order(ordering: AtomicOrdering) -> Const {
-    Const::Value(CtValue::MlirAttr(format!(
-        "#pop.atomic_ordering<{}>",
-        ordering.mnemonic()
-    )))
 }

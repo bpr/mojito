@@ -23,7 +23,8 @@
 //! each after the first in the then arm of an `hlcf.if` on the one before, its
 //! middle operands evaluated once and held for the next link (`ChainMiddle`).
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::lit::application::known_count;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -45,7 +46,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, ComptimeYieldOp, IfOp, YieldOp, new_op};
 use mojito_dialect::import::{binary_op, unary_op};
-use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
@@ -59,7 +59,6 @@ use mojito_dialect::type_facts::{casts_to_scalar, owns_droppable_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 
 use crate::calls::{AwaitedStart, CallInvalidation, CallSetup, CallTail, child};
@@ -191,7 +190,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (cond, comptime): (&HirExpr, Option<&ParamExpr>),
+        (cond, comptime): (&HirExpr, Option<TableParam>),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<Value, EmitError> {
         let Some(ty) = node.ty.map(TypeHandle::from) else {
@@ -227,7 +226,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (cond, comptime): (&HirExpr, Option<&ParamExpr>),
+        (cond, comptime): (&HirExpr, Option<TableParam>),
         arms: [&HirExpr; 2],
         reference: &RefType,
     ) -> Result<Value, EmitError> {
@@ -264,7 +263,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (cond, comptime): (&HirExpr, Option<&ParamExpr>),
+        (cond, comptime): (&HirExpr, Option<TableParam>),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<VarId, EmitError> {
         let Some(ty) = node.ty else {
@@ -514,7 +513,7 @@ impl<'a> Emitter<'a> {
             LeftOperand::Held(held, ty) => {
                 self.test_held_operand(ctx, tested, (held, *ty), &locations)?
             }
-            LeftOperand::Scalar(value) => match self.constant_truth(tested.source) {
+            LeftOperand::Scalar(value) => match self.constant_truth(ctx, tested.source) {
                 Some(truth) => {
                     let bool_ty = AstType::bool(ctx).0;
                     let constant = Const::Bool(truth);
@@ -592,16 +591,18 @@ impl<'a> Emitter<'a> {
     }
 
     /// The truth of `source` when it is a numeric constant.
-    fn constant_truth(&self, source: &HirExpr) -> Option<bool> {
+    fn constant_truth(&self, ctx: &Context, source: &HirExpr) -> Option<bool> {
         let node = self.tables.expression(self.held(source).node)?;
         match &node.op {
             CheckedOp::Int(value) => Some(!value.is_zero()),
             CheckedOp::Float(value) => Some(!value.is_zero()),
-            CheckedOp::ParamConstant { value, .. } => value.as_i64().map(|value| value != 0),
+            CheckedOp::ParamConstant { value, .. } => {
+                known_count(ctx, value.key()).map(|value| value != 0)
+            }
             CheckedOp::Implicit {
                 op: ImplicitOp::Materialize { .. },
                 ..
-            } => self.constant_truth(source.children.first()?),
+            } => self.constant_truth(ctx, source.children.first()?),
             _ => None,
         }
     }
@@ -727,17 +728,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         cond: &HirExpr,
-        comptime: Option<&ParamExpr>,
+        comptime: Option<TableParam>,
     ) -> Result<ArmTest, EmitError> {
         match comptime {
-            Some(value) => {
-                let Some(value) = self.binders.comptime_test_value(value) else {
-                    return self.refuse("comptime.unrecorded");
-                };
-                Ok(ArmTest::Comptime(
-                    import_const(ctx, &value).map_err(|error| self.failed(&error))?,
-                ))
-            }
+            Some(_) => self.comptime_test(ctx, comptime).map(ArmTest::Comptime),
             None => Ok(ArmTest::Run(self.condition(ctx, cond)?)),
         }
     }
@@ -834,7 +828,7 @@ impl<'a> Emitter<'a> {
             AwaitedStart::Head => setup.defer_after(self, ctx, None),
             AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
             AwaitedStart::Unbuilt => {
-                let read = self.setup_read(operand);
+                let read = self.setup_read(ctx, operand);
                 setup.defer(self, ctx, before, read);
             }
         }
@@ -845,7 +839,7 @@ impl<'a> Emitter<'a> {
     /// setup: a literal's materialization by its literal, any other by the
     /// name of a local slot no reference reaches. A name that denotes a
     /// parameter expression names no slot.
-    fn setup_read(&mut self, operand: &HirExpr) -> bool {
+    fn setup_read(&mut self, ctx: &Context, operand: &HirExpr) -> bool {
         let mut expression = operand;
         loop {
             let Some(node) = self.tables.expression(expression.node) else {
@@ -860,7 +854,7 @@ impl<'a> Emitter<'a> {
                 }
                 CheckedOp::Named { .. } => return self.yields_destination(expression, node),
                 CheckedOp::Identifier(..) => {
-                    if self.denoted_name(node).is_some() {
+                    if self.denoted_name(ctx, node).is_some() {
                         return false;
                     }
                     let Ok(slot) = self.local_slot(node) else {
@@ -1361,7 +1355,9 @@ impl<'a> Emitter<'a> {
         self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
         let value = self.call_operand(ctx, setup, operand, binding)?;
-        if address.is_none() && (self.setup_read(operand) || self.call_setup_read(ctx, operand)) {
+        if address.is_none()
+            && (self.setup_read(ctx, operand) || self.call_setup_read(ctx, operand))
+        {
             setup.defer(self, ctx, before, true);
         }
         Ok(value)

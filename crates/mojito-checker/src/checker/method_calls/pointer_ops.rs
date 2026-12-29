@@ -358,7 +358,8 @@ impl Checker<'_> {
             None => {
                 let absent = self.ct_param(PayloadValue::Bool(false))?;
                 let value = infix(self.ctx, InfixOp::Eq, volatile, absent).map_err(param_error)?;
-                self.record_instance_constraint(span, value, &message)
+                self.record_instance_constraint(span, value, &message);
+                Ok(())
             }
         }
     }

@@ -87,7 +87,7 @@ pliron::dict_key!(
 
 /// `mojito.const_form<…>`: the `Const` form a constant value stands for,
 /// present only where the value alone reads as another form
-/// ([`crate::kgen::constant::import_constant`]).
+/// ([`crate::kgen::constant::Constant::of`]).
 #[pliron_attr(name = "mojito.const_form", format = "`<` $0 `>`", verifier = "succ")]
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,

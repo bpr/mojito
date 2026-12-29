@@ -461,7 +461,7 @@ impl<'a> Emitter<'a> {
         {
             return Ok(zero);
         }
-        if self.names_value(node, name) {
+        if self.names_value(ctx, node, name) {
             return self.named_value_call(ctx, (expression, node), name, result);
         }
         if name == "__RuntimeTuple" && kwargs.is_empty() && !self.overloads.is_function(name) {
@@ -1041,7 +1041,6 @@ impl<'a> Emitter<'a> {
         let invalidations = self.call_invalidations(expression, node, args);
         let handle = ty.0;
         let op = ExternalCallOp::new(ctx, symbol, operands, dest.iter().map(|_| handle).collect())
-            .map_err(|error| self.failed(&error))?
             .get_operation();
         self.define(ctx, op, dest.as_slice());
         self.invalidate_after_call(ctx, &invalidations)?;
@@ -1677,7 +1676,7 @@ impl<'a> Emitter<'a> {
     /// setup awaits begins its read before them. Any other call's begins after
     /// its slot's loans ([`Self::reference_result_place`]).
     pub fn close_setup(&mut self, ctx: &Context, node: &CheckedExpr, mut setup: CallSetup) {
-        if self.calls_function(node) {
+        if self.calls_function(ctx, node) {
             self.begin_awaited_setup_read(ctx, node.id);
         }
         if !matches!(
@@ -1772,8 +1771,8 @@ impl<'a> Emitter<'a> {
 
     /// Whether `node` is a direct call of a declared function by name, rather
     /// than of a function value or a nested `def`.
-    pub fn calls_function(&self, node: &CheckedExpr) -> bool {
-        matches!(&node.op, CheckedOp::Call { name, .. } if !self.names_value(node, name))
+    pub fn calls_function(&self, ctx: &Context, node: &CheckedExpr) -> bool {
+        matches!(&node.op, CheckedOp::Call { name, .. } if !self.names_value(ctx, node, name))
             && self.closure(node.binding).is_none()
     }
 
@@ -2156,7 +2155,7 @@ impl<'a> Emitter<'a> {
         let read = self.handled(operand);
         let node = self.tables.expression(read.node)?;
         let name = matches!(node.op, CheckedOp::Identifier(..));
-        (name && !self.unplaced_constant(read) && !self.comptime_name(node)).then_some(())?;
+        (name && !self.unplaced_constant(read) && !self.comptime_name(ctx, node)).then_some(())?;
         self.place(ctx, read).ok()?;
         (!self.aggregate_name(ctx, read)).then_some(read)
     }
@@ -2449,7 +2448,7 @@ impl<'a> Emitter<'a> {
         }
         match (&node.op, used.children.as_slice()) {
             (CheckedOp::IfExpr { comptime, .. }, [cond, then, orelse]) => self
-                .conditional_into_slot(ctx, node, (cond, comptime.as_ref()), (then, orelse))
+                .conditional_into_slot(ctx, node, (cond, *comptime), (then, orelse))
                 .map(Some),
             (CheckedOp::Infix(op @ (InfixOp::And | InfixOp::Or), ..), [left, right]) => self
                 .short_circuit_into_slot(ctx, node, *op, (left, right))
@@ -2728,7 +2727,7 @@ impl<'a> Emitter<'a> {
             .used(unrebound(self.tables, operand), "arg")
             .ok()
             .and_then(|(used, _)| self.tables.expression(used.node))
-            .is_some_and(|node| self.denoted_name(node).is_some());
+            .is_some_and(|node| self.denoted_name(ctx, node).is_some());
         !denoted && self.place_setup_read(ctx, operand)
     }
 

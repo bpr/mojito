@@ -35,10 +35,10 @@ use mojito_dialect::call_bindings::lends_receiver_immutably;
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::var::RefLoadOp;
-use mojito_dialect::mojito::call::import_param_args;
+use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name};
 use mojito_dialect::mojito::lifecycle::PointerTakeOp;
 use mojito_dialect::place::{Place, PlaceLoan};
-use mojito_dialect::value::{CallParamArg, Const};
+use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 
 use crate::calls::CallTarget;
@@ -261,17 +261,15 @@ impl<'a> Emitter<'a> {
         let list = element
             .param_decls
             .and_then(|list| list.dyn_cast::<GeneratorType>(ctx));
-        let arguments: Vec<CallParamArg> = list.map_or_default(|list| {
+        let param_args = list.map_or_default(|list| {
             (DeclaredParams::new(ctx, &list).arguments_params())
-                .map(|param| CallParamArg {
-                    name: Some(param.keyword().to_string()),
-                    value: None,
-                    expr: None,
+                .map(|param| PayloadParamArg {
+                    name: optional_name(Some(param.keyword())),
+                    value: false,
+                    expr: OptionalParam::Absent,
                 })
                 .collect()
         });
-        let (param_args, _) =
-            import_param_args(ctx, &arguments).map_err(|error| self.failed(&error))?;
         let target = CallTarget::Function {
             callee,
             param_args,

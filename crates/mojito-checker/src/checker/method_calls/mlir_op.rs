@@ -434,7 +434,7 @@ impl Checker<'_> {
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::StructExtract {
-                index: held(self.seam.param(built))?,
+                index: built.into(),
             },
         );
         Ok(result)
@@ -537,7 +537,7 @@ impl Checker<'_> {
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::SourceLoc {
-                inline_count: held(self.seam.param(built))?,
+                inline_count: built.into(),
             },
         );
         Ok(result)
@@ -614,7 +614,7 @@ impl Checker<'_> {
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::GlobalConstant {
-                value: held(self.seam.param(value))?,
+                value: value.into(),
             },
         );
         let space = PayloadAddressSpace::Known(0);
@@ -651,7 +651,7 @@ impl Checker<'_> {
             return Err(invalid("op requires zero operands".to_string()));
         }
         let value = self.ct_param(PayloadValue::Index(op.value()))?;
-        self.record_param_read(span.clone(), value, None)?;
+        self.record_param_read(span.clone(), value, None);
         Ok(AstType::index(self.ctx))
     }
 
@@ -717,10 +717,9 @@ impl Checker<'_> {
             Ok(string) => {
                 let value = operator::get(self.ctx, op, &[string])
                     .map_err(|error| TypeError::Unsupported(error.to_string()))?;
-                let value = held(self.seam.param(value))?;
                 self.record_at(span.clone()).operation = Some(Box::new(
                     mojito_checked::checked::DecidedOp::ParamConstant {
-                        value,
+                        value: value.into(),
                         literal_target: None,
                     },
                 ));

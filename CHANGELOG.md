@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A checked fact holds the attributes the dialects hold (R3585), as upstream's
+  parser puts them in an op, where it held a Rust `ParamExpr`, `CtValue`, or
+  `ParamDecl` that the emitter imported. The emitter's constants, conditions,
+  and binders in scope are built of them, and the Rust copies of an op's index,
+  mask, and call argument are gone. A lowered declaration still holds Rust values
+  (R3781). The package format is 382. No program's output changes.
+
 - The checker holds a compile-time value as the constant the dialects hold
   (R3584), as upstream's parser does, where it held a Rust `CtValue`. This
   covers module constants, defaults, `__mlir_attr`s, and a function read as a
@@ -26,8 +33,7 @@ to evolve under the `0.x` compatibility rules.
   upstream's parser does, where it built Rust `ParamExpr`s. A closed list of
   field names is a list of `!kgen.string`, as it is upstream, so
   `reflect[Self].field_names()[i]` under a `comptime for` reads each name in a
-  generic struct's method, which failed. The facts hold a `ParamExpr` until
-  R3585.
+  generic struct's method, which failed.
 
 - The checker compiles a compile-time expression to the attribute the dialects
   hold (R3777), as upstream's parser does, where it built a Rust `ParamExpr`.

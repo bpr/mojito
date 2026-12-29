@@ -31,9 +31,7 @@ use crate::closure_analysis::{CaptureSlots, ForwardedArgument, untracked_referen
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::declare::body_parameter_ty;
-use crate::emitter::{
-    BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, emit_frame, refused,
-};
+use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, refused};
 use crate::synthesized::{SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 
 /// The body of a storage's `__call__` witness: the method it calls and how
@@ -50,19 +48,17 @@ impl StorageReceiver<'_> {
         let location = self.location.clone().without_syntax();
         let owner = SynthesizedOwner {
             name: &storage.declared.name,
-            parameters: &storage.param_decls,
+            self_type: storage.ty,
             location: &location,
         };
         let parameters = storage.initializer_parameters(self.captures);
         let mut functions = {
-            let symbol = format!("{}.__init__", storage.declared.name);
             let frame = fieldwise_frame(ctx, input, &owner, &parameters);
-            emit_frame(ctx, input, &symbol, frame)
+            frame.emit(ctx, input)
         };
         for &member in storage.lifecycle_members() {
-            let symbol = member.symbol(&storage.declared.name);
             let frame = lifecycle_frame(ctx, input, &owner, &storage.fields, member);
-            functions.extend(emit_frame(ctx, input, &symbol, frame));
+            functions.extend(frame.emit(ctx, input));
         }
         functions
     }
@@ -125,7 +121,7 @@ impl StorageReceiver<'_> {
             name,
             cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
             params: arguments.iter().map(|(ty, _)| *ty).collect(),
-            scope: ClosureScope::default(),
+            scope: ClosureScope::synthesized(ctx),
             error: method
                 .raises
                 .then(|| error.unwrap_or_else(|| AstType::error(ctx))),

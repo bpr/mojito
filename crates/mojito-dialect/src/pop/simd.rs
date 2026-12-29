@@ -22,34 +22,30 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{op_interface_impl, pliron_op};
-use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::uniqued_any::Uniqued;
 use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
-use mojito_types::param_expr::ParamKind;
-use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
 
 use super::scalar::index_scalar;
-use super::types::ArrayType;
+use super::types::{ArraySizeSlot, ArrayType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
+use crate::kgen::param::ParamAttr;
 use crate::kgen::param::domain::{known, storage};
 use crate::kgen::param::order::same_type;
-use crate::kgen::param::value::{PayloadValue, import_value};
-use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, import_param};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
+use crate::mojito::IndexType;
+use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.simd_shuffle`'s lane mask, a `kgen.param_expr`
@@ -511,41 +507,16 @@ impl Verify for InsertElementOp {
     }
 }
 
-/// The mask attribute standing for `mask`.
-///
-/// A known mask is upstream's constant `!pop.array<n, index>` of its
-/// lanes, and a template's is its own expression. An expression that is
-/// itself a constant is refused, since it would spell a known mask.
-pub fn import_mask(ctx: &Context, mask: &LaneMask) -> Result<ParamAttr> {
-    match mask {
-        LaneMask::Known(lanes) => {
-            let element = Ty::index();
-            let lanes = lanes
-                .iter()
-                .map(|lane| i64::try_from(*lane).map(CtValue::Index))
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| pliron::input_error_noloc!("a mask lane is an `index`"))?;
-            let ty = Ty::new(TyKind::PopArray {
-                size: ArraySize::Known(lanes.len() as u64),
-                element: element.clone(),
-            });
-            let value = CtValue::PopArray {
-                element,
-                elements: lanes,
-            };
-            Ok(ParamAttr(Uniqued::new(
-                ctx,
-                ParamPayload {
-                    ty: import_type(ctx, &ty)?,
-                    node: PayloadNode::Constant(import_value(ctx, &value)?),
-                },
-            )))
-        }
-        LaneMask::Attribute(expr) if matches!(expr.kind(), ParamKind::Constant(_)) => {
-            input_err_noloc!("a template's lane mask `{expr}` is a constant, which is a known mask")
-        }
-        LaneMask::Attribute(expr) => import_param(ctx, expr),
-    }
+/// The mask of the known lanes `lanes`: upstream's constant `!pop.array<n,
+/// index>` of them. A template's mask is its own expression, which each
+/// instance closes to one.
+pub fn known_mask(ctx: &Context, lanes: &[usize]) -> ParamAttr {
+    let element: TypeHandle = IndexType::get(ctx).into();
+    let ty = ArrayType::get(ctx, ArraySizeSlot::Known(lanes.len() as u64), element);
+    let elements = (lanes.iter())
+        .map(|lane| PayloadValue::Index(i64::try_from(*lane).unwrap_or(i64::MAX)))
+        .collect();
+    ParamAttr::constant(ctx, ty.into(), PayloadValue::PopArray { element, elements })
 }
 
 /// The lanes of a known mask: a constant `!pop.array` of `index` lanes.

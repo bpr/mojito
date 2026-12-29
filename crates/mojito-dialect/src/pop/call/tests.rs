@@ -8,18 +8,15 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 
-use mojito_types::ct::CtValue;
-
 use super::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
-use crate::kgen::constant::{Constant, import_constant};
+use crate::kgen::constant::Constant;
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::value::Const;
 
 /// An external call may do anything; an intrinsic call may only trap under a
 /// closed false flag, and is kept only under another.
@@ -53,7 +50,8 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
     let (ctx, module) = verifier_case("pop/call");
     let call = intrinsic_calls(&ctx, module).remove(0);
     let string = StringType::get(&ctx).into();
-    let name = import_constant(&ctx, &named("llvm.cttz"), string).unwrap();
+    let held = PayloadValue::KgenString("llvm.cttz".to_string());
+    let name = Constant::of_value(&ctx, string, held.clone());
     call.set_intrinsic(&ctx, &name);
     let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
     call.set_side_effect(
@@ -61,7 +59,6 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
         &Constant::of_value(&ctx, i1, PayloadValue::Bool(true)),
     );
     let name = call.intrinsic(&ctx).unwrap();
-    let held = PayloadValue::KgenString("llvm.cttz".to_string());
     assert_eq!(name.closed(&ctx), Some(&held));
     assert_eq!(call.known_side_effect(&ctx), Some(true));
     verify_operation(module.get_operation(), &ctx).unwrap();
@@ -88,9 +85,4 @@ fn intrinsic_calls(ctx: &Context, module: ModuleOp) -> Vec<CallLlvmIntrinsicOp> 
         .into_iter()
         .filter_map(|op| Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx))
         .collect()
-}
-
-/// The intrinsic name `name`.
-fn named(name: &str) -> Const {
-    Const::Value(CtValue::KgenString(name.into()))
 }

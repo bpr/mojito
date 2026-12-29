@@ -210,8 +210,8 @@ impl PartialEq for TableParams {
     }
 }
 
-/// A compile-time value a declaration holds (a struct's member, an alias's
-/// body), a node of the check's context.
+/// A compile-time value a declaration (a struct's member, an alias's body) or
+/// a checked fact holds, a node of the check's context.
 ///
 /// In a package's records it is its entry in the dialects' section. Two are
 /// equal when they are the same node, which one parameter spelled two ways is

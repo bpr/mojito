@@ -63,7 +63,7 @@ impl Checker<'_> {
                             Some(ty) => ty,
                             None => self.reflection_value_ty(subject, &query, value)?,
                         };
-                        self.record_reflection_value(expr, value)?;
+                        self.record_reflection_value(expr, value);
                         Ok(Some(ty))
                     }
                     None => Ok(None),
@@ -74,7 +74,7 @@ impl Checker<'_> {
                     self.reject_bound_list_crossing(object, list)?;
                     let index = self.reflection_index(index)?;
                     let name = self.reflected_name_at(list, index)?;
-                    self.record_reflection_value(expr, name)?;
+                    self.record_reflection_value(expr, name);
                     Ok(Some(self.static_string_ty()))
                 }
                 Some(_) => Err(TypeError::NotComptime(
@@ -148,7 +148,7 @@ impl Checker<'_> {
         let query = PayloadReflect::TypeName(form);
         let value = self.eval_reflection(subject, query.clone())?;
         let ty = self.reflection_value_ty(subject, &query, value)?;
-        self.record_param_value(span, value)?;
+        self.record_param_value(span, value);
         Ok(ty)
     }
 
@@ -171,7 +171,7 @@ impl Checker<'_> {
                             .to_string(),
                     )
                 })?;
-                self.record_param_value(span.clone(), list)?;
+                self.record_param_value(span.clone(), list);
                 Ok(Some(ty))
             }
             Some(_) => Err(TypeError::NotComptime(
@@ -463,7 +463,7 @@ impl Checker<'_> {
         } else {
             let list = self.eval_reflection(subject, PayloadReflect::FieldTypes)?;
             let ty = self.reflection_list_get(list, index)?;
-            (ReflectedFieldStep::At(held(self.seam.param(index))?), ty)
+            (ReflectedFieldStep::At(index.into()), ty)
         };
         let actual = self.argument_reference_actual(argument)?;
         let referent = AstType(actual.referent);
@@ -794,7 +794,7 @@ impl Checker<'_> {
             self.reject_bound_list_crossing(list, value)?;
         }
         if let Some(count) = self.reflection_list_count(value) {
-            self.record_reflection_value(expr, count)?;
+            self.record_reflection_value(expr, count);
         }
         Ok(Some(AstType::int(self.ctx)))
     }
@@ -835,8 +835,8 @@ impl Checker<'_> {
     /// that is still a parameter per instance. A closed answer reaches here
     /// where its subject was not (`reflect[Self].field_count()` in a generic
     /// struct's method), so the crossing pass could not fold it.
-    fn record_reflection_value(&self, expr: &Expr, value: ParamKey) -> Result<(), TypeError> {
-        self.record_param_value(expr.source_span(), value)
+    fn record_reflection_value(&self, expr: &Expr, value: ParamKey) {
+        self.record_param_value(expr.source_span(), value);
     }
 
     /// The runtime `Array` a field-name list materializes as: `String`
@@ -872,18 +872,18 @@ impl Checker<'_> {
     /// Record `value` as the parameter constant read at `span`. A read
     /// re-inferred keeps the temporary a borrow of it already materialized
     /// (`materialize[names]()[0]`).
-    fn record_param_value(&self, span: SourceSpan, value: ParamKey) -> Result<(), TypeError> {
+    fn record_param_value(&self, span: SourceSpan, value: ParamKey) {
         if (self.constant(value)).is_some_and(|value| is_symbolic(self.ctx, value, false)) {
-            return Ok(());
+            return;
         }
         let mut record = self.record_at(span.clone());
         if let Some((recorded, literal_target)) = record.param_constant_mut() {
-            *recorded = held(self.seam.param(value))?;
+            *recorded = value.into();
             *literal_target = None;
-            return Ok(());
+            return;
         }
         drop(record);
-        self.record_param_read(span, value, None)
+        self.record_param_read(span, value, None);
     }
 
     /// Element `index` of a reflected field-type list: a closed list selects

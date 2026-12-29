@@ -9,7 +9,7 @@ use mojito_dialect::kgen::param::value::import_value;
 use mojito_dialect::lit::application::declared_application;
 use mojito_dialect::lit::signature::FnOriginMetadata;
 use mojito_dialect::registered_context;
-use mojito_dialect::types::import_type;
+use mojito_dialect::types::{import_ty_args, import_type};
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
 use mojito_types::conformance;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
@@ -1065,14 +1065,13 @@ fn an_mlir_name_denotes_the_node_of_its_ty() {
 #[test]
 fn a_type_built_from_its_slots_is_its_application() {
     let ctx = registered_context();
-    let seam = Seam::new(&ctx);
-    let built = seam
-        .pointer_to(
-            AstType::int(&ctx),
-            (&Origin::Static, &Mutability::Immutable),
-            &AddressSpaceSlot::GENERIC,
-        )
-        .expect("a `Pointer`");
+    let origin = TypedOrigin::import(&ctx, &Origin::Static, &Mutability::Immutable);
+    let reference = RefType {
+        referent: AstType::int(&ctx).0,
+        origin: origin.expect("an origin"),
+        address_space: PayloadAddressSpace::Known(0),
+    };
+    let built = AstType::pointer_over(&ctx, &reference).expect("a `Pointer`");
     assert_eq!(built.0, handle(&ctx, &pointer(Origin::Static)).0);
 
     let dtype = SimdDtypeSlot::Known(PayloadDtype(Dtype::Float32));
@@ -1149,7 +1148,6 @@ fn a_spelled_function_type_is_the_node_of_its_ty() {
 #[test]
 fn a_declared_application_spells_its_pack_as_its_ty_does() {
     let ctx = registered_context();
-    let seam = Seam::new(&ctx);
     let list = TyArg::type_list(vec![Ty::int(), Ty::bool()]);
     let visible = TyArg::Val(
         ParamContext::shared()
@@ -1158,9 +1156,7 @@ fn a_declared_application_spells_its_pack_as_its_ty_does() {
     );
     for name in [LangItem::Tuple.linked(), "Holder"] {
         let arguments = vec![list.clone(), visible.clone()];
-        let held = (arguments.iter())
-            .map(|argument| seam.argument(argument).expect("an argument imports"))
-            .collect();
+        let held = import_ty_args(&ctx, &arguments).expect("the arguments import");
         let ty = applied(name, types::canonical_pack_arguments(name, arguments));
         assert_eq!(
             declared_application(&ctx, name, held),

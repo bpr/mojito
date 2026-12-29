@@ -37,7 +37,7 @@ use mojito_dialect::pop::memory::address_parts;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::type_facts::simd_storage;
 use mojito_dialect::types::{dyn_cast, isa};
-use mojito_dialect::value::{Raises, Reg};
+use mojito_dialect::value::Reg;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::mlir::{AtomicOp, PopOp, SimdReduction};
 use std::cell::Cell;
@@ -340,16 +340,6 @@ pub(super) struct Edge {
 pub(super) struct Raise {
     pub(super) flag: Reg,
     pub(super) error: Option<Reg>,
-}
-
-impl From<&Raises> for Raise {
-    /// The raise edge of an op's `raises`.
-    fn from(raises: &Raises) -> Self {
-        Self {
-            flag: raises.flag,
-            error: raises.error.address(),
-        }
-    }
 }
 
 /// A frame's stack allocation: its size and alignment, and the offset in

@@ -22,6 +22,7 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::origin::{TypedOrigin, static_at};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
@@ -32,7 +33,6 @@ use mojito_dialect::place::Place;
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::{Cfg, HirExpr};
 use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::ParamExpr;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::child;
@@ -143,18 +143,13 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(self.tables.held(held.node)) else {
             return self.refuse("expr.unchecked");
         };
-        if let Some(application) = self.thunks.application(node) {
+        if let Some(application) = self.thunks.application(ctx, node) {
             let literal_target = match &node.op {
                 CheckedOp::ParamConstant { literal_target, .. } => *literal_target,
                 _ => None,
             };
             return self
-                .param_constant(
-                    ctx,
-                    node,
-                    &application,
-                    literal_target.map(TypeHandle::from),
-                )
+                .param_constant(ctx, node, application, literal_target.map(TypeHandle::from))
                 .map(Some);
         }
         let displays = self.thunks.displays_read(self.tables, node.id);
@@ -203,7 +198,7 @@ impl Emitter<'_> {
     /// The parameter expression name node `node` denotes: an enclosing
     /// `comptime for` index, or a local `comptime` binding of one. Such a
     /// name is a value the elaborator folds, never a place.
-    pub fn denoted_name(&self, node: &CheckedExpr) -> Option<ParamExpr> {
+    pub fn denoted_name(&self, ctx: &Context, node: &CheckedExpr) -> Option<ParamKey> {
         if !matches!(node.op, CheckedOp::Identifier(..)) {
             return None;
         }
@@ -213,7 +208,7 @@ impl Emitter<'_> {
             .loop_bindings
             .iter()
             .find(|(binding, _)| *binding == owner)
-            .and_then(|(_, binder)| self.binders.value_of(binder))
+            .and_then(|(_, binder)| self.binders.value_of(ctx, binder))
             .or_else(|| self.binders.comptime_value(owner))
             .or_else(|| self.thunks.bound_value(owner))
     }

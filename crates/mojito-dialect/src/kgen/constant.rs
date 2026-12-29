@@ -3,10 +3,9 @@
 //!
 //! - `kgen.param_constant` ([`ParamConstantOp`]) is upstream's
 //!   `kgen.param.constant`. Its `value` is a typed attribute whose type is
-//!   its result's, as upstream's verifier requires ([`import_constant`]): a
-//!   closed constant is a constant node typed by the result, a
-//!   `Const::Param` its own expression, and `Const::UninitMem`
-//!   `#interp.uninitmem`.
+//!   its result's, as upstream's verifier requires ([`Constant::of`]): a
+//!   closed constant is a constant node typed by the result, and a
+//!   `Const::Param` its own expression.
 //! - `kgen.is_run_in_comptime_interpreter` ([`IsRunInComptimeInterpreterOp`])
 //!   is the op of its name.
 //! - `kgen.source_loc` ([`SourceLocOp`]) is upstream's, its `inlineCount` a
@@ -16,10 +15,9 @@
 //!   the outermost site ([`resolve_source_loc`]).
 //!
 //! An `hlcf.comptime_if` condition is upstream's `!kgen.scalar<bool>`
-//! typed attribute ([`import_const`]). A closed [`Const::Bool`] crosses as
-//! upstream's `#kgen.simd<b> : !kgen.scalar<bool>`, a constant node of that
-//! type; a symbolic [`Const::Param`] crosses as its expression, typed by
-//! its meta-type (`Bool`, a gap the note lists).
+//! typed attribute ([`condition`]). A closed one is upstream's `#kgen.simd<b> :
+//! !kgen.scalar<bool>`, a constant node of that type, and a symbolic one its
+//! expression, typed by its own type (`Bool`, a gap the note lists).
 
 use crate::mojito::IndexType;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
@@ -32,7 +30,6 @@ use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::identifier::Identifier;
-use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
@@ -45,14 +42,14 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamError;
 use mojito_types::types::{Ty, is_nominal_instance};
 
 use super::conformance::ATTR_KEY_VALUE;
+use super::param::boolean::truth;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
-use super::param::value::{PayloadValue, import_value};
-use super::param::{ParamAttr, PayloadNode, import_param};
+use super::param::value::PayloadValue;
+use super::param::{ParamAttr, ParamKey, PayloadNode};
 use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
@@ -89,6 +86,52 @@ pub struct Constant {
 }
 
 impl Constant {
+    /// The constant `k` at the type `ty`.
+    ///
+    /// A closed constant is a constant node typed `ty`, and `Const::Param` is
+    /// its expression, typed by its own type.
+    ///
+    /// The value alone reads as `Const::Value` unless a closed form spells it,
+    /// and an expression that is a constant node reads as that form's value.
+    /// The gap ([`PayloadConstForm`]) records `Const::Value` of a value a
+    /// closed form spells, `Const::Param` of a constant node, and a function
+    /// instance with a receiver or no arguments.
+    ///
+    /// A compile-time string list read at an `Array` (a reflected
+    /// `field_names()`) is its expression typed `ty`, as upstream's attribute
+    /// is the `Array` value its `field_names()` built, with the list's own
+    /// type in the gap ([`PayloadConstForm::NameList`]).
+    pub fn of(ctx: &Context, k: &Const, ty: TypeHandle) -> Self {
+        let form = match k {
+            Const::Param(expr) => return Self::expression(ctx, ParamAttr(*expr), ty),
+            Const::Value(value) => return Self::of_value(ctx, ty, value.clone()),
+            Const::FunctionInstance {
+                arguments,
+                receiver,
+                ..
+            } if receiver.is_some() || arguments.is_empty() => {
+                Some(PayloadConstForm::FunctionInstance(
+                    receiver.map_or(OptionalType::Absent, OptionalType::Some),
+                ))
+            }
+            _ => None,
+        };
+        let value = k.closed().unwrap_or(PayloadValue::None);
+        Self {
+            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
+            form: form.map(ConstFormAttr),
+        }
+    }
+
+    /// An op's attribute `value` at the type `ty`: a closed one's value, or the
+    /// expression the elaborator closes.
+    pub fn of_param(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Self {
+        match value.get(ctx).node.as_constant() {
+            Some(closed) => Self::of_value(ctx, ty, closed.clone()),
+            None => Self::expression(ctx, ParamAttr(value), ty),
+        }
+    }
+
     /// `#interp.uninitmem` of the type `ty`.
     pub const fn uninit_mem(ty: TypeHandle) -> Self {
         Self {
@@ -189,8 +232,7 @@ impl Constant {
     }
 
     /// The constant a `kgen.param_constant` of type `ty` holds once its
-    /// expression closed, as [`Const::of_parameter_value`] reads the value at
-    /// `ty`; `None` where it is an open expression, reads as its value
+    /// expression closed, as [`Self::reading`] reads the value at `ty`; `None` where it is an open expression, reads as its value
     /// already, or has a value `ty` reads none of.
     pub fn read_at(&self, ctx: &Context, ty: TypeHandle) -> Option<Self> {
         Self::reading(ctx, self.closed_node(ctx)?, ty)
@@ -365,56 +407,6 @@ impl ConstantAttr {
             Self::UninitMem(_) => None,
         }
     }
-}
-
-/// The value attribute standing for `k` at the type `ty`, and the form gap
-/// when the attribute alone reads as another form.
-///
-/// A closed constant is a constant node typed `ty`: `Const::Int`,
-/// `Const::Float` (its bits), the literals, `Const::Bool`, `Const::Str`,
-/// `Const::Dtype`, and `Const::None` are the [`CtValue`] of their name, a
-/// function and a function instance a `#kgen.func.symbol`, and
-/// `Const::Value` its value. `Const::Param` is its expression, typed by its
-/// meta-type, and `Const::UninitMem` is `#interp.uninitmem : ty`.
-///
-/// The value alone reads as `Const::Value` unless a closed form spells it,
-/// and an expression that is a constant node reads as that form's value.
-/// The gap ([`PayloadConstForm`]) records `Const::Value` of a value a
-/// closed form spells, `Const::Param` of a constant node, and a function
-/// instance with a receiver or no arguments.
-///
-/// A compile-time string list read at an `Array` (a reflected
-/// `field_names()`) is its expression typed `ty`, as upstream's attribute
-/// is the `Array` value its `field_names()` built, with the list's own
-/// meta-type in the gap ([`PayloadConstForm::NameList`]).
-pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Constant> {
-    let closed = match k {
-        Const::Param(expr) => return Ok(Constant::expression(ctx, import_param(ctx, expr)?, ty)),
-        Const::UninitMem => return Ok(Constant::uninit_mem(ty)),
-        closed => closed_value(closed),
-    };
-    let value = closed.map_or_else(
-        || input_err_noloc!("a closed constant has a value"),
-        |value| import_value(ctx, &value),
-    )?;
-    let form = match k {
-        Const::Value(_) if closed_form(&value) => Some(PayloadConstForm::Value),
-        Const::FunctionInstance {
-            arguments,
-            receiver,
-            ..
-        } if receiver.is_some() || arguments.is_empty() => {
-            Some(PayloadConstForm::FunctionInstance(match receiver {
-                Some(receiver) => OptionalType::Some(import_type(ctx, receiver)?),
-                None => OptionalType::Absent,
-            }))
-        }
-        _ => None,
-    };
-    Ok(Constant {
-        value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
-        form: form.map(ConstFormAttr),
-    })
 }
 
 /// `kgen.param_constant`: upstream's `kgen.param.constant`, materializing
@@ -796,23 +788,10 @@ pub fn resolve_source_loc(
     materialize_constant(ctx, point.into(), place)
 }
 
-/// The attribute standing for the compile-time condition `value`. A
-/// `Const::Param` that is itself a `!kgen.scalar<bool>` constant is
-/// refused: it is spelled `Const::Bool`.
-pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
-    match value {
-        Const::Bool(value) => Ok(bool_condition(ctx, *value)),
-        Const::Param(expr) => {
-            let attr = import_param(ctx, expr)?;
-            if constant_bool(ctx, &attr).is_some() {
-                return input_err_noloc!(
-                    "a `!kgen.scalar<bool>` constant parameter `{expr}` is spelled `Const::Bool`"
-                );
-            }
-            Ok(attr)
-        }
-        other => input_err_noloc!("the constant `{other:?}` is no compile-time condition"),
-    }
+/// The attribute of the compile-time condition `value`: a closed one a
+/// `!kgen.scalar<bool>` constant, any other its expression.
+pub fn condition(ctx: &Context, value: ParamKey) -> ParamAttr {
+    truth(ctx, value).map_or(ParamAttr(value), |closed| bool_condition(ctx, closed))
 }
 
 /// The value of `attr` when it is a `!kgen.scalar<bool>` constant, as
@@ -899,35 +878,6 @@ pub(crate) fn constant_of(
     Some(Constant {
         value,
         form: op.attributes.get::<ConstFormAttr>(form_key).cloned(),
-    })
-}
-
-/// The value a closed constant form holds; `None` for `Const::Param` and
-/// `Const::UninitMem`.
-fn closed_value(k: &Const) -> Option<CtValue> {
-    Some(match k {
-        Const::Int(value) => CtValue::Int(*value),
-        Const::Float(value) => CtValue::Float(value.to_bits()),
-        Const::IntLiteral(value) => CtValue::IntLiteral(value.clone()),
-        Const::FloatLiteral(value) => CtValue::FloatLiteral(value.clone()),
-        Const::Bool(value) => CtValue::Bool(*value),
-        Const::Str(value) => CtValue::Str(value.clone()),
-        Const::Function(symbol) => CtValue::FuncSymbol(FuncSymbolRef {
-            symbol: symbol.clone(),
-            arguments: Vec::new(),
-        }),
-        Const::FunctionInstance {
-            function,
-            arguments,
-            ..
-        } => CtValue::FuncSymbol(FuncSymbolRef {
-            symbol: function.clone(),
-            arguments: arguments.clone(),
-        }),
-        Const::Dtype(dtype) => CtValue::Dtype(*dtype),
-        Const::None => CtValue::None,
-        Const::Value(value) => value.clone(),
-        Const::Param(_) | Const::UninitMem => return None,
     })
 }
 

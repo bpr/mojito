@@ -1,14 +1,14 @@
-//! The SIMD ops declare their effects, and a shuffle's mask crosses as its
-//! lanes or its expression. What each op accepts and refuses is a case under
+//! The SIMD ops declare their effects, and a shuffle's known mask holds its
+//! lanes. What each op accepts and refuses is a case under
 //! `tests/dialect_verifier/pop/`.
 
 use pliron::context::Context;
 
 use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
-use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
+use mojito_types::param_expr::ParamContext;
+use mojito_types::types::Ty;
 
-use super::import_mask;
+use super::{known_lanes, known_mask};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::kgen::param::import_param;
@@ -25,39 +25,17 @@ fn each_op_declares_its_effects() {
     });
 }
 
-/// A template's mask is its own expression, and a known one the constant
-/// `!pop.array` of its lanes.
+/// A known mask is the constant `!pop.array` of its lanes, which reads back.
 #[test]
-fn a_mask_is_its_expression_or_its_lanes() {
+fn a_known_mask_is_its_lanes() {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
-    let params = ParamContext::shared();
-    let ty = Ty::new(TyKind::PopArray {
-        size: ArraySize::Known(4),
-        element: Ty::index(),
-    });
-    let expr = params.decl_ref(ParamId::new("f", 0), "mask", MetaTy::value(ty));
-    let template = import_param(&ctx, &expr).unwrap();
-    let mask = LaneMask::Attribute(expr);
-    assert_eq!(import_mask(&ctx, &mask).unwrap(), template);
     let lanes = CtValue::PopArray {
         element: Ty::index(),
         elements: vec![CtValue::Index(3), CtValue::Index(1)],
     };
-    let lanes = import_param(&ctx, &params.constant(lanes).unwrap()).unwrap();
-    let known = import_mask(&ctx, &LaneMask::Known(vec![3, 1])).unwrap();
-    assert_eq!(known, lanes);
-}
-
-/// A template's mask that is a constant would be spelled as a known one is.
-#[test]
-fn a_constant_template_mask_is_refused() {
-    let ctx = Context::new();
-    let lanes = CtValue::PopArray {
-        element: Ty::index(),
-        elements: vec![CtValue::Index(0)],
-    };
-    let expr = ParamContext::shared().constant(lanes).unwrap();
-    let error = import_mask(&ctx, &LaneMask::Attribute(expr)).unwrap_err();
-    assert!(error.to_string().contains("is a constant"), "{error}");
+    let lanes = ParamContext::shared().constant(lanes).unwrap();
+    let known = known_mask(&ctx, &[3, 1]);
+    assert_eq!(known, import_param(&ctx, &lanes).unwrap());
+    assert_eq!(known_lanes(&ctx, &known), Some(vec![3, 1]));
 }

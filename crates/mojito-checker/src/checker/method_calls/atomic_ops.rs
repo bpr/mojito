@@ -211,14 +211,13 @@ impl Checker<'_> {
                 reason,
             });
         }
-        let attribute = |value| held(self.seam.param(value));
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::Atomic {
                 op,
-                ordering: attribute(ordering)?,
-                failure_ordering: failure_ordering.map(attribute).transpose()?,
-                syncscope: syncscope.map(attribute).transpose()?,
+                ordering: ordering.into(),
+                failure_ordering: failure_ordering.map(TableParam::from),
+                syncscope: syncscope.map(TableParam::from),
             },
         );
         Ok(())

@@ -1555,7 +1555,7 @@ impl Checker<'_> {
         }
         self.reject_type_parameter_comparison(*op, left, right)?;
         let value = self.build_ct(expr, Recording::Record)?;
-        self.record_member_value(expr.source_span(), value)?;
+        self.record_member_value(expr.source_span(), value);
         Ok(Some(AstType::bool(self.ctx)))
     }
 
@@ -2307,7 +2307,7 @@ impl Checker<'_> {
             _ if let Some(value) = self.parametric_value_application(expr) => {
                 let value = value?;
                 if record {
-                    self.record_member_value(expr.source_span(), value)?;
+                    self.record_member_value(expr.source_span(), value);
                 }
                 Ok(value)
             }
@@ -2472,7 +2472,7 @@ impl Checker<'_> {
                 if let Some(member) = self.type_member_value(object, field) {
                     let member = member?;
                     if record {
-                        self.record_member_value(expr.source_span(), member)?;
+                        self.record_member_value(expr.source_span(), member);
                     }
                     return Ok(member);
                 }
@@ -2514,7 +2514,7 @@ impl Checker<'_> {
             {
                 let member = member?;
                 if record {
-                    self.record_member_value(expr.source_span(), member)?;
+                    self.record_member_value(expr.source_span(), member);
                 }
                 Ok(member)
             }

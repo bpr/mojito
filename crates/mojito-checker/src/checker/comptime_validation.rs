@@ -19,7 +19,7 @@ use mojito_dialect::kgen::param::domain::{
 };
 use mojito_dialect::kgen::param::generator::generator_converts;
 use mojito_dialect::kgen::param::memory::{load_from_mem, referent, store_to_mem};
-use mojito_dialect::kgen::param::order::{compare, same, same_value};
+use mojito_dialect::kgen::param::order::{compare, same_value};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
@@ -1457,8 +1457,7 @@ impl Checker<'_> {
         let _position = self.comptime_position();
         let inlined = self.inline_local_comptime_values(cond);
         let condition = self.check_ct_bool(&inlined, test)?;
-        let value = held(self.seam.param(condition.value))?;
-        self.record_at(cond.source_span()).comptime_condition = Some(value);
+        self.record_at(cond.source_span()).comptime_condition = Some(condition.value.into());
         Ok(condition)
     }
 
@@ -1534,8 +1533,7 @@ impl Checker<'_> {
                     .ok_or(error)
             })?
         };
-        let value = held(self.seam.param(value))?;
-        self.record_at(message.source_span()).comptime_value = Some(Box::new(value));
+        self.record_at(message.source_span()).comptime_value = Some(Box::new(value.into()));
         Ok(())
     }
 
@@ -4261,7 +4259,7 @@ impl Checker<'_> {
     /// constant names it, and so does an application of another type, the
     /// value of an implicit operation over the constant (a truthiness
     /// test's `Bool`).
-    pub(super) fn record_lifted_applications(&self) -> Result<(), TypeError> {
+    pub(super) fn record_lifted_applications(&self) {
         // A lifted application no node holds was built inside an
         // enclosing application, whose attribute already folds it.
         for (span, application) in self
@@ -4270,18 +4268,18 @@ impl Checker<'_> {
             .iter()
             .filter(|(span, _)| self.emitter.borrow().holds(span))
         {
-            let recorded = held(self.seam.param(*application))?;
             let constant = self
                 .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
                 .is_some_and(|value| {
-                    value.meta() == recorded.meta()
+                    let types = [value.key(), *application].map(|key| key.get(self.ctx).ty);
+                    same_type(self.ctx, types[0], types[1])
                         && !names_module_constant(self.ctx, *application)
                 });
             if !constant {
-                self.record_at(span.clone()).lifted_application = Some(Box::new(recorded));
+                self.record_at(span.clone()).lifted_application =
+                    Some(Box::new((*application).into()));
             }
         }
-        Ok(())
     }
 
     /// Whether `element` is a nominal `Tuple`, or a non-generic fieldwise
@@ -4682,7 +4680,7 @@ impl Checker<'_> {
                     self.declare_immutable(name, expected)?;
                     self.record_statement_binding(stmt, name);
                     self.record_at(stmt.source_span()).comptime_value =
-                        Some(Box::new(held(self.seam.param(lanes))?));
+                        Some(Box::new(lanes.into()));
                     if let Some(scope) = self.local_comptime_parameters.last_mut() {
                         scope.insert(name.to_string(), (level, lanes));
                     }
@@ -5248,8 +5246,7 @@ impl Checker<'_> {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
         })?;
         let sequence = self.display_sequence(owner, element);
-        let recorded = held(self.seam.param(sequence))?;
-        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(recorded));
+        self.record_at(stmt.source_span()).comptime_display = Some(Box::new(sequence.into()));
         Ok(BoundDisplay {
             ty,
             sequence,
@@ -6024,12 +6021,11 @@ impl Checker<'_> {
         span: SourceSpan,
         pack: ParamKey,
         query: PayloadPackQuery,
-    ) -> Result<(), TypeError> {
+    ) {
         if reads_binder(self.ctx, pack) {
             let value = list::pack_query(self.ctx, pack, query, None);
-            self.record_param_read(span, value, None)?;
+            self.record_param_read(span, value, None);
         }
-        Ok(())
     }
 
     /// Record the `Bool` a `TypeList` proposition over a pack that is still
@@ -6043,7 +6039,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         if reads_binder(self.ctx, pack) {
             let value = self.pack_proposition_value(proposition)?;
-            self.record_param_read(span, value, None)?;
+            self.record_param_read(span, value, None);
         }
         Ok(())
     }

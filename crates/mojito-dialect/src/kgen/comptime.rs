@@ -6,10 +6,10 @@
 //!   elaboration fails an instance where they differ.
 //! - `kgen.param_assert` ([`ParamAssertOp`]) is upstream's `kgen.param.assert`
 //!   (Pliron's op names are identifiers). Its `cond` is an `hlcf.comptime_if`
-//!   condition's attribute ([`import_const`]), and its `message` a constant
-//!   typed `!kgen.string` ([`import_constant`]). Three gaps ride on it: an
-//!   absent `message`, which upstream's op requires and the emitter leaves out
-//!   when the source spells none; a message parameter typed `StaticString` or
+//!   condition's attribute ([`condition`](super::constant::condition)), and
+//!   its `message` a constant typed `!kgen.string` ([`Constant::of`]). Three
+//!   gaps ride on it: an absent `message`, which upstream's op requires and the
+//!   emitter leaves out when the source spells none; a message parameter typed `StaticString` or
 //!   `String`, where upstream takes its `!kgen.string`; and `mojito_spliced`,
 //!   whether a call graph pass spliced the assertion in with its callee's
 //!   body, which decides whether a `comptime if` arm judges it.
@@ -32,10 +32,7 @@ use pliron::verify_err;
 
 use mojito_types::types::is_stdlib_string_span_struct;
 
-use super::constant::{
-    Constant, ConstantAttr, constant_of, decided_condition, import_const, import_constant,
-    set_constant,
-};
+use super::constant::{Constant, ConstantAttr, constant_of, decided_condition, set_constant};
 use super::param::ParamAttr;
 use super::param::domain::is_string;
 use super::types::StringType;
@@ -244,19 +241,6 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
         || is_string(ctx, ty)
         || dyn_cast::<StructType>(ctx, ty)
             .is_some_and(|applied| is_stdlib_string_span_struct(&applied.symbol))
-}
-
-/// The condition and message attributes of an assertion of `value` with
-/// `message`.
-pub fn import_assertion(
-    ctx: &Context,
-    value: &crate::value::Const,
-    message: Option<&crate::value::Const>,
-) -> Result<(ParamAttr, Option<Constant>)> {
-    let message = message
-        .map(|message| import_constant(ctx, message, StringType::get(ctx).into()))
-        .transpose()?;
-    Ok((import_const(ctx, value)?, message))
 }
 
 #[cfg(test)]

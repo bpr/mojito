@@ -19,18 +19,19 @@
 //! closure by its storage struct throughout the program, and points each
 //! call through one at the struct's `__call__`.
 
-use crate::ast_type::{AstType, Seam, TableParams};
+use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
     CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables,
-    ComptimeIteration, GenericSite, Rewrite, WalkResult, Walked,
+    ComptimeIteration, FunctionReference, GenericSite, WalkResult, Walked,
 };
-use crate::unit::LoweringUnit;
+use crate::unit::{LoweringUnit, trait_scope};
 use mojito_ast::call::CompileTimeParam;
-use mojito_dialect::declaration::TraitDeclaration;
+
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::param::{self, ParamKey, PayloadNode};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
@@ -39,11 +40,9 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
-use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::{ParamExpr, ParamId, ParamRef};
+use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyArg, TyKind};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::cell::RefCell;
@@ -71,11 +70,9 @@ impl LoopIndex {
     /// The index of a loop the check recorded `iteration` on, its variable
     /// checked as `binding`.
     pub fn of(ctx: &Context, iteration: &ComptimeIteration, binding: Option<OwnerId>) -> Self {
-        let seam = Seam::new(ctx);
-        let ty = iteration.initial.meta().as_value();
         Self {
             binder: iteration.binder.clone(),
-            ty: ty.map_or_else(|| seam.asked(&Ty::int()), |ty| seam.asked(ty)),
+            ty: AstType(iteration.initial.key().get(ctx).ty),
             binding,
         }
     }
@@ -107,18 +104,26 @@ impl CheckedTables {
     /// a lambda inside a lambda is the inner scope's, and one inside an
     /// expression the check lifted to a function of its own
     /// ([`Self::lifted_function`]) is that function's.
-    pub fn expression_lambda_defs(&self, expression: CheckedNodeId) -> Vec<CheckedStmtId> {
-        if self.lifted_function(expression).is_some() {
+    pub fn expression_lambda_defs(
+        &self,
+        ctx: &Context,
+        expression: CheckedNodeId,
+    ) -> Vec<CheckedStmtId> {
+        if self.lifted_function(ctx, expression).is_some() {
             return Vec::new();
         }
-        self.lifted_lambda_defs(expression)
+        self.lifted_lambda_defs(ctx, expression)
     }
 
     /// The hidden `def` of each lambda the function returning `expression`
     /// declares, a function the check lifted it to or an evaluated
     /// default's: those of [`Self::expression_lambda_defs`], and those of
     /// the expression itself when the check lifted it.
-    pub fn lifted_lambda_defs(&self, expression: CheckedNodeId) -> Vec<CheckedStmtId> {
+    pub fn lifted_lambda_defs(
+        &self,
+        ctx: &Context,
+        expression: CheckedNodeId,
+    ) -> Vec<CheckedStmtId> {
         let mut defs = Vec::new();
         self.walk_expression(expression, &mut |walked| match walked {
             Walked::Expression(crate::checked::CheckedExpr {
@@ -129,7 +134,7 @@ impl CheckedTables {
                 WalkResult::SkipBodies
             }
             Walked::Expression(node)
-                if node.id != expression && self.lifted_function(node.id).is_some() =>
+                if node.id != expression && self.lifted_function(ctx, node.id).is_some() =>
             {
                 WalkResult::Skip
             }
@@ -146,9 +151,16 @@ impl CheckedTables {
     /// (`$comptime$<constant>$module`). `None` for any other expression,
     /// including a call of an evaluated default, which names the default's
     /// own function.
-    pub fn lifted_function(&self, expression: CheckedNodeId) -> Option<&str> {
-        match lifted_application(self.expression(expression)?)?.kind() {
-            mojito_types::param_expr::ParamKind::Apply { function, .. } => Some(function.as_str()),
+    pub fn lifted_function<'c>(
+        &self,
+        ctx: &'c Context,
+        expression: CheckedNodeId,
+    ) -> Option<&'c str> {
+        match &lifted_application(self.expression(expression)?)?
+            .get(ctx)
+            .node
+        {
+            PayloadNode::Apply { function, .. } => Some(function.as_str()),
             _ => None,
         }
         .filter(|function| {
@@ -261,7 +273,7 @@ impl CheckedTables {
             // check lifted, which its function declares.
             for expression in statement_lambda_operands(&node.op) {
                 out.extend(
-                    self.expression_lambda_defs(expression)
+                    self.expression_lambda_defs(ctx, expression)
                         .into_iter()
                         .map(|node| NestedDefSite {
                             node,
@@ -269,17 +281,19 @@ impl CheckedTables {
                         }),
                 );
                 self.walk_expression(expression, &mut |walked| match walked {
-                    Walked::Expression(expression) => match self.lifted_function(expression.id) {
-                        Some(function) => {
-                            lifted.push(LiftedSite {
-                                node: expression.id,
-                                function: function.to_string(),
-                                loops: loops.clone(),
-                            });
-                            WalkResult::Skip
+                    Walked::Expression(expression) => {
+                        match self.lifted_function(ctx, expression.id) {
+                            Some(function) => {
+                                lifted.push(LiftedSite {
+                                    node: expression.id,
+                                    function: function.to_string(),
+                                    loops: loops.clone(),
+                                });
+                                WalkResult::Skip
+                            }
+                            None => WalkResult::SkipBodies,
                         }
-                        None => WalkResult::SkipBodies,
-                    },
+                    }
                     Walked::Statement(_) => WalkResult::SkipBodies,
                 });
             }
@@ -345,10 +359,9 @@ impl CheckedProgram {
     ///
     /// The program's types are nodes of `ctx`.
     pub(crate) fn collect_closure_uses(&mut self, ctx: &Context) -> Result<(), String> {
-        let seam = Seam::new(ctx);
         let (found, references) = {
             let mut collector = Collector {
-                seam: &seam,
+                ctx,
                 tables: self.tables(),
                 found: Vec::new(),
                 references: HashMap::new(),
@@ -370,8 +383,8 @@ impl CheckedProgram {
         for (id, lifted) in found {
             tables.set_lifted(id, lifted);
         }
-        self.rename_nested_references(&seam, &references);
-        self.type_closures_by_storage(&seam);
+        self.rename_nested_references(ctx, references);
+        self.type_closures_by_storage(ctx);
         Ok(())
     }
 
@@ -382,23 +395,12 @@ impl CheckedProgram {
     /// symbol, as nothing lowers it.
     fn rename_nested_references(
         &mut self,
-        seam: &Seam<'_>,
-        references: &HashMap<String, FuncSymbolRef>,
+        ctx: &Context,
+        references: HashMap<String, FunctionReference>,
     ) {
-        if references.is_empty() {
-            return;
+        if !references.is_empty() {
+            self.rewrite_types(&mut Replacing::new(ctx, &NestedReferences(references)));
         }
-        let handles = references
-            .iter()
-            .filter_map(|(name, reference)| {
-                let arguments = arguments(seam, &reference.arguments)?;
-                Some((name.clone(), (reference.symbol.to_string(), arguments)))
-            })
-            .collect();
-        self.rewrite_types(&mut Rewrite {
-            handles: &mut Replacing::new(seam.ctx(), &NestedReferences(&handles)),
-            recorded: &mut RecordedReferences(references),
-        });
     }
 
     /// Type each closure by its storage struct, applied to the binders
@@ -407,9 +409,8 @@ impl CheckedProgram {
     /// the nested storage struct by the lifted one and a call through a
     /// value of a struct conforming to a closure trait selects its
     /// `__call__`. A closure whose storage names no uses keeps its type.
-    fn type_closures_by_storage(&mut self, seam: &Seam<'_>) {
-        let ctx = seam.ctx();
-        let storages = self.closure_storage_types(seam);
+    fn type_closures_by_storage(&mut self, ctx: &Context) {
+        let storages = self.closure_storage_types(ctx);
         if storages.is_empty() {
             return;
         }
@@ -419,15 +420,12 @@ impl CheckedProgram {
         for (id, target) in calls {
             self.retarget_call(id, &target);
         }
-        self.rewrite_types(&mut Rewrite {
-            handles: &mut Replacing::new(ctx, &ClosureStorageTypes(&storages)),
-            recorded: &mut RecordedStorageTypes(&storages),
-        });
+        self.rewrite_types(&mut Replacing::new(ctx, &ClosureStorageTypes(&storages)));
     }
 
     /// The storage struct of each closure whose storage names its uses,
     /// by the nested storage struct its checked type names.
-    fn closure_storage_types(&self, seam: &Seam<'_>) -> HashMap<String, LiftedStorage> {
+    fn closure_storage_types(&self, ctx: &Context) -> HashMap<String, LiftedStorage> {
         self.tables()
             .statements
             .iter()
@@ -437,12 +435,10 @@ impl CheckedProgram {
                 };
                 let storage = def.storage.as_ref()?;
                 let uses = storage.uses.as_ref()?;
-                let nested = nested_storage(seam.ctx(), *self.function_type(statement)?)?;
-                let arguments = own_arguments(seam.ctx(), uses.binders);
+                let nested = nested_storage(ctx, *self.function_type(statement)?)?;
                 let lifted = LiftedStorage {
                     name: storage.name.clone(),
-                    recorded: seam.arguments(&arguments).ok()?,
-                    arguments,
+                    arguments: own_arguments(ctx, uses.binders),
                 };
                 Some((nested, lifted))
             })
@@ -455,15 +451,18 @@ impl CheckedProgram {
         collector: &mut Collector<'t>,
     ) -> Result<(), String> {
         let tables = self.tables();
-        let seam = collector.seam;
-        let ctx = seam.ctx();
+        let ctx = collector.ctx;
         let outside = BinderScope::new(ctx);
         let in_struct = |module: &Option<String>, declaration: &str| {
             let list = self.generic_parameters_at(&GenericSite::Struct {
                 module: module.clone(),
                 declaration: declaration.to_string(),
             });
-            outside.with(&argument_list(ctx, list))
+            outside.with(
+                &TableParams::of_recorded(ctx, list)
+                    .list(ctx)
+                    .filtered(ctx, DeclaredParam::is_argument),
+            )
         };
         match unit {
             LoweringUnit::Function { root } => {
@@ -472,7 +471,7 @@ impl CheckedProgram {
                         &def.body,
                         defaults(&def.params),
                         &def.symbol,
-                        &outside.with(&argument_list(ctx, def.signature.parameters)),
+                        &outside.with(&def.signature.argument_list(ctx)),
                         &HashMap::new(),
                     )?;
                 }
@@ -492,7 +491,7 @@ impl CheckedProgram {
                     defaults(&method.params),
                     &method.symbol,
                     &in_struct(&node.module, &declaration.name)
-                        .with(&argument_list(ctx, method.signature.parameters)),
+                        .with(&method.signature.argument_list(ctx)),
                     &HashMap::new(),
                 )?;
             }
@@ -512,15 +511,13 @@ impl CheckedProgram {
                 // A default is its trait's method, enclosed by the trait's
                 // `_Self` binder, as a struct's method is by its struct's
                 // parameters.
-                let trait_binder = TraitDeclaration::self_binder(&declaration.name);
-                let trait_binder = TableParams::new(ctx, &[trait_binder])?;
                 collector.declaration(
                     body,
                     defaults(&method.params),
                     &method.symbol,
                     &outside
-                        .with(&argument_list(ctx, Some(trait_binder.handle())))
-                        .with(&argument_list(ctx, method.signature.parameters)),
+                        .with(&trait_scope(ctx, &declaration.name))
+                        .with(&method.signature.argument_list(ctx)),
                     &HashMap::new(),
                 )?;
             }
@@ -529,7 +526,7 @@ impl CheckedProgram {
                 Vec::new(),
                 &wrapper.lowered_name,
                 &in_struct(&wrapper.module, &wrapper.declaration)
-                    .with(&argument_list(ctx, wrapper.signature.parameters)),
+                    .with(&wrapper.signature.argument_list(ctx)),
                 &HashMap::new(),
             )?,
             LoweringUnit::Constant { root } => collector.body(
@@ -594,17 +591,15 @@ impl BinderScope {
     /// The reference to the body `symbol` declared here, its generator
     /// applied to the binders it closes over, origins erased and each
     /// once, as the elaborator binds a nested body's enclosing binders.
-    fn reference(&self, seam: &Seam<'_>, symbol: &str) -> Result<FuncSymbolRef, String> {
-        let ctx = seam.ctx();
+    fn reference(&self, ctx: &Context, symbol: &str) -> FunctionReference {
         let mut seen = HashSet::new();
-        let arguments: Vec<PayloadTyArg> = (self.applied.params(ctx).instance_params())
-            .filter(|param| seen.insert(param.param_id()))
-            .map(|param| param.own_argument(ctx))
-            .collect();
-        Ok(FuncSymbolRef {
+        FunctionReference {
             symbol: SymbolRef::new(symbol),
-            arguments: seam.arguments(&arguments)?,
-        })
+            arguments: (self.applied.params(ctx).instance_params())
+                .filter(|param| seen.insert(param.param_id()))
+                .map(|param| param.own_argument(ctx))
+                .collect(),
+        }
     }
 
     /// These binders, then the indices of the `comptime for` loops
@@ -618,15 +613,6 @@ impl BinderScope {
         );
         scope
     }
-}
-
-/// The parameters of a fact's `list` a call binds by position.
-fn argument_list(ctx: &Context, list: Option<AstType>) -> ParamList {
-    list.and_then(|list| list.dyn_cast::<GeneratorType>(ctx))
-        .map_or_else(
-            || ParamList::new(ctx),
-            |list| ParamList::of(&list).filtered(ctx, DeclaredParam::is_argument),
-        )
 }
 
 /// The parameters `binders` declares, each as the argument that is itself.
@@ -650,12 +636,12 @@ pub fn value_names(ctx: &Context, types: &[AstType]) -> HashSet<String> {
 /// What one [`CheckedProgram::collect_closure_uses`] found, by the
 /// statement node of each nested declaration.
 struct Collector<'t> {
-    seam: &'t Seam<'t>,
+    ctx: &'t Context,
     tables: &'t CheckedTables,
     found: Vec<(CheckedStmtId, Lifted)>,
     /// The lifted reference to each capture-free nested body, by its
     /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
-    references: HashMap<String, FuncSymbolRef>,
+    references: HashMap<String, FunctionReference>,
 }
 
 /// An expression of one lexical scope the check lifted to a function of
@@ -697,7 +683,7 @@ impl Collector<'_> {
         for (parameter, default) in defaults {
             let sites = self
                 .tables
-                .lifted_lambda_defs(default)
+                .lifted_lambda_defs(self.ctx, default)
                 .into_iter()
                 .map(|node| NestedDefSite {
                     node,
@@ -729,14 +715,14 @@ impl Collector<'_> {
     ) -> Result<(), String> {
         let mut sites = Vec::new();
         let mut lifted = Vec::new();
-        let ctx = self.seam.ctx();
+        let ctx = self.ctx;
         self.tables
             .find_nested_defs(ctx, ids, &mut Vec::new(), &mut sites, &mut lifted);
         self.scope(sites, parent, scope, registry)?;
         for site in lifted {
             let sites = self
                 .tables
-                .lifted_lambda_defs(site.node)
+                .lifted_lambda_defs(ctx, site.node)
                 .into_iter()
                 .map(|node| NestedDefSite {
                     node,
@@ -758,23 +744,22 @@ impl Collector<'_> {
     /// to, among the binders `scope` declares: those its application names, in
     /// argument order.
     fn lifted_parameters(&self, node: CheckedNodeId, scope: &BinderScope) -> ParamList {
-        let ctx = self.seam.ctx();
+        let ctx = self.ctx;
         let declared = scope.declarations.params(ctx);
         let mut lifted = ParamList::new(ctx);
         let named = self
             .tables
             .expression(node)
             .and_then(lifted_application)
-            .and_then(|application| match application.kind() {
-                mojito_types::param_expr::ParamKind::Apply { args, .. } => Some(args),
+            .and_then(|application| match &application.get(ctx).node {
+                PayloadNode::Apply { args, .. } => Some(args),
                 _ => None,
             })
             .into_iter()
             .flatten()
-            .filter_map(|arg| arg.as_decl_ref())
-            .filter_map(|reference| {
-                (declared.params().iter())
-                    .find(|param| param.is_among(std::slice::from_ref(&reference.id)))
+            .filter_map(|arg| declaration_read(ctx, *arg))
+            .filter_map(|id| {
+                (declared.params().iter()).find(|param| param.is_among(std::slice::from_ref(&id)))
             });
         for param in named {
             lifted.declare(Parameter::of(param));
@@ -805,7 +790,7 @@ impl Collector<'_> {
                 let loops = site
                     .loops
                     .iter()
-                    .filter_map(|id| tables.comptime_loop_index(self.seam.ctx(), *id))
+                    .filter_map(|id| tables.comptime_loop_index(self.ctx, *id))
                     .collect();
                 Some((def, loops, site.node))
             })
@@ -825,16 +810,16 @@ impl Collector<'_> {
             } else {
                 mojito_symbol::symbol::nested_lifted_name(parent, name)
             };
-            let in_scope = scope.with(&LoopIndex::list(self.seam.ctx(), loops));
+            let in_scope = scope.with(&LoopIndex::list(self.ctx, loops));
             if let Some(statement) = tables.statement(*node) {
                 self.references.insert(
                     mojito_symbol::symbol::nested_check_name(statement.syntax_id),
-                    in_scope.reference(self.seam, &symbol)?,
+                    in_scope.reference(self.ctx, &symbol),
                 );
             }
             let uses = (def.storage.as_ref()).map_or(Ok(None), |storage| {
                 closure_uses(
-                    (self.seam, tables),
+                    (self.ctx, tables),
                     def,
                     storage,
                     &mojito_symbol::symbol::closure_storage_name(&symbol),
@@ -847,7 +832,7 @@ impl Collector<'_> {
                     .statement(*node)
                     .and_then(|statement| statement.binding)
             {
-                let ctx = self.seam.ctx();
+                let ctx = self.ctx;
                 let name = mojito_symbol::symbol::closure_storage_name(&symbol);
                 let own = own_arguments(ctx, uses.binders);
                 registry.insert(binding, AstType(application(ctx, &name, own)));
@@ -862,16 +847,14 @@ impl Collector<'_> {
             // Its storage's parameters stand for the binders it names,
             // which lead the scope of the method and of what is nested in it.
             let applied = (uses.as_ref()).map(|uses| {
-                (uses.binders.and_then(|list| list.dyn_cast(self.seam.ctx()))).map_or_else(
-                    || ParamList::new(self.seam.ctx()),
-                    |list| ParamList::of(&list),
-                )
+                (uses.binders.and_then(|list| list.dyn_cast(self.ctx)))
+                    .map_or_else(|| ParamList::new(self.ctx), |list| ParamList::of(&list))
             });
             bodies.push((body, applied));
             self.found.push((*node, Lifted { symbol, uses }));
         }
         for ((def, loops, _), (body, applied)) in sites.into_iter().zip(bodies) {
-            let enclosing = scope.with_loops(self.seam.ctx(), &loops);
+            let enclosing = scope.with_loops(self.ctx, &loops);
             let enclosing = match applied {
                 Some(applied) => enclosing.applying(applied),
                 None => enclosing,
@@ -880,7 +863,7 @@ impl Collector<'_> {
                 &def.body,
                 defaults(&def.params),
                 &body,
-                &enclosing.with(&argument_list(self.seam.ctx(), def.signature.parameters)),
+                &enclosing.with(&def.signature.argument_list(self.ctx)),
                 &registry,
             )?;
         }
@@ -923,14 +906,13 @@ fn statement_lambda_operands(op: &CheckedStmtOp) -> Vec<CheckedNodeId> {
 ///
 /// A binder whose type cannot be rebuilt over the struct's own.
 fn closure_uses(
-    (seam, tables): (&Seam<'_>, &CheckedTables),
+    (ctx, tables): (&Context, &CheckedTables),
     def: &CheckedDef,
     storage: &CheckedClosureStorage,
     name: &str,
     in_scope: &BinderScope,
     registry: &HashMap<OwnerId, AstType>,
 ) -> Result<Option<CheckedClosureUses>, String> {
-    let ctx = seam.ctx();
     // A reference field names the binders its referent names.
     let contents: Vec<AstType> = storage
         .fields
@@ -947,7 +929,7 @@ fn closure_uses(
         })
     };
     let values = value_names(ctx, &contents);
-    let uses = binder_uses(seam, tables, def, in_scope);
+    let uses = binder_uses(ctx, tables, def, in_scope);
     let used = |param: &DeclaredParam<'_>| {
         let (id, name) = (param.param_id(), param.keyword());
         values.contains(name)
@@ -999,7 +981,7 @@ struct BinderUses {
 /// nested in it, as upstream's `usesFromAbove` covers nested ops. The
 /// closure's own parameters shadow the enclosing binders they spell.
 fn binder_uses(
-    seam: &Seam<'_>,
+    ctx: &Context,
     tables: &CheckedTables,
     def: &CheckedDef,
     in_scope: &BinderScope,
@@ -1026,9 +1008,8 @@ fn binder_uses(
             .copied()
             .collect()
     }
-    let ctx = seam.ctx();
     let mut types = signature_types(&def.signature);
-    let mut exprs: Vec<ParamExpr> = Vec::new();
+    let mut exprs: Vec<ParamKey> = Vec::new();
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     let mut reads = Vec::new();
@@ -1078,7 +1059,7 @@ fn binder_uses(
                                 types.push(AstType(*ty));
                             }
                             PayloadNode::Constant(_) => {}
-                            _ => exprs.extend(seam.param(*key).ok()),
+                            _ => exprs.push(*key),
                         },
                         PayloadTyArg::Origin { .. } => {}
                     }
@@ -1089,15 +1070,15 @@ fn binder_uses(
                     ..
                 } = &expression.op
                 {
-                    exprs.push(value.clone());
+                    exprs.push(value.key());
                 }
                 if let CheckedOp::Mlir { op, .. } = &expression.op {
-                    exprs.extend(op.attributes().into_iter().cloned());
+                    exprs.extend(op.attributes().into_iter().map(|value| value.key()));
                 }
                 if let CheckedOp::Variant { op, .. } = &expression.op {
                     let (spelled, indices) = op.attributes();
                     types.extend(spelled.into_iter().copied());
-                    exprs.extend(indices.into_iter().cloned());
+                    exprs.extend(indices);
                 }
             }
         }
@@ -1123,11 +1104,13 @@ fn binder_uses(
         );
         names.insert(name);
     }
-    for expr in &exprs {
-        expr.referenced_parameters(&mut names);
-        for reference in expr.free_parameters() {
-            ids.insert(reference.id);
-        }
+    for expr in exprs {
+        param::visit(ctx, expr, &mut |key| {
+            if let PayloadNode::DeclRef(binder) = &key.get(ctx).node {
+                names.insert(binder.name.clone());
+                ids.extend(binder.reference().ok().map(|reference| reference.id));
+            }
+        });
     }
     names.extend(value_names(ctx, &types));
     // `mentions` does not descend into a reference: each referent is
@@ -1161,12 +1144,9 @@ fn type_binder(ctx: &Context, ty: AstType) -> Option<ParamId> {
     Some(ty.type_binder(ctx)?.reference().ok()?.id)
 }
 
-/// `recorded` as the dialects hold them; `None` when one has no dialect form.
-fn arguments(seam: &Seam<'_>, recorded: &[TyArg]) -> Option<Vec<PayloadTyArg>> {
-    recorded
-        .iter()
-        .map(|argument| seam.argument(argument).ok())
-        .collect()
+/// The identity of the parameter `key` reads and nothing else.
+fn declaration_read(ctx: &Context, key: ParamKey) -> Option<ParamId> {
+    Some(read_binder(ctx, key)?.reference().ok()?.id)
 }
 
 /// The storage struct nested in a closure's declaration that a closure's
@@ -1186,8 +1166,6 @@ fn nested_storage(ctx: &Context, ty: AstType) -> Option<String> {
 struct LiftedStorage {
     name: String,
     arguments: Vec<PayloadTyArg>,
-    /// [`Self::arguments`] in the check's own form.
-    recorded: Vec<TyArg>,
 }
 
 /// The value parameters a walk meets, by name.
@@ -1237,95 +1215,37 @@ impl ParameterReplacer for ClosureStorageTypes<'_> {
     }
 }
 
-/// [`ClosureStorageTypes`] over the types a fact holds in the check's own
-/// form.
-struct RecordedStorageTypes<'a>(&'a HashMap<String, LiftedStorage>);
-
-impl mojito_types::types::TyRewrite for RecordedStorageTypes<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        let TyKind::Struct(name, origins) = ty.kind() else {
-            return None;
-        };
-        let lifted = self.0.get(name.as_str()).filter(|_| {
-            origins
-                .iter()
-                .all(|argument| matches!(argument, TyArg::Origin(..)))
-        })?;
-        Some(
-            TyKind::Struct(
-                SymbolRef::new(lifted.name.clone()),
-                lifted.recorded.iter().chain(origins).cloned().collect(),
-            )
-            .into(),
-        )
-    }
-
-    fn expr(
-        &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-        Ok(expr.clone())
-    }
-
-    fn visits_closed(&self) -> bool {
-        true
-    }
-}
-
 /// The rewrite [`CheckedProgram::rename_nested_references`] applies at
 /// every value the program records: a reference to a nested body by its
 /// check-time symbol becomes the lifted reference, applied next to the
 /// arguments a bracket bound to the body's own binders (`inner[5]`), which
 /// follow the enclosing ones.
-struct NestedReferences<'a>(&'a HashMap<String, (String, Vec<PayloadTyArg>)>);
+struct NestedReferences(HashMap<String, FunctionReference>);
 
-impl ParameterReplacer for NestedReferences<'_> {
+impl ParameterReplacer for NestedReferences {
     fn try_replace_symbol(
         &self,
         _walk: &mut Replacing<'_, Self>,
         symbol: &str,
         arguments: &[PayloadTyArg],
     ) -> Replaced<(String, Vec<PayloadTyArg>)> {
-        Ok(self.0.get(symbol).map(|(lifted, enclosing)| {
-            let own = arguments.iter().skip(enclosing.len());
-            let arguments = enclosing.iter().chain(own).cloned().collect();
-            (lifted.clone(), arguments)
+        Ok(self.0.get(symbol).map(|lifted| {
+            let own = arguments.iter().skip(lifted.arguments.len());
+            let arguments = lifted.arguments.iter().chain(own).cloned().collect();
+            (lifted.symbol.to_string(), arguments)
         }))
-    }
-}
-
-/// [`NestedReferences`] over the values a fact holds in the check's own form.
-struct RecordedReferences<'a>(&'a HashMap<String, FuncSymbolRef>);
-
-impl mojito_types::types::TyRewrite for RecordedReferences<'_> {
-    fn func_symbol(&mut self, function: &FuncSymbolRef) -> Option<FuncSymbolRef> {
-        let mut lifted = self.0.get(function.symbol.as_str())?.clone();
-        let own = function.arguments.iter().skip(lifted.arguments.len());
-        lifted.arguments.extend(own.cloned());
-        Some(lifted)
-    }
-
-    fn expr(
-        &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-        Ok(expr.clone())
-    }
-
-    fn visits_closed(&self) -> bool {
-        true
     }
 }
 
 /// The application `expression` is when it is the parameter constant of a
 /// lifted expression ([`CheckedOp::ParamConstant`]'s `lifted`).
-const fn lifted_application(expression: &crate::checked::CheckedExpr) -> Option<&ParamExpr> {
+const fn lifted_application(expression: &crate::checked::CheckedExpr) -> Option<ParamKey> {
     match &expression.op {
         CheckedOp::ParamConstant {
             value,
             lifted: Some(_),
             ..
-        } => Some(value),
+        } => Some(value.key()),
         _ => None,
     }
 }

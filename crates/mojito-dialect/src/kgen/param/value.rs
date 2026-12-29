@@ -273,10 +273,10 @@ impl PayloadValue {
                 .all(|value| value.all_structs(declared))
     }
 
-    /// The lanes of the closed `pop.simd_shuffle` mask this value is, by the
-    /// rule of [`LaneMask::attribute_lanes`](mojito_types::types::LaneMask::attribute_lanes):
-    /// a `#pop.array` of `index` elements, each a single-field struct lowered
-    /// to its field. `None` when an element lowers to no `index`.
+    /// The lanes of the closed `pop.simd_shuffle` mask this value is: a
+    /// `#pop.array` of `index` elements, each a single-field struct lowered to
+    /// its field down to an `index` (an `Array[SIMDLength, n]`'s storage), as
+    /// the pin lowers a struct attribute before its verifier reads the mask. `None` when an element lowers to no `index`.
     pub fn mask_lanes(&self) -> Option<Vec<usize>> {
         fn lane(element: &PayloadValue) -> Option<usize> {
             match element {

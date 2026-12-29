@@ -6,6 +6,7 @@ use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
 use mojito::dialect::kgen::module::struct_decls;
 use mojito::dialect::kgen::param::domain::spelled_type;
+use mojito::dialect::kgen::param::value::PayloadValue;
 use mojito::dialect::kgen::types::PointerType;
 use mojito::dialect::kgen::variant::VariantCreateOp;
 use mojito::dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
@@ -87,15 +88,23 @@ fn assert_instances_named(instances: &[String], expected: &[&str]) {
 #[test]
 fn compiler_driver_runs_the_authoritative_pipeline() {
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_unlinked("comptime n = 2 + 3\ndef main():\n    var x: Int = n\n    print(x)\n")
-        .expect("compile");
-    let execution = compiler.execute(&program).expect("execute");
+    let compiled = || {
+        compiler
+            .compile_unlinked("comptime n = 2 + 3\ndef main():\n    var x: Int = n\n    print(x)\n")
+            .expect("compile")
+    };
+    let execution = compiler.execute(&compiled()).expect("execute");
     assert_eq!(execution.output, "5\n");
     // A module constant is a parameter expression, not a module binding:
     // its read in `main` is the parameter constant the check bound.
+    let program = compiled();
+    let (ctx, _) = program
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's module");
     assert!(program.checked().expressions().iter().any(|expression| {
-        matches!(&expression.op, CheckedOp::ParamConstant { value, .. } if value.to_string() == "5")
+        matches!(&expression.op, CheckedOp::ParamConstant { value, .. }
+            if matches!(value.key().get(&ctx).node.as_constant(),
+                Some(PayloadValue::IntLiteral(digits)) if digits == "5"))
     }));
 }
 
@@ -1422,11 +1431,10 @@ fn trait_default_body_is_one_member_node() {
         signature.receiver.is_none(),
         "the member's receiver is its trait's `Self`, no custom receiver"
     );
-    let declared = (signature.param_decls(&mojito::ast_type::Seam::new(&ctx)))
-        .expect("the member's list is spelled");
+    let declared = signature.param_list(&ctx);
     assert!(
-        declared.iter().all(|decl| decl.name() != "_Self"),
-        "`_Self` is its trait's binder, not the member's: {declared:?}"
+        (declared.params(&ctx).params().iter()).all(|param| param.pog.name != "_Self"),
+        "`_Self` is its trait's binder, not the member's"
     );
     assert!(
         (methods[1].signature.result).is_some_and(|result| result.is_int(&ctx)),

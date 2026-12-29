@@ -515,7 +515,7 @@ impl Checker<'_> {
         let lt = self.infer(left)?;
         let rt = self.infer(right)?;
         if lt.is_bool(self.ctx) && rt.is_bool(self.ctx) {
-            self.record_constant_condition(left)?;
+            self.record_constant_condition(left);
             return Ok(AstType::bool(self.ctx));
         }
         let Some(span) = span else {
@@ -530,7 +530,7 @@ impl Checker<'_> {
         if self.condition_truthiness(lt, &context)? {
             self.record_truthiness(left, lt)?;
         }
-        self.record_folded_literal(left, lt)?;
+        self.record_folded_literal(left, lt);
         for (operand, operand_ty) in [(left, lt), (right, rt)] {
             self.copy_selected_place(operand, operand_ty, &context)?;
         }
@@ -543,19 +543,18 @@ impl Checker<'_> {
     /// Record operand `operand` as the literal its arithmetic folds to
     /// (`c - 3` of a `comptime c = 3`), as upstream's parser folds one, so its
     /// truth is a constant's.
-    fn record_folded_literal(&self, operand: &Expr, ty: AstType) -> Result<(), TypeError> {
+    fn record_folded_literal(&self, operand: &Expr, ty: AstType) {
         if !ty.is_int_literal(self.ctx)
             || !matches!(operand.kind, ExprKind::Infix(..) | ExprKind::Prefix(..))
             || !self.crosses_to_runtime()
         {
-            return Ok(());
+            return;
         }
         if let Ok(value) = self.compile_dependent_ct_expr(operand)
             && self.constant(value).is_some()
         {
-            self.record_param_read(operand.source_span(), value, None)?;
+            self.record_param_read(operand.source_span(), value, None);
         }
-        Ok(())
     }
 
     /// The type a right `SIMDLength` operand takes beside a left `lt`:
@@ -978,7 +977,7 @@ impl Checker<'_> {
         op: InfixOp,
         left: &Expr,
         right: &Expr,
-    ) -> Result<(), TypeError> {
+    ) {
         use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
         let folds = if self.crosses_to_runtime() {
             op.dunder()
@@ -987,9 +986,8 @@ impl Checker<'_> {
             matches!(op, Eq | Ne | Lt | Gt | Le | Ge)
         };
         if folds {
-            self.record_folded_simd_operation(expr, &[left, right], false)?;
+            self.record_folded_simd_operation(expr, &[left, right], false);
         }
-        Ok(())
     }
 
     /// Record the value of `expr`, the run-time prefix operator `op operand`
@@ -998,19 +996,13 @@ impl Checker<'_> {
     /// parameter operand, whose `comptime assert` the fold drops, as
     /// [`Self::record_folded_simd_operator`] folds an infix one. `+`'s fold
     /// is its operand, which may be an application.
-    pub(super) fn record_folded_simd_prefix(
-        &self,
-        expr: &Expr,
-        op: PrefixOp,
-        operand: &Expr,
-    ) -> Result<(), TypeError> {
+    pub(super) fn record_folded_simd_prefix(&self, expr: &Expr, op: PrefixOp, operand: &Expr) {
         if op != PrefixOp::Not
             && self.crosses_to_runtime()
             && self.spells_asserting_builtin(op.dunder())
         {
-            self.record_folded_simd_operation(expr, &[operand], op == PrefixOp::Pos)?;
+            self.record_folded_simd_operation(expr, &[operand], op == PrefixOp::Pos);
         }
-        Ok(())
     }
 
     /// Record at `span` the `comptime assert Self.length == 1, message` of
@@ -1037,7 +1029,8 @@ impl Checker<'_> {
         };
         let one = self.ct_param(PayloadValue::Int(1))?;
         let value = operator::infix(self.ctx, InfixOp::Eq, lanes, one).map_err(param_error)?;
-        self.record_instance_constraint(span, value, message)
+        self.record_instance_constraint(span, value, message);
+        Ok(())
     }
 
     /// Record at `span` the assertion whose `Bool` parameter value is
@@ -1048,14 +1041,15 @@ impl Checker<'_> {
         span: &SourceSpan,
         value: ParamKey,
         message: &str,
-    ) -> Result<(), TypeError> {
-        let assertion = (held(self.seam.param(value))?, message.to_string());
+    ) {
         let mut record = self.record_at(span.clone());
         let assertions = record.instance_assertions.get_or_insert_with(Vec::new);
-        if !assertions.contains(&assertion) {
-            assertions.push(assertion);
+        let recorded = assertions.iter().any(|(assertion, failure)| {
+            failure == message && same(self.ctx, assertion.key(), value)
+        });
+        if !recorded {
+            assertions.push((value.into(), message.to_string()));
         }
-        Ok(())
     }
 
     /// Type upstream's `__get_mvalue_as_litref(place)`: the `!lit.ref` of a
@@ -1206,10 +1200,10 @@ impl Checker<'_> {
         expr: &Expr,
         operands: &[&Expr],
         folds_to_operand: bool,
-    ) -> Result<(), TypeError> {
+    ) {
         let runtime = self.crosses_to_runtime();
         if runtime && self.reads_run_time_value(expr) {
-            return Ok(());
+            return;
         }
         // At run time whether the operation folds is a query: a build it
         // discards leaves no fact behind, a lifted operand among them, as
@@ -1221,9 +1215,8 @@ impl Checker<'_> {
         } else {
             self.folded_simd_operation(expr, operands, folds_to_operand, runtime)
         };
-        match folded {
-            Some(value) => self.record_member_value(expr.source_span(), value),
-            None => Ok(()),
+        if let Some(value) = folded {
+            self.record_member_value(expr.source_span(), value);
         }
     }
 

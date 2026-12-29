@@ -20,8 +20,10 @@
 //! the check recorded no argument for is refused by label.
 
 use mojito_ast::call::CompileTimeParam;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::value::is_symbolic;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::types::PayloadTyArg;
@@ -39,12 +41,9 @@ use mojito_checked::checked::{
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::{CallShape, CalleeSignature};
 use mojito_dialect::effects::would_be_trivially_dead;
-use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
+use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name};
 use mojito_dialect::type_facts::literal_materializes_to;
-use mojito_dialect::value::CallParamArg;
 use mojito_hir::hir::HirExpr;
-use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::TyArg;
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{resolve_callee, subscript_keyword_names};
@@ -607,15 +606,15 @@ impl Emitter<'_> {
         let mut passed = None;
         for (position, parameter) in contract.parameter_arguments.iter().enumerate() {
             let declaration = declared.get(position);
-            let name = declaration.map(|param| param.keyword().to_string());
+            let name = optional_name(declaration.map(CompileTimeParam::keyword));
             for argument in &parameter.arguments {
                 if argument.operand.is_some() && argument.operand == index_location {
                     passed = Some((position, declaration));
                 }
-                arguments.push(CallParamArg {
+                arguments.push(PayloadParamArg {
                     name: name.clone(),
-                    value: None,
-                    expr: None,
+                    value: false,
+                    expr: OptionalParam::Absent,
                 });
             }
         }
@@ -631,12 +630,12 @@ impl Emitter<'_> {
             }
             if let [argument] = arguments.as_mut_slice() {
                 let own = (position, declared.len());
-                argument.expr = self.compile_time_index(ctx, node, indexes, own)?;
+                if let Some(index) = self.compile_time_index(ctx, node, indexes, own)? {
+                    argument.expr = OptionalParam::Some(index);
+                }
             }
         }
-        import_param_args(ctx, &arguments)
-            .map(|(payloads, _)| payloads)
-            .map_err(|error| self.failed(&error))
+        Ok(arguments)
     }
 
     /// The expression the compile-time index `indexes` of subscript
@@ -649,17 +648,12 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         indexes: &[CheckedNodeId],
         own: (usize, usize),
-    ) -> Result<Option<ParamExpr>, EmitError> {
+    ) -> Result<Option<ParamKey>, EmitError> {
         let literal_index = indexes
             .first()
             .and_then(|index| self.tables.expression(*index))
             .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
-        let instantiated = Seam::new(ctx).arguments(&instantiated_args(node));
-        let instantiated = instantiated.map_err(|message| EmitError::Failed {
-            body: self.name.to_string(),
-            message,
-        })?;
-        match index_parameter(&instantiated, own, literal_index) {
+        match index_parameter(ctx, &instantiated_args(node), own, literal_index) {
             IndexParameter::Solved(expr) => Ok(expr),
             IndexParameter::Rebuilt => self.refuse("access.index_binder"),
         }
@@ -729,7 +723,7 @@ fn argument_sources(args: &[CheckedSubscriptArg]) -> Vec<CheckedCallArgumentSour
 enum IndexParameter {
     /// The expression the check's solved argument denotes, none when the
     /// attribute it is closes it.
-    Solved(Option<ParamExpr>),
+    Solved(Option<ParamKey>),
     /// The expression the enclosing binders build, which the check
     /// records no argument for.
     Rebuilt,
@@ -748,7 +742,8 @@ enum IndexParameter {
 /// value, as Mojo's call carries it. Any other index, and one the check
 /// recorded no argument for, is rebuilt from its binders.
 fn index_parameter(
-    instantiated: &[TyArg],
+    ctx: &Context,
+    instantiated: &[PayloadTyArg],
     (position, count): (usize, usize),
     literal_index: bool,
 ) -> IndexParameter {
@@ -756,96 +751,103 @@ fn index_parameter(
         .len()
         .checked_sub(count)
         .filter(|_| position < count)
-        .and_then(|own| instantiated.get(own + position));
+        .and_then(|own| instantiated.get(own + position))
+        .and_then(PayloadTyArg::as_key);
     match argument {
-        Some(argument) if let Some(residual) = argument.as_residual() => {
-            IndexParameter::Solved(Some(residual.clone()))
-        }
-        Some(argument) if argument.is_parameter_attribute() && !literal_index => {
-            IndexParameter::Solved(argument.value_expr())
-        }
-        _ => IndexParameter::Rebuilt,
+        Some(key) => match key.get(ctx).node.as_constant() {
+            None => IndexParameter::Solved(Some(key)),
+            Some(value) if value.is_parameter_attribute() && !literal_index => {
+                IndexParameter::Solved((!is_symbolic(ctx, value, false)).then_some(key))
+            }
+            Some(_) => IndexParameter::Rebuilt,
+        },
+        None => IndexParameter::Rebuilt,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_types::types::Ty;
+    use mojito_dialect::kgen::param::PayloadBinder;
+    use mojito_dialect::kgen::param::value::{PayloadValue, decl_ref};
+    use mojito_types::param_expr::{ParamId, ParamRef};
+
+    /// A read of the `Int` parameter `i` of the function `f`.
+    fn residual(ctx: &Context) -> ParamKey {
+        let binder = ParamRef {
+            id: ParamId::new("f", 0),
+            name: "i".into(),
+        };
+        decl_ref(ctx, PayloadBinder::from_ref(&binder), AstType::int(ctx).0)
+    }
+
+    /// The closed string argument `"a"`.
+    fn attribute(ctx: &Context) -> PayloadTyArg {
+        PayloadTyArg::constant(ctx, PayloadValue::Str("a".to_string())).expect("a typed constant")
+    }
 
     #[test]
     fn a_compile_time_index_reads_its_solved_residual() {
-        let residual = mojito_types::param_expr::ParamContext::shared().decl_ref(
-            mojito_types::param_expr::ParamId::new("f", 0),
-            "i",
-            mojito_types::param_expr::MetaTy::Value(Ty::int()),
-        );
-        let solved = [TyArg::Val(residual.clone())];
-        assert_eq!(
-            index_parameter(&solved, (0, 1), false),
-            IndexParameter::Solved(Some(residual.clone()))
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 1), true),
-            IndexParameter::Solved(Some(residual))
-        );
+        let ctx = Context::new();
+        let residual = residual(&ctx);
+        let solved = [PayloadTyArg::Val(residual)];
+        for literal_index in [false, true] {
+            assert_eq!(
+                index_parameter(&ctx, &solved, (0, 1), literal_index),
+                IndexParameter::Solved(Some(residual))
+            );
+        }
     }
 
     #[test]
     fn a_compile_time_index_closed_from_an_operation_is_its_attribute() {
-        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
-            "a".into(),
-        )));
-        assert!(attribute.is_parameter_attribute());
+        let ctx = Context::new();
+        let attribute = attribute(&ctx);
+        assert!(attribute.is_parameter_attribute(&ctx));
         assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), (0, 1), false),
-            IndexParameter::Solved(attribute.value_expr())
+            index_parameter(&ctx, std::slice::from_ref(&attribute), (0, 1), false),
+            IndexParameter::Solved(attribute.as_key())
         );
     }
 
     #[test]
     fn a_literal_or_unsolved_compile_time_index_is_rebuilt() {
-        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
-            "a".into(),
-        )));
+        let ctx = Context::new();
+        let int = PayloadTyArg::Ty(AstType::int(&ctx).0);
         assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), (0, 1), true),
+            index_parameter(&ctx, &[attribute(&ctx)], (0, 1), true),
             IndexParameter::Rebuilt
         );
-        assert_eq!(index_parameter(&[], (0, 1), false), IndexParameter::Rebuilt);
         assert_eq!(
-            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], (0, 1), false),
+            index_parameter(&ctx, &[], (0, 1), false),
+            IndexParameter::Rebuilt
+        );
+        assert_eq!(
+            index_parameter(&ctx, &[int.clone(), int], (0, 1), false),
             IndexParameter::Rebuilt
         );
     }
 
     #[test]
     fn a_compile_time_index_is_read_among_the_accessors_own_parameters() {
-        let residual = mojito_types::param_expr::ParamContext::shared().decl_ref(
-            mojito_types::param_expr::ParamId::new("f", 0),
-            "i",
-            mojito_types::param_expr::MetaTy::Value(Ty::int()),
-        );
+        let ctx = Context::new();
+        let residual = residual(&ctx);
         let solved = [
-            TyArg::Ty(Ty::int()),
-            TyArg::Ty(Ty::bool()),
-            TyArg::Val(residual.clone()),
+            PayloadTyArg::Ty(AstType::int(&ctx).0),
+            PayloadTyArg::Ty(AstType::bool(&ctx).0),
+            PayloadTyArg::Val(residual),
         ];
-        assert_eq!(
-            index_parameter(&solved, (0, 1), false),
-            IndexParameter::Solved(Some(residual.clone()))
-        );
-        assert_eq!(
-            index_parameter(&solved, (1, 2), false),
-            IndexParameter::Solved(Some(residual))
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 2), false),
-            IndexParameter::Rebuilt
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 4), false),
-            IndexParameter::Rebuilt
-        );
+        for own in [(0, 1), (1, 2)] {
+            assert_eq!(
+                index_parameter(&ctx, &solved, own, false),
+                IndexParameter::Solved(Some(residual))
+            );
+        }
+        for own in [(0, 2), (0, 4)] {
+            assert_eq!(
+                index_parameter(&ctx, &solved, own, false),
+                IndexParameter::Rebuilt
+            );
+        }
     }
 }

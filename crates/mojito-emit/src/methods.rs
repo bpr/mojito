@@ -699,7 +699,7 @@ impl Emitter<'_> {
                     op: ImplicitOp::Materialize { .. },
                     ..
                 }
-        ) || self.comptime_name(core_node)
+        ) || self.comptime_name(ctx, core_node)
         {
             return self.temporary_receiver(ctx, (core, core_node), (receiver, false), wanted);
         }
@@ -993,14 +993,11 @@ impl Emitter<'_> {
     /// value the elaborator folds rather than a place: a binder of the
     /// enclosing declaration, or a `comptime for` variable or `comptime`
     /// value binding in scope.
-    pub fn comptime_name(&self, node: &CheckedExpr) -> bool {
+    pub fn comptime_name(&self, ctx: &Context, node: &CheckedExpr) -> bool {
         let CheckedOp::Identifier(name, _) = &node.op else {
             return false;
         };
-        self.binders
-            .values
-            .iter()
-            .any(|(binder, _)| binder.name.as_ref() == name.as_str())
+        self.binders.declares_value(ctx, name)
             || node.binding.is_some_and(|binding| {
                 self.binders
                     .loop_bindings
@@ -1026,9 +1023,9 @@ impl Emitter<'_> {
                 .map(|instance| instance.symbol.clone()),
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
                 let base = self.handled(receiver.children.first()?);
-                self.type_name(self.tables.expression(base.node)?)
+                self.type_name(ctx, self.tables.expression(base.node)?)
             }
-            _ => self.type_name(node),
+            _ => self.type_name(ctx, node),
         }
     }
 
@@ -1239,7 +1236,7 @@ impl Emitter<'_> {
             .expression(self.handled(core).node)
             .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }));
         let placed = !self.reaches_reference_result(core) && !self.rooted_at_temporary(core);
-        if constant || self.comptime_name(node) || (placed && self.names_place(ctx, core)) {
+        if constant || self.comptime_name(ctx, node) || (placed && self.names_place(ctx, core)) {
             return Ok(());
         }
         if placed && fresh_temporary(node) && self.aggregate_borrows(ctx, receiver)?.is_empty() {
@@ -1699,17 +1696,11 @@ impl Emitter<'_> {
 
     /// The type name node `node` reads: a name the check bound to nothing that
     /// is no binder of the enclosing declaration.
-    fn type_name(&self, node: &CheckedExpr) -> Option<String> {
+    fn type_name(&self, ctx: &Context, node: &CheckedExpr) -> Option<String> {
         let CheckedOp::Identifier(name, _) = &node.op else {
             return None;
         };
-        (node.binding.is_none()
-            && !self
-                .binders
-                .values
-                .iter()
-                .any(|(binder, _)| binder.name.as_ref() == name.as_str()))
-        .then(|| name.clone())
+        (node.binding.is_none() && !self.binders.declares_value(ctx, name)).then(|| name.clone())
     }
 }
 
