@@ -13,9 +13,14 @@ prerequisites, and then gives the entry to a fresh session, up to
 `MAX_SPLITS` times per entry in one run. Under `--only`, which runs no
 prerequisites, a split leaves the entry unfinished.
 
-The loop never stops on a bad task. A session that fails, or that leaves its
-entry on the roadmap without splitting it, is committed as it stands, and the
-next task starts; an entry that waits on one of those is skipped for the rest
+A session that ends with its entry unsettled (still on the roadmap, neither
+split nor waiting), or a plan session that writes no plan, is not given up on
+at once. Work it left in a git worktree is brought into the checkout. Failing
+that, the session is resumed and told what is missing, and if that does not
+settle the entry a fresh session finishes it from the tree as it stands.
+
+The loop never stops on a bad task. A task those attempts leave unsettled, or
+whose last session fails, is committed as it stands, and the next task starts; an entry that waits on one of those is skipped for the rest
 of the run. Such a task could not be completed in this run, so the run exits 1
 and prints, and writes to `target/claude-loop/<stamp>-unfinished.txt`, what is
 needed to deal with each one: why it is unfinished, the commits holding its
@@ -127,6 +132,7 @@ TICK = 5
 QUICK_FAIL = 60
 QUICK_FAIL_LIMIT = 3
 MAX_SPLITS = 3
+FINISH_ATTEMPTS = 2
 SUMMARY_LINES = 15
 LIMIT_MAX_WAIT = 6 * 3600
 LIMIT_SLACK = 90
@@ -161,6 +167,25 @@ OUTAGE_RESUME_PROMPT = (
     "call in flight may not have finished: check the tree's state before relying "
     "on it. Continue the task from where you stopped, under the same "
     "instructions, and finish it.\n"
+)
+
+FINISH_PROMPT = (
+    "Your session on {task} ended, and the loop that started it finds the task "
+    "unsettled: {missing}. The loop reads and commits only the checkout at "
+    "{root}, so work left anywhere else, such as in a git worktree, does not "
+    "count. This message overrides any earlier note telling you to stay out of "
+    "that checkout: `cd {root}` first and work there from now on.\n\n"
+    "{worktrees}"
+    "If the work is done elsewhere, bring it into that checkout, new files and "
+    "commit_msg.txt included. If it is not done, finish it. Everything the "
+    "task's first instructions ask for still holds. Nobody will act on a "
+    "command you leave in your last message, so run it yourself.\n"
+)
+FRESH_FINISH_NOTE = (
+    "\nEarlier sessions on this task ended without settling it: {missing}. "
+    "What they changed is uncommitted in the tree: read `git diff` and "
+    "`git status` first and build on it. {worktrees}"
+    "The last session's closing message was:\n\n{summary}\n"
 )
 
 MODELS = {"opus": "claude-opus-5-6[1m]"}
@@ -221,8 +246,8 @@ def held_back(rm: roadmap.Roadmap, troubled) -> dict[str, set[str]]:
     return causes
 
 
-def on_roadmap(task: Task) -> bool:
-    return any(e.id == task.id and not e.checked for e in roadmap.parse().entries)
+def on_roadmap(task: Task, path: Path = ROADMAP) -> bool:
+    return any(e.id == task.id and not e.checked for e in roadmap.parse(path).entries)
 
 
 def was_on_roadmap(text: str) -> bool:
@@ -243,17 +268,24 @@ def still_listed(rm: roadmap.Roadmap, idents: list[str]) -> list[str]:
     return listed
 
 
-def waits(task: Task) -> bool:
+def waits(task: Task, path: Path = ROADMAP) -> bool:
     """Whether the session gave the entry a `Waits on` bullet, which takes
     it out of the work order until the event it names happens."""
-    return task.id in roadmap.parse().waiting()
+    return task.id in roadmap.parse(path).waiting()
 
 
-def open_prerequisites(task: Task) -> set[str]:
+def open_prerequisites(task: Task, path: Path = ROADMAP) -> set[str]:
     """The IDs of the task's open prerequisites as the roadmap now has them."""
-    rm = roadmap.parse()
+    rm = roadmap.parse(path)
     entry = rm.by_id().get(task.id)
     return {d.id for d in rm.prerequisites(entry)} if entry else set()
+
+
+def settled(task: Task, before: set[str], path: Path = ROADMAP) -> bool:
+    """Whether the roadmap at `path` has the entry landed, waiting on an outside
+    event, or split into prerequisites it did not have in `before`."""
+    return (not on_roadmap(task, path) or waits(task, path)
+            or bool(open_prerequisites(task, path) - before))
 
 
 def build_prompt(task: Task, mode: str, has_plan: bool | None = None,
@@ -288,6 +320,13 @@ def build_prompt(task: Task, mode: str, has_plan: bool | None = None,
         "instead of ending the turn while one is still running, and never "
         "finish on an intention — \"I'll pick this up when it finishes\" picks "
         "up nothing.\n"
+        f"\nDo all of the task's work in the checkout at {ROOT}: the loop reads "
+        "and commits that tree alone. A git worktree is for a baseline to "
+        "compare with and nothing else. Never `cd` into one, since that moves "
+        "your session there for good: reach it from the checkout with "
+        "`git -C DIR`, `cargo --manifest-path DIR/Cargo.toml`, a subshell, or "
+        "the absolute path of its binary. If a note ever says your working "
+        f"directory is a worktree, `cd {ROOT}` at once.\n"
     )
     if mode == "plan":
         stale = stale_plans(task)
@@ -552,6 +591,106 @@ def run_session(args, task: Task, model: str, label: str, prompt: str,
             return outcome
 
 
+def finish_session(args, task: Task, mode: str, label: str, prompt: str, outcome: Outcome,
+                   head: str, before: set[str], began: float) -> Outcome:
+    """Hand a task its session left unsettled back, until it is settled.
+
+    Work stranded in a worktree is brought over first, which needs no session.
+    Then the session itself is resumed, and after it a fresh one is started
+    from `prompt`, up to `FINISH_ATTEMPTS` in all. A session that failed inside
+    `QUICK_FAIL` is the environment refusing to work, so nothing is retried.
+    """
+    def is_settled() -> bool:
+        if mode == "plan":
+            return adopt_plan(task, began) or plan_written(task, began)
+        return settled(task, before) or adopt_worktree(task, head, before)
+
+    missing = (f"`{plan_path(task).name}` was not written at the repository root"
+               if mode == "plan" else
+               f"{task.id} is still an open entry of docs/roadmap.md, with no new entry in its "
+               "Depends bullet and no `Waits on` bullet")
+    started = began
+    for attempt in range(FINISH_ATTEMPTS):
+        if stopped(outcome) or is_settled():
+            return outcome
+        if not outcome.ok and time.time() - started < QUICK_FAIL:
+            return outcome
+        listed = ", ".join(str(tree) for tree in session_worktrees(head))
+        worktrees = f"Worktrees that may hold the work: {listed}.\n\n" if listed else ""
+        resume = outcome.session_id if attempt == 0 else None
+        print(f"claude_loop: {task.id} is unsettled: {missing}; "
+              + ("resuming its session" if resume else "starting a fresh session")
+              + " to finish it", file=sys.stderr, flush=True)
+        handed = (FINISH_PROMPT.format(task=task.id, missing=missing, root=ROOT,
+                                       worktrees=worktrees)
+                  if resume else
+                  prompt + FRESH_FINISH_NOTE.format(missing=missing, worktrees=worktrees,
+                                                    summary=outcome.summary or "(none)"))
+        started = time.time()
+        outcome = run_session(args, task, args.model, f"{label}, finish", handed, resume=resume)
+    if not stopped(outcome):
+        is_settled()
+    return outcome
+
+
+def session_worktrees(head: str) -> list[Path]:
+    """The other worktrees that hold `head`, the commit the task started from,
+    and so may hold the task's work."""
+    trees = [Path(line.removeprefix("worktree "))
+             for line in git("worktree", "list", "--porcelain").splitlines()
+             if line.startswith("worktree ")]
+    return [t for t in trees if t != ROOT and t.is_dir() and subprocess.run(
+        ["git", "-C", str(t), "merge-base", "--is-ancestor", head, "HEAD"],
+        capture_output=True).returncode == 0]
+
+
+def adopt_worktree(task: Task, head: str, before: set[str]) -> bool:
+    """Bring the task's work over from the one worktree whose roadmap settles
+    it, if there is one, and say whether that was done.
+
+    Only a checkout with no tracked change and still at `head` takes it, so
+    nothing is merged here: anything less simple is a session's to sort out.
+    """
+    if tracked_changes() or git("rev-parse", "HEAD").strip() != head:
+        return False
+    trees = [t for t in session_worktrees(head)
+             if (t / "docs" / "roadmap.md").exists()
+             and settled(task, before, t / "docs" / "roadmap.md")]
+    if len(trees) != 1:
+        return False
+    tree = trees[0]
+    created = [f for f in untracked_files(tree) if "/" in f]
+    if any((ROOT / f).exists() for f in created):
+        return False
+    patch = LOG_DIR / f"{dt.datetime.now():%Y%m%d-%H%M%S}-{task.id}-worktree.patch"
+    git("-C", str(tree), "diff", "--binary", f"--output={patch}", head)
+    if patch.stat().st_size:
+        try:
+            git("apply", str(patch))
+        except subprocess.CalledProcessError:
+            return False
+    for name in created:
+        (ROOT / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tree / name, ROOT / name)
+    if (tree / COMMIT_MSG.name).exists():
+        shutil.copy2(tree / COMMIT_MSG.name, COMMIT_MSG)
+    print(f"claude_loop: {task.id}'s session did its work in the worktree {tree}; "
+          "brought it into the checkout", file=sys.stderr, flush=True)
+    return True
+
+
+def adopt_plan(task: Task, since: float) -> bool:
+    """Bring the task's plan over from a worktree its session wrote it in."""
+    plan = plan_path(task)
+    for tree in session_worktrees(git("rev-parse", "HEAD").strip()):
+        written = tree / plan.name
+        if (written.exists() and written.stat().st_mtime >= since - 1
+                and not plan_written(task, since)):
+            shutil.copy2(written, plan)
+            return True
+    return False
+
+
 def stopped(outcome: Outcome) -> bool:
     """Whether a limit or an outage outlasted `run_session`'s patience, so the
     run stops with the session's work uncommitted."""
@@ -602,8 +741,9 @@ def git(*argv: str, stdin: str | None = None) -> str:
     ).stdout
 
 
-def untracked_files() -> set[str]:
-    return set(git("ls-files", "--others", "--exclude-standard", "-z").split("\0")) - {""}
+def untracked_files(tree: Path = ROOT) -> set[str]:
+    return set(git("-C", str(tree), "ls-files", "--others", "--exclude-standard",
+                   "-z").split("\0")) - {""}
 
 
 def tracked_changes() -> str:
@@ -884,6 +1024,8 @@ def main() -> int:
             label = f"{current.id} {args.model}, {mode}"
             began = time.time()
             outcome = run_session(args, current, args.model, label, prompt)
+            outcome = finish_session(args, current, mode, label, prompt, outcome, head,
+                                     before, began)
             if stopped(outcome):
                 stopped_by = (current, outcome)
                 break
@@ -906,7 +1048,8 @@ def main() -> int:
                     commit_task(current, untracked_before, msg_before,
                                 ok and (landed or bool(split)))
                 if ok and not landed and not split:
-                    reasons.append(f"the session left {current.id} on the roadmap without "
+                    reasons.append(f"its sessions, {FINISH_ATTEMPTS} of them asked to finish "
+                                   f"it, left {current.id} on the roadmap without "
                                    "naming new work in its Depends bullet: land it, split it "
                                    "into entries it depends on, give it a `Waits on` bullet "
                                    "naming the outside event it needs, or rewrite it as not "
