@@ -2257,5 +2257,6 @@ fn integer_operators_are_canonical_on_the_attribute() {
     );
 }
 
+mod clauses;
 mod queries;
 mod replacement;

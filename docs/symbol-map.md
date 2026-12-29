@@ -61,7 +61,7 @@ map and dependency DAG live in `docs/architecture.md` §Workspace Layout.
 | A type in a declaration table | `mojito_checked::ast_type::TableType` (`ast_type/table.rs`): a type's `AstType` beside its `Ty`; `checker::{table_type, table_types}`, `Checker::{table_row, table_type, table_types, table_option, table_scope}`, `MethodSig::{with_types, param_tys}` | Every type of `StructInfo`, `MethodSig`, `CtMemberReq`, `AliasBody`, `MemberTemplate`, and the scopes. `table_row` makes one of a resolved annotation's `AstType`. A row is made fallibly: a type with no handle is an `InvariantViolation`. A reader over `Ty` says `.ty()`; stage W7's slices move each to `.handle()`, and R3761 ends the pair. |
 | Inference over handles, and a use's bindings put into a type | `checker::generics::unify::{TypeSolver, ValueSolver, solve_value_args}`, `Checker::{unify, deduced_type}`; `checker::generics::replace::{SolvedTypes, SolvedValues, Solutions, rewritten}`, `Checker::substitute_self`; `checker::origins::{replace_struct_origins, map_member_origins, bind_self_origin_arguments}` (`origins/subst.rs`) | Each walk reads an `AstType`. A type parameter's solution is a handle of a `SolvedTypes`, and a value parameter's a `ParamKey` of a `SolvedValues`, each keyed by the parameter's `ParamId`. `Solutions` holds both, and one `ParameterEvaluator` of `mojito-dialect` puts them into a type. `SolvedValues::of_application` leaves out an argument that is open, and `of_instance` keeps it. Any other replacement is a `ParameterReplacer`. |
 | The way between a `Ty` and its node, for callers no W7 slice has moved | `mojito_checked::ast_type::Seam` (`ast_type/seam.rs`, `seam/{origins,params,signatures}.rs`), `Checker::seam` | `Seam::ty` undoes `import_type` exactly, and `Seam::{param, origin}` what a parameter's and an origin's import does. `Seam::declared` gives the `ParamDecl`s of a list's handle. The struct metatype of a trait has no node, and `Seam::asked` (`Checker::asked`) gives a rule a function's type for one. `Checker::{held_type, held_types}` are handles' `Ty`s, `Seam::{held_reference, reference_record}` a `!lit.ref`'s `RefTy`, and `Checker::{value_type, is_value_of}` ask a compiled operand's type. R3585 deletes it. |
-| A parameter list in a declaration table | `mojito_checked::ast_type::TableParams` (`ast_type/table.rs`): a list's `!kgen.generator`, made of a built list (`of`), of a callee's type (`of_callee`), of a fact's list (`of_recorded`), or of a lowered declaration's `ParamDecl`s (`new`) | `StructInfo::params`, `MethodSig::declared`, `ComptimeAlias::params`, `MemberTemplate`'s lists, and `Checker::{self_params, enclosing_params}`, those of the declaration being checked. A rule takes the list and reads `.generator(ctx)` through `DeclaredParams` (`checker/param_lists.rs` holds the reads several share). |
+| A parameter list in a declaration table | `mojito_checked::ast_type::TableParams` (`ast_type/table.rs`): a list's `!kgen.generator`, made of a built list (`of`), of a callee's type (`of_callee`), of a fact's list (`of_recorded`), or of a lowered declaration's `ParamDecl`s (`new`). `TableClauses`, beside it, holds a member's `where` clauses | `StructInfo::params`, `MethodSig::declared`, `ComptimeAlias::params`, `MemberTemplate`'s lists, and `Checker::{self_params, enclosing_params}`, those of the declaration being checked. A rule takes the list and reads `.generator(ctx)` through `DeclaredParams` (`checker/param_lists.rs` holds the reads several share). |
 | A parameter list while it is built, upstream's `TypeCheckedParamList` | `mojito_dialect::kgen::param_list::{ParamList, Parameter}` (`kgen/param_list.rs`), `mojito_dialect::kgen::param::renaming::{Renaming, Renamed}`; the checker's rules over one, `checker/param_lists.rs` | `ParamList::{declare, place_pack, declare_clause, bind_names, number_origins_past, extend, owned_by}` edit the arrays of a generator over nothing, and `over` closes it over a body. A parameter that moves takes every reference to it along (`Renaming`). `Checker::{joined_params, argument_params, function_over, sole_param}` make the lists the check holds. |
 | A function type built from its spelling | `mojito_checked::ast_type::{SpelledArgument, SpelledContract}`, `AstType::{function, in_environment}` (`ast_type/signature.rs`) | Each argument's name, convention, passing, and whether it is required, with its type or its `!lit.ref`. `SpelledArgument::list` pairs them, and `AstType::function` places a keyword collector before the first keyword-only argument. |
 | Whether two declarations have one signature | `mojito_checked::ast_type::{SignatureTypes::are_same_over, AstType::takes_same_arguments}` (`ast_type/signature.rs`), over `kgen::param::generator::contract_identity` | `overload_support::same_callable_signature` (a redeclaration), `traits_support::{same_resolved_shape, method_satisfies_requirement}` (a default's stub, a witness); `MethodSig::signature_types`. |
@@ -201,7 +201,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`check_generic_comptime_alias` fills the `Checker.comptime_aliases`
   registry of `ComptimeAlias` entries — a classified `TableParams` plus an
   `AliasBody`: a symbolic type template or, for a Bool-bodied predicate
-  alias, a symbolic `GenericConstraint`; `check_program` pre-registers
+  alias, its clause, a `ConstraintKey`; `check_program` pre-registers
   module-level aliases like struct shells, `register_module_alias` keeping
   a parameter-free body only when it evaluates to a type, hoisting a
   partially bound or unapplied parametric struct as a generic alias over
@@ -1911,9 +1911,13 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `ParamDecl::own_argument`). A registered `MethodSig::overload` is that
   symbol's qualifier, the one a method-call record selects.
   `constraint_verdict`/`constraint_proposition` are the three-valued evaluator
-  (an unknown conformance stays its `ParamKind::Conforms` atom over
+  (an unknown conformance stays its `PayloadNode::Conforms` atom over
   `conformance_subject`, an archetype's unknown triviality its
-  `ParamKind::Trivial`), `Checker::assumptions` the one per-scope store of what
+  `PayloadNode::Trivial`), whose answer is a
+  `mojito_dialect::kgen::constraint::Verdict`. That module holds the algebra
+  of a clause (`condition_and_message`, `conforms`, `canonical`,
+  `map_operands`, and what a `PayloadOperand` names).
+  `Checker::assumptions` is the one per-scope store of what
   enclosing scopes know (`push_assumptions`/`pop_assumptions`, filled by
   `declared_propositions`/`method_propositions` and the conformance atoms
   `guaranteed_facts` reads off a `where` clause), `assumptions_prove` its
@@ -2520,8 +2524,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `evaluate_type`). A `KgenModule` is the symbol table's context, which closes
   an associated type; `CallEvaluation` gives an unfolded call its value
   (`ParameterEvaluator::evaluated_param`); and `QueryEvaluationContext` answers
-  reflections, propositions, type members, and applications, as
-  `ParamContext::answer_queries` and the functions over it do for the check.
+  reflections, propositions, type members, and applications, and is what the `Checker` asks for a member of a type
+  (`Checker::struct_member_at`).
   `kgen::parameter_evaluator::folded` is the form of `ParamContext::fold`.
   Both forms replace only the arm of a `cond` that is taken (`narrowed_cond`,
   upstream's `narrowCondOp`).
@@ -4340,7 +4344,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`checker/constraints.rs`) read a collector's `args.__len__()` as
   `PackQuery::Length` (a compile-time `len(Ts)` is the library `len`'s
   application over the visible binder, `Checker::pack_visible_binder`) for the
-  loop bound and as a `ConstraintOperand::PackLength` in a `comptime if`, while
+  loop bound and as a `PayloadOperand::PackLength` in a `comptime if`, while
   `Ts.length` is the `TypeList` member `type_list_member` folds to the same
   query; a pack element's literal argument converts to the element the call
   solved (`call_inference.rs`);

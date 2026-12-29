@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker compiles, compares, and proves a `where` clause as the constraint
+  the dialects hold (R3776), as upstream's parser does, where it held a
+  `GenericConstraint`. The scope's assumptions are the dialects' parameters too,
+  and the `Checker` is the evaluation context that answers a member read in one.
+  `mojito_dialect::kgen::constraint` holds the algebra of a clause, and the
+  package format is 379. No program's output changes.
+
 - What a use solves for a value parameter is the attribute the dialects hold
   (R3583), as in upstream's parser, where it was a Rust `ParamExpr`, and one
   evaluator puts a use's types and values into a type, by the parameter's

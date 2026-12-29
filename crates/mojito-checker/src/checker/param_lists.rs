@@ -10,6 +10,11 @@ use mojito_dialect::kgen::param::{ParamKey, ParamPayload, PayloadNode};
 use mojito_dialect::kgen::types::TypeType;
 use mojito_types::origin::Mutability;
 
+/// The `where` clauses the parameters of `params` carry.
+pub(super) fn clauses(params: &DeclaredParams<'_>) -> impl Iterator<Item = ConstraintKey> {
+    params.params().iter().flat_map(DeclaredParam::clauses)
+}
+
 impl Checker<'_> {
     /// The parameters of `outer`, then those of `own`, as a declaration inside
     /// another names both.
@@ -75,17 +80,6 @@ impl Checker<'_> {
         PayloadTyArg::Val(param.read(self.ctx))
     }
 
-    /// The `where` clauses the parameters of `params` carry.
-    pub(super) fn clauses(
-        &self,
-        params: &DeclaredParams<'_>,
-    ) -> Result<Vec<GenericConstraint>, TypeError> {
-        (params.params().iter())
-            .flat_map(DeclaredParam::clauses)
-            .map(|clause| held(self.seam.constraint(clause)))
-            .collect()
-    }
-
     /// The argument `argument` binds the parameter `param` to, as an
     /// application spells it: a type's shape, a value's constant, and an
     /// origin's attribute, a value of the parameter's `Origin` type at that
@@ -125,7 +119,7 @@ impl Checker<'_> {
             .ok_or_else(|| ParamError::NotConstant(self.printer().source(argument).to_string()))
     }
 
-    /// [`Self::bound_key`], as a `where` clause's proof reads it.
+    /// [`Self::bound_key`], as the check's rules over a `ParamExpr` read it.
     pub(super) fn bound_expr(&self, argument: &PayloadTyArg) -> Result<ParamExpr, ParamError> {
         self.bound_key(argument)
             .and_then(|value| self.seam.param(value).map_err(ParamError::Unsupported))

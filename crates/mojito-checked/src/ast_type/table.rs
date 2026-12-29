@@ -1,17 +1,19 @@
-//! A type and a parameter list as a declaration table holds them, the type as
-//! an annotation resolves to it too.
+//! A type, a parameter list, and a list of `where` clauses as a declaration
+//! table holds them, the type as an annotation resolves to it too.
 //!
-//! A list is the dialects' handle alone. A type is its handle beside the `Ty`
-//! it was imported from, until the last reader of that asks the handle: one
-//! still on it says so with [`TableType::ty`], and there is no `Deref` that
-//! would hide one.
+//! A parameter list and a clause are the dialects' nodes alone. A type is its
+//! handle beside the `Ty` it was imported from, until the last reader of that
+//! asks the handle: one still on it says so with [`TableType::ty`], and there
+//! is no `Deref` that would hide one.
 
 use std::cell::Ref;
+use std::ops::Deref;
 
 use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param_list::ParamList;
+use mojito_dialect::kgen::pog::ConstraintKey;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType};
 use mojito_dialect::types::import_type;
 use mojito_types::types::{ParamDecl, Ty};
@@ -204,5 +206,54 @@ impl TableParams {
 impl PartialEq for TableParams {
     fn eq(&self, other: &Self) -> bool {
         self.0.0 == other.0.0
+    }
+}
+
+/// The `where` clauses of a declaration, nodes of the check's context.
+///
+/// In a package's records each is its entry in the dialects' section. Two lists
+/// are equal when their clauses are the same nodes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TableClauses(#[serde(with = "mojito_dialect::bytecode::recorded")] Vec<ConstraintKey>);
+
+impl TableClauses {
+    /// Add `clause` after the others.
+    pub fn push(&mut self, clause: ConstraintKey) {
+        self.0.push(clause);
+    }
+}
+
+impl Deref for TableClauses {
+    type Target = [ConstraintKey];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<Vec<ConstraintKey>> for TableClauses {
+    fn from(clauses: Vec<ConstraintKey>) -> Self {
+        Self(clauses)
+    }
+}
+
+impl<'a> IntoIterator for &'a TableClauses {
+    type Item = &'a ConstraintKey;
+    type IntoIter = std::slice::Iter<'a, ConstraintKey>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl FromIterator<ConstraintKey> for TableClauses {
+    fn from_iter<I: IntoIterator<Item = ConstraintKey>>(clauses: I) -> Self {
+        Self(clauses.into_iter().collect())
+    }
+}
+
+impl Extend<ConstraintKey> for TableClauses {
+    fn extend<I: IntoIterator<Item = ConstraintKey>>(&mut self, clauses: I) {
+        self.0.extend(clauses);
     }
 }

@@ -769,7 +769,7 @@ impl Checker<'_> {
                     && let Some(pack) = self.type_pack_named(object)
                     && let Some(proposition) = self.compile_typelist_proposition(expr)?
                 {
-                    self.record_pack_proposition_value(expr.source_span(), &pack, &proposition)?;
+                    self.record_pack_proposition_value(expr.source_span(), &pack, proposition)?;
                     return Ok(AstType::bool(self.ctx));
                 }
                 if let ExprKind::Member { object, field } = &callee.kind
@@ -2050,7 +2050,7 @@ impl Checker<'_> {
         let mut environment = ConstraintEnvironment::declared(&declared.argument_view(), &[]);
         environment.bind_declared(&struct_view, &struct_arguments);
         let available = sig.availability.iter().try_for_each(|constraint| {
-            self.validate_constraint_in_environment(name, constraint, &environment)
+            self.validate_constraint_in_environment(name, *constraint, &environment)
         });
         let constructor = self.method_symbol(name, "__init__", sig);
         Some((constructor, available))

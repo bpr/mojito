@@ -61,7 +61,7 @@ mod table;
 pub use conformance::ElementAnswer;
 pub use seam::Seam;
 pub use signature::{SignatureTypes, SpelledArgument, SpelledContract};
-pub use table::{TableParams, TableType};
+pub use table::{TableClauses, TableParams, TableType};
 
 /// A type of the program, a node of the compile's one context.
 ///

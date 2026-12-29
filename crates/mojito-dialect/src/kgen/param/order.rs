@@ -84,12 +84,22 @@ pub fn same_argument(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -
 
 /// Whether two `where` constraints are one clause.
 pub fn same_constraint(ctx: &Context, left: ConstraintKey, right: ConstraintKey) -> bool {
-    left == right
-        || same_term(
-            ctx,
-            &constraint_term(ctx, left),
-            &constraint_term(ctx, right),
-        )
+    compare_constraint(ctx, left, right).is_eq()
+}
+
+/// The canonical order of two `where` constraints.
+pub fn compare_constraint(ctx: &Context, left: ConstraintKey, right: ConstraintKey) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    let (left, right) = (constraint_term(ctx, left), constraint_term(ctx, right));
+    order::compare_terms(&KeyOrder::new(ctx), &left, &right)
+}
+
+/// The canonical order of two operands of a `where` constraint.
+pub fn compare_operand(ctx: &Context, left: &PayloadOperand, right: &PayloadOperand) -> Ordering {
+    let (left, right) = (operand_term(ctx, left), operand_term(ctx, right));
+    order::compare_terms(&KeyOrder::new(ctx), &left, &right)
 }
 
 /// Whether two handles are one type as a type comparison (`T == Int`)

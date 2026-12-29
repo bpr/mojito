@@ -2254,7 +2254,7 @@ impl Checker<'_> {
             let mut environment = ConstraintEnvironment::declared(&declared.argument_view(), &[]);
             environment.bind_declared(&struct_view, &struct_arguments);
             if signature.availability.iter().any(|constraint| {
-                self.validate_constraint_in_environment(name, constraint, &environment)
+                self.validate_constraint_in_environment(name, *constraint, &environment)
                     .is_err()
             }) {
                 continue;

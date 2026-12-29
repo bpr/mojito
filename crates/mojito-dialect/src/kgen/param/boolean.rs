@@ -141,6 +141,26 @@ pub fn cond(ctx: &Context, operands: [ParamKey; 3]) -> Result<ParamKey, ParamErr
     })
 }
 
+/// `left and right` (`and`) or `left or right` over two `Bool` values, as
+/// upstream folds the operator to `POC::Cond` on `left`: `and` selects `right`
+/// when `left` holds and `left` otherwise, `or` the reverse.
+///
+/// A conditional keeps its operand order, so the right operand is reached only
+/// where the left one does not decide.
+pub fn short_circuit(
+    ctx: &Context,
+    and: bool,
+    left: ParamKey,
+    right: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let arms = if and {
+        [left, right, left]
+    } else {
+        [left, left, right]
+    };
+    cond(ctx, arms)
+}
+
 /// A cast between a `Bool`'s storage and the MLIR builtin `i1`, `None` when
 /// `operand` is in neither domain of the pair.
 ///

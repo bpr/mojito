@@ -11,10 +11,13 @@ use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
-use mojito_dialect::declaration::{Witness, WitnessTable};
+use mojito_dialect::declaration::{StructConformance, Witness, WitnessTable};
+use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
 use mojito_dialect::kgen::param::generator::{body_of, same_signature};
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::param::{
+    PayloadBinder, PayloadLifecycle, PayloadNode, PayloadPackQuery, order,
+};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
@@ -437,10 +440,10 @@ impl Checker<'_> {
                 // Implication compares whole declarations, so fold each
                 // clause list to one conjunction; the stored list keeps
                 // per-clause messages.
-                let previous = fold_constraint_conjunction(&previous);
-                let declared = fold_constraint_conjunction(&constraints);
-                if !self.constraint_implies(&previous, &declared)
-                    && !self.constraint_implies(&declared, &previous)
+                let previous = fold_constraint_conjunction(self.ctx, &previous);
+                let declared = fold_constraint_conjunction(self.ctx, &constraints);
+                if !self.constraint_implies(previous, declared)
+                    && !self.constraint_implies(declared, previous)
                 {
                     return Err(TypeError::Unsupported(format!(
                         "conflicting inherited constraints on associated member '{}'",
@@ -773,7 +776,7 @@ impl Checker<'_> {
             );
             let sig = MethodSig {
                 declared,
-                availability: Vec::new(),
+                availability: TableClauses::default(),
                 has_self: true,
                 arguments: this
                     .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
@@ -1057,12 +1060,12 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         trait_name: &str,
-    ) -> Result<Option<GenericConstraint>, TypeError> {
+    ) -> Result<Option<ConstraintKey>, TypeError> {
         self.compile_header_conditions(name, true)?;
         self.structs
             .get(name)
             .and_then(|info| info.conformance_conditions.get(trait_name))
-            .map(|condition| condition.compiled().cloned())
+            .map(HeaderCondition::compiled)
             .transpose()
     }
 
@@ -1276,15 +1279,14 @@ impl Checker<'_> {
             let constraint =
                 self.in_param_scope(&params, |this| this.compile_condition(&params, condition))?;
             if params.is_empty(self.ctx) && declaration.type_params.is_empty() {
-                self.validate_declaration_constraint(name, &constraint)?;
+                self.validate_declaration_constraint(name, constraint)?;
             }
-            let clause = held(self.seam.clause(&constraint))?;
             let info = self
                 .structs
                 .get_mut(name)
                 .expect("struct existence checked above");
             let mut list = info.params.list(self.ctx);
-            if list.declare_clause(self.ctx, clause) {
+            if list.declare_clause(self.ctx, constraint) {
                 info.params = TableParams::of(self.ctx, list);
             }
         }
@@ -1333,7 +1335,7 @@ impl Checker<'_> {
                 info.conformance_conditions
                     .iter()
                     .filter_map(|(trait_name, condition)| {
-                        Some((trait_name.clone(), condition.compiled().ok()?.clone()))
+                        Some((trait_name.clone(), condition.compiled().ok()?))
                     })
                     .collect::<Vec<_>>()
             });
@@ -1784,7 +1786,7 @@ impl Checker<'_> {
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
                 ref_result: sig.ref_result(self.ctx),
-                availability: sig.availability.clone(),
+                availability: self.declared_clauses(&sig.availability)?,
                 ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },
@@ -1926,7 +1928,7 @@ impl Checker<'_> {
             .and_then(|(free, gate)| {
                 let mut facts = Vec::new();
                 for clause in free.iter().map(|(_, clause)| clause).chain(&gate) {
-                    self.guaranteed_facts(clause, &mut facts);
+                    self.guaranteed_facts(*clause, &mut facts);
                 }
                 self.push_assumptions(facts);
                 let receiver = self.signature_receiver(m)?;
@@ -2220,12 +2222,12 @@ impl Checker<'_> {
             .structs
             .get(name)
             .and_then(|info| info.conformance_conditions.get(tr))
-            .map(|condition| condition.compiled().cloned())
+            .map(HeaderCondition::compiled)
             .transpose()?;
         // A compiler-known lifecycle trait the program does not declare
         // answers structurally; a registered nominal trait is authoritative.
         if COMPILER_TRAITS.contains(&tr) && !self.traits.contains_key(tr) {
-            self.verify_builtin_conformance(name, tr, self_ty, declared_condition.as_ref())?;
+            self.verify_builtin_conformance(name, tr, self_ty, declared_condition)?;
             return Ok(None);
         }
         let Some(trait_info) = self.traits.get(tr) else {
@@ -2239,7 +2241,7 @@ impl Checker<'_> {
         let conformance_assumption = struct_info
             .conformance_conditions
             .get(tr)
-            .map(|condition| condition.compiled().cloned())
+            .map(HeaderCondition::compiled)
             .transpose()?;
         let mut witnesses = Vec::new();
         for (mname, req_sigs) in &trait_info.methods {
@@ -2261,7 +2263,7 @@ impl Checker<'_> {
                     self.method_satisfies_requirement_under(
                         got,
                         &want,
-                        conformance_assumption.as_ref(),
+                        conformance_assumption,
                         mname == "__next__",
                     )
                 };
@@ -2276,7 +2278,7 @@ impl Checker<'_> {
                         witness = witness.or(Some(got));
                     } else if !got.availability.is_empty() {
                         undecided |= satisfies(&MethodSig {
-                            availability: Vec::new(),
+                            availability: TableClauses::default(),
                             ..got.clone()
                         })?;
                     }
@@ -2305,13 +2307,13 @@ impl Checker<'_> {
             let witness_constraints = struct_info
                 .parameterized_associated
                 .get(member)
-                .map(|definition| definition.availability.as_slice())
+                .map(|definition| &*definition.availability)
                 .filter(|constraints| !constraints.is_empty())
                 .or_else(|| {
                     struct_info
                         .associated_constraints
                         .get(member)
-                        .map(Vec::as_slice)
+                        .map(|clauses| &**clauses)
                 })
                 .unwrap_or(&[]);
             // A requirement's clause is stated over its own binders (those
@@ -2329,31 +2331,30 @@ impl Checker<'_> {
             let requirement_premise = trait_info
                 .comptime_constraints
                 .get(member)
-                .map(|premises| fold_constraint_conjunction(premises))
+                .map(|premises| fold_constraint_conjunction(self.ctx, premises))
                 .map(|premise| match &witness {
                     Some(witness) => (self.requirement_binder_owners(tr, member).iter())
                         .fold(premise, |premise, owner| {
-                            rebind_slots(&self.seam, &premise, owner, witness)
+                            rebind_slots(self.ctx, premise, owner, witness)
                         }),
                     None => premise,
                 });
-            for constraint in witness_constraints {
-                if matches!(constraint, GenericConstraint::Bool(true)) {
+            for &constraint in witness_constraints {
+                if is_always(self.ctx, constraint) {
                     continue;
                 }
                 let covered = conformance_assumption
-                    .as_ref()
                     .is_some_and(|premise| self.constraint_implies(premise, constraint))
                     || requirement_premise
-                        .as_ref()
                         .is_some_and(|premise| self.constraint_implies(premise, constraint));
                 if !covered {
-                    let reason = match constraint.condition_and_message() {
-                        (_, Some(message)) => format!("constraint failed: {message}"),
-                        _ => {
+                    let reason =
+                        if let (_, Some(message)) = condition_and_message(self.ctx, constraint) {
+                            format!("constraint failed: {message}")
+                        } else {
+                            let constraint = self.printer().source(constraint);
                             format!("associated member constraint is not satisfied: {constraint}")
-                        }
-                    };
+                        };
                     return Err(TypeError::BadCall {
                         func: format!("{name}.{member}"),
                         reason,
@@ -2443,7 +2444,7 @@ impl Checker<'_> {
                         self.conforms_to_under_assumption(
                             instantiated,
                             bound,
-                            conformance_assumption.as_ref(),
+                            conformance_assumption,
                         )
                     });
                     if !satisfied {
@@ -2463,7 +2464,7 @@ impl Checker<'_> {
                     member: member.clone(),
                 }
             })?;
-            if !self.ct_member_satisfies(got, req, self_ty, conformance_assumption.as_ref()) {
+            if !self.ct_member_satisfies(got, req, self_ty, conformance_assumption) {
                 return Err(TypeError::TraitComptimeMemberMismatch {
                     struct_name: name.to_string(),
                     trait_name: tr.to_string(),
@@ -2481,19 +2482,19 @@ impl Checker<'_> {
         &self,
         got: &MethodSig,
         required: &MethodSig,
-        conformance_assumption: Option<&GenericConstraint>,
+        conformance_assumption: Option<ConstraintKey>,
         allow_copyable_iterator_reference: bool,
     ) -> Result<bool, TypeError> {
         // A witness may spell its own binders as it likes, so a clause names
         // them by position on both sides.
-        let required_availability = canonical_availability(&self.seam, required);
-        let availability_is_covered = canonical_availability(&self.seam, got)
+        let required_availability = canonical_availability(self.ctx, required);
+        let availability_is_covered = canonical_availability(self.ctx, got)
             .iter()
-            .zip(&got.availability)
-            .all(|(canonical, constraint)| {
+            .zip(got.availability.iter())
+            .all(|(&canonical, &constraint)| {
                 required_availability
                     .iter()
-                    .any(|premise| self.constraint_implies(premise, canonical))
+                    .any(|premise| self.constraint_implies(*premise, canonical))
                     || conformance_assumption
                         .is_some_and(|premise| self.constraint_implies(premise, constraint))
             });
@@ -2571,11 +2572,7 @@ impl Checker<'_> {
     /// unconditional. This is used at a conformance boundary where the
     /// conformer's `where` premise is available even though its type remains
     /// symbolic.
-    fn is_copyable_under_assumption(
-        &self,
-        ty: AstType,
-        assumption: Option<&GenericConstraint>,
-    ) -> bool {
+    fn is_copyable_under_assumption(&self, ty: AstType, assumption: Option<ConstraintKey>) -> bool {
         let ctx = self.ctx;
         let copies = |ty: TypeHandle| self.is_copyable_under_assumption(AstType(ty), assumption);
         if let Some(element) = ty.dyn_cast::<ComptimeListType>(ctx).map(|list| list.0) {
@@ -2623,7 +2620,7 @@ impl Checker<'_> {
             return methods.iter().any(|method| {
                 method.availability.iter().all(|condition| {
                     self.eval_constraint_under_assumption(
-                        condition,
+                        *condition,
                         &environment,
                         assumption,
                         &mut HashSet::new(),
@@ -2656,20 +2653,15 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         required: &str,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> bool {
         assumption.is_some_and(|known| {
-            self.type_binder(ty).is_some_and(|binder| {
-                binder_conformance_assumed(&binder, required, known, &|available, required| {
-                    self.trait_implies(available, required)
-                })
+            ty.type_binder(self.ctx).is_some_and(|binder| {
+                let implies =
+                    |available: &str, required: &str| self.trait_implies(available, required);
+                binder_conformance_assumed(self.ctx, &binder, required, known, &implies)
             })
         })
-    }
-
-    /// The type parameter `ty` is, as a `where` clause names it.
-    pub(super) fn type_binder(&self, ty: AstType) -> Option<ParamRef> {
-        ty.type_binder(self.ctx)?.reference().ok()
     }
 
     pub(super) fn verify_builtin_conformance(
@@ -2677,7 +2669,7 @@ impl Checker<'_> {
         name: &str,
         tr: &str,
         self_ty: &Ty,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> Result<(), TypeError> {
         let ok = match tr {
             "Copyable" => self.struct_copyable_conformance_ok(name, assumption),
@@ -2707,7 +2699,7 @@ impl Checker<'_> {
         value: &ParamExpr,
         req: &CtMemberReq,
         self_ty: &Ty,
-        conformance_assumption: Option<&GenericConstraint>,
+        conformance_assumption: Option<ConstraintKey>,
     ) -> bool {
         match req {
             // A literal witnesses the type it materializes as (`comptime
@@ -2741,7 +2733,7 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         required: &str,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> bool {
         self.conforms_to_under_assumption_inner(ty, required, assumption, &mut HashSet::new())
     }
@@ -2750,18 +2742,15 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         required: &str,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
         visiting: &mut HashSet<(String, String)>,
     ) -> bool {
         if self.conforms_to(ty, required) {
             return true;
         }
-        if let Some(binder) = self.type_binder(ty) {
-            let needed = GenericConstraint::Conforms {
-                operand: ConstraintOperand::Param(binder),
-                trait_name: required.to_string(),
-            };
-            return assumption.is_some_and(|known| self.constraint_implies(known, &needed));
+        if let Some(binder) = ty.type_binder(self.ctx) {
+            let needed = conforms(self.ctx, PayloadOperand::Param(binder), required);
+            return assumption.is_some_and(|known| self.constraint_implies(known, needed));
         }
         let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return false;
@@ -2796,18 +2785,16 @@ impl Checker<'_> {
 
     pub(super) fn eval_constraint_under_assumption(
         &self,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
         visiting: &mut HashSet<(String, String)>,
     ) -> bool {
-        use GenericConstraint::{And, Conforms, Located, Not, Or, WithMessage};
-        match constraint {
-            WithMessage(condition, _) | Located(condition, _) => {
-                self.eval_constraint_under_assumption(condition, environment, assumption, visiting)
-            }
+        use ConstraintPayload::{And, Conforms, Or};
+        let (constraint, _) = condition_and_message(self.ctx, constraint);
+        match constraint.get(self.ctx) {
             Conforms {
-                operand: operand @ ConstraintOperand::Values(_),
+                operand: operand @ PayloadOperand::Values(_),
                 trait_name,
             } => self.constraint_value(operand, environment).is_some_and(
                 |argument| match &argument {
@@ -2851,18 +2838,18 @@ impl Checker<'_> {
                     })
             }
             And(left, right) => {
-                self.eval_constraint_under_assumption(left, environment, assumption, visiting)
+                self.eval_constraint_under_assumption(*left, environment, assumption, visiting)
                     && self.eval_constraint_under_assumption(
-                        right,
+                        *right,
                         environment,
                         assumption,
                         visiting,
                     )
             }
             Or(left, right) => {
-                self.eval_constraint_under_assumption(left, environment, assumption, visiting)
+                self.eval_constraint_under_assumption(*left, environment, assumption, visiting)
                     || self.eval_constraint_under_assumption(
-                        right,
+                        *right,
                         environment,
                         assumption,
                         visiting,
@@ -2871,7 +2858,6 @@ impl Checker<'_> {
             // Do not derive a negative proposition from an unknown symbolic
             // fact. Exact non-conformance constraints continue through the
             // ordinary evaluator when their arguments are concrete.
-            Not(_) => self.eval_generic_constraint(constraint, environment),
             _ => self.eval_generic_constraint(constraint, environment),
         }
     }
@@ -3095,7 +3081,7 @@ impl Checker<'_> {
             .iter()
             .rev()
             .flatten()
-            .filter_map(|known| self.binder_fact(known))
+            .filter_map(|known| self.binder_fact(*known))
             .filter(|(subject, _)| is_declared_by(&binder, subject))
         {
             if !assumed.contains(&available) {
@@ -3108,26 +3094,27 @@ impl Checker<'_> {
     /// The binder a conformance fact states something of, and the trait it
     /// states: a `conforms_to` or `IsTrivially*` atom (under the predicate's
     /// spelling) over a type parameter, or a pack's `conforms_to`.
-    pub(super) fn binder_fact(&self, known: &ParamExpr) -> Option<(ParamId, String)> {
-        let binder = |subject: &ParamExpr| {
-            let ParamKind::TypeShape(ty) = subject.kind() else {
-                return None;
-            };
-            Some(self.type_binder(self.seam.handle(ty).ok()?)?.id)
+    pub(super) fn binder_fact(&self, known: ParamKey) -> Option<(ParamId, String)> {
+        let binder = |subject: ParamKey| match subject.get(self.ctx).node {
+            PayloadNode::TypeShape(ty) => Some(AstType(ty).type_binder(self.ctx)?.param_id()),
+            _ => None,
         };
-        match known.kind() {
-            ParamKind::Conforms {
+        match &known.get(self.ctx).node {
+            PayloadNode::Conforms {
                 subject,
                 trait_name,
-            } => Some((binder(subject)?, trait_name.clone())),
-            ParamKind::Trivial { lifecycle, subject } => Some((
-                binder(subject)?,
-                mojito_types::types::trivial_predicate_spelling(*lifecycle).to_string(),
+            } => Some((binder(*subject)?, trait_name.clone())),
+            PayloadNode::Trivial { lifecycle, subject } => Some((
+                binder(*subject)?,
+                mojito_types::types::trivial_predicate_spelling(lifecycle.lifecycle()).to_string(),
             )),
-            ParamKind::PackQuery {
+            PayloadNode::PackQuery {
                 pack,
-                query: mojito_types::param_expr::PackQuery::Conforms(trait_name),
-            } => Some((pack.as_decl_ref()?.id.clone(), trait_name.clone())),
+                query: PayloadPackQuery::Conforms(trait_name),
+            } => Some((
+                PayloadTyArg::Val(*pack).as_binder(self.ctx)?.param_id(),
+                trait_name.clone(),
+            )),
             _ => None,
         }
     }
@@ -3207,19 +3194,21 @@ impl Checker<'_> {
                     .filter_map(|required| {
                         let conditions =
                             self.struct_conformance_conditions(name, info, required)?;
-                        Some(mojito_dialect::declaration::StructConformance {
-                            trait_name: (*required).to_string(),
-                            conditions,
-                        })
+                        Some(self.declared_clauses(&conditions).map(|conditions| {
+                            StructConformance {
+                                trait_name: (*required).to_string(),
+                                conditions,
+                            }
+                        }))
                     })
-                    .collect::<Vec<_>>();
-                (name.clone(), rows)
+                    .collect::<Result<Vec<_>, TypeError>>()?;
+                Ok((name.clone(), rows))
             })
-            .collect();
+            .collect::<Result<_, TypeError>>()?;
         let declared = own
             .iter()
-            .map(|(name, info)| (name.clone(), declared_conformances(info)))
-            .collect();
+            .map(|(name, info)| Ok((name.clone(), self.declared_conformances(info)?)))
+            .collect::<Result<_, TypeError>>()?;
         let associated = own
             .iter()
             .map(|(name, info)| {
@@ -3354,20 +3343,39 @@ impl Checker<'_> {
                 .filter(|(conditioned, _)| conditioned.identifier() == Some(trait_name))
                 .map(|(_, condition)| {
                     self.in_param_scope(&params, |this| this.compile_condition(&params, condition))
-                        .map(|compiled| self.fold_closed_constraint(compiled).canonical())
+                        .map(|compiled| canonical(self.ctx, self.fold_closed_constraint(compiled)))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let unconditioned =
-                (conditions.len() < written).then_some(GenericConstraint::Bool(true));
-            let mut all = conditions.iter().chain(unconditioned.as_ref());
+            let unconditioned = (conditions.len() < written).then(|| always(self.ctx));
+            let mut all = conditions.into_iter().chain(unconditioned);
             let first = all.next();
-            if all.any(|condition| Some(condition) != first) {
+            if first.is_some_and(|first| {
+                all.any(|condition| !order::same_constraint(self.ctx, condition, first))
+            }) {
                 return Err(TypeError::RepeatedConformance(
                     declared_trait_name(trait_name).to_string(),
                 ));
             }
         }
         Ok(())
+    }
+
+    /// The struct's declared conformances, in declaration order, each with its
+    /// compiled condition (`True` when it states none). One whose condition
+    /// did not compile proves nothing, so it is left out.
+    fn declared_conformances(
+        &self,
+        info: &StructInfo,
+    ) -> Result<Vec<StructConformance>, TypeError> {
+        (info.conforms.iter())
+            .filter_map(|declared| Some((declared, declared_condition(self.ctx, info, declared)?)))
+            .map(|(declared, condition)| {
+                Ok(StructConformance {
+                    trait_name: declared.clone(),
+                    conditions: self.declared_clauses(&[condition])?,
+                })
+            })
+            .collect()
     }
 
     /// The conditions under which an instance of the struct `name` conforms
@@ -3381,8 +3389,8 @@ impl Checker<'_> {
         name: &str,
         info: &StructInfo,
         required: &str,
-    ) -> Option<Vec<GenericConstraint>> {
-        let always = || vec![GenericConstraint::Bool(true)];
+    ) -> Option<Vec<ConstraintKey>> {
+        let always = || vec![always(self.ctx)];
         let trivial = mojito_types::types::trivial_predicate_name(required);
         if !info.params.takes_arguments(self.ctx) {
             let self_ty = AstType(application(self.ctx, name, Vec::new()));
@@ -3394,14 +3402,11 @@ impl Checker<'_> {
         }
         // The conditions of the declared conformances `accepts` admits. One
         // whose condition does not compile proves nothing.
-        let declared = |accepts: &dyn Fn(&str) -> bool| -> Vec<GenericConstraint> {
+        let declared = |accepts: &dyn Fn(&str) -> bool| -> Vec<ConstraintKey> {
             info.conforms
                 .iter()
                 .filter(|declared| accepts(declared))
-                .filter_map(|declared| match info.conformance_conditions.get(declared) {
-                    Some(condition) => condition.compiled().ok().cloned(),
-                    None => Some(GenericConstraint::Bool(true)),
-                })
+                .filter_map(|declared| declared_condition(self.ctx, info, declared))
                 .collect()
         };
         let refining =
@@ -3457,13 +3462,13 @@ impl Checker<'_> {
         name: &str,
         info: &StructInfo,
         kind: mojito_types::types::TrivialLifecycle,
-        mut register_passable: Vec<GenericConstraint>,
-    ) -> Option<Vec<GenericConstraint>> {
+        mut register_passable: Vec<ConstraintKey>,
+    ) -> Option<Vec<ConstraintKey>> {
         use mojito_types::types::TrivialLifecycle;
         // An unconditional `TrivialRegisterPassable` proves every facet at
         // every instance, whatever its fields' binders leave open.
-        if register_passable.contains(&GenericConstraint::Bool(true)) {
-            return Some(vec![GenericConstraint::Bool(true)]);
+        if (register_passable.iter()).any(|condition| is_always(self.ctx, *condition)) {
+            return Some(vec![always(self.ctx)]);
         }
         let hook = info
             .associated
@@ -3479,27 +3484,22 @@ impl Checker<'_> {
         let capability = self
             .struct_conformance_conditions(name, info, base)?
             .into_iter()
-            .reduce(|left, right| GenericConstraint::Or(Box::new(left), Box::new(right)));
+            .reduce(|left, right| self.stated(ConstraintPayload::Or(left, right)));
         if let Some(hook) = hook {
             let holds = match hook.as_bool() {
                 Some(true) => capability,
                 Some(false) => None,
-                None => capability.map(|capability| {
-                    // A residual hook is an expression operand; a value
-                    // operand is closed.
-                    let operand = hook.as_constant().cloned().map_or_else(
-                        || ConstraintOperand::Expr(hook.clone()),
-                        ConstraintOperand::Value,
-                    );
-                    let holds = GenericConstraint::Eq(
-                        operand,
-                        ConstraintOperand::Value(CtValue::Bool(true)),
-                    );
-                    match capability {
-                        GenericConstraint::Bool(true) => holds,
-                        capability => GenericConstraint::And(Box::new(capability), Box::new(holds)),
+                None => match capability {
+                    Some(capability) => {
+                        let holds = self.holding(hook).ok()?;
+                        Some(if is_always(self.ctx, capability) {
+                            holds
+                        } else {
+                            self.stated(ConstraintPayload::And(capability, holds))
+                        })
                     }
-                }),
+                    None => None,
+                },
             };
             register_passable.extend(holds);
             return Some(register_passable);
@@ -3522,13 +3522,11 @@ impl Checker<'_> {
                 Some(true) => fieldwise,
                 Some(false) => None,
                 None => fieldwise.map(|joined| {
-                    GenericConstraint::And(
-                        Box::new(joined),
-                        Box::new(GenericConstraint::Trivial(
-                            kind,
-                            ConstraintOperand::Type(field_ty.ty().clone()),
-                        )),
-                    )
+                    let trivial = self.stated(ConstraintPayload::Trivial {
+                        lifecycle: PayloadLifecycle::from_lifecycle(kind),
+                        operand: PayloadOperand::Type(held.0),
+                    });
+                    self.stated(ConstraintPayload::And(joined, trivial))
                 }),
             };
         }
@@ -3596,14 +3594,12 @@ impl Checker<'_> {
         let arguments = positional_pack_arguments(self.ctx, &own, &params.view(args)).into_owned();
         let environment = ConstraintEnvironment::declared(&own, &arguments);
         match self.constraint_verdict(condition, &environment) {
-            Ok(ConstraintVerdict::Proven) => Conformance::Proven,
-            Ok(ConstraintVerdict::Residual(proposition))
-                if self.assumptions_prove(&proposition) =>
-            {
+            Ok(Verdict::Proven) => Conformance::Proven,
+            Ok(Verdict::Residual(proposition)) if self.assumptions_prove(proposition) => {
                 Conformance::Proven
             }
-            Ok(ConstraintVerdict::Residual(_)) => Conformance::Unknown,
-            Ok(ConstraintVerdict::Disproven) | Err(_) => Conformance::Refuted,
+            Ok(Verdict::Residual(_)) => Conformance::Unknown,
+            Ok(Verdict::Disproven) | Err(_) => Conformance::Refuted,
         }
     }
 
@@ -3755,10 +3751,11 @@ impl Checker<'_> {
     /// the traits it refines ([`Self::trait_implies`]).
     pub(super) fn constraint_implies(
         &self,
-        premise: &GenericConstraint,
-        consequence: &GenericConstraint,
+        premise: ConstraintKey,
+        consequence: ConstraintKey,
     ) -> bool {
         super::overload_support::constraint_implies_by(
+            self.ctx,
             premise,
             consequence,
             &|available, required| self.trait_implies(available, required),
@@ -3799,7 +3796,7 @@ impl Checker<'_> {
                 continue;
             }
             if let Ok(compiled) = condition.compiled()
-                && let (_, Some(message)) = compiled.condition_and_message()
+                && let (_, Some(message)) = condition_and_message(self.ctx, compiled)
             {
                 return Some(message.to_string());
             }
@@ -4220,7 +4217,7 @@ impl Checker<'_> {
     pub(super) fn struct_copyable_conformance_ok(
         &self,
         name: &str,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> bool {
         let Some(info) = self.structs.get(name) else {
             return false;
@@ -4242,7 +4239,7 @@ impl Checker<'_> {
     pub(super) fn struct_implicitly_copyable_conformance_ok(
         &self,
         name: &str,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> bool {
         let Some(info) = self.structs.get(name) else {
             return false;
@@ -4271,7 +4268,7 @@ impl Checker<'_> {
     fn is_implicitly_copyable_under_assumption(
         &self,
         ty: AstType,
-        assumption: Option<&GenericConstraint>,
+        assumption: Option<ConstraintKey>,
     ) -> bool {
         self.is_implicitly_copyable(ty) || self.binder_assumed(ty, "ImplicitlyCopyable", assumption)
     }
@@ -4900,7 +4897,7 @@ impl Checker<'_> {
         member: &TraitComptime,
         params: &TableParams,
         result: &TableType,
-    ) -> Result<(CtMemberReq, Vec<GenericConstraint>), TypeError> {
+    ) -> Result<(CtMemberReq, TableClauses), TypeError> {
         // The requirement's `where` clauses close its parameter list, as a
         // generic alias's do, so an application through a bound checks them.
         // They compile with its own binders open.
@@ -4910,7 +4907,7 @@ impl Checker<'_> {
         if last.is_some_and(|last| !matches!(last, DeclExtra::Origin { .. })) {
             let last = list.len() - 1;
             for clause in &compiled {
-                list.constrain(last, held(self.seam.clause(clause))?);
+                list.constrain(last, *clause);
             }
         }
         let body = body_of(self.ctx, result.handle().0).map_err(param_error)?;
@@ -5272,23 +5269,13 @@ fn user_lifecycle_defeats(info: &StructInfo, kind: mojito_types::types::TrivialL
     }
 }
 
-/// The struct's declared conformances, in declaration order, each with its
-/// compiled condition (`Bool(true)` when it states none). One whose condition
-/// did not compile proves nothing, so it is left out.
-fn declared_conformances(info: &StructInfo) -> Vec<mojito_dialect::declaration::StructConformance> {
-    info.conforms
-        .iter()
-        .filter_map(|declared| {
-            let condition = match info.conformance_conditions.get(declared) {
-                Some(condition) => condition.compiled().ok()?.clone(),
-                None => GenericConstraint::Bool(true),
-            };
-            Some(mojito_dialect::declaration::StructConformance {
-                trait_name: declared.clone(),
-                conditions: vec![condition],
-            })
-        })
-        .collect()
+/// The compiled condition of `info`'s declared conformance `declared`, `True`
+/// when it states none, and `None` for one that did not compile.
+fn declared_condition(ctx: &Context, info: &StructInfo, declared: &str) -> Option<ConstraintKey> {
+    match info.conformance_conditions.get(declared) {
+        Some(condition) => condition.compiled().ok(),
+        None => Some(always(ctx)),
+    }
 }
 
 /// The declaration name owning trait `trait_name`'s `comptime` member

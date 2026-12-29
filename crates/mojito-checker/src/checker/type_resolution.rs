@@ -2846,7 +2846,7 @@ impl Checker<'_> {
         if let Some(constraints) = info.associated_constraints.get(name) {
             let environment = ConstraintEnvironment::declared(&params, &view);
             if !(environment.arguments()).any(|argument| self.is_symbolic_argument(argument)) {
-                for constraint in constraints {
+                for &constraint in constraints {
                     self.validate_constraint_in_environment(
                         &format!("{}.{name}", self.spelled_type(base)),
                         constraint,

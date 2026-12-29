@@ -2262,8 +2262,7 @@ impl Checker<'_> {
         (params.mutability_params())
             .flat_map(DeclaredParam::clauses)
             .try_for_each(|clause| {
-                let constraint = held(self.seam.constraint(clause))?;
-                self.validate_constraint_in_environment(name, &constraint, &environment)
+                self.validate_constraint_in_environment(name, clause, &environment)
             })
     }
 

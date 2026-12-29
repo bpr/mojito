@@ -31,6 +31,7 @@ pub mod call;
 pub mod comptime;
 pub mod conformance;
 pub mod constant;
+pub mod constraint;
 pub mod decl;
 pub mod declared_params;
 pub(crate) mod declared_signature;

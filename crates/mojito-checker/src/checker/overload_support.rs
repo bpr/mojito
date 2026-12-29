@@ -8,6 +8,8 @@ use mojito_ast::lang_items::LangMethod;
 use mojito_dialect::call_contract::{
     CallShape, CalleeResults, CalleeSignature, declared_reference,
 };
+use mojito_dialect::kgen::constraint::{condition_and_message, map_operands};
+use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{PassingKind, VariadicKind};
 use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::mangling::HandleForm;
@@ -200,35 +202,34 @@ pub(super) struct CallableOverloadMatch {
 /// evaluation, a negation, or either arm of a disjunction into an
 /// assumption.
 pub(super) fn constraint_implies_by(
-    premise: &GenericConstraint,
-    consequence: &GenericConstraint,
+    ctx: &Context,
+    premise: ConstraintKey,
+    consequence: ConstraintKey,
     implies: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
-    let (premise, _) = premise.condition_and_message();
-    let (consequence, _) = consequence.condition_and_message();
-    if same_proposition(premise, consequence)
-        || matches!(consequence, GenericConstraint::Bool(true))
-    {
+    let (premise, _) = condition_and_message(ctx, premise);
+    let (consequence, _) = condition_and_message(ctx, consequence);
+    if same_proposition(ctx, premise, consequence) || is_always(ctx, consequence) {
         return true;
     }
-    match (premise, consequence) {
+    match (premise.get(ctx), consequence.get(ctx)) {
         (
-            GenericConstraint::Conforms {
+            ConstraintPayload::Conforms {
                 operand: known,
                 trait_name: available,
             },
-            GenericConstraint::Conforms {
+            ConstraintPayload::Conforms {
                 operand: needed,
                 trait_name: required,
             },
-        ) if known == needed => implies(available, required),
-        (_, GenericConstraint::And(left, right)) => {
-            constraint_implies_by(premise, left, implies)
-                && constraint_implies_by(premise, right, implies)
+        ) if order::compare_operand(ctx, known, needed).is_eq() => implies(available, required),
+        (_, ConstraintPayload::And(left, right)) => {
+            constraint_implies_by(ctx, premise, *left, implies)
+                && constraint_implies_by(ctx, premise, *right, implies)
         }
-        (GenericConstraint::And(left, right), _) => {
-            constraint_implies_by(left, consequence, implies)
-                || constraint_implies_by(right, consequence, implies)
+        (ConstraintPayload::And(left, right), _) => {
+            constraint_implies_by(ctx, *left, consequence, implies)
+                || constraint_implies_by(ctx, *right, consequence, implies)
         }
         _ => false,
     }
@@ -239,25 +240,23 @@ pub(super) fn constraint_implies_by(
 /// (`conforms_to(Ts.values, Trait)`), where `implies` answers whether one
 /// trait proves another.
 pub(super) fn binder_conformance_assumed(
-    binder: &ParamRef,
+    ctx: &Context,
+    binder: &PayloadBinder,
     required: &str,
-    premise: &GenericConstraint,
+    premise: ConstraintKey,
     implies: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
-    match premise {
-        GenericConstraint::WithMessage(condition, _) | GenericConstraint::Located(condition, _) => {
-            binder_conformance_assumed(binder, required, condition, implies)
-        }
-        GenericConstraint::Conforms {
+    match condition_and_message(ctx, premise).0.get(ctx) {
+        ConstraintPayload::Conforms {
             operand,
             trait_name,
         } => {
-            operand.binder() == Some(binder)
+            (operand.binder()).is_some_and(|known| known.param_id() == binder.param_id())
                 && (trait_name == required || implies(trait_name, required))
         }
-        GenericConstraint::And(left, right) => {
-            binder_conformance_assumed(binder, required, left, implies)
-                || binder_conformance_assumed(binder, required, right, implies)
+        ConstraintPayload::And(left, right) => {
+            binder_conformance_assumed(ctx, binder, required, *left, implies)
+                || binder_conformance_assumed(ctx, binder, required, *right, implies)
         }
         _ => false,
     }
@@ -278,15 +277,25 @@ pub(super) fn builtin_trait_implies(available: &str, required: &str) -> bool {
 /// Fold a clause list into one right-nested conjunction for truth-only
 /// operations such as implication. Storage keeps the un-folded list so each
 /// clause retains its own diagnostic message.
-pub(super) fn fold_constraint_conjunction(constraints: &[GenericConstraint]) -> GenericConstraint {
-    let mut folded: Option<GenericConstraint> = None;
-    for constraint in constraints.iter().rev() {
-        folded = Some(match folded {
-            None => constraint.clone(),
-            Some(rest) => GenericConstraint::And(Box::new(constraint.clone()), Box::new(rest)),
-        });
-    }
-    folded.unwrap_or(GenericConstraint::Bool(true))
+pub(super) fn fold_constraint_conjunction(
+    ctx: &Context,
+    constraints: &[ConstraintKey],
+) -> ConstraintKey {
+    (constraints.iter().copied().rev())
+        .reduce(|rest, constraint| {
+            ConstraintKey::new(ctx, ConstraintPayload::And(constraint, rest))
+        })
+        .unwrap_or_else(|| always(ctx))
+}
+
+/// The clause that holds everywhere, `True`.
+pub(super) fn always(ctx: &Context) -> ConstraintKey {
+    ConstraintKey::new(ctx, ConstraintPayload::Bool(true))
+}
+
+/// Whether `clause` is [`always`]'s.
+pub(super) fn is_always(ctx: &Context, clause: ConstraintKey) -> bool {
+    matches!(clause.get(ctx), ConstraintPayload::Bool(true))
 }
 
 pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {
@@ -1087,21 +1096,25 @@ const fn is_literal(argument: &Expr) -> bool {
 /// Whether two propositions are one. A reference no declaration binds is
 /// identified by its spelling, so it is the binder of that spelling on the
 /// other side.
-fn same_proposition(left: &GenericConstraint, right: &GenericConstraint) -> bool {
-    if left == right {
+fn same_proposition(ctx: &Context, left: ConstraintKey, right: ConstraintKey) -> bool {
+    if order::same_constraint(ctx, left, right) {
         return true;
     }
-    let spelled = |constraint: &GenericConstraint| {
-        let unbound = std::cell::Cell::new(false);
-        let spelled = constraint.map(
-            &|reference| {
-                unbound.set(unbound.get() || reference.is_unbound());
-                ParamRef::unbound(reference.name.trim_start_matches('*'))
-            },
-            &ConstraintOperand::clone,
-        );
-        (spelled, unbound.get())
+    let spelled = |constraint| {
+        let mut unbound = false;
+        let spelled = map_operands(ctx, constraint, &mut |operand| {
+            Ok::<_, std::convert::Infallible>(match operand {
+                PayloadOperand::Param(binder) => {
+                    unbound |= binder.is_unbound();
+                    let spelled = ParamRef::unbound(binder.name.trim_start_matches('*'));
+                    PayloadOperand::Param(PayloadBinder::from_ref(&spelled))
+                }
+                other => other.clone(),
+            })
+        });
+        let Ok(spelled) = spelled;
+        (spelled, unbound)
     };
     let ((left, left_unbound), (right, right_unbound)) = (spelled(left), spelled(right));
-    (left_unbound || right_unbound) && left == right
+    (left_unbound || right_unbound) && order::same_constraint(ctx, left, right)
 }

@@ -5346,8 +5346,11 @@ store-drop flow under drop elaboration), so the first assignment initializes
 the slot and destroys nothing. The checker's `Uninitialized` marker has no
 value: lowering it as an expression is an explicit `Unsupported`.
 
-Trailing `where` clauses compile once into the checked `GenericConstraint`
-algebra. The `(condition, "message")` form becomes a `WithMessage` wrapper, and
+Trailing `where` clauses compile once into the dialects' `ConstraintKey`, a
+`ConstraintPayload` (`kgen/pog.rs`) whose algebra is `kgen/constraint.rs`. A
+checked fact and a lowered declaration still hold it as a Rust
+`GenericConstraint` (R3762), which `Seam::constraint` gives.
+The `(condition, "message")` form becomes a `WithMessage` wrapper, and
 a function type's clause a `Located` one over it, which type equality reads:
 evaluation, implication, conformance assumptions, and specialization-closure
 checks recurse through the semantic condition, while a failed call reports the
@@ -5368,11 +5371,11 @@ per trailing `where` clause, the first failing clause reports its own message,
 and truth-only operations (implication, inherited-requirement merging) fold a
 clause list into one conjunction without erasing the stored per-clause
 messages. Per-trait conditional-conformance conditions stay single-clause.
-A conformance test is one proposition, `GenericConstraint::Conforms`, as
+A conformance test is one proposition, `ConstraintPayload::Conforms`, as
 upstream's `#kgen.type_conforms_to_trait` takes a type or a type list: its
-operand says which by its form, a `ConstraintOperand::Values` wrapping a
+operand says which by its form, a `PayloadOperand::Values` wrapping a
 pack's element list (`conforms_to(Ts.values, Trait)`) and any other operand
-a type. `GenericConstraint::conforms` and `ParamContext::pack_query` build it
+a type. `kgen::constraint::conforms` and `list::pack_query` build it
 as `TypeConformsToTraitAttr::get` does, a list of known elements becoming the
 `and` of one test per element (`True` for none), so a substitution that
 binds a pack to its elements splits the test.
@@ -5390,12 +5393,14 @@ when the struct's types resolve.
 Evaluation is three-valued. `Checker::constraint_verdict` lowers a constraint
 under an environment to a `Bool` parameter expression and classifies it as
 `Proven`, `Disproven`, or `Residual`: a leaf the bindings decide is a constant,
-an arithmetic operand (`ConstraintOperand::Expr`, the `n + 1` of `where n + 1
+an arithmetic operand (`PayloadOperand::Expr`, the `n + 1` of `where n + 1
 == m`) stays its canonical expression, and a leaf whose parameter has no
-binding is unknown. A `ConstraintOperand::Value` is closed (or a placeholder);
+binding is unknown. A `PayloadOperand::Value` is closed (or a placeholder);
 the checker builds a residual operand as `Expr`, and one that replaces to a
-type is compared as a type argument. The connectives are the
-parameter-expression context's, so `not` over a residual is a residual and a
+type is compared as a type argument. The `Checker` is the evaluator's
+`ParameterEvaluationContext` where such an operand reads a member of a type,
+as upstream's parser is. The connectives are the parameter's own
+(`kgen::param::boolean`), so `not` over a residual is a residual and a
 missing binding never becomes an acceptance under negation. As at the pin, an
 application needs evidence even with its arguments symbolic: a residual passes
 only when the enclosing declaration's own `where` assumes the same canonical

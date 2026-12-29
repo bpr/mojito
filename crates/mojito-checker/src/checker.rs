@@ -30,10 +30,13 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam, SignatureTypes, TableParams, TableType};
+use mojito_checked::ast_type::{
+    AstType, Seam, SignatureTypes, TableClauses, TableParams, TableType,
+};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
+use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::known_dtype;
@@ -41,7 +44,8 @@ use mojito_dialect::kgen::param::order::{same_argument, same_origin, same_type};
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
-    DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault, VariadicKind,
+    ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType, PassingKind,
+    PayloadOperand, PogDefault, VariadicKind,
 };
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
@@ -88,13 +92,11 @@ use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{
-    ConstraintVerdict, HoleKind, MetaTy, ParamContext, ParamError, ParamExpr, ParamId, ParamKind,
-    ParamOp, ParamRef, UNBOUND_BINDER_PREFIX,
+    HoleKind, MetaTy, ParamContext, ParamError, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef,
 };
 use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, SimdDtype, SimdWidth, Ty, array_element, array_type,
-    contains_infer, dict_elements, list_element, simd_slots, tuple_elements,
-    tuple_type as nominal_tuple_type,
+    SimdDtype, SimdWidth, Ty, array_element, array_type, contains_infer, dict_elements,
+    list_element, simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -567,7 +569,7 @@ pub struct Checker<'c> {
     /// `conforms_to` atom. Facts are kept apart from `self_params`: adding a
     /// temporary bound to the declaration changes the identity of
     /// the type parameter.
-    assumptions: RefCell<Vec<Vec<ParamExpr>>>,
+    assumptions: RefCell<Vec<Vec<ParamKey>>>,
     /// Source-validation mode (`validate_comptime_templates`): compile-time
     /// control flow is checked with every arm visited and the declaration's
     /// parameters symbolic, and a module-level function or method body
@@ -3597,7 +3599,7 @@ struct MethodSig {
     /// ([`DeclaredParam::is_origin`]) and the `Bool` binding one's `mut=`, an
     /// infer-only value binder ([`Checker::classify_param_list`]).
     declared: TableParams,
-    availability: Vec<GenericConstraint>,
+    availability: TableClauses,
     has_self: bool,
     /// The type of each regular argument, as upstream's signature types it:
     /// a `ref` one's is the `!lit.ref<T, o>` over the origin its clause
@@ -3973,7 +3975,7 @@ impl MethodSig {
         let len = arguments.len();
         Ok(Self {
             declared: TableParams::empty(ctx),
-            availability: Vec::new(),
+            availability: TableClauses::default(),
             has_self: true,
             arguments,
             names: (0..len).map(|i| format!("arg{i}")).collect(),
@@ -4125,7 +4127,7 @@ struct StructInfo {
     /// Availability constraints for monomorphic associated members, one entry
     /// per trailing `where` clause. They are evaluated against the enclosing
     /// struct arguments at projection time.
-    associated_constraints: struct_types::MemberMap<Vec<GenericConstraint>>,
+    associated_constraints: struct_types::MemberMap<TableClauses>,
     /// Parameterized associated types declared by `comptime NAME[params] = body`.
     /// Unlike `associated`, the body cannot be evaluated eagerly (it references
     /// the member's own parameters); it is lowered once to a symbolic template
@@ -4569,7 +4571,7 @@ enum BodyResult {
 /// `resolve_use_params` contract as a struct application. A type body is
 /// lowered once to a symbolic template (a type parameter / a residual) and
 /// substituted per application; a Bool body is lowered once to a symbolic
-/// [`GenericConstraint`] and inlined into the consuming proposition per
+/// [`ConstraintKey`] and inlined into the consuming proposition per
 /// application. Aliases lower sequentially at declaration, so a body may
 /// reference only already-declared names: self-reference fails as an unknown
 /// type, and an alias expanding an earlier alias bakes the expansion into its
@@ -4659,7 +4661,7 @@ struct SelectedConversion {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum AliasBody {
     Type(TableType),
-    Predicate(Box<GenericConstraint>),
+    Predicate(#[serde(with = "mojito_dialect::bytecode::recorded")] ConstraintKey),
     Value(ParamExpr),
     /// A parametric struct's generator with no type the alias's own
     /// parameters can template (`comptime S = Span`, whose open parameters
@@ -4712,7 +4714,7 @@ struct ParameterizedMember {
     /// Constraints (one per trailing `where` clause) evaluated against both
     /// enclosing struct arguments and the member application's explicit
     /// arguments.
-    availability: Vec<GenericConstraint>,
+    availability: TableClauses,
     /// The index the member's parameters started at in `enclosing_type_params`
     /// while the template was lowered. An origin parameter at member position `k`
     /// therefore appears in the template as `Origin::Param(param_base + k)`, which
@@ -4830,7 +4832,7 @@ struct TraitInfo {
     /// Per-member declaration constraints, one entry per trailing `where`
     /// clause on the requirement.
     #[serde(serialize_with = "interface::sorted")]
-    comptime_constraints: HashMap<String, Vec<GenericConstraint>>,
+    comptime_constraints: HashMap<String, TableClauses>,
     /// The trait's own defaulted `comptime` requirements, in declaration
     /// order, each as the member a conformer that omits it declares.
     comptime_defaults: Vec<StructComptime>,
@@ -5224,7 +5226,7 @@ impl CallableOriginSignature {
 /// conforms_to(T, Copyable)`), compiled with the header's binders in scope.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum HeaderCondition {
-    Compiled(GenericConstraint),
+    Compiled(#[serde(with = "mojito_dialect::bytecode::recorded")] ConstraintKey),
     /// A condition naming a trait or alias the module has not registered
     /// when the shell is, compiled once the module's traits and aliases
     /// are. A checked declaration holds none.
@@ -5233,9 +5235,9 @@ enum HeaderCondition {
 
 impl HeaderCondition {
     /// The compiled condition; a pending one has no verdict yet.
-    fn compiled(&self) -> Result<&GenericConstraint, TypeError> {
+    fn compiled(&self) -> Result<ConstraintKey, TypeError> {
         match self {
-            Self::Compiled(constraint) => Ok(constraint),
+            Self::Compiled(constraint) => Ok(*constraint),
             Self::Pending(_) => Err(TypeError::Unsupported(
                 "a conformance condition read before the traits and aliases it names are \
                  declared"

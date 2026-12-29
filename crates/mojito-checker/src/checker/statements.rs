@@ -3440,7 +3440,7 @@ impl Checker<'_> {
         // The body assumes every clause of its generator, a `mut=`
         // binder's included, over the whole declared list.
         let list = declared.generator(self.ctx);
-        let mut known = self.declared_propositions(&DeclaredParams::new(self.ctx, &list))?;
+        let mut known = self.declared_propositions(&DeclaredParams::new(self.ctx, &list));
         drop(list);
         known.extend(function_assumptions);
         self.push_assumptions(known);
@@ -4284,10 +4284,9 @@ impl Checker<'_> {
         let mut function_assumptions = Vec::new();
         let mut list = declared.list(self.ctx);
         for constraint in compiled {
-            self.guaranteed_facts(&constraint, &mut function_assumptions);
-            let clause = held(self.seam.clause(&constraint))?;
-            if !list.declare_generator_clause(clause) {
-                self.validate_declaration_constraint(name, &constraint)?;
+            self.guaranteed_facts(constraint, &mut function_assumptions);
+            if !list.declare_generator_clause(constraint) {
+                self.validate_declaration_constraint(name, constraint)?;
             }
         }
         let list = TableParams::of(self.ctx, list);
@@ -4929,7 +4928,7 @@ impl Checker<'_> {
         if !compiled.is_empty() {
             let mut list = params.list(self.ctx);
             for constraint in compiled {
-                if !list.declare_clause(self.ctx, held(self.seam.clause(&constraint))?) {
+                if !list.declare_clause(self.ctx, constraint) {
                     return Err(TypeError::Unsupported(
                         "a where clause requires compile-time parameters".to_string(),
                     ));
@@ -4958,7 +4957,7 @@ impl Checker<'_> {
                     Ok(body) => Ok(AliasBody::Value(body)),
                     Err(error) => match self.compile_predicate_alias_body(&params, value) {
                         Ok(constraint) if declared.ty().kind().is_bool() => {
-                            Ok(AliasBody::Predicate(Box::new(constraint)))
+                            Ok(AliasBody::Predicate(constraint))
                         }
                         _ => Err(error),
                     },
@@ -4980,7 +4979,7 @@ impl Checker<'_> {
                     .unwrap_or_else(|| MemberBodyError::NotAType.into_error()));
             }
             let predicate_error = match self.compile_predicate_alias_body(&params, value) {
-                Ok(constraint) => return Ok(AliasBody::Predicate(Box::new(constraint))),
+                Ok(constraint) => return Ok(AliasBody::Predicate(constraint)),
                 Err(predicate_error) => predicate_error,
             };
             let value_error = match self.lower_parametric_value(&params, value, None) {
@@ -5228,7 +5227,7 @@ struct DefSignature {
     arguments: TableParams,
     param_tys: Vec<Ty>,
     ret_ty: Ty,
-    function_assumptions: Vec<ParamExpr>,
+    function_assumptions: Vec<ParamKey>,
     /// The result's `ref` contract as its body judges a return, over the
     /// parameters each binder it names is bound through.
     declared_error: Option<Ty>,

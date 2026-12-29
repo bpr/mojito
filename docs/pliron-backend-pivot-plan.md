@@ -1321,7 +1321,7 @@ package's checked syntax.
 | W7.16 | R3581 (landed 2026-12-28) | A construction's and an argument's origins are Rust values. Landed with the mutability rules, brackets, and scopes those files read. What was found is below. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
 | W7.18 | R3583 (landed 2026-12-29) | The checker builds and folds `ParamExpr`s. Landed with what a use binds a value parameter to a `ParamKey`, and with one `ParameterEvaluator` for the types and values of a use. The rest is W7.18b to W7.18d. What was found is below. | `generics/`, `generics.rs`, `origins/subst.rs`, and `origins/references.rs` name no `ParamExpr`. | W7.14e |
-| W7.18b | R3776 | A `where` clause is a `GenericConstraint` the checker proves. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
+| W7.18b | R3776 (landed 2026-12-29) | A `where` clause is a `GenericConstraint` the checker proves. Landed with the algebra of a clause in `kgen/constraint.rs`, and with the `Checker` a `ParameterEvaluationContext`. What was found is below. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
 | W7.18c | R3777 | The checker compiles a parameter expression to a `ParamExpr`. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
 | W7.18d | R3778 | The checker applies, reflects, and records `ParamExpr`s. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18d |
@@ -2632,8 +2632,8 @@ package's checked syntax.
     type section.
   - A `//` after a `*` marker was accepted, and is refused as at the pin.
   - What still holds a Rust form, and the entry that ends each: a default and a
-    `where` clause as they are read (R3776, R3777), a generator argument's value
-    (R3584), and a package's lowered declaration (R3761, R3762).
+    `where` clause's operands as they are read (R3777), a generator argument's
+    value (R3584), and a package's lowered declaration (R3761, R3762).
 - What R3773 (W7.14f) found, on 2026-12-29:
   - The check and the emitter need one reading of a callee's function type, so
     `CallShape` moved from `mojito-emit` to `mojito-dialect`
@@ -2717,6 +2717,23 @@ package's checked syntax.
     between the two forms, and do not now.
   - `check` prints what it did over the 3,811 fixtures. `emit-mir` over the 397
     programs sampled changes in the two ways above alone.
+- What R3776 (W7.18b) found, on 2026-12-29:
+  - A clause's algebra is `mojito_dialect::kgen::constraint`. The copy in
+    `mojito-types` still serves a lowered declaration (R3762), so a change to
+    one goes in both.
+  - A clause binds an erased parameter by its declaration and slot. A binding by
+    name (`constraint_bindings`) is gone.
+  - Two nodes of one meaning are not one key, so an assumption, a repeated
+    conformance, and an implication compare by `order::{same, same_constraint}`.
+  - A vector compares with a scalar by the mask its dunder reduces
+    (`scalar::comparison_holds`). `scalar::compare` refuses one, and `where x >
+    0` over a `Scalar[DType.int8]` then failed.
+  - A condition's value is a `ParamKey` beside its clause, so a branch's
+    assumptions convert nothing.
+  - The package format is 379: a member's clauses are nodes of the package's
+    dialect section (`TableClauses`).
+  - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs sampled
+    print what they did. The library builds in the 8.9 seconds it took.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -619,7 +619,7 @@ fn one_type(ctx: &Context, types: &[TypeHandle]) -> Option<TypeHandle> {
 }
 
 /// The types a constant list holds, when it holds nothing else.
-fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
+pub(crate) fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
     let PayloadValue::Tuple(values) = value else {
         return None;
     };

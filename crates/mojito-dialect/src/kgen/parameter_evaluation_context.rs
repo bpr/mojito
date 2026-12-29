@@ -13,13 +13,13 @@
 //!   (`4 // 2`) its value.
 //! - [`QueryEvaluationContext`] answers the queries only a phase that knows
 //!   the program's declarations can. The elaborator answers from the
-//!   ops, and the checker is to ask it from R3776.
+//!   ops, and the checker from its declaration tables.
 //!
 //! `mojito_types::param_expr::ParamContext::{answer_reflections,
 //! answer_conformances, answer_propositions, answer_type_conformances,
 //! answer_type_members, expand_type_members, answer_builtin_applications,
-//! answer_applications}` are the check's copies, and a change to one goes in
-//! both.
+//! answer_applications}` are the copies over a `ParamExpr`, and a change to one
+//! goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

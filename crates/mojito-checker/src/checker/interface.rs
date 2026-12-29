@@ -15,7 +15,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
+use mojito_checked::ast_type::{Seam, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::literal::IntLiteral;
 use mojito_dialect::declaration::{CheckedConst, FunctionDeclaration, StructDeclaration};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
@@ -24,6 +24,7 @@ use mojito_dialect::package_declarations::{
     DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
+use mojito_types::types::GenericConstraint;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -779,6 +780,16 @@ pub(super) struct ModuleBinding {
 }
 
 impl<'c> Checker<'c> {
+    /// `clauses` as a checked fact and a lowered declaration hold them.
+    pub(super) fn declared_clauses(
+        &self,
+        clauses: &[ConstraintKey],
+    ) -> Result<Vec<GenericConstraint>, TypeError> {
+        (clauses.iter())
+            .map(|clause| held(self.seam.constraint(*clause)))
+            .collect()
+    }
+
     /// The interface of every library declaration `program` makes, from
     /// this checker's tables after it checked `program` whole.
     ///
@@ -1577,7 +1588,8 @@ fn method_projection_differs(
         ),
         (
             "availability",
-            same_bytes(&sig.availability, &declaration.availability),
+            table_clauses(ctx, &declaration.availability)
+                .is_ok_and(|declared| *sig.availability == *declared),
         ),
         (
             "receiver",
@@ -1794,7 +1806,7 @@ impl MethodResidue {
         let ty = |ty: &Ty| TableType::new(ctx, ty.clone());
         Ok(MethodSig {
             declared: own_params(ctx, method, owner_count, declaration)?,
-            availability: declaration.availability.clone(),
+            availability: table_clauses(ctx, &declaration.availability)?,
             has_self: declaration.has_receiver || out_self_result(method, declaration),
             arguments: declaration
                 .param_types
@@ -1940,6 +1952,16 @@ fn own_params(
         &declaration.param_decls
     };
     TableParams::new(ctx, declared)
+}
+
+/// The `where` clauses `declared` of a lowered declaration, nodes of `ctx`.
+///
+/// # Errors
+///
+/// What [`Seam::clause`] refuses.
+fn table_clauses(ctx: &Context, declared: &[GenericConstraint]) -> Result<TableClauses, String> {
+    let seam = Seam::new(ctx);
+    declared.iter().map(|clause| seam.clause(clause)).collect()
 }
 
 /// The function declaration `name` among `lowered`'s.

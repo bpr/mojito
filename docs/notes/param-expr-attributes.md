@@ -397,11 +397,11 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
 | `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, a value domain's own type, or a `mojito` gap type for an aggregate (R3074), from `MetaTy::value`'s one canonical spelling. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
-| `ParamConstraint` | A constraint attribute plus separate location/message metadata. |
+| `ParamConstraint` | A constraint attribute plus separate location/message metadata: `ConstraintKey`, whose algebra is `kgen::constraint` (R3776). |
 | ordering | `kgen::param::order`, the one walk of `param_expr::order` over keys and type handles. A fold asks its `same` whether two keys are one parameter, since a key is finer. |
 | folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and every other node in the constructor of its kind (`kgen::param::{generator, list, proposition, struct_value, target, type_value}`, R3545, R3706, R3708). The check folds the `ParamExpr`s it compiles until R3778 (W7.18d). |
 | replacement | `kgen::parameter_replacer`, the walk, and `kgen::parameter_evaluator`, the bindings (R3545). The passes replace through both (R3717). |
-| queries | `kgen::parameter_evaluation_context`, which the evaluator asks once a parameter's parts are replaced (R3718). The elaborator answers from the declaration ops (R3558), and the check over a `ParamExpr` until R3776 (W7.18b). |
+| queries | `kgen::parameter_evaluation_context`, which the evaluator asks once a parameter's parts are replaced (R3718). The elaborator answers from the declaration ops (R3558), and the `Checker` from its declaration tables (R3776). |
 | `CtValue`, `CtLane`, transfer facts | `CtValue` is no longer the compiler/VM boundary: a compile-time result returns as an attribute (R3562, W6.25). R3586 (W7.21) deletes `CtValue`. |
 
 A `UniquedKey` is an untagged index, so raw keys from two contexts are never

@@ -10,7 +10,9 @@ use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SpelledArgument};
+use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
+use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder, truth};
 use mojito_dialect::kgen::param::domain::{bool_domain, holds_value};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
@@ -1881,13 +1883,13 @@ impl Checker<'_> {
     /// `struct_arguments` its struct's `struct_params`, each position by
     /// position; a lone variadic struct parameter binds the whole
     /// positional list as its pack.
-    pub(super) fn method_constraint_result<'signature>(
+    pub(super) fn method_constraint_result(
         &self,
-        signature: &'signature MethodSig,
+        signature: &MethodSig,
         arguments: &[PayloadTyArg],
         struct_params: &DeclaredParams<'_>,
         struct_arguments: &[PayloadTyArg],
-    ) -> Result<(), ConstraintFailure<'signature>> {
+    ) -> Result<(), ConstraintFailure<'_>> {
         let struct_arguments = positional_pack_arguments(self.ctx, struct_params, struct_arguments);
         let declared = signature.declared.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
@@ -1897,19 +1899,15 @@ impl Checker<'_> {
             ConstraintEnvironment::declared(&declared.argument_view(), arguments)
         };
         environment.bind_declared(struct_params, &struct_arguments);
-        for constraint in &signature.availability {
+        for &constraint in &signature.availability {
             match self.constraint_verdict(constraint, &environment) {
-                Ok(ConstraintVerdict::Proven) => {}
-                Ok(ConstraintVerdict::Residual(proposition))
-                    if self.assumptions_prove(&proposition) => {}
-                Ok(ConstraintVerdict::Residual(_)) => {
+                Ok(Verdict::Proven) => {}
+                Ok(Verdict::Residual(proposition)) if self.assumptions_prove(proposition) => {}
+                Ok(Verdict::Residual(_)) => {
                     return Err(ConstraintFailure::Unproven(constraint));
                 }
-                Ok(ConstraintVerdict::Disproven) | Err(_) => {
-                    return Err(match constraint.condition_and_message() {
-                        (_, Some(message)) => ConstraintFailure::Message(message),
-                        (violated, None) => ConstraintFailure::Violated(violated),
-                    });
+                Ok(Verdict::Disproven) | Err(_) => {
+                    return Err(ConstraintFailure::of_violated(self.ctx, constraint));
                 }
             }
         }
@@ -2375,20 +2373,29 @@ pub(super) enum ConstraintFailure<'a> {
     /// The `(condition, "message")` form: the message is the diagnostic.
     Message(&'a str),
     /// A message-less clause: the diagnostic spells the clause itself.
-    Violated(&'a GenericConstraint),
+    Violated(ConstraintKey),
     /// A clause neither proven nor disproven, which the scope's
     /// assumptions do not discharge.
-    Unproven(&'a GenericConstraint),
+    Unproven(ConstraintKey),
 }
 
-impl ConstraintFailure<'_> {
+impl<'a> ConstraintFailure<'a> {
+    /// The failure of the violated `clause`: its message, or its condition.
+    pub(super) fn of_violated(ctx: &'a Context, clause: ConstraintKey) -> Self {
+        match condition_and_message(ctx, clause) {
+            (_, Some(message)) => Self::Message(message),
+            (condition, None) => Self::Violated(condition),
+        }
+    }
+
     /// The call diagnostic's reason. A retained message keeps its
     /// `constraint failed:` shape; a violated clause reports upstream's note.
-    pub(super) fn reason(&self) -> String {
+    pub(super) fn reason(&self, printer: PrinterContext<'_>) -> String {
         match self {
-            ConstraintFailure::Message(message) => format!("constraint failed: {message}"),
-            ConstraintFailure::Violated(constraint) => violated_constraint_reason(constraint),
-            ConstraintFailure::Unproven(constraint) => {
+            Self::Message(message) => format!("constraint failed: {message}"),
+            Self::Violated(constraint) => violated_constraint_reason(&printer.source(*constraint)),
+            Self::Unproven(constraint) => {
+                let constraint = printer.source(*constraint);
                 format!("{LACKING_EVIDENCE}cannot prove constraint '{constraint}'")
             }
         }

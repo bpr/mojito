@@ -37,6 +37,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::param::boolean::truth;
+use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
     PayloadIndex, is_untracked, may_overlap, place_owner, places, pointer_parts, root_and_path,
@@ -540,28 +541,29 @@ impl Checker<'_> {
 
     /// Whether the scope's assumptions prove that one of the index `pairs`
     /// is unequal. Only an assumption proves it: the pin keeps `i != i + 1`
-    /// undecided, where `ParamContext::infix` folds it, so `t[i]` and
+    /// undecided, where [`operator::infix`] folds it, so `t[i]` and
     /// `t[i + 1]` may alias.
     fn any_proven_unequal(&self, pairs: &[(PayloadIndex, PayloadIndex)]) -> bool {
-        let context = &self.param_context;
+        let infix = |op, left, right| operator::infix(self.ctx, op, left, right);
         let read = |index: &PayloadIndex| match index {
-            PayloadIndex::Known(index) => Some(context.value_argument(CtValue::Int(*index))),
-            PayloadIndex::Expr(index) => self.seam.param(*index).ok(),
+            PayloadIndex::Known(index) => {
+                let index = self.constant_argument(CtValue::Int(*index)).ok()?;
+                self.bound_key(&index).ok()
+            }
+            PayloadIndex::Expr(index) => Some(*index),
         };
         pairs
             .iter()
             .filter_map(|(left, right)| {
-                context
-                    .infix(InfixOp::Ne, &read(left)?, &read(right)?)
+                infix(InfixOp::Ne, read(left)?, read(right)?)
                     .ok()
-                    .filter(|unequal| unequal.as_bool().is_none())
+                    .filter(|unequal| truth(self.ctx, *unequal).is_none())
             })
             .reduce(|any, unequal| {
-                context
-                    .infix(InfixOp::Or, &any, &unequal)
+                infix(InfixOp::Or, any, unequal)
                     .expect("two residual comparisons are `Bool` operands")
             })
-            .is_some_and(|disjoint| self.assumptions_prove(&disjoint))
+            .is_some_and(|disjoint| self.assumptions_prove(disjoint))
     }
 
     /// An argument passed by reference (`mut`/`ref`) reaches its own place,

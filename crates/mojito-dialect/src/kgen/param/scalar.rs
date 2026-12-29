@@ -215,6 +215,29 @@ pub fn fold_comparison(
     }
 }
 
+/// Whether the source comparison `left op right` holds, as [`fold_comparison`]
+/// folds it.
+///
+/// `!=` is `not ==` over every operand kind, so a NaN makes it hold. `None`
+/// when the folder refuses the operands or `op` compares nothing.
+pub fn comparison_holds(
+    ctx: &Context,
+    op: InfixOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Option<bool> {
+    let (op, left, right) = match op {
+        InfixOp::Eq => (ParamOp::Eq, left, right),
+        InfixOp::Ne => return comparison_holds(ctx, InfixOp::Eq, left, right).map(|equal| !equal),
+        InfixOp::Lt => (ParamOp::Lt, left, right),
+        InfixOp::Le => (ParamOp::Le, left, right),
+        InfixOp::Gt => (ParamOp::Lt, right, left),
+        InfixOp::Ge => (ParamOp::Le, right, left),
+        _ => return None,
+    };
+    fold_comparison(ctx, op, left, right).ok()?.as_bool()
+}
+
 /// `pop.cmp` over two closed storages: their lanes' `bool` mask.
 pub fn fold_lane_compare(
     ctx: &Context,

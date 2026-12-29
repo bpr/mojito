@@ -10,10 +10,13 @@ use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
+use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
-use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::boolean::{self, bool_constant, truth};
+use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
@@ -28,7 +31,7 @@ use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
-use mojito_types::types::{ConstraintOperand, GenericConstraint};
+use mojito_types::param_expr::domain::BoolDomain;
 use pliron::builtin::types::IntegerType;
 
 /// A local `comptime` binding of a display the elaborator evaluates per
@@ -139,10 +142,10 @@ impl ComptimeTest {
 /// conformance and residual assumptions read, and the `Bool` parameter value
 /// recorded for the branch, which is also upstream's branch assumption
 /// ([`Checker::assume_arm`]).
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct CompiledCondition {
-    pub(super) constraint: GenericConstraint,
-    pub(super) value: ParamExpr,
+    pub(super) constraint: ConstraintKey,
+    pub(super) value: ParamKey,
 }
 
 /// A call argument that forwards a variadic pack whole (`*args`, `*args^`)
@@ -1442,7 +1445,8 @@ impl Checker<'_> {
         let _position = self.comptime_position();
         let inlined = self.inline_local_comptime_values(cond);
         let condition = self.check_ct_bool(&inlined, test)?;
-        self.record_at(cond.source_span()).comptime_condition = Some(condition.value.clone());
+        let value = held(self.seam.param(condition.value))?;
+        self.record_at(cond.source_span()).comptime_condition = Some(value);
         Ok(condition)
     }
 
@@ -1460,14 +1464,14 @@ impl Checker<'_> {
         message: Option<&Expr>,
     ) -> Result<CompiledCondition, TypeError> {
         let condition = self.compile_comptime_condition(cond, ComptimeTest::Assert)?;
-        let CompiledCondition { constraint, value } = &condition;
         if let Some(message) = message {
             self.check_assert_message(message)?;
         }
-        if value.as_bool() == Some(false)
+        if truth(self.ctx, condition.value) == Some(false)
             || matches!(
-                self.fold_closed_constraint(constraint.clone()),
-                GenericConstraint::Bool(false)
+                self.fold_closed_constraint(condition.constraint)
+                    .get(self.ctx),
+                ConstraintPayload::Bool(false)
             )
         {
             self.record_at(cond.source_span()).failing_assertion = true;
@@ -1702,7 +1706,7 @@ impl Checker<'_> {
             let _position = self.comptime_position();
             let inlined = self.inline_local_comptime_values(cond);
             let condition = self.check_ct_bool(&inlined, ComptimeTest::If).ok()?;
-            condition.value.as_bool()
+            truth(self.ctx, condition.value)
         })
     }
 
@@ -1713,7 +1717,7 @@ impl Checker<'_> {
     /// value expression. The constraint the condition compiles to, beside its
     /// `Bool` parameter value: `not` is upstream's exclusive-or with `True`,
     /// and `and`/`or` its `POC::Cond` on the left operand
-    /// ([`ParamContext::short_circuit`]), which keeps the right operand unreached where the
+    /// ([`boolean::short_circuit`]), which keeps the right operand unreached where the
     /// left decides the connective.
     fn check_ct_bool(
         &self,
@@ -1722,33 +1726,28 @@ impl Checker<'_> {
     ) -> Result<CompiledCondition, TypeError> {
         match &cond.kind {
             ExprKind::Bool(value) => {
-                return Ok(CompiledCondition {
-                    constraint: GenericConstraint::Bool(*value),
-                    value: self.param_context.boolean(*value),
-                });
+                return Ok(self.decided_condition(*value));
             }
             ExprKind::Prefix(PrefixOp::Not, inner) => {
                 let inner = self.check_ct_bool(inner, test)?;
                 return Ok(CompiledCondition {
-                    constraint: GenericConstraint::Not(Box::new(inner.constraint)),
-                    value: self.param_context.not(&inner.value).map_err(param_error)?,
+                    constraint: self.stated(ConstraintPayload::Not(inner.constraint)),
+                    value: boolean::not(self.ctx, inner.value).map_err(param_error)?,
                 });
             }
             ExprKind::Infix(op @ (InfixOp::And | InfixOp::Or), left, right) => {
                 let left = self.check_ct_bool(left, test)?;
                 let right = self.check_ct_bool(right, test)?;
-                let value = self
-                    .param_context
-                    .short_circuit(*op == InfixOp::And, &left.value, &right.value)
-                    .map_err(param_error)?;
-                let (left, right) = (Box::new(left.constraint), Box::new(right.constraint));
+                let and = *op == InfixOp::And;
+                let join = if and {
+                    ConstraintPayload::And
+                } else {
+                    ConstraintPayload::Or
+                };
                 return Ok(CompiledCondition {
-                    constraint: if *op == InfixOp::And {
-                        GenericConstraint::And(left, right)
-                    } else {
-                        GenericConstraint::Or(left, right)
-                    },
-                    value,
+                    constraint: self.stated(join(left.constraint, right.constraint)),
+                    value: boolean::short_circuit(self.ctx, and, left.value, right.value)
+                        .map_err(param_error)?,
                 });
             }
             // `conforms_to(MaybeUninit[Int], RegisterPassable)`: a fact about
@@ -1775,8 +1774,7 @@ impl Checker<'_> {
                 // propositions, which the elaborator decides once the type is
                 // closed.
                 let mut refuted = operand.reflects_no_conformance(self.ctx);
-                let mut propositions = Vec::new();
-                let mut values = Vec::new();
+                let mut condition = self.decided_condition(true);
                 for trait_name in &trait_names {
                     let unknown = match self.conformance(operand, trait_name) {
                         Conformance::Proven => continue,
@@ -1787,38 +1785,27 @@ impl Checker<'_> {
                         refuted = true;
                         continue;
                     };
-                    let conforms = self
-                        .param_context
-                        .conforms(&subject, trait_name)
+                    let conforms = proposition::conforms(self.ctx, subject, trait_name)
                         .map_err(param_error)?;
-                    values.push(conforms.clone());
-                    propositions.push(GenericConstraint::Eq(
-                        ConstraintOperand::Expr(conforms),
-                        ConstraintOperand::Value(mojito_types::ct::CtValue::Bool(true)),
+                    let holds = self.stated(ConstraintPayload::Eq(
+                        PayloadOperand::Expr(conforms),
+                        PayloadOperand::Value(PayloadValue::Bool(true)),
                     ));
-                }
-                let condition = if refuted {
-                    CompiledCondition {
-                        constraint: GenericConstraint::Bool(false),
-                        value: self.param_context.boolean(false),
-                    }
-                } else {
-                    CompiledCondition {
-                        constraint: propositions
-                            .into_iter()
-                            .reduce(|all, proposition| {
-                                GenericConstraint::And(Box::new(all), Box::new(proposition))
-                            })
-                            .unwrap_or(GenericConstraint::Bool(true)),
-                        value: values
-                            .into_iter()
-                            .try_fold(self.param_context.boolean(true), |all, conforms| {
-                                self.param_context.short_circuit(true, &all, &conforms)
-                            })
+                    condition = CompiledCondition {
+                        constraint: if is_always(self.ctx, condition.constraint) {
+                            holds
+                        } else {
+                            self.stated(ConstraintPayload::And(condition.constraint, holds))
+                        },
+                        value: boolean::short_circuit(self.ctx, true, condition.value, conforms)
                             .map_err(param_error)?,
-                    }
-                };
-                return Ok(condition);
+                    };
+                }
+                return Ok(if refuted {
+                    self.decided_condition(false)
+                } else {
+                    condition
+                });
             }
             // An application of an undeclared name (`TriviallyCopyable[Int]`)
             // is neither a predicate nor a type.
@@ -1857,7 +1844,7 @@ impl Checker<'_> {
                 })?;
                 Ok(CompiledCondition {
                     constraint: self.fold_closed_constraint(constraint),
-                    value,
+                    value: held(self.seam.key(&value))?,
                 })
             }
             Err(constraint_error) => match self.expect_evaluated_bool(cond, test) {
@@ -1887,47 +1874,45 @@ impl Checker<'_> {
         cond: &Expr,
         test: ComptimeTest,
     ) -> Result<CompiledCondition, TypeError> {
-        use mojito_types::ct::CtValue;
         self.reject_dynamic_condition(cond, test)?;
         let ty = self.infer(cond)?;
         let structural = || {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(cond).ok()
         };
-        let operand = |expression: ParamExpr| match expression.as_constant() {
-            Some(value) => ConstraintOperand::Value(value.clone()),
-            None => expression.as_decl_ref().map_or_else(
-                || ConstraintOperand::Expr(expression.clone()),
-                |binder| ConstraintOperand::Param(binder.clone()),
-            ),
-        };
         let tested = ty;
         let integer =
             tested.is_int(self.ctx) || tested.is_uint(self.ctx) || tested.is_int_literal(self.ctx);
-        let truth = |expression: ParamExpr| CompiledCondition {
-            constraint: GenericConstraint::Eq(
-                operand(expression.clone()),
-                ConstraintOperand::Value(CtValue::Bool(true)),
-            ),
-            value: expression,
+        let truth = |expression: ParamExpr| {
+            let value = held(self.seam.key(&expression))?;
+            Ok::<_, TypeError>(CompiledCondition {
+                constraint: self.stated(ConstraintPayload::Eq(
+                    super::constraints::read_operand(self.ctx, value),
+                    PayloadOperand::Value(PayloadValue::Bool(true)),
+                )),
+                value,
+            })
         };
         let condition = match tested {
             tested if tested.is_bool(self.ctx) => structural()
                 .or_else(|| self.lifted_application(cond))
-                .map(truth),
+                .map(truth)
+                .transpose()?,
             // `Int.__bool__` is `x != 0`.
-            _ if integer && let Some(expression) = structural() => Some(CompiledCondition {
-                value: self
-                    .param_context
-                    .constant(CtValue::IntLiteral(0.into()))
-                    .and_then(|zero| self.param_context.infix(InfixOp::Ne, &expression, &zero))
-                    .map_err(param_error)?,
-                constraint: GenericConstraint::Ne(
-                    operand(expression),
-                    ConstraintOperand::Value(CtValue::Int(0)),
-                ),
-            }),
-            _ => self.converted_condition(cond).map(truth),
+            _ if integer && let Some(expression) = structural() => {
+                let value = held(self.seam.key(&expression))?;
+                let zero = self.constant_argument(CtValue::IntLiteral(0.into()))?;
+                let zero = self.bound_key(&zero).map_err(param_error)?;
+                Some(CompiledCondition {
+                    value: operator::infix(self.ctx, InfixOp::Ne, value, zero)
+                        .map_err(param_error)?,
+                    constraint: self.stated(ConstraintPayload::Ne(
+                        super::constraints::read_operand(self.ctx, value),
+                        PayloadOperand::Value(PayloadValue::Int(0)),
+                    )),
+                })
+            }
+            _ => self.converted_condition(cond).map(truth).transpose()?,
         }
         .ok_or_else(|| {
             TypeError::Unsupported(format!(
@@ -1956,21 +1941,22 @@ impl Checker<'_> {
     /// A condition over no parameter is a fact: the closed verdict of
     /// `constraint`, as the pin folds a constant parameter expression, or
     /// the constraint itself while a leaf stays open for the elaborator.
-    pub(super) fn fold_closed_constraint(
-        &self,
-        constraint: GenericConstraint,
-    ) -> GenericConstraint {
-        if !constraint_is_closed(&constraint) {
+    pub(super) fn fold_closed_constraint(&self, constraint: ConstraintKey) -> ConstraintKey {
+        if !constraint_is_closed(self.ctx, constraint) {
             return constraint;
         }
-        match self.constraint_verdict(&constraint, &ConstraintEnvironment::default()) {
-            Ok(mojito_types::param_expr::ConstraintVerdict::Proven) => {
-                GenericConstraint::Bool(true)
-            }
-            Ok(mojito_types::param_expr::ConstraintVerdict::Disproven) => {
-                GenericConstraint::Bool(false)
-            }
+        match self.constraint_verdict(constraint, &ConstraintEnvironment::default()) {
+            Ok(Verdict::Proven) => always(self.ctx),
+            Ok(Verdict::Disproven) => self.stated(ConstraintPayload::Bool(false)),
             _ => constraint,
+        }
+    }
+
+    /// The condition that is `value` whatever the parameters are.
+    fn decided_condition(&self, value: bool) -> CompiledCondition {
+        CompiledCondition {
+            constraint: self.stated(ConstraintPayload::Bool(value)),
+            value: bool_constant(self.ctx, BoolDomain::Bool, value),
         }
     }
 
@@ -2009,7 +1995,7 @@ impl Checker<'_> {
         &self,
         cond: &Expr,
         holds: bool,
-    ) -> Result<Vec<ParamExpr>, TypeError> {
+    ) -> Result<Vec<ParamKey>, TypeError> {
         let cond = self.inline_local_comptime_values(cond);
         let mut proved = Vec::new();
         self.collect_arm_assumptions(&cond, holds, &mut proved)?;
@@ -2020,7 +2006,7 @@ impl Checker<'_> {
         &self,
         cond: &Expr,
         holds: bool,
-        proved: &mut Vec<ParamExpr>,
+        proved: &mut Vec<ParamKey>,
     ) -> Result<(), TypeError> {
         match &cond.kind {
             ExprKind::Infix(InfixOp::And, left, right) if holds => {
@@ -2044,16 +2030,15 @@ impl Checker<'_> {
                     return Ok(());
                 };
                 let subject = if operand.type_binder(self.ctx).is_some() {
-                    self.shape(operand)?
+                    super::constraints::type_key(self.ctx, operand.0)
                 } else if let Some(expression) = operand.expression(self.ctx) {
-                    held(self.seam.param(expression))?
+                    expression
                 } else {
                     return Ok(());
                 };
                 for trait_name in &trait_names {
                     proved.push(
-                        self.param_context
-                            .conforms(&subject, trait_name)
+                        proposition::conforms(self.ctx, subject, trait_name)
                             .map_err(param_error)?,
                     );
                 }
@@ -4255,7 +4240,7 @@ impl Checker<'_> {
             // type alias (`comptime F = G[dtype]`) is over binders unknown
             // here.
             if let Some(type_parameter) = self.lookup_tparam(name) {
-                read.insert(self.type_binder(type_parameter)?.id);
+                read.insert(type_parameter.type_binder(self.ctx)?.param_id());
                 continue;
             }
             let denoted = match self.display_named(name) {
@@ -5385,7 +5370,7 @@ impl Checker<'_> {
             let packs = scopes.packs.get(level);
             let mut types: Vec<ParamExpr> = types
                 .values()
-                .filter_map(|ty| self.type_binder(ty.handle()))
+                .filter_map(|ty| ty.handle().type_binder(self.ctx)?.reference().ok())
                 .map(|binder| {
                     packs
                         .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
@@ -6111,7 +6096,7 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         pack: &ParamExpr,
-        proposition: &GenericConstraint,
+        proposition: ConstraintKey,
     ) -> Result<(), TypeError> {
         if pack.as_decl_ref().is_some() {
             let value = self.pack_proposition_value(proposition)?;
@@ -6129,7 +6114,7 @@ impl Checker<'_> {
         pack: AstType,
         index: &Expr,
     ) -> Result<AstType, TypeError> {
-        let binder = self.type_binder(pack).ok_or_else(|| {
+        let binder = pack.type_binder(self.ctx).ok_or_else(|| {
             TypeError::InvariantViolation(format!(
                 "'{}' is not a variadic pack parameter",
                 self.spelled_type(pack)
@@ -6498,8 +6483,8 @@ impl Checker<'_> {
         // The collector is the forwarded pack itself retyped by a struct's
         // pack (`*b: *Self.Ts` on `V[*Ts]`): pack types are invariant in
         // their bounds.
-        let retyped = self.type_binder(collector).map(|binder| binder.id)
-            == self.type_binder(forwarded.pack).map(|binder| binder.id)
+        let retyped = (collector.type_binder(self.ctx)).map(|binder| binder.param_id())
+            == (forwarded.pack.type_binder(self.ctx)).map(|binder| binder.param_id())
             && forwarded
                 .pack
                 .type_binder_bounds(self.ctx)
@@ -6606,7 +6591,8 @@ impl Checker<'_> {
     /// this element. The dependent type stays the element's identity; this
     /// is what its capabilities are read from.
     pub(super) fn opaque_element(&self, ty: AstType) -> Option<AstType> {
-        let element = self.seam.param(ty.expression(self.ctx)?).ok()?;
+        let read = ty.expression(self.ctx)?;
+        let element = self.seam.param(read).ok()?;
         let reflected = |node: &ParamExpr| {
             matches!(
                 node.kind(),
@@ -6640,13 +6626,13 @@ impl Checker<'_> {
             .unwrap_or_default();
         let spelled = element.to_string();
         for known in self.assumptions.borrow().iter().flatten() {
-            let guaranteed = match known.kind() {
-                ParamKind::Conforms {
+            let guaranteed = match &known.get(self.ctx).node {
+                PayloadNode::Conforms {
                     subject,
                     trait_name,
-                } if *subject == element => Some(trait_name.clone()),
+                } if same(self.ctx, *subject, read) => Some(trait_name.clone()),
                 _ => self
-                    .binder_fact(known)
+                    .binder_fact(*known)
                     .filter(|(id, _)| pack.is_some_and(|reference| &reference.id == id))
                     .map(|(_, trait_name)| trait_name),
             };
@@ -6669,7 +6655,7 @@ impl Checker<'_> {
         views.insert(name.clone(), element);
         Some(AstType(super::constraints::type_parameter_handle(
             self.ctx,
-            &pack_element_view_binder(&name),
+            &PayloadBinder::from_ref(&pack_element_view_binder(&name)),
             bounds,
         )))
     }
@@ -6920,9 +6906,9 @@ impl Checker<'_> {
     /// closed.
     fn read_type_binder(&self, ty: &Ty, read: &mut HashSet<ParamId>) -> bool {
         let ty = self.asked(ty);
-        match self.type_binder(ty) {
+        match ty.type_binder(self.ctx) {
             Some(binder) => {
-                read.insert(binder.id);
+                read.insert(binder.param_id());
                 true
             }
             None => !ty.is_symbolic(self.ctx),
@@ -7038,29 +7024,29 @@ fn admits_type(ctx: &Context, ty: AstType) -> bool {
 
 /// Whether `constraint` names no parameter: every operand, the list a pack
 /// query asks of included, is a value or a concrete type.
-fn constraint_is_closed(constraint: &GenericConstraint) -> bool {
-    constraint
-        .try_map(&|operand| {
-            let closed = match operand {
-                ConstraintOperand::Param(_)
-                | ConstraintOperand::PackLength(_)
-                | ConstraintOperand::Values(_)
-                | ConstraintOperand::Expr(_) => false,
-                ConstraintOperand::Value(value) => value_is_closed(value),
-                ConstraintOperand::Type(ty) => !mojito_types::types::is_symbolic(ty),
-            };
-            closed.then(|| operand.clone()).ok_or(())
-        })
-        .is_ok()
+fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
+    map_operands(ctx, constraint, &mut |operand| {
+        let closed = match operand {
+            PayloadOperand::Param(_)
+            | PayloadOperand::PackLength(_)
+            | PayloadOperand::Values(_)
+            | PayloadOperand::Expr(_) => false,
+            PayloadOperand::Value(value) => value_is_closed(ctx, value),
+            PayloadOperand::Type(ty) => !AstType(*ty).is_symbolic(ctx),
+        };
+        closed.then(|| operand.clone()).ok_or(())
+    })
+    .is_ok()
 }
 
 /// Whether a constant names no parameter: no residual expression, and no
 /// symbolic type, an element of a type list included.
-fn value_is_closed(value: &mojito_types::ct::CtValue) -> bool {
-    use mojito_types::ct::CtValue;
+fn value_is_closed(ctx: &Context, value: &PayloadValue) -> bool {
     match value {
-        CtValue::Type(ty) => !mojito_types::types::is_symbolic(ty),
-        CtValue::Tuple(elements) => elements.iter().all(value_is_closed),
+        PayloadValue::Type(ty) => !AstType(*ty).is_symbolic(ctx),
+        PayloadValue::Tuple(elements) => {
+            (elements.iter()).all(|element| value_is_closed(ctx, element))
+        }
         _ => true,
     }
 }

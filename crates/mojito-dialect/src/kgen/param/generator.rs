@@ -19,15 +19,13 @@ use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadSlot};
+use crate::kgen::constraint::condition_and_message;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{
     ParameterEvaluator, folded, outside_one_signature, type_within_one_signature,
     within_one_signature,
 };
-use crate::kgen::pog::{
-    ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PogDefault, PogList,
-    PogMetadata,
-};
+use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
@@ -228,7 +226,7 @@ pub fn contract_identity(ctx: &Context, signature: GeneratorType) -> GeneratorTy
         };
     }
     for body in &mut contract.params.body_constraints {
-        body.constraint = condition(ctx, body.constraint);
+        body.constraint = condition_and_message(ctx, body.constraint).0;
     }
     contract
 }
@@ -447,15 +445,6 @@ fn reowned(ctx: &Context, signature: GeneratorType, spelled: bool) -> GeneratorT
         decl.set_id((CONTRACT_BINDER_OWNER.to_string(), position));
     }
     reowned
-}
-
-/// The condition a `where` clause states, without its location and its message.
-fn condition(ctx: &Context, clause: ConstraintKey) -> ConstraintKey {
-    match clause.get(ctx) {
-        ConstraintPayload::Located { clause, .. } => condition(ctx, *clause),
-        ConstraintPayload::WithMessage { condition, .. } => *condition,
-        _ => clause,
-    }
 }
 
 /// `signature` over the parameters `args` leaves unbound.

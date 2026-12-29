@@ -11,9 +11,20 @@ use super::*;
 use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args};
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
-use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::boolean::{self, bool_constant, connective, truth};
+use mojito_dialect::kgen::param::order::same;
+use mojito_dialect::kgen::param::type_value::type_shape;
+use mojito_dialect::kgen::param::{
+    PayloadBinder, PayloadLifecycle, PayloadNode, PayloadPackPredicate, PayloadPackQuery, list,
+    operator, proposition, scalar,
+};
+use mojito_dialect::kgen::parameter_evaluation_context::{
+    ParameterEvaluationContext, QueryEvaluationContext,
+};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, folded};
+use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, ParamListType, ParamType, ParamTypeBody, StringType,
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
@@ -24,7 +35,7 @@ use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
-use mojito_types::param_expr::fold::comparison_holds;
+use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
 
 /// The reason a constraint neither proven nor disproven fails with, as
@@ -34,13 +45,13 @@ pub(super) const LACKING_EVIDENCE: &str = "lacking evidence to prove correctness
 /// The type parameter `binder` whose bounds are `bounds`.
 pub(super) fn type_parameter_handle(
     ctx: &Context,
-    binder: &ParamRef,
+    binder: &PayloadBinder,
     bounds: Vec<String>,
 ) -> TypeHandle {
     ParamType::get(
         ctx,
         ParamTypeBody::Binder {
-            binder: PayloadBinder::from_ref(binder),
+            binder: binder.clone(),
             bounds,
             callable_bound: None,
             trait_param: None,
@@ -291,7 +302,7 @@ impl Checker<'_> {
         owner: &str,
         member: &StructComptime,
         default: bool,
-        conformance_conditions: &[(String, GenericConstraint)],
+        conformance_conditions: &[(String, ConstraintKey)],
     ) -> Result<(), TypeError> {
         let struct_name = self
             .self_type()
@@ -335,11 +346,11 @@ impl Checker<'_> {
             let compiled = self.member_clauses(&own_params, &member.where_clauses)?;
             let mut facts = Vec::new();
             for constraint in &compiled {
-                self.guaranteed_facts(constraint, &mut facts);
+                self.guaranteed_facts(*constraint, &mut facts);
             }
             for (trait_name, condition) in conformance_conditions {
                 if self.trait_requires_comptime_member(trait_name, &member.name) {
-                    self.guaranteed_facts(condition, &mut facts);
+                    self.guaranteed_facts(*condition, &mut facts);
                 }
             }
             self.push_assumptions(facts);
@@ -1339,7 +1350,7 @@ impl Checker<'_> {
     pub(super) fn validate_member_availability<'a>(
         &self,
         label: &str,
-        availability: &[GenericConstraint],
+        availability: &[ConstraintKey],
         (struct_params, struct_arguments): (&DeclaredParams<'_>, &'a [PayloadTyArg]),
         member_params: &DeclaredParams<'_>,
         member_arguments: impl IntoIterator<Item = (&'a str, &'a PayloadTyArg)>,
@@ -1358,7 +1369,7 @@ impl Checker<'_> {
             return Ok(());
         }
         availability.iter().try_for_each(|constraint| {
-            self.validate_constraint_in_environment(label, constraint, &environment)
+            self.validate_constraint_in_environment(label, *constraint, &environment)
         })
     }
 
@@ -2073,6 +2084,16 @@ impl Checker<'_> {
             .ok()?;
         let list = self.type_pack_reference(&binder, bounds, trait_param.as_ref());
         self.seam.key(&list).ok()
+    }
+
+    /// The list reference of the type pack `binder` ([`Self::type_pack_reference`]),
+    /// as a clause's operand names it.
+    pub(super) fn type_pack_key(&self, binder: &PayloadBinder) -> Result<ParamKey, TypeError> {
+        let binder = ParamRef {
+            id: binder.param_id(),
+            name: binder.name.as_str().into(),
+        };
+        held((self.seam).key(&self.type_pack_reference(&binder, &[], None)))
     }
 
     /// The list reference of the type pack binder `binder`, bounded by
@@ -2974,7 +2995,7 @@ impl Checker<'_> {
         expr: &Expr,
         left: &Expr,
         right: &Expr,
-    ) -> Option<Result<GenericConstraint, TypeError>> {
+    ) -> Option<Result<ConstraintKey, TypeError>> {
         let _lifting = self.lifting_position();
         let struct_operand = |operand: &Expr| {
             self.compile_dependent_ct_expr(operand)
@@ -2990,16 +3011,8 @@ impl Checker<'_> {
             self.compile_dependent_ct_expr(expr)
                 .ok()
                 .filter(|compared| *compared.meta() == MetaTy::bool())
-                .map(|compared| {
-                    GenericConstraint::Eq(
-                        compared.as_constant().map_or_else(
-                            || ConstraintOperand::Expr(compared.clone()),
-                            |value| ConstraintOperand::Value(value.clone()),
-                        ),
-                        ConstraintOperand::Value(CtValue::Bool(true)),
-                    )
-                })
-                .ok_or_else(struct_comparison_rejection),
+                .ok_or_else(struct_comparison_rejection)
+                .and_then(|compared| self.holding(&compared)),
         )
     }
 
@@ -3621,7 +3634,7 @@ impl Checker<'_> {
                 ("conforms_to", [subject, _]) if pack_values_projection(subject).is_some() => {
                     return self
                         .compile_generic_constraint(expr)
-                        .and_then(|constraint| self.pack_proposition_value(&constraint));
+                        .and_then(|constraint| self.pack_proposition_value(constraint));
                 }
                 ("conforms_to", [subject, traits]) => {
                     return self.conformance_query(subject, traits);
@@ -3700,7 +3713,7 @@ impl Checker<'_> {
         // `TypeList[Ts.values]().contains[T]()`, `tl.all[P]()`): a pack's
         // query, or a closed list's answer.
         if let Ok(Some(proposition)) = self.compile_typelist_proposition(expr) {
-            return self.pack_proposition_value(&proposition);
+            return self.pack_proposition_value(proposition);
         }
         if let Some(applied) = self.positioned_application(expr) {
             return Ok(applied);
@@ -3966,18 +3979,20 @@ impl Checker<'_> {
                 "{name}[T] takes exactly one type argument"
             ))),
         };
-        let context = &self.param_context;
         Some(subject.and_then(|ty| {
             let ty = ty.ok_or_else(|| {
                 TypeError::NotComptime(format!("{name}[T] takes a type argument"))
             })?;
             if self.is_trivially(kind, ty) {
-                return Ok(context.boolean(true));
+                return Ok(self.param_context.boolean(true));
             }
-            self.conformance_subject(ty).map_or_else(
-                || Ok(context.boolean(false)),
-                |subject| context.trivial(kind, &subject).map_err(param_error),
-            )
+            let Some(subject) = self.conformance_subject(ty) else {
+                return Ok(self.param_context.boolean(false));
+            };
+            let lifecycle = PayloadLifecycle::from_lifecycle(kind);
+            let proposition =
+                proposition::trivial(self.ctx, lifecycle, subject).map_err(param_error)?;
+            held(self.seam.param(proposition))
         }))
     }
 
@@ -3986,52 +4001,61 @@ impl Checker<'_> {
     /// the elaborator answers per instance.
     pub(super) fn pack_proposition_value(
         &self,
-        proposition: &GenericConstraint,
+        proposition: ConstraintKey,
     ) -> Result<ParamExpr, TypeError> {
-        use mojito_types::param_expr::PackQuery;
-        let context = &self.param_context;
+        let value = self.pack_proposition(proposition)?;
+        held(self.seam.param(value))
+    }
+
+    /// [`Self::pack_proposition_value`], as the dialects hold it.
+    fn pack_proposition(&self, proposition: ConstraintKey) -> Result<ParamKey, TypeError> {
+        let ctx = self.ctx;
         let unsupported =
             || TypeError::Unsupported("a pack proposition over no pack parameter".to_string());
-        let pack = |operand: &ConstraintOperand| match operand {
-            ConstraintOperand::Param(pack) => Ok(self.type_pack_reference(pack, &[], None)),
+        let pack = |operand: &PayloadOperand| match operand {
+            PayloadOperand::Param(pack) => self.type_pack_key(pack),
             _ => Err(unsupported()),
         };
-        Ok(match proposition {
-            GenericConstraint::Bool(value) => context.boolean(*value),
-            GenericConstraint::And(left, right) => context
-                .infix(
-                    InfixOp::And,
-                    &self.pack_proposition_value(left)?,
-                    &self.pack_proposition_value(right)?,
-                )
-                .map_err(param_error)?,
-            GenericConstraint::Conforms {
-                operand: ConstraintOperand::Values(list),
+        Ok(match proposition.get(ctx) {
+            ConstraintPayload::Bool(value) => bool_constant(ctx, BoolDomain::Bool, *value),
+            ConstraintPayload::And(left, right) => connective(
+                ctx,
+                ParamOp::BoolAnd,
+                &[
+                    self.pack_proposition(*left)?,
+                    self.pack_proposition(*right)?,
+                ],
+            )
+            .map_err(param_error)?,
+            ConstraintPayload::Conforms {
+                operand: PayloadOperand::Values(lists),
                 trait_name,
-            } => context.pack_query(&pack(list)?, PackQuery::Conforms(trait_name.clone())),
-            GenericConstraint::PackPredicate {
+            } => {
+                let list = lists.first().ok_or_else(unsupported)?;
+                let query = PayloadPackQuery::Conforms(trait_name.clone());
+                list::pack_query(ctx, pack(list)?, query, None)
+            }
+            ConstraintPayload::PackPredicate {
                 operand,
                 predicate,
                 all,
-            } => context.pack_query(
-                &pack(operand)?,
-                PackQuery::Predicate {
+            } => {
+                let query = PayloadPackQuery::Predicate {
                     predicate: predicate.clone(),
                     all: *all,
-                },
-            ),
-            GenericConstraint::PackContains { operand, element } => {
+                };
+                list::pack_query(ctx, pack(operand)?, query, None)
+            }
+            ConstraintPayload::PackContains { operand, element } => {
                 let element = match element {
-                    ConstraintOperand::Type(ty) => ty.clone(),
-                    ConstraintOperand::Param(binder) => {
-                        self.held_type(self.binder_type(binder).ok_or_else(unsupported)?)?
+                    PayloadOperand::Type(ty) => *ty,
+                    PayloadOperand::Param(binder) => {
+                        self.binder_type(binder).ok_or_else(unsupported)?.0
                     }
                     _ => return Err(unsupported()),
                 };
-                context.pack_query(
-                    &pack(operand)?,
-                    PackQuery::Contains(context.type_shape(element)),
-                )
+                let query = PayloadPackQuery::Contains(type_key(ctx, element));
+                list::pack_query(ctx, pack(operand)?, query, None)
             }
             _ => return Err(unsupported()),
         })
@@ -4052,7 +4076,7 @@ impl Checker<'_> {
                     receiver => receiver,
                 };
                 Some(receiver.and_then(|(receiver, element)| {
-                    let list = self.receiver_list(receiver)?;
+                    let list = held(self.seam.param(self.receiver_list(receiver)?))?;
                     let _lifting = self.lifting_position();
                     let index =
                         self.build_ct(index, recording)
@@ -4117,7 +4141,8 @@ impl Checker<'_> {
     /// The length of a `TypeList` value.
     fn type_list_length(&self, receiver: TypeListReceiver) -> Result<ParamExpr, TypeError> {
         let list = self.receiver_list(receiver)?;
-        self.param_context.list_length(&list).map_err(param_error)
+        let length = list::length(self.ctx, list).map_err(param_error)?;
+        held(self.seam.param(length))
     }
 
     /// Whether `expr` is spelled as something that may denote a type: a
@@ -4169,7 +4194,6 @@ impl Checker<'_> {
                     "conforms_to takes a type as its first argument".to_string(),
                 ),
             })?;
-        let context = &self.param_context;
         let Some(subject) = self.conformance_subject(operand) else {
             let conforms = !operand.reflects_no_conformance(self.ctx)
                 && trait_names
@@ -4177,30 +4201,26 @@ impl Checker<'_> {
                     .all(|trait_name| self.conforms_to(operand, trait_name));
             return self.ct_param(CtValue::Bool(conforms));
         };
-        let mut propositions = trait_names
+        if trait_names.is_empty() {
+            return Err(TypeError::Unsupported(
+                "conforms_to takes at least one trait".to_string(),
+            ));
+        }
+        let conforms = trait_names
             .iter()
-            .map(|trait_name| context.conforms(&subject, trait_name).map_err(param_error));
-        let first = propositions.next().ok_or_else(|| {
-            TypeError::Unsupported("conforms_to takes at least one trait".to_string())
-        })??;
-        propositions.try_fold(first, |all, proposition| {
-            context
-                .infix(InfixOp::And, &all, &proposition?)
-                .map_err(param_error)
-        })
+            .map(|trait_name| proposition::conforms(self.ctx, subject, trait_name))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|tests| connective(self.ctx, ParamOp::BoolAnd, &tests))
+            .map_err(param_error)?;
+        held(self.seam.param(conforms))
     }
 
     /// The subject of a `conforms_to` proposition over `ty`: a dependent
     /// type's expression or an open type's shape. `None` for a closed type,
     /// whose conformance is decided now.
-    pub(super) fn conformance_subject(&self, ty: AstType) -> Option<ParamExpr> {
-        if let Some(expression) = ty.expression(self.ctx) {
-            return self.seam.param(expression).ok();
-        }
-        ty.is_symbolic(self.ctx)
-            .then(|| self.held_type(ty).ok())
-            .flatten()
-            .map(|ty| self.param_context.type_shape(ty))
+    pub(super) fn conformance_subject(&self, ty: AstType) -> Option<ParamKey> {
+        ty.expression(self.ctx)
+            .or_else(|| ty.is_symbolic(self.ctx).then(|| type_key(self.ctx, ty.0)))
     }
 
     /// The parameter expression a value argument's node `expr` denotes: a
@@ -5002,11 +5022,8 @@ impl Checker<'_> {
     pub(super) fn substitute_self_members(&self, ty: AstType, subject: AstType) -> AstType {
         let substituted = self.substitute_self(ty, subject);
         self.answer_member_reads(substituted, |shape| {
-            matches!(
-                shape.kind(),
-                mojito_types::param_expr::ParamKind::TypeShape(shape)
-                    if self.asked(shape).is_self_type(self.ctx)
-            )
+            matches!(shape.get(self.ctx).node, PayloadNode::TypeShape(shape)
+                if AstType(shape).is_self_type(self.ctx))
             .then_some(subject)
         })
     }
@@ -5016,14 +5033,9 @@ impl Checker<'_> {
     /// answered by the struct's member at its arguments.
     pub(super) fn answer_concrete_members(&self, ty: AstType) -> AstType {
         self.answer_member_reads(ty, |shape| {
-            let (mojito_types::param_expr::ParamKind::TypeShape(subject)
-            | mojito_types::param_expr::ParamKind::Constant(CtValue::Type(subject))) = shape.kind()
-            else {
-                return None;
-            };
-            let asked = self.asked(subject);
-            (asked.non_pointer_struct(self.ctx).is_some() && !asked.is_symbolic(self.ctx))
-                .then_some(asked)
+            let subject = AstType(PayloadTyArg::Val(shape).as_type_value(self.ctx)?);
+            (subject.non_pointer_struct(self.ctx).is_some() && !subject.is_symbolic(self.ctx))
+                .then_some(subject)
         })
     }
 
@@ -5272,8 +5284,9 @@ impl Checker<'_> {
 
     /// The binder of the pack whose length `expr` asks
     /// ([`Self::pack_length_operand`]).
-    pub(super) fn pack_length_binder(&self, expr: &Expr) -> Option<ParamRef> {
-        self.pack_length_operand(expr)?.as_decl_ref().cloned()
+    pub(super) fn pack_length_binder(&self, expr: &Expr) -> Option<PayloadBinder> {
+        let pack = self.pack_length_operand(expr)?;
+        pack.as_decl_ref().map(PayloadBinder::from_ref)
     }
 
     /// The pack whose length `expr` asks, as the pin reads it at compile
@@ -5306,10 +5319,10 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         condition: &Expr,
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<ConstraintKey, TypeError> {
         let params = params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        let compiled = match &condition.kind {
+        match &condition.kind {
             ExprKind::TupleLit(elements) => match elements.as_slice() {
                 [
                     inner,
@@ -5317,15 +5330,31 @@ impl Checker<'_> {
                         kind: ExprKind::Str(message),
                         ..
                     },
-                ] => GenericConstraint::WithMessage(
-                    Box::new(self.compile_declaration_proposition(&params, inner)?),
-                    message.clone(),
-                ),
-                _ => self.compile_where_clause(condition)?,
+                ] => {
+                    let condition = self.compile_declaration_proposition(&params, inner)?;
+                    Ok(self.stated(ConstraintPayload::WithMessage {
+                        condition,
+                        message: message.clone(),
+                    }))
+                }
+                _ => self.compile_where_clause(condition),
             },
-            _ => self.compile_declaration_proposition(&params, condition)?,
-        };
-        Ok(compiled)
+            _ => self.compile_declaration_proposition(&params, condition),
+        }
+    }
+
+    /// The clause whose node is `node`.
+    pub(super) fn stated(&self, node: ConstraintPayload) -> ConstraintKey {
+        ConstraintKey::new(self.ctx, node)
+    }
+
+    /// The clause that holds where the `Bool` parameter `value` is `True`.
+    pub(super) fn holding(&self, value: &ParamExpr) -> Result<ConstraintKey, TypeError> {
+        let value = held(self.seam.key(value))?;
+        Ok(self.stated(ConstraintPayload::Eq(
+            constant_operand(self.ctx, value),
+            PayloadOperand::Value(PayloadValue::Bool(true)),
+        )))
     }
 
     /// The `where` clauses of a parameterized member, compiled with its
@@ -5335,7 +5364,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         clauses: &[Expr],
-    ) -> Result<Vec<GenericConstraint>, TypeError> {
+    ) -> Result<TableClauses, TypeError> {
         if params.is_empty(self.ctx) {
             return clauses
                 .iter()
@@ -5359,7 +5388,7 @@ impl Checker<'_> {
     /// reference, `Self.<name>` the enclosing struct's, and a name that is
     /// no parameter (a runtime local, an unknown name) the builder's error.
     /// A pack receiver is its binder in an open scope.
-    pub(super) fn compile_where_clause(&self, expr: &Expr) -> Result<GenericConstraint, TypeError> {
+    pub(super) fn compile_where_clause(&self, expr: &Expr) -> Result<ConstraintKey, TypeError> {
         let ExprKind::TupleLit(elements) = &expr.kind else {
             return self.compile_generic_constraint(expr);
         };
@@ -5373,16 +5402,17 @@ impl Checker<'_> {
                 "a where-clause diagnostic message must be a string literal".to_string(),
             ));
         };
-        Ok(GenericConstraint::WithMessage(
-            Box::new(self.compile_generic_constraint(condition)?),
-            message.clone(),
-        ))
+        let condition = self.compile_generic_constraint(condition)?;
+        Ok(self.stated(ConstraintPayload::WithMessage {
+            condition,
+            message: message.clone(),
+        }))
     }
 
     pub(super) fn compile_generic_constraint(
         &self,
         expr: &Expr,
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<ConstraintKey, TypeError> {
         // A predicate-alias application (`MyPred[T]`) inlines the alias's
         // compiled Bool body with the arguments substituted, so the consuming
         // proposition needs no new constraint form. (Registration forbids an
@@ -5398,14 +5428,8 @@ impl Checker<'_> {
         if let Some(constraint) = self.compile_typelist_proposition(expr)? {
             return Ok(constraint);
         }
-        let binary = |left: &Expr, right: &Expr| {
-            Ok((
-                self.constraint_operand(left)?,
-                self.constraint_operand(right)?,
-            ))
-        };
-        Ok(match &expr.kind {
-            ExprKind::Bool(value) => GenericConstraint::Bool(*value),
+        Ok(self.stated(match &expr.kind {
+            ExprKind::Bool(value) => ConstraintPayload::Bool(*value),
             // `IsTriviallyMovable[T]`, in whichever bracket node it parsed as.
             _ if let Some((name, args)) = expr.bracket_application()
                 && let Some(kind) = mojito_types::types::trivial_predicate_name(name) =>
@@ -5419,18 +5443,21 @@ impl Checker<'_> {
                 let attributes =
                     DeclaredAttributes::of_builtin(name, T_PARAMS, &args, vec![attribute])?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
-                GenericConstraint::Trivial(kind, operand)
+                ConstraintPayload::Trivial {
+                    lifecycle: PayloadLifecycle::from_lifecycle(kind),
+                    operand,
+                }
             }
             ExprKind::Prefix(PrefixOp::Not, value) => {
-                GenericConstraint::Not(Box::new(self.compile_generic_constraint(value)?))
+                ConstraintPayload::Not(self.compile_generic_constraint(value)?)
             }
-            ExprKind::Infix(InfixOp::And, left, right) => GenericConstraint::And(
-                Box::new(self.compile_generic_constraint(left)?),
-                Box::new(self.compile_generic_constraint(right)?),
+            ExprKind::Infix(InfixOp::And, left, right) => ConstraintPayload::And(
+                self.compile_generic_constraint(left)?,
+                self.compile_generic_constraint(right)?,
             ),
-            ExprKind::Infix(InfixOp::Or, left, right) => GenericConstraint::Or(
-                Box::new(self.compile_generic_constraint(left)?),
-                Box::new(self.compile_generic_constraint(right)?),
+            ExprKind::Infix(InfixOp::Or, left, right) => ConstraintPayload::Or(
+                self.compile_generic_constraint(left)?,
+                self.compile_generic_constraint(right)?,
             ),
             ExprKind::Infix(op, left, right) => {
                 let rooted = super::inference::contextual_root_span(right)
@@ -5446,7 +5473,8 @@ impl Checker<'_> {
                 if !dtypes && let Some(compared) = self.struct_comparison(expr, left, right) {
                     return compared;
                 }
-                let (left, right) = binary(left, right)?;
+                let left = self.constraint_operand(left)?;
+                let right = self.constraint_operand(right)?;
                 if !dtypes
                     && [&left, &right]
                         .into_iter()
@@ -5456,20 +5484,20 @@ impl Checker<'_> {
                 }
                 // A KGEN string implements no comparison, which the shared
                 // folder reports (`"a".value == "a".value`).
-                if let (ConstraintOperand::Value(a), ConstraintOperand::Value(b)) = (&left, &right)
+                if let (PayloadOperand::Value(a), PayloadOperand::Value(b)) = (&left, &right)
                     && [a, b]
                         .iter()
-                        .any(|value| matches!(value, CtValue::KgenString(_)))
+                        .any(|value| matches!(value, PayloadValue::KgenString(_)))
                 {
-                    mojito_types::param_expr::fold::fold_infix(*op, a, b).map_err(param_error)?;
+                    scalar::fold_infix(self.ctx, *op, a, b).map_err(param_error)?;
                 }
                 match op {
-                    InfixOp::Eq => GenericConstraint::Eq(left, right),
-                    InfixOp::Ne => GenericConstraint::Ne(left, right),
-                    InfixOp::Lt => GenericConstraint::Lt(left, right),
-                    InfixOp::Le => GenericConstraint::Le(left, right),
-                    InfixOp::Gt => GenericConstraint::Gt(left, right),
-                    InfixOp::Ge => GenericConstraint::Ge(left, right),
+                    InfixOp::Eq => ConstraintPayload::Eq(left, right),
+                    InfixOp::Ne => ConstraintPayload::Ne(left, right),
+                    InfixOp::Lt => ConstraintPayload::Lt(left, right),
+                    InfixOp::Le => ConstraintPayload::Le(left, right),
+                    InfixOp::Gt => ConstraintPayload::Gt(left, right),
+                    InfixOp::Ge => ConstraintPayload::Ge(left, right),
                     _ => {
                         return Err(TypeError::Unsupported(
                             "unsupported generic where proposition".to_string(),
@@ -5480,117 +5508,109 @@ impl Checker<'_> {
             ExprKind::Call {
                 name, args, kwargs, ..
             } if name == "conforms_to" && kwargs.is_empty() && args.len() == 2 => {
-                let self_pack = matches!(
-                    &args[0].kind,
-                    ExprKind::Member { object, .. }
-                        if matches!(&object.kind, ExprKind::Member { object: base, .. }
-                            if matches!(&base.kind, ExprKind::Identifier(name) if name == "Self"))
-                );
-                // The subject is a binder in scope, else the type the one
-                // builder reads (a concrete type's conformance is a fact),
-                // else the builder's error: a runtime local, an unknown
-                // name, or a bare struct parameter.
-                let (subject, pack) = match (pack_values_projection(&args[0]), &args[0].kind) {
-                    (Some(pack), _) if self_pack => (Ok(self.self_binder(pack)), true),
-                    (Some(pack), _) => {
-                        let id = self
-                            .binder_in_scope(pack)
-                            .ok_or_else(|| self.unresolved_head(pack))?;
-                        // `.values` projects a pack; the pin rejects it over
-                        // any other parameter.
-                        if !self.names_a_pack_in_scope(pack) {
-                            return Err(TypeError::Unsupported(
-                                "expected a type or param_list operand".to_string(),
-                            ));
-                        }
-                        (
-                            Ok(ParamRef {
-                                id,
-                                name: pack.into(),
-                            }),
-                            true,
-                        )
-                    }
-                    (None, ExprKind::Identifier(param))
-                        if let Some(binder) = self.type_binder_in_scope(param) =>
-                    {
-                        (Ok(binder), false)
-                    }
-                    (None, ExprKind::Member { object, field }) if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
-                        (Ok(self.self_binder(field)), false)
-                    }
-                    _ => match self.comptime_type_operand(&args[0])? {
-                        Some(ty) => (self.type_binder(ty).ok_or(ty), false),
-                        None => {
-                            return Err(self
-                                .compile_dependent_ct_expr(&args[0])
-                                .err()
-                                .unwrap_or_else(|| {
-                                    TypeError::Unsupported(
-                                        "conforms_to requires a parameter name".to_string(),
-                                    )
-                                }));
-                        }
-                    },
-                };
-                // A composition (`Deinitable & Movable`) is the conjunction
-                // of its traits' conformances.
-                let Some(trait_names) = self.conformance_traits(&args[1]) else {
-                    return Err(TypeError::Unsupported(
-                        "conforms_to requires a trait name".to_string(),
-                    ));
-                };
-                let conjuncts = trait_names?
-                    .iter()
-                    .map(|trait_name| {
-                        let param = match &subject {
-                            Ok(param) => param,
-                            Err(ty) => {
-                                return match self.conformance(*ty, trait_name) {
-                                    Conformance::Proven => Ok(GenericConstraint::Bool(true)),
-                                    Conformance::Refuted => Ok(GenericConstraint::Bool(false)),
-                                    Conformance::Unknown => Err(TypeError::Unsupported(
-                                        "conforms_to requires a parameter name".to_string(),
-                                    )),
-                                };
-                            }
-                        };
-                        let operand = ConstraintOperand::Param(param.clone());
-                        Ok(GenericConstraint::conforms(
-                            if pack {
-                                ConstraintOperand::Values(Box::new(operand))
-                            } else {
-                                operand
-                            },
-                            trait_name,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, TypeError>>()?;
-                overload_support::fold_constraint_conjunction(&conjuncts)
+                return self.compile_conforms_to(&args[0], &args[1]);
             }
             // Any other `Bool` parameter expression (`dtype.is_floating_point()`)
             // holds where it is `True`. A call of an ordinary callable
             // (`k.near(K(0), 2)`) is its kept application, which only a
             // matching clause or `comptime if` arm proves, as at the pin.
             _ => {
-                let _lifting = self.lifting_position();
-                self.compile_dependent_ct_expr(expr)
+                let built = {
+                    let _lifting = self.lifting_position();
+                    self.compile_dependent_ct_expr(expr)
+                }
+                .ok()
+                .filter(|built| *built.meta() == MetaTy::bool())
+                .ok_or_else(|| {
+                    TypeError::Unsupported("unsupported generic where proposition".to_string())
+                })?;
+                return self.holding(&built);
             }
-            .ok()
-            .filter(|built| *built.meta() == MetaTy::bool())
-            .map(|built| {
-                GenericConstraint::Eq(
-                    built.as_constant().map_or_else(
-                        || ConstraintOperand::Expr(built.clone()),
-                        |value| ConstraintOperand::Value(value.clone()),
-                    ),
-                    ConstraintOperand::Value(CtValue::Bool(true)),
-                )
+        }))
+    }
+
+    /// `conforms_to(subject, traits)` as a clause.
+    fn compile_conforms_to(
+        &self,
+        tested: &Expr,
+        traits: &Expr,
+    ) -> Result<ConstraintKey, TypeError> {
+        let self_pack = matches!(
+            &tested.kind,
+            ExprKind::Member { object, .. }
+                if matches!(&object.kind, ExprKind::Member { object: base, .. }
+                    if matches!(&base.kind, ExprKind::Identifier(name) if name == "Self"))
+        );
+        // The subject is a binder in scope, else the type the one
+        // builder reads (a concrete type's conformance is a fact),
+        // else the builder's error: a runtime local, an unknown
+        // name, or a bare struct parameter.
+        let (subject, pack) = match (pack_values_projection(tested), &tested.kind) {
+            (Some(pack), _) if self_pack => (Ok(self.self_binder(pack)), true),
+            (Some(pack), _) => {
+                let binder = self
+                    .binder_in_scope(pack)
+                    .ok_or_else(|| self.unresolved_head(pack))?;
+                // `.values` projects a pack; the pin rejects it over
+                // any other parameter.
+                if !self.names_a_pack_in_scope(pack) {
+                    return Err(TypeError::Unsupported(
+                        "expected a type or param_list operand".to_string(),
+                    ));
+                }
+                (Ok(binder), true)
+            }
+            (None, ExprKind::Identifier(param))
+                if let Some(binder) = self.type_binder_in_scope(param) =>
+            {
+                (Ok(binder), false)
+            }
+            (None, ExprKind::Member { object, field }) if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
+                (Ok(self.self_binder(field)), false)
+            }
+            _ => match self.comptime_type_operand(tested)? {
+                Some(ty) => (ty.type_binder(self.ctx).ok_or(ty), false),
+                None => {
+                    return Err(self.compile_dependent_ct_expr(tested).err().unwrap_or_else(
+                        || {
+                            TypeError::Unsupported(
+                                "conforms_to requires a parameter name".to_string(),
+                            )
+                        },
+                    ));
+                }
+            },
+        };
+        // A composition (`Deinitable & Movable`) is the conjunction
+        // of its traits' conformances.
+        let Some(trait_names) = self.conformance_traits(traits) else {
+            return Err(TypeError::Unsupported(
+                "conforms_to requires a trait name".to_string(),
+            ));
+        };
+        let conjuncts = trait_names?
+            .iter()
+            .map(|trait_name| match &subject {
+                Ok(binder) => {
+                    let operand = PayloadOperand::Param(binder.clone());
+                    let operand = if pack {
+                        PayloadOperand::values(operand)
+                    } else {
+                        operand
+                    };
+                    Ok(conforms(self.ctx, operand, trait_name))
+                }
+                Err(ty) => match self.conformance(*ty, trait_name) {
+                    Conformance::Unknown => Err(TypeError::Unsupported(
+                        "conforms_to requires a parameter name".to_string(),
+                    )),
+                    answer => Ok(self.stated(ConstraintPayload::Bool(answer.is_proven()))),
+                },
             })
-            .ok_or_else(|| {
-                TypeError::Unsupported("unsupported generic where proposition".to_string())
-            })?,
-        })
+            .collect::<Result<Vec<_>, TypeError>>()?;
+        Ok(overload_support::fold_constraint_conjunction(
+            self.ctx, &conjuncts,
+        ))
     }
 
     /// Recognize and lower a `TypeList` Bool proposition in a constraint
@@ -5602,7 +5622,7 @@ impl Checker<'_> {
     pub(super) fn compile_typelist_proposition(
         &self,
         expr: &Expr,
-    ) -> Result<Option<GenericConstraint>, TypeError> {
+    ) -> Result<Option<ConstraintKey>, TypeError> {
         let ExprKind::Invoke {
             callee,
             param_args,
@@ -5629,7 +5649,7 @@ impl Checker<'_> {
                 ))),
             }
         };
-        Ok(Some(match field.as_str() {
+        let node = match field.as_str() {
             "all_conforms_to" => {
                 let trait_name = match single("all_conforms_to")? {
                     mojito_ast::ast::ParamArg::Value(Expr {
@@ -5644,17 +5664,17 @@ impl Checker<'_> {
                 };
                 self.check_trait_name(trait_name)?;
                 match receiver {
-                    TypeListReceiver::Pack(param) => GenericConstraint::conforms(
-                        ConstraintOperand::Values(Box::new(ConstraintOperand::Param(param))),
-                        trait_name,
-                    ),
-                    TypeListReceiver::Concrete(types) => GenericConstraint::Bool(
+                    TypeListReceiver::Pack(pack) => {
+                        let list = PayloadOperand::values(PayloadOperand::Param(pack));
+                        return Ok(Some(conforms(self.ctx, list, trait_name)));
+                    }
+                    TypeListReceiver::Concrete(types) => ConstraintPayload::Bool(
                         types
                             .iter()
-                            .all(|ty| self.conforms_to(self.asked(ty), trait_name)),
+                            .all(|ty| self.conforms_to(AstType(*ty), trait_name)),
                     ),
                     TypeListReceiver::Derived(list) => {
-                        return Err(derived_list_query(&list, field));
+                        return Err(self.derived_list_query(list, field));
                     }
                 }
             }
@@ -5666,10 +5686,10 @@ impl Checker<'_> {
                         ..
                     }) => {
                         if let Some(kind) = mojito_types::types::trivial_predicate_name(name) {
-                            mojito_types::types::PackPredicateRef::Trivial(kind)
+                            PayloadPackPredicate::Trivial(PayloadLifecycle::from_lifecycle(kind))
                         } else if matches!(self.predicate_alias(name), Some((params, _)) if params.len(self.ctx) == 1)
                         {
-                            mojito_types::types::PackPredicateRef::Alias(name.clone())
+                            PayloadPackPredicate::Alias(name.clone())
                         } else {
                             return Err(TypeError::Unsupported(format!(
                                 "TypeList.{member} requires an IsTrivially* predicate or a \
@@ -5684,21 +5704,16 @@ impl Checker<'_> {
                     }
                 };
                 match receiver {
-                    TypeListReceiver::Pack(param) => GenericConstraint::PackPredicate {
-                        operand: ConstraintOperand::Param(param),
+                    TypeListReceiver::Pack(pack) => ConstraintPayload::PackPredicate {
+                        operand: PayloadOperand::Param(pack),
                         predicate,
                         all,
                     },
                     TypeListReceiver::Concrete(types) => {
-                        let holds = |ty: &Ty| self.eval_pack_predicate(&predicate, self.asked(ty));
-                        GenericConstraint::Bool(if all {
-                            types.iter().all(holds)
-                        } else {
-                            types.iter().any(holds)
-                        })
+                        ConstraintPayload::Bool(self.pack_predicate_holds(&predicate, all, &types))
                     }
                     TypeListReceiver::Derived(list) => {
-                        return Err(derived_list_query(&list, field));
+                        return Err(self.derived_list_query(list, field));
                     }
                 }
             }
@@ -5712,14 +5727,14 @@ impl Checker<'_> {
                 )?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
                 match receiver {
-                    TypeListReceiver::Pack(param) => GenericConstraint::PackContains {
-                        operand: ConstraintOperand::Param(param),
+                    TypeListReceiver::Pack(pack) => ConstraintPayload::PackContains {
+                        operand: PayloadOperand::Param(pack),
                         element,
                     },
                     TypeListReceiver::Concrete(types) => match element {
-                        ConstraintOperand::Type(needle) => {
-                            GenericConstraint::Bool(types.contains(&needle))
-                        }
+                        PayloadOperand::Type(needle) => ConstraintPayload::Bool(
+                            types.iter().any(|ty| same_type(self.ctx, *ty, needle)),
+                        ),
                         _ => {
                             return Err(TypeError::Unsupported(
                                 "TypeList.contains on a concrete list requires a concrete type"
@@ -5728,21 +5743,34 @@ impl Checker<'_> {
                         }
                     },
                     TypeListReceiver::Derived(list) => {
-                        return Err(derived_list_query(&list, field));
+                        return Err(self.derived_list_query(list, field));
                     }
                 }
             }
             _ => return Ok(None),
-        }))
+        };
+        Ok(Some(self.stated(node)))
+    }
+
+    /// The rejection of a per-element query over a list computed from packs
+    /// still open.
+    fn derived_list_query(&self, list: ParamKey, query: &str) -> TypeError {
+        TypeError::Unsupported(format!(
+            "TypeList.{query} over the computed list '{}' whose packs are still parameters",
+            self.printer().source(list)
+        ))
     }
 
     /// The parameter list a `TypeList` receiver denotes.
-    pub(super) fn receiver_list(&self, receiver: TypeListReceiver) -> Result<ParamExpr, TypeError> {
+    fn receiver_list(&self, receiver: TypeListReceiver) -> Result<ParamKey, TypeError> {
         match receiver {
-            TypeListReceiver::Pack(pack) => self.pack_reference(&pack.name).ok_or_else(|| {
-                TypeError::SymbolicBoundary(format!("pack '{}' is not in scope", pack.name))
-            }),
-            TypeListReceiver::Concrete(types) => Ok(self.param_context.type_list(types)),
+            TypeListReceiver::Pack(pack) => {
+                let list = self.pack_reference(&pack.name).ok_or_else(|| {
+                    TypeError::SymbolicBoundary(format!("pack '{}' is not in scope", pack.name))
+                })?;
+                held(self.seam.key(&list))
+            }
+            TypeListReceiver::Concrete(types) => Ok(list::type_list(self.ctx, &types)),
             TypeListReceiver::Derived(list) => Ok(list),
         }
     }
@@ -5805,7 +5833,9 @@ impl Checker<'_> {
     /// The list a spread's operand denotes (`Ts.reverse()` in
     /// `Tuple[*Ts.reverse()]`), or `None` when it is no type list.
     pub(super) fn type_list_operand(&self, operand: &Expr) -> Result<Option<ParamExpr>, TypeError> {
-        Ok(self.typed_type_list_operand(operand)?.map(|(list, _)| list))
+        self.typed_type_list_operand(operand)?
+            .map(|(list, _)| held(self.seam.param(list)))
+            .transpose()
     }
 
     /// [`Self::type_list_operand`] with the meta-type of its elements
@@ -5813,7 +5843,7 @@ impl Checker<'_> {
     fn typed_type_list_operand(
         &self,
         operand: &Expr,
-    ) -> Result<Option<(ParamExpr, MetaTy)>, TypeError> {
+    ) -> Result<Option<(ParamKey, MetaTy)>, TypeError> {
         self.typed_typelist_receiver(operand)?
             .map(|(receiver, element)| Ok((self.receiver_list(receiver)?, element)))
             .transpose()
@@ -5822,7 +5852,7 @@ impl Checker<'_> {
     /// The list a `_concat` operand denotes, with its elements' meta-type:
     /// the `.values` of a type list, or the element types a specialization
     /// wrote in a bound pack's place.
-    fn type_list_values(&self, values: &Expr) -> Result<(ParamExpr, MetaTy), TypeError> {
+    fn type_list_values(&self, values: &Expr) -> Result<(ParamKey, MetaTy), TypeError> {
         let operand = match &values.kind {
             ExprKind::Member { object, field } if field == "values" => object,
             _ => values,
@@ -5862,19 +5892,18 @@ impl Checker<'_> {
                 .iter()
                 .any(|parameter| parameter.name.strip_prefix('*') == Some(name))
         };
-        let derived = |list: Result<ParamExpr, mojito_types::param_expr::ParamError>,
-                       element: MetaTy| {
-            list.map(|list| Some((type_list_receiver(list), element)))
+        let derived = |list: Result<ParamKey, ParamError>, element: MetaTy| {
+            list.map(|list| Some((type_list_receiver(self.ctx, list), element)))
                 .map_err(param_error)
         };
-        let pack = |reference: ParamRef| {
+        let pack = |binder: PayloadBinder| {
             let element = self
-                .pack_reference(&reference.name)
+                .pack_reference(&binder.name)
                 .and_then(|pack| self.type_pack_trait(&pack))
                 .map_or(MetaTy::Type, |trait_value| {
                     self.trait_argument_meta(&trait_value)
                 });
-            (TypeListReceiver::Pack(reference), element)
+            (TypeListReceiver::Pack(binder), element)
         };
         match &expr.kind {
             ExprKind::Identifier(name) if !is_enclosing_pack(name) => {
@@ -5885,20 +5914,15 @@ impl Checker<'_> {
             }
             // A value pack's list is a `ParameterList`, never a `TypeList`.
             ExprKind::Identifier(name) if self.value_pack_in_scope(name).is_some() => Ok(None),
-            ExprKind::Identifier(name) => Ok(Some(pack(ParamRef {
-                id: self
-                    .binder_in_scope(name)
+            ExprKind::Identifier(name) => Ok(Some(pack(
+                self.binder_in_scope(name)
                     .ok_or_else(|| self.unresolved_head(name))?,
-                name: name.as_str().into(),
-            }))),
+            ))),
             // The element types a specialization wrote in a bound pack's
             // place.
             ExprKind::TupleLit(elements) => Ok(elements
                 .iter()
-                .map(|element| {
-                    let element = self.comptime_type_operand(element).ok()??;
-                    self.held_type(element).ok()
-                })
+                .map(|element| Some(self.comptime_type_operand(element).ok()??.0))
                 .collect::<Option<Vec<_>>>()
                 .map(|types| (TypeListReceiver::Concrete(types), MetaTy::Type))),
             ExprKind::MethodCall {
@@ -5908,9 +5932,7 @@ impl Checker<'_> {
                 kwargs,
             } if method == "reverse" && args.is_empty() && kwargs.is_empty() => {
                 match self.typed_type_list_operand(object)? {
-                    Some((list, element)) => {
-                        derived(self.param_context.list_reverse(&list), element)
-                    }
+                    Some((list, element)) => derived(list::reverse(self.ctx, list), element),
                     None => Ok(None),
                 }
             }
@@ -5942,7 +5964,7 @@ impl Checker<'_> {
                     }
                     _ => MetaTy::Type,
                 };
-                derived(self.param_context.list_concat(&lists), element)
+                derived(list::concat(self.ctx, &lists), element)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
                 Ok(is_enclosing_pack(field).then(|| pack(self.self_binder(field))))
@@ -5955,7 +5977,7 @@ impl Checker<'_> {
             } if name == LangItem::TypeList.linked() && args.is_empty() && kwargs.is_empty() => {
                 let (ty, _) = self.applied_type(name, param_args)?;
                 self.type_list_construction(ty).map_or(Ok(None), |values| {
-                    derived(self.bound_expr(&values), self.type_list_trait(ty))
+                    derived(self.bound_key(&values), self.type_list_trait(ty))
                 })
             }
             // A construction through a member alias (`TypeList.of[Trait=
@@ -5985,7 +6007,7 @@ impl Checker<'_> {
                 }
                 let ty = self.member_type(object, member, param_args)?;
                 self.type_list_construction(ty).map_or(Ok(None), |values| {
-                    derived(self.bound_expr(&values), self.type_list_trait(ty))
+                    derived(self.bound_key(&values), self.type_list_trait(ty))
                 })
             }
             _ => Ok(None),
@@ -6002,7 +6024,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         value: &Expr,
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<ConstraintKey, TypeError> {
         let list = params.generator(self.ctx);
         let list = DeclaredParams::new(self.ctx, &list);
         for param in list.params() {
@@ -6046,10 +6068,7 @@ impl Checker<'_> {
                 }
                 _ => error,
             })?;
-        let declared = (list.params().iter())
-            .map(DeclaredParam::param_id)
-            .collect();
-        validate_predicate_params(&constraint, &declared)?;
+        validate_predicate_params(self.ctx, constraint, &list)?;
         Ok(constraint)
     }
 
@@ -6103,15 +6122,13 @@ impl Checker<'_> {
             self.apply_predicate_alias(name, &args)
                 .and_then(|constraint| {
                     let proposition = self
-                        .constraint_proposition(&constraint, &environment)
+                        .constraint_proposition(constraint, &environment)
                         .map_err(param_error)?;
+                    let proposition = held(self.seam.param(proposition))?;
                     let mut undecided = false;
                     proposition.visit(&mut |node| {
-                        undecided |= matches!(
-                            node.kind(),
-                            mojito_types::param_expr::ParamKind::Hole { .. }
-                                | mojito_types::param_expr::ParamKind::Unsolved
-                        );
+                        undecided |=
+                            matches!(node.kind(), ParamKind::Hole { .. } | ParamKind::Unsolved);
                     });
                     if undecided {
                         return Err(TypeError::Unsupported(format!(
@@ -6126,10 +6143,10 @@ impl Checker<'_> {
 
     /// The compiled Bool body of a registered predicate alias, or `None` when
     /// the name is unknown or names a type- or value-bodied alias.
-    pub(super) fn predicate_alias(&self, name: &str) -> Option<(&TableParams, &GenericConstraint)> {
+    pub(super) fn predicate_alias(&self, name: &str) -> Option<(&TableParams, ConstraintKey)> {
         let alias = self.comptime_aliases.get(name)?;
         match &alias.body {
-            AliasBody::Predicate(constraint) => Some((&alias.params, constraint)),
+            AliasBody::Predicate(clause) => Some((&alias.params, *clause)),
             AliasBody::Type(_)
             | AliasBody::Value(_)
             | AliasBody::Generator
@@ -6145,7 +6162,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<ConstraintKey, TypeError> {
         let (params, template) = self
             .predicate_alias(name)
             .expect("guarded by predicate_alias");
@@ -6169,77 +6186,80 @@ impl Checker<'_> {
     /// `Conforms` over a parameter bound to a type folds to its truth value.
     fn substitute_predicate(
         &self,
-        constraint: &GenericConstraint,
-        bindings: &HashMap<ParamId, ConstraintOperand>,
-    ) -> Result<GenericConstraint, TypeError> {
-        use GenericConstraint::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+        constraint: ConstraintKey,
+        bindings: &HashMap<ParamId, PayloadOperand>,
+    ) -> Result<ConstraintKey, TypeError> {
+        let pack = || {
+            Err(TypeError::Unsupported(
+                "a pack projection in a Bool-bodied comptime alias".to_string(),
+            ))
         };
-        let operand = |operand: &ConstraintOperand| match operand {
-            ConstraintOperand::Param(param) => bindings.get(&param.id).cloned().ok_or_else(|| {
-                TypeError::Unsupported(format!(
-                    "a Bool-bodied comptime alias may reference only its own parameters \
-                     ('{param}' is not declared)"
-                ))
-            }),
+        let operand = |operand: &PayloadOperand| match operand {
+            PayloadOperand::Param(binder) => {
+                (bindings.get(&binder.param_id()).cloned()).ok_or_else(|| undeclared_read(binder))
+            }
             other => Ok(other.clone()),
         };
-        Ok(match constraint {
-            WithMessage(inner, message) => WithMessage(
-                Box::new(self.substitute_predicate(inner, bindings)?),
-                message.clone(),
+        Ok(self.stated(match constraint.get(self.ctx) {
+            ConstraintPayload::WithMessage { condition, message } => {
+                ConstraintPayload::WithMessage {
+                    condition: self.substitute_predicate(*condition, bindings)?,
+                    message: message.clone(),
+                }
+            }
+            ConstraintPayload::Located {
+                clause,
+                file,
+                start,
+                end,
+            } => ConstraintPayload::Located {
+                clause: self.substitute_predicate(*clause, bindings)?,
+                file: file.clone(),
+                start: *start,
+                end: *end,
+            },
+            ConstraintPayload::Not(inner) => {
+                ConstraintPayload::Not(self.substitute_predicate(*inner, bindings)?)
+            }
+            ConstraintPayload::And(left, right) => ConstraintPayload::And(
+                self.substitute_predicate(*left, bindings)?,
+                self.substitute_predicate(*right, bindings)?,
             ),
-            Located(inner, location) => Located(
-                Box::new(self.substitute_predicate(inner, bindings)?),
-                location.clone(),
+            ConstraintPayload::Or(left, right) => ConstraintPayload::Or(
+                self.substitute_predicate(*left, bindings)?,
+                self.substitute_predicate(*right, bindings)?,
             ),
-            Bool(value) => Bool(*value),
-            Not(inner) => Not(Box::new(self.substitute_predicate(inner, bindings)?)),
-            And(left, right) => And(
-                Box::new(self.substitute_predicate(left, bindings)?),
-                Box::new(self.substitute_predicate(right, bindings)?),
-            ),
-            Or(left, right) => Or(
-                Box::new(self.substitute_predicate(left, bindings)?),
-                Box::new(self.substitute_predicate(right, bindings)?),
-            ),
-            Conforms {
-                operand: ConstraintOperand::Values(_),
+            ConstraintPayload::Conforms {
+                operand: PayloadOperand::Values(_),
                 ..
             }
-            | PackPredicate { .. }
-            | PackContains { .. } => {
-                return Err(TypeError::Unsupported(
-                    "a pack projection in a Bool-bodied comptime alias".to_string(),
-                ));
-            }
-            Conforms {
+            | ConstraintPayload::PackPredicate { .. }
+            | ConstraintPayload::PackContains { .. } => return pack(),
+            ConstraintPayload::Conforms {
                 operand: subject,
                 trait_name,
             } => match operand(subject)? {
-                ConstraintOperand::Param(param) => Conforms {
-                    operand: ConstraintOperand::Param(param),
+                binder @ PayloadOperand::Param(_) => ConstraintPayload::Conforms {
+                    operand: binder,
                     trait_name: trait_name.clone(),
                 },
-                ConstraintOperand::Type(ty) => Bool(self.conforms_to(self.asked(&ty), trait_name)),
-                ConstraintOperand::Value(_)
-                | ConstraintOperand::PackLength(_)
-                | ConstraintOperand::Values(_)
-                | ConstraintOperand::Expr(_) => {
+                PayloadOperand::Type(ty) => {
+                    ConstraintPayload::Bool(self.conforms_to(AstType(ty), trait_name))
+                }
+                PayloadOperand::Value(_)
+                | PayloadOperand::PackLength(_)
+                | PayloadOperand::Values(_)
+                | PayloadOperand::Expr(_) => {
                     return Err(TypeError::Unsupported(format!(
-                        "conforms_to in a comptime alias requires a type argument for '{subject}'"
+                        "conforms_to in a comptime alias requires a type argument for '{}'",
+                        self.printer().source(subject)
                     )));
                 }
             },
-            Trivial(kind, inner) => Trivial(*kind, operand(inner)?),
-            Eq(left, right) => Eq(operand(left)?, operand(right)?),
-            Ne(left, right) => Ne(operand(left)?, operand(right)?),
-            Lt(left, right) => Lt(operand(left)?, operand(right)?),
-            Le(left, right) => Le(operand(left)?, operand(right)?),
-            Gt(left, right) => Gt(operand(left)?, operand(right)?),
-            Ge(left, right) => Ge(operand(left)?, operand(right)?),
-        })
+            _ => {
+                return map_operands(self.ctx, constraint, &mut |leaf| operand(leaf));
+            }
+        }))
     }
 
     /// A single argument of a comptime predicate (`IsTrivially*` or a
@@ -6249,7 +6269,7 @@ impl Checker<'_> {
     fn predicate_operand(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<(ConstraintOperand, Option<PayloadTyArg>), TypeError> {
+    ) -> Result<(PayloadOperand, Option<PayloadTyArg>), TypeError> {
         let operand = match argument {
             mojito_ast::ast::ParamArg::Value(expr) => self.constraint_operand(expr)?,
             mojito_ast::ast::ParamArg::Named { .. } => {
@@ -6259,17 +6279,15 @@ impl Checker<'_> {
             }
         };
         let attribute = match &operand {
-            ConstraintOperand::Type(ty) => bracket_attribute(
-                self.ctx,
-                argument,
-                &PayloadTyArg::Ty(self.type_handle(ty)?.0),
-            ),
+            PayloadOperand::Type(ty) => {
+                bracket_attribute(self.ctx, argument, &PayloadTyArg::Ty(*ty))
+            }
             _ => None,
         };
         Ok((operand, attribute))
     }
 
-    pub(super) fn constraint_operand(&self, expr: &Expr) -> Result<ConstraintOperand, TypeError> {
+    pub(super) fn constraint_operand(&self, expr: &Expr) -> Result<PayloadOperand, TypeError> {
         // `TypeList[Ts.values]().length` is an Int operand (the removed
         // `size` alias rejects like any unknown member); `len(...)` of the
         // same list is the library `len`'s application.
@@ -6286,27 +6304,28 @@ impl Checker<'_> {
                 "compile-time 'TypeList' value has no field '{field}'"
             )));
         }
+        let key = |value: &ParamExpr| held(self.seam.key(value));
         // A type pack's `Ts.length` is its `TypeList`'s member.
         if let ExprKind::Member { object, field } = &expr.kind
             && field == "length"
             && self.type_pack_named(object).is_some()
             && let Some(member) = self.type_member_value(object, field)
         {
-            return Ok(ConstraintOperand::Expr(member?));
+            return Ok(PayloadOperand::Expr(key(&member?)?));
         }
         if let Some(object) = length_receiver
             && let Some(receiver) = self.typelist_receiver(object)?
         {
             return Ok(match receiver {
-                TypeListReceiver::Pack(param) => {
-                    ConstraintOperand::PackLength(Box::new(ConstraintOperand::Param(param)))
+                TypeListReceiver::Pack(pack) => {
+                    PayloadOperand::pack_length(PayloadOperand::Param(pack))
                 }
                 TypeListReceiver::Concrete(types) => {
-                    ConstraintOperand::Value(CtValue::Int(types.len() as i64))
+                    PayloadOperand::Value(PayloadValue::Int(types.len() as i64))
                 }
-                TypeListReceiver::Derived(list) => ConstraintOperand::Expr(
-                    self.param_context.list_length(&list).map_err(param_error)?,
-                ),
+                TypeListReceiver::Derived(list) => {
+                    PayloadOperand::Expr(list::length(self.ctx, list).map_err(param_error)?)
+                }
             });
         }
         // `args.__len__()` of a collector spreading a pack that is still a
@@ -6314,48 +6333,41 @@ impl Checker<'_> {
         if matches!(&expr.kind, ExprKind::MethodCall { .. })
             && let Some(pack) = self.pack_length_binder(expr)
         {
-            return Ok(ConstraintOperand::PackLength(Box::new(
-                ConstraintOperand::Param(pack),
-            )));
+            return Ok(PayloadOperand::pack_length(PayloadOperand::Param(pack)));
         }
         Ok(match &expr.kind {
             // A type operand is the type the one builder reads (`String` the
             // nominal struct, as a `T == String` comparison means it), a type
             // parameter its binder.
-            _ if let Some(ty) = self.comptime_type_operand(expr)? => match self.type_binder(ty) {
-                Some(binder) => ConstraintOperand::Param(binder),
-                None => ConstraintOperand::Type(self.held_type(ty)?),
-            },
+            _ if let Some(ty) = self.comptime_type_operand(expr)? => ty
+                .type_binder(self.ctx)
+                .map_or(PayloadOperand::Type(ty.0), PayloadOperand::Param),
             // A value binder in scope is its reference, and a local
             // `comptime` over the binders (`comptime k = n + 1`) the
             // parameter expression it names.
             ExprKind::Identifier(name)
                 if let Some(expression) = self.value_parameter_in_scope(name) =>
             {
-                match expression.as_decl_ref() {
-                    Some(reference) => ConstraintOperand::Param(reference.clone()),
-                    None => ConstraintOperand::Expr(expression),
+                let expression = key(&expression)?;
+                match &expression.get(self.ctx).node {
+                    PayloadNode::DeclRef(binder) => PayloadOperand::Param(binder.clone()),
+                    _ => PayloadOperand::Expr(expression),
                 }
             }
             // Any other name is what the builder reads it as: a module
             // constant its value, a binder its reference; a runtime local,
             // an unknown name, or a bare struct parameter its error.
             ExprKind::Identifier(_) => {
-                let expression = self.compile_dependent_ct_expr(expr)?;
-                match expression.as_constant() {
-                    Some(value) => ConstraintOperand::Value(value.clone()),
-                    None => expression.as_decl_ref().map_or_else(
-                        || ConstraintOperand::Expr(expression.clone()),
-                        |reference| ConstraintOperand::Param(reference.clone()),
-                    ),
-                }
+                read_operand(self.ctx, key(&self.compile_dependent_ct_expr(expr)?)?)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
-                ConstraintOperand::Param(self.self_binder(field))
+                PayloadOperand::Param(self.self_binder(field))
             }
-            ExprKind::Int(value) => ConstraintOperand::Value(CtValue::IntLiteral(value.clone())),
-            ExprKind::Bool(value) => ConstraintOperand::Value(CtValue::Bool(*value)),
-            ExprKind::Str(value) => ConstraintOperand::Value(CtValue::Str(value.clone())),
+            ExprKind::Int(value) => {
+                PayloadOperand::Value(PayloadValue::IntLiteral(value.to_string()))
+            }
+            ExprKind::Bool(value) => PayloadOperand::Value(PayloadValue::Bool(*value)),
+            ExprKind::Str(value) => PayloadOperand::Value(PayloadValue::Str(value.clone())),
             // Arithmetic over value parameters (`n + 1`), an element of a
             // compile-time list (`XS[0]`), through the same builder a
             // dependent type argument uses. A name it cannot type — a
@@ -6376,10 +6388,7 @@ impl Checker<'_> {
             )
             | ExprKind::Prefix(PrefixOp::Neg, _)
             | ExprKind::Member { .. } => match self.compile_dependent_ct_expr(expr) {
-                Ok(expression) => match expression.as_constant() {
-                    Some(value) => ConstraintOperand::Value(value.clone()),
-                    None => ConstraintOperand::Expr(expression),
-                },
+                Ok(expression) => constant_operand(self.ctx, key(&expression)?),
                 Err(TypeError::NotComptime(_)) => {
                     return Err(TypeError::Unsupported(
                         "unsupported generic constraint operand".to_string(),
@@ -6392,15 +6401,11 @@ impl Checker<'_> {
                 if let Some(expression) = self.called_application(expr).filter(|expression| {
                     !matches!(
                         expression.kind(),
-                        mojito_types::param_expr::ParamKind::Apply { .. }
-                            | mojito_types::param_expr::ParamKind::StructValue { .. }
+                        ParamKind::Apply { .. } | ParamKind::StructValue { .. }
                     )
                 }) =>
             {
-                match expression.as_constant() {
-                    Some(value) => ConstraintOperand::Value(value.clone()),
-                    None => ConstraintOperand::Expr(expression),
-                }
+                constant_operand(self.ctx, key(&expression)?)
             }
             _ => {
                 return Err(TypeError::Unsupported(
@@ -6417,22 +6422,18 @@ impl Checker<'_> {
         arguments: &[PayloadTyArg],
     ) -> Result<(), TypeError> {
         let environment = ConstraintEnvironment::declared(params, arguments);
-        for constraint in &self.clauses(params)? {
-            self.validate_constraint_in_environment(name, constraint, &environment)?;
-        }
-        Ok(())
+        clauses(params).try_for_each(|constraint| {
+            self.validate_constraint_in_environment(name, constraint, &environment)
+        })
     }
 
     /// What a declaration assumes inside its own body: the conjuncts of each
     /// of its `where` clauses that is still a proposition once its own
     /// parameters stand for themselves.
-    pub(super) fn declared_propositions(
-        &self,
-        params: &DeclaredParams<'_>,
-    ) -> Result<Vec<ParamExpr>, TypeError> {
+    pub(super) fn declared_propositions(&self, params: &DeclaredParams<'_>) -> Vec<ParamKey> {
         let arguments = params.own_arguments(self.ctx);
         let environment = ConstraintEnvironment::declared(params, &arguments);
-        Ok(self.assumed_conjuncts(&self.clauses(params)?, &environment))
+        self.assumed_conjuncts(clauses(params), &environment)
     }
 
     /// [`Self::declared_propositions`] for a method: its own compiled,
@@ -6440,30 +6441,30 @@ impl Checker<'_> {
     /// its own.
     pub(super) fn method_propositions(
         &self,
-        constraints: &[GenericConstraint],
+        constraints: &[ConstraintKey],
         method_params: &DeclaredParams<'_>,
-    ) -> Vec<ParamExpr> {
+    ) -> Vec<ParamKey> {
         let struct_params = self.self_params.generator(self.ctx);
         let struct_params = DeclaredParams::new(self.ctx, &struct_params);
         let struct_arguments = struct_params.own_arguments(self.ctx);
         let method_arguments = method_params.own_arguments(self.ctx);
         let mut environment = ConstraintEnvironment::declared(&struct_params, &struct_arguments);
         environment.bind_declared(method_params, &method_arguments);
-        self.assumed_conjuncts(constraints, &environment)
+        self.assumed_conjuncts(constraints.iter().copied(), &environment)
     }
 
     /// The conjuncts of each of `constraints` that is still a proposition in
     /// `environment`.
     fn assumed_conjuncts(
         &self,
-        constraints: &[GenericConstraint],
+        constraints: impl IntoIterator<Item = ConstraintKey>,
         environment: &ConstraintEnvironment<'_>,
-    ) -> Vec<ParamExpr> {
+    ) -> Vec<ParamKey> {
         constraints
-            .iter()
+            .into_iter()
             .filter_map(
                 |constraint| match self.constraint_verdict(constraint, environment) {
-                    Ok(ConstraintVerdict::Residual(proposition)) => Some(conjuncts(&proposition)),
+                    Ok(Verdict::Residual(proposition)) => Some(conjuncts(self.ctx, proposition)),
                     _ => None,
                 },
             )
@@ -6476,53 +6477,51 @@ impl Checker<'_> {
     /// `conforms_to` or `IsTrivially*` over a type parameter, or a pack's
     /// `conforms_to(Ts.values, Trait)`. A disjunction, negation, comparison,
     /// or other pack predicate refines no parameter.
-    pub(super) fn guaranteed_facts(
-        &self,
-        constraint: &GenericConstraint,
-        facts: &mut Vec<ParamExpr>,
-    ) {
-        let context = &self.param_context;
-        let shape = |param: &ParamRef| {
-            let ty = type_parameter_handle(self.ctx, param, Vec::new());
-            self.held_type(ty).ok().map(|ty| context.type_shape(ty))
-        };
-        match constraint {
-            GenericConstraint::WithMessage(condition, _)
-            | GenericConstraint::Located(condition, _) => {
-                self.guaranteed_facts(condition, facts);
-            }
-            GenericConstraint::And(left, right) => {
-                self.guaranteed_facts(left, facts);
-                self.guaranteed_facts(right, facts);
+    pub(super) fn guaranteed_facts(&self, constraint: ConstraintKey, facts: &mut Vec<ParamKey>) {
+        let ctx = self.ctx;
+        let shape =
+            |binder: &PayloadBinder| type_key(ctx, type_parameter_handle(ctx, binder, Vec::new()));
+        match constraint.get(ctx) {
+            ConstraintPayload::WithMessage { condition, .. }
+            | ConstraintPayload::Located {
+                clause: condition, ..
+            } => self.guaranteed_facts(*condition, facts),
+            ConstraintPayload::And(left, right) => {
+                self.guaranteed_facts(*left, facts);
+                self.guaranteed_facts(*right, facts);
             }
             // `conforms_to(Ts.values, Trait)` and `Ts.all_conforms_to[Trait]()`
             // guarantee the trait of every element of the pack.
-            GenericConstraint::Conforms {
+            ConstraintPayload::Conforms {
                 operand,
                 trait_name,
-            } if let Some(param) = operand.binder() => {
-                facts.extend(if param.name.starts_with('*') {
-                    Some(context.pack_query(
-                        &self.type_pack_reference(param, &[], None),
-                        mojito_types::param_expr::PackQuery::Conforms(trait_name.clone()),
-                    ))
+            } if let Some(binder) = operand.binder() => {
+                facts.extend(if binder.name.starts_with('*') {
+                    let query = PayloadPackQuery::Conforms(trait_name.clone());
+                    (self.type_pack_key(binder).ok())
+                        .map(|pack| list::pack_query(ctx, pack, query, None))
                 } else {
-                    shape(param).and_then(|shape| context.conforms(&shape, trait_name).ok())
+                    proposition::conforms(ctx, shape(binder), trait_name).ok()
                 });
             }
-            GenericConstraint::Trivial(kind, ConstraintOperand::Param(param)) => {
-                facts.extend(shape(param).and_then(|shape| context.trivial(*kind, &shape).ok()));
-            }
+            ConstraintPayload::Trivial {
+                lifecycle,
+                operand: PayloadOperand::Param(binder),
+            } => facts.extend(proposition::trivial(ctx, *lifecycle, shape(binder))),
             _ => {}
         }
     }
 
     /// Open one assumption level holding `level`'s propositions. Every
     /// push is paired with a [`Self::pop_assumptions`].
-    pub(super) fn push_assumptions(&self, mut level: Vec<ParamExpr>) {
-        let mut seen = HashSet::new();
-        level.retain(|proposition| seen.insert(proposition.clone()));
-        self.assumptions.borrow_mut().push(level);
+    pub(super) fn push_assumptions(&self, level: Vec<ParamKey>) {
+        let mut known: Vec<ParamKey> = Vec::with_capacity(level.len());
+        for proposition in level {
+            if !known.iter().any(|held| same(self.ctx, *held, proposition)) {
+                known.push(proposition);
+            }
+        }
+        self.assumptions.borrow_mut().push(known);
     }
 
     pub(super) fn pop_assumptions(&self) {
@@ -6566,15 +6565,15 @@ impl Checker<'_> {
                     .map(|(cond, condition)| (cond, condition, false)),
             );
         for (cond, condition, holds) in arms {
-            known.extend(self.branch_assumption(&condition.value, holds)?);
+            known.extend(self.branch_assumption(condition.value, holds)?);
             known.extend(self.conformance_arm_assumptions(cond, holds)?);
-            if let Some(proposition) = self.condition_residual(&condition.constraint) {
+            if let Some(proposition) = self.condition_residual(condition.constraint) {
                 let proposition = if holds {
                     proposition
                 } else {
-                    self.param_context.not(&proposition).map_err(param_error)?
+                    boolean::not(self.ctx, proposition).map_err(param_error)?
                 };
-                known.extend(conjuncts(&proposition));
+                known.extend(conjuncts(self.ctx, proposition));
             }
         }
         self.push_assumptions(known);
@@ -6585,15 +6584,15 @@ impl Checker<'_> {
     /// `isPropositionImplied`: `Some(true)` when they prove it,
     /// `Some(false)` when they prove its negation (upstream's
     /// `isPropositionPrecluded`), `None` when they decide neither.
-    pub(super) fn implied(&self, proposition: &ParamExpr) -> Option<bool> {
-        if let Some(value) = proposition.as_bool() {
+    pub(super) fn implied(&self, proposition: ParamKey) -> Option<bool> {
+        if let Some(value) = truth(self.ctx, proposition) {
             return Some(value);
         }
         if self.assumptions_prove(proposition) {
             return Some(true);
         }
-        let negated = self.param_context.not(proposition).ok()?;
-        self.assumptions_prove(&negated).then_some(false)
+        let negated = boolean::not(self.ctx, proposition).ok()?;
+        self.assumptions_prove(negated).then_some(false)
     }
 
     /// The arm the scope's assumptions select of the conditional type
@@ -6606,7 +6605,7 @@ impl Checker<'_> {
         while let Some((condition, then_ty, else_ty)) =
             selected.unwrap_or(ty).conditional_parts(self.ctx)
         {
-            let holds = self.implied(&self.seam.param(condition).ok()?)?;
+            let holds = self.implied(condition)?;
             selected = Some(if holds { then_ty } else { else_ty });
         }
         selected
@@ -6614,10 +6613,10 @@ impl Checker<'_> {
 
     /// Whether the enclosing scopes' assumptions prove a residual
     /// proposition ([`entailed_by`]).
-    pub(super) fn assumptions_prove(&self, proposition: &ParamExpr) -> bool {
+    pub(super) fn assumptions_prove(&self, proposition: ParamKey) -> bool {
         let assumptions = self.assumptions.borrow();
-        let known: Vec<&ParamExpr> = assumptions.iter().flatten().collect();
-        entailed_by(&known, proposition)
+        let known: Vec<ParamKey> = assumptions.iter().flatten().copied().collect();
+        entailed_by(self.ctx, &known, proposition)
     }
 
     /// The residual proposition `constraint` states with every binder in
@@ -6625,25 +6624,24 @@ impl Checker<'_> {
     /// parameter scope's — as a declaration's own `where` clause is read
     /// inside its body. A verdict the binders decide states nothing to
     /// assume.
-    fn condition_residual(&self, constraint: &GenericConstraint) -> Option<ParamExpr> {
-        let declared = |expression: &ParamExpr| match expression.kind() {
-            mojito_types::param_expr::ParamKind::DeclRef(reference) => Some(reference.id.clone()),
-            _ => None,
-        };
+    fn condition_residual(&self, constraint: ConstraintKey) -> Option<ParamKey> {
         let scopes = self.param_scopes.borrow();
         let types = scopes
             .types
             .iter()
             .flat_map(HashMap::values)
             .filter_map(|ty| {
-                let binder = self.type_binder(ty.handle())?;
-                Some((binder.id, PayloadTyArg::Ty(ty.handle().0)))
+                let binder = ty.handle().type_binder(self.ctx)?;
+                Some((binder.param_id(), PayloadTyArg::Ty(ty.handle().0)))
             });
         let values = scopes
             .values
             .iter()
             .flat_map(HashMap::values)
-            .filter_map(|value| Some((declared(value)?, self.value_argument(value).ok()?)));
+            .filter_map(|value| {
+                let id = value.as_decl_ref()?.id.clone();
+                Some((id, self.value_argument(value).ok()?))
+            });
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let arguments: Vec<(ParamId, PayloadTyArg)> = (params.params().iter())
@@ -6652,14 +6650,13 @@ impl Checker<'_> {
             .chain(values)
             .collect();
         drop(scopes);
-        let mut environment = ConstraintEnvironment::default();
-        environment.bound.extend(
+        let environment = ConstraintEnvironment::by_id(
             arguments
                 .iter()
                 .map(|(id, argument)| (id.clone(), argument)),
         );
         match self.constraint_verdict(constraint, &environment) {
-            Ok(ConstraintVerdict::Residual(proposition)) => Some(proposition),
+            Ok(Verdict::Residual(proposition)) => Some(proposition),
             _ => None,
         }
     }
@@ -6670,49 +6667,19 @@ impl Checker<'_> {
     /// short-circuit `x and y` (a `Cond` selecting `y` where `x` holds,
     /// else `x`) is first its `&` (`deShortCircuitCond`), and a closed
     /// value states nothing.
-    fn branch_assumption(
-        &self,
-        value: &ParamExpr,
-        holds: bool,
-    ) -> Result<Vec<ParamExpr>, TypeError> {
-        if value.as_bool().is_some() {
+    fn branch_assumption(&self, value: ParamKey, holds: bool) -> Result<Vec<ParamKey>, TypeError> {
+        if truth(self.ctx, value).is_some() {
             return Ok(Vec::new());
         }
-        let value = self.de_short_circuit(value)?;
-        let value = if holds {
-            value
-        } else {
-            self.param_context.not(&value).map_err(param_error)?
-        };
-        Ok(conjuncts(&value))
-    }
-
-    /// A short-circuit condition as the connective it folded from, as
-    /// upstream's `deShortCircuitCond` reads it: `x and y` (`POC::Cond [x,
-    /// y, x]`) is `y & x` and `x or y` (`POC::Cond [x, x, y]`) is `x | y`,
-    /// each arm rewritten again. Any other value is unchanged.
-    fn de_short_circuit(&self, value: &ParamExpr) -> Result<ParamExpr, TypeError> {
-        let mojito_types::param_expr::ParamKind::Op {
-            op: ParamOp::Cond,
-            operands,
-        } = value.kind()
-        else {
-            return Ok(value.clone());
-        };
-        let [condition, then_value, else_value] = operands.as_slice() else {
-            return Ok(value.clone());
-        };
-        let connective = if condition == else_value {
-            InfixOp::And
-        } else if condition == then_value {
-            InfixOp::Or
-        } else {
-            return Ok(value.clone());
-        };
-        let then_value = self.de_short_circuit(then_value)?;
-        let else_value = self.de_short_circuit(else_value)?;
-        self.param_context
-            .infix(connective, &then_value, &else_value)
+        de_short_circuit(self.ctx, value)
+            .and_then(|value| {
+                if holds {
+                    Ok(value)
+                } else {
+                    boolean::not(self.ctx, value)
+                }
+            })
+            .map(|value| conjuncts(self.ctx, value))
             .map_err(param_error)
     }
 
@@ -6726,22 +6693,18 @@ impl Checker<'_> {
     pub(super) fn validate_constraint_in_environment(
         &self,
         name: &str,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<(), TypeError> {
         let reason = match self.constraint_verdict(constraint, environment)? {
-            ConstraintVerdict::Proven => return Ok(()),
-            ConstraintVerdict::Residual(proposition) if self.assumptions_prove(&proposition) => {
+            Verdict::Proven => return Ok(()),
+            Verdict::Residual(proposition) if self.assumptions_prove(proposition) => {
                 return Ok(());
             }
-            ConstraintVerdict::Residual(_) => {
-                format!("{LACKING_EVIDENCE}cannot prove constraint '{constraint}'")
-            }
-            ConstraintVerdict::Disproven => match constraint.condition_and_message() {
-                (_, Some(message)) => format!("constraint failed: {message}"),
-                (violated, None) => super::generics::violated_constraint_reason(violated),
-            },
-        };
+            Verdict::Residual(_) => ConstraintFailure::Unproven(constraint),
+            Verdict::Disproven => ConstraintFailure::of_violated(self.ctx, constraint),
+        }
+        .reason(self.printer());
         Err(TypeError::BadCall {
             func: name.to_string(),
             reason,
@@ -6764,17 +6727,17 @@ impl Checker<'_> {
         };
         for clause in clauses.into_iter().flatten() {
             let constraint = self.compile_where_clause(clause)?;
-            let (condition, _) = constraint.condition_and_message();
             let residual =
-                match self.constraint_verdict(&constraint, &ConstraintEnvironment::default())? {
-                    ConstraintVerdict::Proven => continue,
-                    ConstraintVerdict::Residual(proposition)
-                        if self.assumptions_prove(&proposition) =>
-                    {
+                match self.constraint_verdict(constraint, &ConstraintEnvironment::default())? {
+                    Verdict::Proven => continue,
+                    Verdict::Residual(proposition) if self.assumptions_prove(proposition) => {
                         continue;
                     }
-                    ConstraintVerdict::Residual(_) => format!("({condition})"),
-                    ConstraintVerdict::Disproven => "False".to_string(),
+                    Verdict::Residual(_) => {
+                        let (condition, _) = condition_and_message(self.ctx, constraint);
+                        format!("({})", self.printer().source(condition))
+                    }
+                    Verdict::Disproven => "False".to_string(),
                 };
             let expected = self.lookup(name).map_or_else(
                 || name.to_string(),
@@ -6796,7 +6759,7 @@ impl Checker<'_> {
     pub(super) fn validate_declaration_constraint(
         &self,
         name: &str,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
     ) -> Result<(), TypeError> {
         self.validate_constraint_in_environment(name, constraint, &ConstraintEnvironment::default())
     }
@@ -6806,7 +6769,7 @@ impl Checker<'_> {
     /// (an overload, a conditional conformance) does not choose on it.
     pub(super) fn eval_generic_constraint(
         &self,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
     ) -> bool {
         self.constraint_verdict(constraint, environment)
@@ -6816,11 +6779,11 @@ impl Checker<'_> {
     /// The three-valued verdict of `constraint` under `environment`.
     pub(super) fn constraint_verdict(
         &self,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
-    ) -> Result<ConstraintVerdict, TypeError> {
+    ) -> Result<Verdict, TypeError> {
         self.constraint_proposition(constraint, environment)
-            .map(ConstraintVerdict::from)
+            .map(|proposition| Verdict::of(self.ctx, proposition))
             .map_err(param_error)
     }
 
@@ -6831,97 +6794,50 @@ impl Checker<'_> {
     /// three-valued `and`/`or`/`not`.
     fn constraint_proposition(
         &self,
-        constraint: &GenericConstraint,
+        constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
-    ) -> Result<ParamExpr, ParamError> {
-        use GenericConstraint::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains,
-            PackPredicate, Trivial, WithMessage,
+    ) -> Result<ParamKey, ParamError> {
+        let ctx = self.ctx;
+        let decided = |value| Ok(bool_constant(ctx, BoolDomain::Bool, value));
+        let joined = |op, left: ConstraintKey, right: ConstraintKey| {
+            let operands = [
+                self.constraint_proposition(left, environment)?,
+                self.constraint_proposition(right, environment)?,
+            ];
+            connective(ctx, op, &operands)
         };
-        let context = &self.param_context;
-        let unknown = || context.hole(HoleKind::Unknown, MetaTy::bool());
-        // A parameter bound to the wrong kind of argument decides the leaf
-        // false; only a parameter with no binding at all is unknown.
-        // A pack bound to another declaration's pack that is still a
-        // parameter (`Tuple[*Self.Ts]`): its elements are that pack's.
-        let forwarded = |param: &ParamRef| match environment.get(param) {
-            Some(PayloadTyArg::Ty(pack)) => {
-                Some(AstType(*pack)).filter(|pack| pack.is_pack_spread(self.ctx))
+        match constraint.get(ctx) {
+            ConstraintPayload::WithMessage { condition, .. }
+            | ConstraintPayload::Located {
+                clause: condition, ..
+            } => self.constraint_proposition(*condition, environment),
+            ConstraintPayload::Bool(value) => decided(*value),
+            ConstraintPayload::Not(inner) => {
+                boolean::not(ctx, self.constraint_proposition(*inner, environment)?)
             }
-            _ => None,
-        };
-        // A pack query's operand is a pack binder, or an inlined query's
-        // bound element list.
-        let pack =
-            |operand: &ConstraintOperand, holds: &dyn Fn(&[TypeHandle]) -> bool| match operand {
-                ConstraintOperand::Param(param) => match (
-                    environment
-                        .get(param)
-                        .and_then(|list| list.type_list_elements(self.ctx)),
-                    environment.get(param).is_some(),
-                ) {
-                    (Some(types), _) => context.boolean(holds(&types)),
-                    (None, true) if forwarded(param).is_some() => unknown(),
-                    (None, true) => context.boolean(false),
-                    (None, false) => unknown(),
-                },
-                operand => match self.constraint_value(operand, environment) {
-                    Some(list @ PayloadTyArg::Val(_))
-                        if let Some(types) = list.type_list_elements(self.ctx) =>
-                    {
-                        context.boolean(holds(&types))
-                    }
-                    Some(list @ PayloadTyArg::Val(_))
-                        if list.as_residual(self.ctx).is_none()
-                            || list.as_type_value(self.ctx).is_some() =>
-                    {
-                        context.boolean(false)
-                    }
-                    Some(PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. }) => {
-                        context.boolean(false)
-                    }
-                    Some(PayloadTyArg::Val(_)) | None => unknown(),
-                },
-            };
-        Ok(match constraint {
-            WithMessage(condition, _) | Located(condition, _) => {
-                self.constraint_proposition(condition, environment)?
-            }
-            Bool(value) => context.boolean(*value),
-            Not(value) => context.not(&self.constraint_proposition(value, environment)?)?,
-            And(left, right) => context.op(
-                ParamOp::BoolAnd,
-                &[
-                    self.constraint_proposition(left, environment)?,
-                    self.constraint_proposition(right, environment)?,
-                ],
-            )?,
-            Or(left, right) => context.op(
-                ParamOp::BoolOr,
-                &[
-                    self.constraint_proposition(left, environment)?,
-                    self.constraint_proposition(right, environment)?,
-                ],
-            )?,
+            ConstraintPayload::And(left, right) => joined(ParamOp::BoolAnd, *left, *right),
+            ConstraintPayload::Or(left, right) => joined(ParamOp::BoolOr, *left, *right),
             // Every element of a forwarded pack conforms when that pack's
             // bound or an enclosing `where` guarantees the trait; otherwise
             // nothing is known of them.
-            Conforms {
-                operand: ConstraintOperand::Values(list),
+            ConstraintPayload::Conforms {
+                operand: PayloadOperand::Values(lists),
                 trait_name,
-            } => match list.as_ref() {
-                ConstraintOperand::Param(param)
-                    if forwarded(param).is_some_and(|pack| self.conforms_to(pack, trait_name)) =>
+            } => match lists.as_slice() {
+                [PayloadOperand::Param(binder)]
+                    if (environment.forwarded(ctx, binder))
+                        .is_some_and(|pack| self.conforms_to(pack, trait_name)) =>
                 {
-                    context.boolean(true)
+                    decided(true)
                 }
-                list => pack(list, &|types| {
+                [list] => self.pack_proof(list, environment, &|types| {
                     types
                         .iter()
                         .all(|ty| self.conforms_to(AstType(*ty), trait_name))
                 }),
+                _ => self.unknown_proposition(),
             },
-            Conforms {
+            ConstraintPayload::Conforms {
                 operand,
                 trait_name,
             } => match self.constraint_value(operand, environment) {
@@ -6931,264 +6847,285 @@ impl Checker<'_> {
                     let ty = AstType(ty);
                     match self.conformance(ty, trait_name) {
                         Conformance::Unknown => match self.conformance_subject(ty) {
-                            Some(subject) => context.conforms(&subject, trait_name)?,
-                            None => context.boolean(false),
+                            Some(subject) => proposition::conforms(ctx, subject, trait_name),
+                            None => decided(false),
                         },
-                        answer => context.boolean(answer.is_proven()),
+                        answer => decided(answer.is_proven()),
                     }
                 }
-                Some(PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. }) => context.boolean(false),
-                None => unknown(),
+                Some(PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. }) => decided(false),
+                None => self.unknown_proposition(),
             },
-            Trivial(kind, operand) => match self.constraint_value(operand, environment) {
-                Some(PayloadTyArg::Ty(ty)) => {
-                    let ty = AstType(ty);
-                    let archetype = ty.isa::<ParamType>(self.ctx) && !ty.is_self_type(self.ctx);
-                    if self.is_trivially(*kind, ty) {
-                        context.boolean(true)
-                    } else if archetype && let Some(subject) = self.conformance_subject(ty) {
-                        // An archetype's triviality is unknown: its proposition.
-                        context.trivial(*kind, &subject)?
-                    } else {
-                        context.boolean(false)
+            ConstraintPayload::Trivial { lifecycle, operand } => {
+                match self.constraint_value(operand, environment) {
+                    Some(PayloadTyArg::Ty(ty)) => {
+                        let ty = AstType(ty);
+                        let archetype = ty.isa::<ParamType>(ctx) && !ty.is_self_type(ctx);
+                        if self.is_trivially(lifecycle.lifecycle(), ty) {
+                            decided(true)
+                        } else if archetype && let Some(subject) = self.conformance_subject(ty) {
+                            // An archetype's triviality is unknown: its proposition.
+                            proposition::trivial(ctx, *lifecycle, subject)
+                        } else {
+                            decided(false)
+                        }
                     }
+                    Some(_) => decided(false),
+                    None => self.unknown_proposition(),
                 }
-                Some(_) => context.boolean(false),
-                None => unknown(),
-            },
-            PackPredicate {
+            }
+            ConstraintPayload::PackPredicate {
                 operand,
                 predicate,
                 all,
-            } => pack(operand, &|types| {
-                let mut holds = types
-                    .iter()
-                    .map(|ty| self.eval_pack_predicate(predicate, AstType(*ty)));
-                if *all {
-                    holds.all(|held| held)
-                } else {
-                    holds.any(|held| held)
-                }
+            } => self.pack_proof(operand, environment, &|types| {
+                self.pack_predicate_holds(predicate, *all, types)
             }),
-            PackContains { operand, element } => {
+            ConstraintPayload::PackContains { operand, element } => {
                 match self.constraint_value(element, environment) {
-                    Some(PayloadTyArg::Ty(needle)) => pack(operand, &|types| {
-                        types.iter().any(|ty| same_type(self.ctx, *ty, needle))
-                    }),
-                    Some(_) => context.boolean(false),
-                    None => unknown(),
+                    Some(PayloadTyArg::Ty(needle)) => {
+                        self.pack_proof(operand, environment, &|types| {
+                            types.iter().any(|ty| same_type(ctx, *ty, needle))
+                        })
+                    }
+                    Some(_) => decided(false),
+                    None => self.unknown_proposition(),
                 }
             }
-            Eq(left, right) | Ne(left, right) => {
-                let equal = match (
-                    self.constraint_value(left, environment),
-                    self.constraint_value(right, environment),
-                ) {
-                    // A type over an open binder, a type argument or a type
-                    // node, is the same type as another only at the
-                    // instance, as upstream folds its type `eq` once both
-                    // sides are concrete.
-                    (Some(ref left), Some(ref right))
-                        if let (Some(left), Some(right)) = (
-                            argument_type(self.ctx, left),
-                            argument_type(self.ctx, right),
-                        ) && [left, right].iter().any(|ty| ty.is_symbolic(self.ctx)) =>
-                    {
-                        let shape = |ty| {
-                            (self.seam.ty(ty))
-                                .map(|ty| context.type_shape(ty))
-                                .map_err(ParamError::Unsupported)
-                        };
-                        context.identical(&shape(left)?, &shape(right)?)
-                    }
-                    (Some(left), Some(right)) if residual_values(self.ctx, &left, &right) => {
-                        context.infix(
-                            InfixOp::Eq,
-                            &self.bound_expr(&left)?,
-                            &self.bound_expr(&right)?,
-                        )?
-                    }
-                    (Some(left), Some(right)) => {
-                        context.boolean(ty_args_equal(&self.seam, &left, &right))
-                    }
-                    _ => unknown(),
-                };
-                if matches!(constraint, Ne(..)) {
-                    context.not(&equal)?
-                } else {
-                    equal
-                }
+            ConstraintPayload::Eq(left, right) => self.equality(left, right, environment),
+            ConstraintPayload::Ne(left, right) => {
+                boolean::not(ctx, self.equality(left, right, environment)?)
             }
-            Lt(left, right) | Le(left, right) | Gt(left, right) | Ge(left, right) => {
-                let op = match constraint {
-                    Lt(..) => InfixOp::Lt,
-                    Le(..) => InfixOp::Le,
-                    Gt(..) => InfixOp::Gt,
-                    _ => InfixOp::Ge,
-                };
-                match (
-                    self.constraint_value(left, environment),
-                    self.constraint_value(right, environment),
-                ) {
-                    (Some(left), Some(right)) if residual_values(self.ctx, &left, &right) => {
-                        context.infix(op, &self.bound_expr(&left)?, &self.bound_expr(&right)?)?
-                    }
-                    (Some(ref left), Some(ref right))
-                        if let (Some(left), Some(right)) = (
-                            self.seam.argument_constant(left),
-                            self.seam.argument_constant(right),
-                        ) =>
-                    {
-                        context.boolean(comparison_holds(op, &left, &right).unwrap_or(false))
-                    }
-                    (Some(_), Some(_)) => context.boolean(false),
-                    _ => unknown(),
-                }
+            ConstraintPayload::Lt(left, right) => {
+                self.ordering(InfixOp::Lt, (left, right), environment)
             }
-        })
+            ConstraintPayload::Le(left, right) => {
+                self.ordering(InfixOp::Le, (left, right), environment)
+            }
+            ConstraintPayload::Gt(left, right) => {
+                self.ordering(InfixOp::Gt, (left, right), environment)
+            }
+            ConstraintPayload::Ge(left, right) => {
+                self.ordering(InfixOp::Ge, (left, right), environment)
+            }
+        }
+    }
+
+    /// A proposition of which nothing is known, one with no other.
+    fn unknown_proposition(&self) -> Result<ParamKey, ParamError> {
+        let hole = self.param_context.hole(HoleKind::Unknown, MetaTy::bool());
+        self.seam.key(&hole).map_err(ParamError::Unsupported)
+    }
+
+    /// Whether the elements of the list `operand` pass `holds`: of a pack
+    /// binder's, or of an inlined query's bound element list. A parameter
+    /// bound to the wrong kind of argument decides it false; only one with no
+    /// binding at all, or bound to another declaration's pack that is still a
+    /// parameter, is unknown.
+    fn pack_proof(
+        &self,
+        operand: &PayloadOperand,
+        environment: &ConstraintEnvironment<'_>,
+        holds: &dyn Fn(&[TypeHandle]) -> bool,
+    ) -> Result<ParamKey, ParamError> {
+        let ctx = self.ctx;
+        let Some(list) = self.constraint_value(operand, environment) else {
+            return self.unknown_proposition();
+        };
+        if let Some(types) = list.type_list_elements(ctx) {
+            return Ok(bool_constant(ctx, BoolDomain::Bool, holds(&types)));
+        }
+        let open = match operand {
+            PayloadOperand::Param(binder) => environment.forwarded(ctx, binder).is_some(),
+            _ => list.as_residual(ctx).is_some() && list.as_type_value(ctx).is_none(),
+        };
+        if open {
+            self.unknown_proposition()
+        } else {
+            Ok(bool_constant(ctx, BoolDomain::Bool, false))
+        }
+    }
+
+    /// `left == right` at the bound arguments.
+    fn equality(
+        &self,
+        left: &PayloadOperand,
+        right: &PayloadOperand,
+        environment: &ConstraintEnvironment<'_>,
+    ) -> Result<ParamKey, ParamError> {
+        let ctx = self.ctx;
+        let (Some(left), Some(right)) = (
+            self.constraint_value(left, environment),
+            self.constraint_value(right, environment),
+        ) else {
+            return self.unknown_proposition();
+        };
+        // A type over an open binder, a type argument or a type node, is the
+        // same type as another only at the instance, as upstream folds its
+        // type `eq` once both sides are concrete.
+        if let (Some(left), Some(right)) = (argument_type(ctx, &left), argument_type(ctx, &right))
+            && [left, right].iter().any(|ty| ty.is_symbolic(ctx))
+        {
+            let (left, right) = (type_key(ctx, left.0), type_key(ctx, right.0));
+            return Ok(proposition::identical(ctx, left, right));
+        }
+        if residual_values(ctx, &left, &right) {
+            let (left, right) = (self.bound_key(&left)?, self.bound_key(&right)?);
+            return operator::infix(ctx, InfixOp::Eq, left, right);
+        }
+        let equal = ty_args_equal(ctx, &left, &right);
+        Ok(bool_constant(ctx, BoolDomain::Bool, equal))
+    }
+
+    /// `left op right` at the bound arguments, over an ordering `op`.
+    fn ordering(
+        &self,
+        op: InfixOp,
+        (left, right): (&PayloadOperand, &PayloadOperand),
+        environment: &ConstraintEnvironment<'_>,
+    ) -> Result<ParamKey, ParamError> {
+        let ctx = self.ctx;
+        let (Some(left), Some(right)) = (
+            self.constraint_value(left, environment),
+            self.constraint_value(right, environment),
+        ) else {
+            return self.unknown_proposition();
+        };
+        if residual_values(ctx, &left, &right) {
+            return operator::infix(ctx, op, self.bound_key(&left)?, self.bound_key(&right)?);
+        }
+        let holds = (left.as_constant(ctx))
+            .zip(right.as_constant(ctx))
+            .is_some_and(|(left, right)| {
+                scalar::comparison_holds(ctx, op, left, right).unwrap_or(false)
+            });
+        Ok(bool_constant(ctx, BoolDomain::Bool, holds))
     }
 
     pub(super) fn constraint_value(
         &self,
-        operand: &ConstraintOperand,
+        operand: &PayloadOperand,
         environment: &ConstraintEnvironment<'_>,
     ) -> Option<PayloadTyArg> {
+        let ctx = self.ctx;
         match operand {
-            ConstraintOperand::Param(param) => environment.get(param).cloned(),
-            ConstraintOperand::Value(value) => self.constant_argument(value.clone()).ok(),
+            PayloadOperand::Param(binder) => environment.get(binder).cloned(),
+            PayloadOperand::Value(value) => PayloadTyArg::constant(ctx, value.clone()).ok(),
             // A type over the clause's binders is the type at their
             // arguments (`Scalar[dtype]` at `dtype = DType.int` is `Int`),
             // with its member reads on a now-concrete subject closed
             // (`T.IteratorType[ao].Element` at `T = C` is `C`'s element).
-            ConstraintOperand::Type(ty) => {
-                let origins = OriginBindings::of_origins(environment.origin_bindings(self.ctx));
-                let ty = rewritten(&self.seam, ty, |ty| {
-                    Ok(replace_struct_origins(self.ctx, ty, &origins))
-                });
-                let replaced = mojito_types::types::replace_parameters(
-                    &self.param_context,
-                    &ty,
-                    &self.constraint_bindings(environment),
-                    0,
-                )
-                .unwrap_or(ty);
-                let ty = self.resolve_assoc_ty(self.asked(&replaced));
-                Some(PayloadTyArg::Ty(ty.0))
+            PayloadOperand::Type(ty) => {
+                let rebound = (environment.evaluator(ctx).rebound_type(ctx, *ty)).unwrap_or(*ty);
+                Some(PayloadTyArg::Ty(self.resolve_assoc_ty(AstType(rebound)).0))
             }
-            ConstraintOperand::PackLength(list) => self
-                .constraint_value(list, environment)?
-                .type_list_elements(self.ctx)
-                .and_then(|types| {
-                    self.constant_argument(CtValue::Int(types.len() as i64))
-                        .ok()
-                }),
-            ConstraintOperand::Values(list) => self.constraint_value(list, environment),
+            PayloadOperand::PackLength(lists) => {
+                let types = self
+                    .constraint_value(lists.first()?, environment)?
+                    .type_list_elements(ctx)?;
+                PayloadTyArg::constant(ctx, PayloadValue::Int(types.len() as i64)).ok()
+            }
+            PayloadOperand::Values(lists) => self.constraint_value(lists.first()?, environment),
             // Replacement binds the application's values and re-folds; what
-            // stays symbolic is returned residual.
-            ConstraintOperand::Expr(expression) => {
-                let context = &self.param_context;
-                let bindings = self.constraint_bindings(environment);
-                // As for a type argument, an opaque atom stays unfolded: the
-                // pin finds no evidence for `n // -2 == -4` even at `n = 7`
-                // (`assets/type_error/param_expr_where_unfolded_atom.mojo`).
+            // stays symbolic is returned residual. As for a type argument, an
+            // opaque atom stays unfolded: the pin finds no evidence for
+            // `n // -2 == -4` even at `n = 7`
+            // (`assets/type_error/param_expr_where_unfolded_atom.mojo`).
+            PayloadOperand::Expr(expression) => {
+                let replaced = (environment.evaluator(ctx))
+                    .rebound_param(ctx, *expression)
+                    .ok()?;
                 // A builtin call the clause recorded before its callee's
                 // body folded folds now, as upstream folds it where built;
                 // an operator atom inside any other operand stays unfolded.
-                let replaced = context.replace(expression, &bindings).ok()?;
-                let answered = match replaced.kind() {
-                    mojito_types::param_expr::ParamKind::Apply { function, args } => {
-                        self.builtin_application_value(function, args)
-                    }
-                    _ => None,
-                };
+                if let PayloadNode::Apply { function, args } = &replaced.get(ctx).node
+                    && let Some(answer) = self.applied_builtin(function, args)
+                {
+                    return self.constant_argument(answer).ok();
+                }
                 // A type operand is a type argument, as upstream's type
                 // `eq` compares two types.
-                match (replaced.as_type(), answered) {
-                    (Some(ty), _) => self.type_handle(ty).map(|ty| PayloadTyArg::Ty(ty.0)),
-                    (None, Some(answered)) => self.constant_argument(answered),
-                    (None, None) => self.value_argument(&replaced),
-                }
-                .ok()
+                let value = PayloadTyArg::value(ctx, replaced);
+                Some(value.as_type_value(ctx).map_or(value, PayloadTyArg::Ty))
             }
         }
     }
 
-    /// The replacement bindings of a constraint's environment: each bound
-    /// value binder's constant, by identity or, for an erased binder, by
-    /// name, and each bound type binder's type.
-    fn constraint_bindings(
-        &self,
-        environment: &ConstraintEnvironment<'_>,
-    ) -> mojito_types::param_expr::ParamBindings {
-        let mut bindings = mojito_types::param_expr::ParamBindings::new();
-        for (id, argument) in &environment.bound {
-            match argument {
-                PayloadTyArg::Val(_) => {
-                    if let Some(value) = self.seam.bound_value(argument) {
-                        match id.owner.strip_prefix(UNBOUND_BINDER_PREFIX) {
-                            Some(erased) => bindings.bind_name(erased, value),
-                            None => bindings.bind(id.clone(), value),
-                        }
-                    }
-                }
-                PayloadTyArg::Ty(ty) => {
-                    if let Ok(ty) = self.seam.ty(AstType(*ty)) {
-                        bindings.bind_type(id.clone(), ty);
-                    }
-                }
-                PayloadTyArg::Origin { .. } => {}
-            }
-        }
-        bindings
+    /// [`Self::builtin_application_value`] of an application as the dialects
+    /// hold it.
+    fn applied_builtin(&self, function: &str, args: &[ParamKey]) -> Option<CtValue> {
+        let args = (args.iter())
+            .map(|argument| self.seam.param(*argument))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        self.builtin_application_value(function, &args)
     }
 
     /// Evaluate a `TypeList` per-element predicate against one concrete
     /// element type.
-    fn eval_pack_predicate(
-        &self,
-        predicate: &mojito_types::types::PackPredicateRef,
-        ty: AstType,
-    ) -> bool {
+    fn eval_pack_predicate(&self, predicate: &PayloadPackPredicate, ty: AstType) -> bool {
         match predicate {
-            mojito_types::types::PackPredicateRef::Trivial(kind) => self.is_trivially(*kind, ty),
-            mojito_types::types::PackPredicateRef::Alias(name) => {
+            PayloadPackPredicate::Trivial(lifecycle) => {
+                self.is_trivially(lifecycle.lifecycle(), ty)
+            }
+            PayloadPackPredicate::Alias(name) => {
                 let Some((params, template)) = self.predicate_alias(name) else {
                     return false;
                 };
                 let params = params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
-                let ([only], Ok(ty)) = (params.params(), self.seam.ty(ty)) else {
+                let [only] = params.params() else {
                     return false;
                 };
-                let bindings = HashMap::from([(only.param_id(), ConstraintOperand::Type(ty))]);
+                let bindings = HashMap::from([(only.param_id(), PayloadOperand::Type(ty.0))]);
                 self.substitute_predicate(template, &bindings)
                     .is_ok_and(|constraint| {
-                        self.eval_generic_constraint(&constraint, &ConstraintEnvironment::default())
+                        self.eval_generic_constraint(constraint, &ConstraintEnvironment::default())
                     })
             }
         }
     }
 
+    /// Whether `predicate` holds of each of `types`, or of one unless `all`.
+    fn pack_predicate_holds(
+        &self,
+        predicate: &PayloadPackPredicate,
+        all: bool,
+        types: &[TypeHandle],
+    ) -> bool {
+        let mut held = types
+            .iter()
+            .map(|ty| self.eval_pack_predicate(predicate, AstType(*ty)));
+        if all {
+            held.all(|held| held)
+        } else {
+            held.any(|held| held)
+        }
+    }
+
     /// The type parameters of the open scopes, each the type its binder
     /// denotes.
-    fn open_type_binders(&self) -> Vec<(ParamRef, AstType)> {
+    fn open_type_binders(&self) -> Vec<(ParamId, AstType)> {
         self.param_scopes
             .borrow()
             .types
             .iter()
             .rev()
             .flat_map(HashMap::values)
-            .filter_map(|ty| Some((self.type_binder(ty.handle())?, ty.handle())))
+            .filter_map(|ty| {
+                let binder = ty.handle().type_binder(self.ctx)?;
+                Some((binder.param_id(), ty.handle()))
+            })
             .collect()
     }
 
     /// The type the type parameter `binder` denotes, found by its
     /// declaration among the open scopes' parameters and then the enclosing
     /// struct's, which `Self` binds.
-    pub(super) fn binder_type(&self, binder: &ParamRef) -> Option<AstType> {
+    pub(super) fn binder_type(&self, binder: &PayloadBinder) -> Option<AstType> {
         self.in_scope_type_binders()
             .into_iter()
-            .find(|(id, _)| *id == binder.id)
+            .find(|(id, _)| is_declared_by(binder, id))
             .map(|(_, ty)| ty)
     }
 
@@ -7196,11 +7133,7 @@ impl Checker<'_> {
     /// open scopes' parameters, innermost first, and then the enclosing
     /// struct's, as `Self` binds them.
     fn in_scope_type_binders(&self) -> Vec<(ParamId, AstType)> {
-        let mut binders: Vec<(ParamId, AstType)> = self
-            .open_type_binders()
-            .into_iter()
-            .map(|(binder, ty)| (binder.id, ty))
-            .collect();
+        let mut binders = self.open_type_binders();
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         for (index, param) in params.params().iter().enumerate() {
@@ -7215,42 +7148,46 @@ impl Checker<'_> {
 
     /// The binder of the type parameter a bare name denotes in the open
     /// scopes, if any.
-    fn type_binder_in_scope(&self, name: &str) -> Option<ParamRef> {
-        self.type_binder(self.lookup_tparam(name)?)
+    fn type_binder_in_scope(&self, name: &str) -> Option<PayloadBinder> {
+        self.lookup_tparam(name)?.type_binder(self.ctx)
     }
 
     /// The enclosing struct's binder `Self.<name>` names.
-    fn self_binder(&self, name: &str) -> ParamRef {
-        let mut binder = ParamRef::unbound(name);
+    fn self_binder(&self, name: &str) -> PayloadBinder {
         let params = self.self_params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
-        if let Some(param) = params.named(name.trim_start_matches('*')) {
-            // A type pack's name reads its list binder.
-            let list =
-                (params.list_of(self.ctx, param)).filter(|_| param.is_visible_type_pack(self.ctx));
-            binder.id = list.unwrap_or(param).param_id();
-        }
-        binder
+        let Some(param) = params.named(name.trim_start_matches('*')) else {
+            return PayloadBinder::from_ref(&ParamRef::unbound(name));
+        };
+        // A type pack's name reads its list binder.
+        let list =
+            (params.list_of(self.ctx, param)).filter(|_| param.is_visible_type_pack(self.ctx));
+        named_binder(list.unwrap_or(param), name)
     }
 
     /// The binder a bare name denotes in the open parameter scopes,
     /// innermost first: a type parameter, a value parameter, or a pack.
-    fn binder_in_scope(&self, name: &str) -> Option<ParamId> {
+    fn binder_in_scope(&self, name: &str) -> Option<PayloadBinder> {
         let spelling = name.trim_start_matches('*');
-        let declared = |expression: &ParamExpr| match expression.kind() {
-            mojito_types::param_expr::ParamKind::DeclRef(reference) => Some(reference.id.clone()),
-            _ => None,
+        let declared = |expression: &ParamExpr| {
+            expression
+                .as_decl_ref()
+                .map(|reference| reference.id.clone())
         };
         let scopes = self.param_scopes.borrow();
-        (0..scopes.types.len()).rev().find_map(|level| {
+        let id = (0..scopes.types.len()).rev().find_map(|level| {
             let types = &scopes.types[level];
             types
                 .get(spelling)
                 .or_else(|| types.get(&format!("*{spelling}")))
-                .and_then(|ty| Some(self.type_binder(ty.handle())?.id))
+                .and_then(|ty| Some(ty.handle().type_binder(self.ctx)?.param_id()))
                 .or_else(|| scopes.values.get(level)?.get(spelling).and_then(declared))
                 .or_else(|| scopes.packs.get(level)?.get(spelling).and_then(declared))
-        })
+        })?;
+        Some(PayloadBinder::from_ref(&ParamRef {
+            id,
+            name: name.into(),
+        }))
     }
 
     /// Whether a bare name denotes a variadic pack in the open parameter
@@ -7284,31 +7221,25 @@ impl Checker<'_> {
         &self,
         params: &DeclaredParams<'_>,
         expr: &Expr,
-    ) -> Result<GenericConstraint, TypeError> {
+    ) -> Result<ConstraintKey, TypeError> {
+        let compile = |expr| self.compile_declaration_proposition(params, expr);
         Ok(match &expr.kind {
-            ExprKind::Prefix(PrefixOp::Not, value) => GenericConstraint::Not(Box::new(
-                self.compile_declaration_proposition(params, value)?,
-            )),
-            ExprKind::Infix(InfixOp::And, left, right) => GenericConstraint::And(
-                Box::new(self.compile_declaration_proposition(params, left)?),
-                Box::new(self.compile_declaration_proposition(params, right)?),
-            ),
-            ExprKind::Infix(InfixOp::Or, left, right) => GenericConstraint::Or(
-                Box::new(self.compile_declaration_proposition(params, left)?),
-                Box::new(self.compile_declaration_proposition(params, right)?),
-            ),
+            ExprKind::Prefix(PrefixOp::Not, value) => {
+                self.stated(ConstraintPayload::Not(compile(value)?))
+            }
+            ExprKind::Infix(InfixOp::And, left, right) => {
+                self.stated(ConstraintPayload::And(compile(left)?, compile(right)?))
+            }
+            ExprKind::Infix(InfixOp::Or, left, right) => {
+                self.stated(ConstraintPayload::Or(compile(left)?, compile(right)?))
+            }
             _ => match pack_conformance_atom(expr) {
                 Some((pack, trait_name))
                     if let Some(list) = params.type_pack_list(self.ctx, pack) =>
                 {
                     self.check_trait_name(trait_name)?;
-                    GenericConstraint::conforms(
-                        ConstraintOperand::Values(Box::new(ConstraintOperand::Param(ParamRef {
-                            id: list.param_id(),
-                            name: pack.into(),
-                        }))),
-                        trait_name,
-                    )
+                    let list = PayloadOperand::Param(named_binder(list, pack));
+                    conforms(self.ctx, PayloadOperand::values(list), trait_name)
                 }
                 _ => self.compile_generic_constraint(expr)?,
             },
@@ -7337,37 +7268,28 @@ impl Checker<'_> {
     fn answer_member_reads(
         &self,
         ty: AstType,
-        subject_of: impl Fn(&ParamExpr) -> Option<AstType>,
+        subject_of: impl Fn(ParamKey) -> Option<AstType>,
     ) -> AstType {
-        struct Answer<'a, F> {
-            checker: &'a Checker<'a>,
-            subject_of: F,
-        }
-
-        impl<F: Fn(&ParamExpr) -> Option<AstType>> mojito_types::types::TyRewrite for Answer<'_, F> {
-            fn expr(
-                &mut self,
-                expr: &ParamExpr,
-            ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-                self.checker
-                    .param_context
-                    .answer_type_members(expr, &mut |shape, name, args| {
-                        Ok((self.subject_of)(shape).and_then(|subject| {
-                            self.checker.subject_value_member(subject, name, args)
-                        }))
-                    })
-            }
-        }
-
-        let mut answer = Answer {
-            checker: self,
-            subject_of,
+        let member = |shape: ParamKey, name: &str, args: &[ParamKey]| {
+            let Some(subject) = subject_of(shape) else {
+                return Ok(None);
+            };
+            let args = (args.iter())
+                .map(|argument| self.seam.param(*argument))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ParamError::Unsupported)?;
+            self.subject_value_member(subject, name, &args)
+                .map(|member| self.seam.key(&member))
+                .transpose()
+                .map_err(ParamError::Unsupported)
         };
-        // The declared types of the members read enter a `ParamExpr`'s meta-type.
-        (self.seam.ty(ty).ok())
-            .and_then(|held| mojito_types::types::rewrite_ty(&held, &mut answer).ok())
-            .and_then(|answered| self.seam.handle(&answered).ok())
-            .unwrap_or(ty)
+        let context = QueryEvaluationContext {
+            type_member: Some(&member),
+            ..QueryEvaluationContext::default()
+        };
+        let mut evaluator = ParameterEvaluator::new();
+        evaluator.set_evaluation_context(Some(&context));
+        evaluator.rebound_type(self.ctx, ty.0).map_or(ty, AstType)
     }
 
     /// The value member `field` of `subject` read at `args`: a member
@@ -7519,60 +7441,52 @@ impl Checker<'_> {
             }
         }
         self.bind_declared(&mut bindings, &view, &held_arguments)?;
+        bindings.set_evaluation_context(Some(self));
         let value = held(self.seam.key(value))?;
         let value = (bindings.rebound_param(self.ctx, value))
             .and_then(|rebound| folded(self.ctx, rebound))
             .map_err(param_error)?;
-        self.param_context
-            .answer_propositions(&held(self.seam.param(value))?, &mut |node| {
-                self.closed_proposition(node)
-            })
-            .map_err(param_error)
+        held(self.seam.param(value))
     }
 
     /// The answer to a `conforms_to`, `IsTrivially*`, or pack proposition
     /// whose subject is a closed type or a list of closed types, decided as
     /// the checker decides the spelled query; `None` for an open subject or
     /// any other node.
-    fn closed_proposition(&self, node: &ParamExpr) -> Option<bool> {
-        use mojito_types::param_expr::PackQuery;
-        let is_closed = |ty: &Ty| self.conformance_subject(self.asked(ty)).is_none();
-        let closed = |subject: &ParamExpr| subject.as_type().filter(|ty| is_closed(ty)).cloned();
-        match node.kind() {
-            ParamKind::Trivial { lifecycle, subject } => {
-                closed(subject).map(|ty| self.is_trivially(*lifecycle, self.asked(&ty)))
+    fn closed_proposition(&self, key: ParamKey) -> Option<bool> {
+        let ctx = self.ctx;
+        let is_closed = |ty: AstType| self.conformance_subject(ty).is_none();
+        let closed = |subject: ParamKey| {
+            (PayloadTyArg::Val(subject).as_type_value(ctx))
+                .map(AstType)
+                .filter(|ty| is_closed(*ty))
+        };
+        match &key.get(ctx).node {
+            PayloadNode::Trivial { lifecycle, subject } => {
+                closed(*subject).map(|ty| self.is_trivially(lifecycle.lifecycle(), ty))
             }
-            ParamKind::Conforms {
+            PayloadNode::Conforms {
                 subject,
                 trait_name,
-            } => match self.conformance(self.asked(&closed(subject)?), trait_name) {
+            } => match self.conformance(closed(*subject)?, trait_name) {
                 Conformance::Unknown => None,
                 answer => Some(answer.is_proven()),
             },
-            ParamKind::PackQuery { pack, query } => {
-                let types = pack
-                    .type_list_elements()
-                    .filter(|types| types.iter().all(is_closed))?;
+            PayloadNode::PackQuery { pack, query } => {
+                let types = list::known_types(ctx, *pack, None)
+                    .filter(|types| types.iter().all(|ty| is_closed(AstType(*ty))))?;
                 match query {
-                    PackQuery::Conforms(trait_name) => Some(
+                    PayloadPackQuery::Conforms(trait_name) => Some(
                         types
                             .iter()
-                            .all(|ty| self.conforms_to(self.asked(ty), trait_name)),
+                            .all(|ty| self.conforms_to(AstType(*ty), trait_name)),
                     ),
-                    PackQuery::Predicate { predicate, all } => {
-                        let mut holds = types
-                            .iter()
-                            .map(|ty| self.eval_pack_predicate(predicate, self.asked(ty)));
-                        Some(if *all {
-                            holds.all(|held| held)
-                        } else {
-                            holds.any(|held| held)
-                        })
+                    PayloadPackQuery::Predicate { predicate, all } => {
+                        Some(self.pack_predicate_holds(predicate, *all, &types))
                     }
-                    PackQuery::Contains(element) => {
-                        closed(element).map(|needle| types.contains(&needle))
-                    }
-                    PackQuery::Length | PackQuery::IndexOf(_) => None,
+                    PayloadPackQuery::Contains(element) => closed(*element)
+                        .map(|needle| types.iter().any(|ty| same_type(ctx, *ty, needle.0))),
+                    PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => None,
                 }
             }
             _ => None,
@@ -7825,17 +7739,23 @@ impl Checker<'_> {
     /// shared folder computes over that attribute. A literal construction
     /// ([`Self::literal_construction`]) still applies its dunder.
     fn struct_valued(&self, value: &ParamExpr) -> bool {
-        self.value_type(value).is_some_and(|ty| {
-            ty.non_pointer_struct(self.ctx).is_some()
-                && !ty.is_bool(self.ctx)
-                && !ty.is_numeric_literal(self.ctx)
-        })
+        self.value_type(value)
+            .is_some_and(|ty| self.compares_by_method(ty))
+    }
+
+    /// Whether two values of the type `ty` compare by an operator method of it
+    /// ([`Self::struct_valued`]).
+    fn compares_by_method(&self, ty: AstType) -> bool {
+        ty.non_pointer_struct(self.ctx).is_some()
+            && !ty.is_bool(self.ctx)
+            && !ty.is_numeric_literal(self.ctx)
     }
 
     /// Whether `operand` is a compile-time value of a struct type, whose
     /// comparison is its operator method's.
-    fn struct_valued_operand(&self, operand: &ConstraintOperand) -> bool {
-        matches!(operand, ConstraintOperand::Expr(value) if self.struct_valued(value))
+    fn struct_valued_operand(&self, operand: &PayloadOperand) -> bool {
+        matches!(operand, PayloadOperand::Expr(value)
+            if self.compares_by_method(AstType(value.get(self.ctx).ty)))
     }
 
     /// Whether `value` constructs a numeric literal (`type_of(exp)()` over
@@ -8036,14 +7956,9 @@ fn bool_i1_argument<'e>(
     }
 }
 
-fn conjuncts(proposition: &ParamExpr) -> Vec<ParamExpr> {
-    match proposition.kind() {
-        mojito_types::param_expr::ParamKind::Op {
-            op: ParamOp::BoolAnd,
-            operands,
-        } => operands.clone(),
-        _ => vec![proposition.clone()],
-    }
+fn conjuncts(ctx: &Context, proposition: ParamKey) -> Vec<ParamKey> {
+    boolean::nested(ctx, ParamOp::BoolAnd, proposition)
+        .map_or_else(|| vec![proposition], <[_]>::to_vec)
 }
 
 /// Whether the conjuncts `known` prove `goal`, upstream's `entailedBy`:
@@ -8052,46 +7967,88 @@ fn conjuncts(proposition: &ParamExpr) -> Vec<ParamExpr> {
 /// they negate (`not (c or i == j)` proves `i != j`). Canonical node
 /// identity is the whole proof of a leaf, and a known disjunction proves
 /// only itself: there is no solver behind it.
-fn entailed_by(known: &[&ParamExpr], goal: &ParamExpr) -> bool {
-    conjuncts(goal).iter().all(|conjunct| {
-        known.contains(&conjunct)
-            || disjuncts(conjunct)
+fn entailed_by(ctx: &Context, known: &[ParamKey], goal: ParamKey) -> bool {
+    conjuncts(ctx, goal).into_iter().all(|conjunct| {
+        known.iter().any(|known| same(ctx, *known, conjunct))
+            || disjuncts(ctx, conjunct)
                 .iter()
-                .any(|disjunct| entailed_by(known, disjunct))
-            || negated_operand(conjunct).is_some_and(|inner| {
-                let inner = conjuncts(inner);
-                let inner: Vec<&ParamExpr> = inner.iter().collect();
+                .any(|disjunct| entailed_by(ctx, known, *disjunct))
+            || negated_operand(ctx, conjunct).is_some_and(|inner| {
+                let inner = conjuncts(ctx, inner);
                 known
                     .iter()
-                    .filter_map(|known| negated_operand(known))
-                    .any(|refuted| entailed_by(&inner, refuted))
+                    .filter_map(|known| negated_operand(ctx, *known))
+                    .any(|refuted| entailed_by(ctx, &inner, refuted))
             })
     })
 }
 
 /// What a negation (`not x`, which is `x ^ True`) negates, `None` for any
 /// other proposition.
-fn negated_operand(proposition: &ParamExpr) -> Option<&ParamExpr> {
-    match proposition.kind() {
-        mojito_types::param_expr::ParamKind::Op {
-            op: ParamOp::BoolXor,
-            operands,
-        } => match operands.as_slice() {
-            [operand, constant] if constant.as_bool() == Some(true) => Some(operand),
-            _ => None,
-        },
+fn negated_operand(ctx: &Context, proposition: ParamKey) -> Option<ParamKey> {
+    match boolean::nested(ctx, ParamOp::BoolXor, proposition)? {
+        [operand, constant] if truth(ctx, *constant) == Some(true) => Some(*operand),
         _ => None,
     }
 }
 
 /// The operands of a disjunction, none for any other proposition.
-fn disjuncts(proposition: &ParamExpr) -> &[ParamExpr] {
-    match proposition.kind() {
-        mojito_types::param_expr::ParamKind::Op {
-            op: ParamOp::BoolOr,
-            operands,
-        } => operands,
-        _ => &[],
+fn disjuncts(ctx: &Context, proposition: ParamKey) -> &[ParamKey] {
+    boolean::nested(ctx, ParamOp::BoolOr, proposition).unwrap_or_default()
+}
+
+/// A short-circuit condition as the connective it folded from, as upstream's
+/// `deShortCircuitCond` reads it: `x and y` (`POC::Cond [x, y, x]`) is `y & x`
+/// and `x or y` (`POC::Cond [x, x, y]`) is `x | y`, each arm rewritten again.
+/// Any other value is unchanged.
+fn de_short_circuit(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
+    let Some([condition, then_value, else_value]) = boolean::nested(ctx, ParamOp::Cond, value)
+    else {
+        return Ok(value);
+    };
+    let op = if same(ctx, *condition, *else_value) {
+        ParamOp::BoolAnd
+    } else if same(ctx, *condition, *then_value) {
+        ParamOp::BoolOr
+    } else {
+        return Ok(value);
+    };
+    let arms = [
+        de_short_circuit(ctx, *then_value)?,
+        de_short_circuit(ctx, *else_value)?,
+    ];
+    connective(ctx, op, &arms)
+}
+
+/// The type parameter `ty` is, or any other type, as a parameter: its shape.
+pub(super) fn type_key(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    type_shape(ctx, ty, TypeType::get(ctx).into())
+}
+
+/// The operand the expression `key` is: a value when it is a constant, and a
+/// parameter when it reads one alone.
+pub(super) fn read_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
+    match &key.get(ctx).node {
+        PayloadNode::DeclRef(binder) => PayloadOperand::Param(binder.clone()),
+        _ => constant_operand(ctx, key),
+    }
+}
+
+/// The operand the expression `key` is: a value when it is a constant.
+fn constant_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
+    match key.get(ctx).node.as_constant() {
+        Some(value) => PayloadOperand::Value(value.clone()),
+        None => PayloadOperand::Expr(key),
+    }
+}
+
+/// The parameter `param` declares, spelled `name`.
+fn named_binder(param: &DeclaredParam<'_>, name: &str) -> PayloadBinder {
+    let (owner, slot) = param.id();
+    PayloadBinder {
+        owner: owner.to_string(),
+        slot,
+        name: name.to_string(),
     }
 }
 
@@ -8109,6 +8066,18 @@ fn argument_type(ctx: &Context, argument: &PayloadTyArg) -> Option<AstType> {
     (argument.as_type())
         .or_else(|| argument.as_type_value(ctx))
         .map(AstType)
+}
+
+/// What only the check's declarations answer of a parameter, upstream's
+/// `ParserEvaluationContext`: whether a proposition over closed types holds.
+impl ParameterEvaluationContext for Checker<'_> {
+    fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
+        let queries = QueryEvaluationContext {
+            proposition: Some(&|key| self.closed_proposition(key)),
+            ..QueryEvaluationContext::default()
+        };
+        queries.evaluate_context_specific(ctx, key)
+    }
 }
 
 /// The arguments a constraint is judged under, each under the identity of
@@ -8173,8 +8142,41 @@ impl<'a> ConstraintEnvironment<'a> {
         }
     }
 
-    pub(super) fn get(&self, reference: &ParamRef) -> Option<&'a PayloadTyArg> {
-        self.bound.get(&reference.id).copied()
+    pub(super) fn get(&self, binder: &PayloadBinder) -> Option<&'a PayloadTyArg> {
+        self.bound.get(&binder.param_id()).copied()
+    }
+
+    /// The pack `binder` is bound to, when that is another declaration's pack
+    /// that is still a parameter (`Tuple[*Self.Ts]`): the elements of the one
+    /// are the other's.
+    fn forwarded(&self, ctx: &Context, binder: &PayloadBinder) -> Option<AstType> {
+        (self.get(binder)?.as_type())
+            .map(AstType)
+            .filter(|pack| pack.is_pack_spread(ctx))
+    }
+
+    /// What replaces each parameter a type or an expression names by its
+    /// argument. A forwarded pack ([`Self::forwarded`]) stays as it is named.
+    fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
+        let mut evaluator = ParameterEvaluator::new();
+        for (id, argument) in &self.bound {
+            let slot = id.slot as u64;
+            match argument {
+                PayloadTyArg::Val(_) => {
+                    if let Some(value) = argument.bound_value(ctx) {
+                        evaluator.set_decl_binding(&id.owner, slot, value);
+                    }
+                }
+                PayloadTyArg::Ty(ty) if !AstType(*ty).is_pack_spread(ctx) => {
+                    evaluator.set_type_binding(ctx, (&id.owner, slot), *ty);
+                }
+                PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => {}
+            }
+        }
+        for (slot, origin) in self.origin_bindings(ctx) {
+            evaluator.set_origin_binding(slot.0, origin);
+        }
+        evaluator
     }
 
     /// The origin each unambiguously bound origin binder takes, by slot.
@@ -8203,11 +8205,11 @@ impl<'a> ConstraintEnvironment<'a> {
 /// A recognized `TypeList` receiver expression in a constraint position.
 pub(super) enum TypeListReceiver {
     /// The pack adapter `TypeList[Ts.values]()`, naming the pack parameter.
-    Pack(ParamRef),
+    Pack(PayloadBinder),
     /// The concrete constructor `TypeList.of[...]()`, with resolved elements.
-    Concrete(Vec<Ty>),
+    Concrete(Vec<TypeHandle>),
     /// A list computed from packs still open: a reversal or a concatenation.
-    Derived(ParamExpr),
+    Derived(ParamKey),
 }
 
 /// The pack a `.values` projection names: `Ts.values` (a `def`'s own pack)
@@ -8251,32 +8253,14 @@ pub(super) fn assoc_param_kind(param: &mojito_ast::ast::TypeParam) -> AssocParam
 
 /// The receiver a parameter list is: its closed elements, the pack it
 /// names, or the computed list itself.
-fn type_list_receiver(list: ParamExpr) -> TypeListReceiver {
-    let closed = match list.as_constant() {
-        Some(CtValue::Tuple(values)) => values
-            .iter()
-            .map(|value| match value {
-                CtValue::Type(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>(),
-        _ => None,
-    };
-    match (closed, list.kind()) {
-        (Some(types), _) => TypeListReceiver::Concrete(types),
-        (None, mojito_types::param_expr::ParamKind::DeclRef(pack)) => {
-            TypeListReceiver::Pack(pack.clone())
+fn type_list_receiver(ctx: &Context, list: ParamKey) -> TypeListReceiver {
+    match &list.get(ctx).node {
+        PayloadNode::DeclRef(pack) => TypeListReceiver::Pack(pack.clone()),
+        PayloadNode::Constant(_) if let Some(types) = list::known_types(ctx, list, None) => {
+            TypeListReceiver::Concrete(types)
         }
-        (None, _) => TypeListReceiver::Derived(list),
+        _ => TypeListReceiver::Derived(list),
     }
-}
-
-/// The rejection of a per-element query over a list computed from packs
-/// still open.
-fn derived_list_query(list: &ParamExpr, query: &str) -> TypeError {
-    TypeError::Unsupported(format!(
-        "TypeList.{query} over the computed list '{list}' whose packs are still parameters"
-    ))
 }
 
 /// A raw origin of type `found` read as a compile-time value, which has no
@@ -8301,57 +8285,63 @@ enum AnnotationFailure {
 /// false. Pack projections are rejected here, since an application's
 /// substitution binds no pack.
 fn validate_predicate_params(
-    constraint: &GenericConstraint,
-    declared: &HashSet<ParamId>,
+    ctx: &Context,
+    constraint: ConstraintKey,
+    declared: &DeclaredParams<'_>,
 ) -> Result<(), TypeError> {
-    use GenericConstraint::{
-        And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains, PackPredicate,
-        Trivial, WithMessage,
-    };
-    let check_param = |param: &ParamRef| {
-        if declared.contains(&param.id) {
-            Ok(())
-        } else {
-            Err(TypeError::Unsupported(format!(
-                "a Bool-bodied comptime alias may reference only its own parameters \
-                 ('{param}' is not declared)"
-            )))
+    let check_operand = |operand: &PayloadOperand| match operand {
+        PayloadOperand::Param(binder) => {
+            let id = binder.param_id();
+            if (declared.params().iter()).any(|param| param.has_id(&id)) {
+                Ok(())
+            } else {
+                Err(undeclared_read(binder))
+            }
         }
-    };
-    let check_operand = |operand: &ConstraintOperand| match operand {
-        ConstraintOperand::Param(param) => check_param(param),
-        ConstraintOperand::Value(_) | ConstraintOperand::Type(_) => Ok(()),
-        ConstraintOperand::PackLength(_) | ConstraintOperand::Values(_) => Err(
-            TypeError::Unsupported("a pack projection in a Bool-bodied comptime alias".to_string()),
-        ),
-        ConstraintOperand::Expr(_) => Err(TypeError::Unsupported(
+        PayloadOperand::Value(_) | PayloadOperand::Type(_) => Ok(()),
+        PayloadOperand::PackLength(_) | PayloadOperand::Values(_) => Err(TypeError::Unsupported(
+            "a pack projection in a Bool-bodied comptime alias".to_string(),
+        )),
+        PayloadOperand::Expr(_) => Err(TypeError::Unsupported(
             "an arithmetic operand in a Bool-bodied comptime alias".to_string(),
         )),
     };
-    match constraint {
-        WithMessage(inner, _) | Located(inner, _) | Not(inner) => {
-            validate_predicate_params(inner, declared)
+    match constraint.get(ctx) {
+        ConstraintPayload::WithMessage {
+            condition: inner, ..
         }
-        And(left, right) | Or(left, right) => {
-            validate_predicate_params(left, declared)?;
-            validate_predicate_params(right, declared)
+        | ConstraintPayload::Located { clause: inner, .. }
+        | ConstraintPayload::Not(inner) => validate_predicate_params(ctx, *inner, declared),
+        ConstraintPayload::And(left, right) | ConstraintPayload::Or(left, right) => {
+            validate_predicate_params(ctx, *left, declared)?;
+            validate_predicate_params(ctx, *right, declared)
         }
-        Conforms { operand, .. } => check_operand(operand),
-        PackPredicate { .. } | PackContains { .. } => Err(TypeError::Unsupported(
-            "a pack projection in a Bool-bodied comptime alias".to_string(),
-        )),
-        Trivial(_, operand) => check_operand(operand),
-        Eq(left, right)
-        | Ne(left, right)
-        | Lt(left, right)
-        | Le(left, right)
-        | Gt(left, right)
-        | Ge(left, right) => {
+        ConstraintPayload::PackPredicate { .. } | ConstraintPayload::PackContains { .. } => Err(
+            TypeError::Unsupported("a pack projection in a Bool-bodied comptime alias".to_string()),
+        ),
+        ConstraintPayload::Conforms { operand, .. }
+        | ConstraintPayload::Trivial { operand, .. } => check_operand(operand),
+        ConstraintPayload::Eq(left, right)
+        | ConstraintPayload::Ne(left, right)
+        | ConstraintPayload::Lt(left, right)
+        | ConstraintPayload::Le(left, right)
+        | ConstraintPayload::Gt(left, right)
+        | ConstraintPayload::Ge(left, right) => {
             check_operand(left)?;
             check_operand(right)
         }
-        Bool(_) => Ok(()),
+        ConstraintPayload::Bool(_) => Ok(()),
     }
+}
+
+/// The error of a predicate alias's body that reads `binder`, which the alias
+/// does not declare.
+fn undeclared_read(binder: &PayloadBinder) -> TypeError {
+    TypeError::Unsupported(format!(
+        "a Bool-bodied comptime alias may reference only its own parameters \
+         ('{}' is not declared)",
+        binder.name
+    ))
 }
 
 /// The pack and trait of `Ts.all_conforms_to[Trait]()` (or `Self.Ts…`), read

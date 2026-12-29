@@ -389,7 +389,8 @@ pub enum PayloadLifecycle {
 }
 
 impl PayloadLifecycle {
-    pub(crate) const fn from_lifecycle(lifecycle: TrivialLifecycle) -> Self {
+    /// The lifecycle as the dialects hold it.
+    pub const fn from_lifecycle(lifecycle: TrivialLifecycle) -> Self {
         match lifecycle {
             TrivialLifecycle::Movable => Self::Movable,
             TrivialLifecycle::Copyable => Self::Copyable,

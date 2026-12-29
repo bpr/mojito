@@ -440,7 +440,7 @@ impl Checker<'_> {
                         .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
-                    availability_failure = Some(failure.reason());
+                    availability_failure = Some(failure.reason(self.printer()));
                 }
                 continue;
             }

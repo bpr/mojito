@@ -1474,45 +1474,6 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3776 A `where` clause is a `GenericConstraint` the checker proves**
-
-  Slice W7.18b of `docs/pliron-backend-pivot-plan.md`.
-  - `GenericConstraint` and `ConstraintOperand` become `ConstraintKey`,
-    `ConstraintPayload`, and `PayloadOperand` (`kgen/pog.rs`).
-    `Checker::assumptions` holds `ParamKey`s, deduplicated by `order::same`.
-  - The `Checker` becomes a `ParameterEvaluationContext`: `closed_proposition`
-    and `answer_member_reads` are a `QueryEvaluationContext`'s answers. The
-    model is `InstanceContext` (`native/mono/evaluator.rs`).
-  - Sites in `constraints.rs`: the clause compiler (`compile_condition` to
-    `method_propositions`), the proof (`assumed_conjuncts` to
-    `reject_generator_dependence`, `closed_proposition`, `conjuncts`,
-    `entailed_by`, `negated_operand`, `disjuncts`), `type_list_receiver`,
-    `derived_list_query`, and `validate_predicate_params`.
-  - Sites in `traits.rs`: `verify_conformance`, `ct_member_satisfies`,
-    `conforms_to_under_assumption`, `binder_fact`,
-    `trivial_lifecycle_conditions`, `conformance_condition`,
-    `constraint_implies`, and `generator_witnesses`.
-  - Sites in `comptime_validation.rs`: `check_comptime_assert`, `check_ct_bool`,
-    `evaluated_condition`, `fold_closed_constraint`, `collect_arm_assumptions`,
-    `member_list_traits`, and `constraint_is_closed`.
-  - Other sites: `overload_support.rs` (`constraint_implies_by`,
-    `fold_constraint_conjunction`, `same_proposition`), `declarations.rs`
-    (`trait_param_default`, `compile_callable_default`,
-    `method_where_assumptions`), `operators.rs` (`record_instance_constraint`),
-    `traits_support.rs` (`rebind_slots`, `canonical_availability`),
-    `param_lists.rs` (`clauses`, `bound_expr`), and `origins/exclusivity.rs`
-    (`any_proven_unequal`).
-  - `constraint_bindings` binds an erased parameter by name
-    (`UNBOUND_BINDER_PREFIX`), and needs an identity to bind.
-  - `mojito-dialect` still needs a public form of `short_circuit` and of a
-    `SIMD` comparison by predicate.
-  - Not part of it: upstream's clause is one boolean attribute (R3072), and a
-    lowered declaration keeps its Rust clause (R3762).
-  - Done when no file of `mojito-checker` but `interface.rs` names
-    `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3777 The checker compiles a parameter expression to a `ParamExpr`**
 
   Slice W7.18c of `docs/pliron-backend-pivot-plan.md`.
@@ -1534,11 +1495,11 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - `interface.rs` writes a struct's members and an alias's body as package
     rows. They become `ParamKey`s of the package's type section, and
     `PACKAGE_FORMAT` goes up by one.
-  - `mojito-dialect` still needs public forms of the infix constructors,
-    `bool_of_i1` and its inverse, `scalar_from_storage`, and `typed_constant`.
+  - `mojito-dialect` still needs public forms of `bool_of_i1` and its inverse,
+    `scalar_from_storage`, and `typed_constant`.
   - Done when no scope or declaration table holds a `ParamExpr`, and
     `constraints.rs` and `annotations.rs` do not name it.
-  - Depends on R3776 (W7.18b).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3778 The checker applies, reflects, and records `ParamExpr`s**

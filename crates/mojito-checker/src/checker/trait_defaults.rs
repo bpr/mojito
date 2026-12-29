@@ -669,7 +669,7 @@ impl Checker<'_> {
             if self.method_satisfies_requirement_under(
                 own,
                 &want,
-                assumption.as_ref(),
+                assumption,
                 method == "__next__",
             )? {
                 return Ok(true);
@@ -807,7 +807,7 @@ impl Checker<'_> {
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
                 ref_result: sig.ref_result(self.ctx),
-                availability: sig.availability.clone(),
+                availability: self.declared_clauses(&sig.availability)?,
                 ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },
@@ -959,7 +959,7 @@ impl Checker<'_> {
             .replace(self.enclosing_type_params.len());
         let mut assumptions = Vec::new();
         for gate in &signature.availability {
-            self.guaranteed_facts(gate, &mut assumptions);
+            self.guaranteed_facts(*gate, &mut assumptions);
         }
         let declared = signature.declared.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);

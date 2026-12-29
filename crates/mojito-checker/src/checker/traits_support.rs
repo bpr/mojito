@@ -5,14 +5,14 @@ use super::overload_support::explicit_parameter_names;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
+use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
-use mojito_dialect::kgen::param::{ParamPayload, PayloadBinder, PayloadNode, order};
+use mojito_dialect::kgen::param::{ParamPayload, PayloadBinder, PayloadNode, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
     OriginParamId, PayloadSeg, TypedOrigin, binder_origin, root_and_path, substitute_implicit,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
-use mojito_types::param_expr::fold::comparison_holds;
 
 /// Compose inherited associated-member requirements, as upstream merges
 /// two traits' declarations of one member. Unparameterized type-valued
@@ -63,34 +63,31 @@ pub(super) fn merge_associated_requirement(
 /// slot by slot, as a conformer's member restates a requirement's clause
 /// over its own parameters, names aside.
 pub(super) fn rebind_slots(
-    seam: &Seam<'_>,
-    constraint: &GenericConstraint,
+    ctx: &Context,
+    constraint: ConstraintKey,
     from_owner: &str,
     to: &DeclaredParams<'_>,
-) -> GenericConstraint {
+) -> ConstraintKey {
     let renamed: SolvedValues = (to.params().iter())
         .map(|target| {
             let id = ParamId::new(from_owner, target.param_id().slot);
-            (id, target.read(seam.ctx()))
+            (id, target.read(ctx))
         })
         .collect();
-    let binder = |reference: &ParamRef| match (to.params().iter())
-        .map(|target| (target.param_id(), target))
-        .find(|(id, _)| id.slot == reference.id.slot)
-    {
-        Some((id, target)) if *reference.id.owner == *from_owner => ParamRef {
-            id,
-            name: target.pog.name.as_str().into(),
-        },
-        _ => reference.clone(),
+    let binder = |binder: &PayloadBinder| {
+        (binder.owner == from_owner)
+            .then(|| (to.params().iter()).find(|target| target.id().1 == binder.slot))
+            .flatten()
+            .map(|target| {
+                let (owner, slot) = target.id();
+                PayloadBinder {
+                    owner: owner.to_string(),
+                    slot,
+                    name: target.pog.name.clone(),
+                }
+            })
     };
-    let operand = |operand: &ConstraintOperand| match operand {
-        ConstraintOperand::Expr(expr) => {
-            ConstraintOperand::Expr(rebound_operand(seam, expr, &renamed))
-        }
-        other => other.clone(),
-    };
-    constraint.map(&binder, &operand)
+    rebound_clause(ctx, constraint, &binder, &renamed)
 }
 
 /// A generator's result type `result`, stated over the binders `from`,
@@ -115,11 +112,11 @@ pub(super) fn rebind_generator_result(
 /// Whether two compile-time arguments are equal: values as the one folder
 /// compares them, and a value it does not compare (a tuple, a frozen struct)
 /// structurally.
-pub(super) fn ty_args_equal(seam: &Seam<'_>, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
-    (seam.argument_constant(left))
-        .zip(seam.argument_constant(right))
-        .and_then(|(left, right)| comparison_holds(InfixOp::Eq, &left, &right))
-        .unwrap_or_else(|| same_argument(seam.ctx(), left, right))
+pub(super) fn ty_args_equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
+    (left.as_constant(ctx))
+        .zip(right.as_constant(ctx))
+        .and_then(|(left, right)| scalar::comparison_holds(ctx, InfixOp::Eq, left, right))
+        .unwrap_or_else(|| same_argument(ctx, left, right))
 }
 
 /// Whether resolved signatures `a` and `b` are one member of a struct's
@@ -388,33 +385,18 @@ pub(super) fn ref_return_within_subtree(
 /// position, as [`canonical_own_binder_reads`] names them in its signature: a
 /// binder an operand's expression reads (`d.is_floating_point()`) as well
 /// as a bare one.
-pub(super) fn canonical_availability(
-    seam: &Seam<'_>,
-    method: &MethodSig,
-) -> Vec<GenericConstraint> {
-    let params = method.declared.generator(seam.ctx());
-    let params = DeclaredParams::new(seam.ctx(), &params);
-    let canonical_id = |index| ParamId::new(mojito_types::types::CONTRACT_BINDER_OWNER, index);
-    let canonical = |reference: &ParamRef| {
-        (params.arguments_params())
-            .position(|param| param.has_id(&reference.id))
-            .map_or_else(
-                || reference.clone(),
-                |index| ParamRef {
-                    id: canonical_id(index),
-                    name: format!("${index}").into(),
-                },
-            )
+pub(super) fn canonical_availability(ctx: &Context, method: &MethodSig) -> Vec<ConstraintKey> {
+    let params = method.declared.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
+    let canonical = |binder: &PayloadBinder| {
+        (0u64..)
+            .zip(params.arguments_params())
+            .find(|(_, param)| param.is(binder))
+            .map(|(slot, _)| positional_binder(slot))
     };
-    let renamed = canonical_binder_refs(seam.ctx(), &params);
-    let operand = |operand: &ConstraintOperand| match operand {
-        ConstraintOperand::Expr(expr) => {
-            ConstraintOperand::Expr(rebound_operand(seam, expr, &renamed))
-        }
-        other => other.clone(),
-    };
+    let renamed = canonical_binder_refs(ctx, &params);
     (method.availability.iter())
-        .map(|constraint| constraint.map(&canonical, &operand))
+        .map(|constraint| rebound_clause(ctx, *constraint, &canonical, &renamed))
         .collect()
 }
 
@@ -565,11 +547,7 @@ fn canonical_binder_refs(ctx: &Context, params: &DeclaredParams<'_>) -> SolvedVa
     for (slot, param) in (0u64..).zip(params.arguments_params()) {
         // Its type may read the binders before it (`n: StringLiteral[value]`).
         let ty = renamed.rebound_type(ctx, AstType(param.value_type(ctx))).0;
-        let node = PayloadNode::DeclRef(PayloadBinder {
-            owner: mojito_types::types::CONTRACT_BINDER_OWNER.to_string(),
-            slot,
-            name: format!("${slot}"),
-        });
+        let node = PayloadNode::DeclRef(positional_binder(slot));
         renamed.bind(
             param.param_id(),
             Uniqued::new(ctx, ParamPayload { ty, node }),
@@ -578,15 +556,45 @@ fn canonical_binder_refs(ctx: &Context, params: &DeclaredParams<'_>) -> SolvedVa
     renamed
 }
 
-/// `operand` with each solved parameter in it bound, and `operand` itself
-/// where the evaluator refuses.
+/// The binder [`canonical_binder_refs`] names an argument binder at `slot` by.
+fn positional_binder(slot: u64) -> PayloadBinder {
+    PayloadBinder {
+        owner: mojito_types::types::CONTRACT_BINDER_OWNER.to_string(),
+        slot,
+        name: format!("${slot}"),
+    }
+}
+
+/// `clause` with each binder an operand is renamed by `binder`, and each
+/// parameter an operand's expression reads bound by `solved`.
+fn rebound_clause(
+    ctx: &Context,
+    clause: ConstraintKey,
+    binder: &dyn Fn(&PayloadBinder) -> Option<PayloadBinder>,
+    solved: &SolvedValues,
+) -> ConstraintKey {
+    let Ok(rebound) = map_operands(ctx, clause, &mut |operand| {
+        Ok::<_, std::convert::Infallible>(match operand {
+            PayloadOperand::Param(reference) => {
+                PayloadOperand::Param(binder(reference).unwrap_or_else(|| reference.clone()))
+            }
+            PayloadOperand::Expr(expr) => PayloadOperand::Expr(rebound_key(ctx, *expr, solved)),
+            other => other.clone(),
+        })
+    });
+    rebound
+}
+
+/// `key` with each solved parameter in it bound, and `key` itself where the
+/// evaluator refuses.
+fn rebound_key(ctx: &Context, key: ParamKey, solved: &SolvedValues) -> ParamKey {
+    (solved.evaluator(ctx).rebound_param(ctx, key)).unwrap_or(key)
+}
+
+/// [`rebound_key`] of a Rust `operand`.
 fn rebound_operand(seam: &Seam<'_>, operand: &ParamExpr, solved: &SolvedValues) -> ParamExpr {
     (seam.key(operand).ok())
-        .and_then(|key| {
-            (solved.evaluator(seam.ctx()))
-                .rebound_param(seam.ctx(), key)
-                .ok()
-        })
+        .map(|key| rebound_key(seam.ctx(), key, solved))
         .and_then(|key| seam.param(key).ok())
         .unwrap_or_else(|| operand.clone())
 }

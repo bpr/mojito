@@ -649,7 +649,7 @@ impl Checker<'_> {
         method: &Method,
         declared: TableParams,
         all_types: &[Ty],
-        availability: Vec<GenericConstraint>,
+        availability: TableClauses,
     ) -> Result<MethodSig, TypeError> {
         let error = self.declared_error(method.raises, method.raises_type.as_ref())?;
         let collectors = Collectors::of(&method.params, method.keyword_only, all_types);
@@ -1754,15 +1754,19 @@ impl Checker<'_> {
             .map(|condition| {
                 self.compile_where_clause(condition).map(|clause| {
                     let location = condition.source_span().without_syntax();
-                    GenericConstraint::Located(Box::new(clause), location)
+                    self.stated(ConstraintPayload::Located {
+                        clause,
+                        file: location.source.unwrap_or_default(),
+                        start: location.span.0 as u64,
+                        end: location.span.1 as u64,
+                    })
                 })
             })
             .collect();
         self.pop_param_scope();
         let checked = checked?;
         for constraint in compiled? {
-            let clause = held(self.seam.clause(&constraint))?;
-            if !list.declare_clause(self.ctx, clause) {
+            if !list.declare_clause(self.ctx, constraint) {
                 return Err(TypeError::Unsupported(
                     "a function-type 'where' clause requires a def[...] parameter list".to_string(),
                 ));
@@ -2013,7 +2017,7 @@ impl Checker<'_> {
         &self,
         m: &Method,
         reading_arguments: bool,
-    ) -> Result<Vec<(usize, GenericConstraint)>, TypeError> {
+    ) -> Result<Vec<(usize, ConstraintKey)>, TypeError> {
         let arguments = method_arguments(m);
         m.where_clauses
             .iter()
@@ -2041,8 +2045,8 @@ impl Checker<'_> {
     pub(super) fn method_where_assumptions(
         &self,
         m: &Method,
-        availability: &[GenericConstraint],
-    ) -> Vec<ParamExpr> {
+        availability: &[ConstraintKey],
+    ) -> Vec<ParamKey> {
         let arguments = method_arguments(m);
         let mut facts = Vec::new();
         for (index, constraint) in availability.iter().enumerate() {
@@ -2052,7 +2056,7 @@ impl Checker<'_> {
                     .any(|name| arguments.contains(&name.as_str()))
             });
             if !reads_argument {
-                self.guaranteed_facts(constraint, &mut facts);
+                self.guaranteed_facts(*constraint, &mut facts);
             }
         }
         facts
@@ -2065,7 +2069,7 @@ impl Checker<'_> {
         &mut self,
         declaration: &str,
         m: &Method,
-    ) -> Result<Option<GenericConstraint>, TypeError> {
+    ) -> Result<Option<ConstraintKey>, TypeError> {
         match super::comptime_validation::synthesized_gate(m) {
             Some(trait_name) => self.conformance_availability(declaration, trait_name),
             None => Ok(None),
@@ -3438,7 +3442,7 @@ impl Checker<'_> {
             .err()
             .map(|failure| TypeError::BadCall {
                 func: name.to_string(),
-                reason: failure.reason(),
+                reason: failure.reason(self.printer()),
             })
     }
 

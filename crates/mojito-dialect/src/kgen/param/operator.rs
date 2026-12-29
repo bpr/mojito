@@ -17,7 +17,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_ast::ast::Dtype;
+use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 use mojito_types::param_expr::domain::IntDomain;
@@ -114,6 +114,46 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
         ) => literal::literal_attribute(ctx, op, *literal),
         _ => Err(arity(op, operands)),
     }
+}
+
+/// `left op right` of a source operator.
+///
+/// The swapped and negated comparisons lower to the primitive set here, so no
+/// operator of [`ParamOp`] is a `!=`, a `>`, or a `>=`.
+pub fn infix(
+    ctx: &Context,
+    op: InfixOp,
+    left: ParamKey,
+    right: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let op = match op {
+        InfixOp::Add => ParamOp::Add,
+        InfixOp::Sub => ParamOp::Sub,
+        InfixOp::Mul => ParamOp::Mul,
+        InfixOp::Div => ParamOp::Div,
+        InfixOp::FloorDiv => ParamOp::FloorDiv,
+        InfixOp::Mod => ParamOp::Mod,
+        InfixOp::Pow => ParamOp::Pow,
+        InfixOp::Shl => ParamOp::Shl,
+        InfixOp::Shr => ParamOp::Shr,
+        InfixOp::BitAnd => ParamOp::BitAnd,
+        InfixOp::BitOr => ParamOp::BitOr,
+        InfixOp::BitXor => ParamOp::BitXor,
+        InfixOp::Eq => ParamOp::Eq,
+        InfixOp::Ne => return boolean::not(ctx, get(ctx, ParamOp::Eq, &[left, right])?),
+        InfixOp::Lt => ParamOp::Lt,
+        InfixOp::Le => ParamOp::Le,
+        InfixOp::Gt => return get(ctx, ParamOp::Lt, &[right, left]),
+        InfixOp::Ge => return get(ctx, ParamOp::Le, &[right, left]),
+        InfixOp::And => ParamOp::BoolAnd,
+        InfixOp::Or => ParamOp::BoolOr,
+        InfixOp::MatMul | InfixOp::In | InfixOp::NotIn | InfixOp::Is | InfixOp::IsNot => {
+            return Err(ParamError::Unsupported(
+                "unsupported dependent parameter expression".to_string(),
+            ));
+        }
+    };
+    get(ctx, op, &[left, right])
 }
 
 /// Rebuild `op` over `operands` as the canonical constructors kept it.
