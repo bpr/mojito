@@ -1704,7 +1704,7 @@ impl<'a> Specializer<'a> {
             .iter()
             .map(|operand| signature_type(ctx, *operand))
             .collect();
-        if let Some(reason) = called.translated_signature_error(&result, &operands) {
+        if let Some(reason) = called.signature_error(&result, &operands) {
             return Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(Some(template), reason)

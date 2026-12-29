@@ -144,7 +144,7 @@ impl Checker<'_> {
                     .fields
                     .iter()
                     .find(|(candidate, _)| candidate == field)?;
-                Some(self.substitute_at(field_ty.handle(), info, &applied.args))
+                Some(self.substitute_at(*field_ty, info, &applied.args))
             }),
             ExprKind::Index { object, index } => self.index_storage_ty(object, index),
             _ => None,
@@ -1338,7 +1338,7 @@ impl Checker<'_> {
                     method.has_self
                         && method.arguments.is_empty()
                         && substitution
-                            .rebound_type(self.ctx, method.result_handle(self.ctx))
+                            .rebound_type(self.ctx, method.result_ty(self.ctx))
                             .isa::<IndexType>(self.ctx)
                 })?;
                 Some(if methods.len() == 1 {
@@ -1350,7 +1350,9 @@ impl Checker<'_> {
             _ if ty.is_type_parameter(self.ctx) => {
                 let methods = self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__");
                 let selected = methods.iter().find(|method| {
-                    method.arguments.is_empty() && *method.result_ty() == Ty::index()
+                    method.arguments.is_empty()
+                        && (method.result_ty(self.ctx))
+                            .is_equal_canon(self.ctx, AstType::index(self.ctx))
                 })?;
                 Some(method_lowered_name(
                     self.ctx,
@@ -1428,7 +1430,7 @@ impl Checker<'_> {
             && s == "Self"
         {
             if let Some(self_ty) = self.self_type() {
-                self.record_at(object.source_span()).ty = Some(self.type_handle(self_ty)?);
+                self.record_at(object.source_span()).ty = Some(self_ty);
             }
             return match self.self_value_read(field) {
                 // A value parameter reads as its declared type: upstream's
@@ -1591,7 +1593,7 @@ impl Checker<'_> {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                return Ok(self.substitute_at_instance(fty.handle(), info, targs));
+                return Ok(self.substitute_at_instance(*fty, info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the
@@ -2275,7 +2277,7 @@ impl Checker<'_> {
                 continue;
             }
             let parameters: Vec<AstType> = signature
-                .param_handles(self.ctx)
+                .param_tys(self.ctx)
                 .into_iter()
                 .take(3)
                 .map(|parameter| substitution.rebound_type(self.ctx, parameter))

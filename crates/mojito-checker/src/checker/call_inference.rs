@@ -444,7 +444,7 @@ impl Checker<'_> {
     /// the attribute. `None` for a materializable type, and on a seam that
     /// links no declaration of the literal's struct.
     pub(super) fn materialization_target(&self, ty: AstType) -> Option<AstType> {
-        self.materializes_to(ty).map(TableType::handle)
+        self.materializes_to(ty)
     }
 
     /// The type a type parameter deduced from an argument of type `actual`
@@ -454,11 +454,11 @@ impl Checker<'_> {
         (!actual.is_numeric_literal(self.ctx))
             .then(|| self.materializes_to(actual))
             .flatten()
-            .map_or_else(|| actual.default_literal(self.ctx), TableType::handle)
+            .unwrap_or_else(|| actual.default_literal(self.ctx))
     }
 
     /// The row of [`Self::materialization_target`].
-    fn materializes_to(&self, ty: AstType) -> Option<&TableType> {
+    fn materializes_to(&self, ty: AstType) -> Option<AstType> {
         let applied = ty.dyn_cast::<StructType>(self.ctx)?;
         let target = self
             .structs
@@ -466,7 +466,7 @@ impl Checker<'_> {
             .materializes_to
             .as_ref()?;
         (self.register_passability(ty) == super::traits::RegisterPassability::Proven)
-            .then_some(target)
+            .then_some(*target)
     }
 
     /// Whether a value of `ty` materializes through its target's implicit
@@ -836,7 +836,7 @@ impl Checker<'_> {
         let applied = object_ty.non_pointer_struct(self.ctx)?;
         let info = self.structs.get(applied.symbol.as_str())?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
-        let field_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
+        let field_ty = self.substitute_at(*field_ty, info, &applied.args);
         let receiver = super::initializer_list::spelled_node(
             call,
             1,
@@ -939,13 +939,11 @@ impl Checker<'_> {
                 .types
                 .iter()
                 .rev()
-                .find_map(|scope| scope.get(name).map(TableType::handle))
+                .find_map(|scope| scope.get(name).copied())
                 .or_else(|| self.self_type_parameter_named(name))
                 // A trait member's `Self` is its `_Self` binder.
                 .or_else(|| {
                     self.self_ty
-                        .as_ref()
-                        .map(TableType::handle)
                         .filter(|ty| name == "Self" && ty.is_type_parameter(self.ctx))
                 });
             if let Some(ty) = type_parameter
@@ -967,7 +965,7 @@ impl Checker<'_> {
                         kwargs,
                     );
                 }
-                self.record_default_construction(span, &binder.name, &self.held_type(ty)?)?;
+                self.record_default_construction(span, &binder.name, ty)?;
                 return Ok(ty);
             }
         }
@@ -2426,7 +2424,7 @@ impl Checker<'_> {
             )?
         };
         reject_unresolved_conversions(
-            &self.seam,
+            self.printer(),
             (name, params),
             (names, patterns),
             actuals,
@@ -2500,10 +2498,8 @@ impl Checker<'_> {
             .copied()
             .chain(compile_time.iter().map(|(_, declared, _)| *declared))
             .collect();
-        // The solve of the origins reads a `Ty`.
-        let lent_tys = self.held_types(lent.clone())?;
-        let patterns = &lent_tys[..patterns.len()];
-        let lent_places: Vec<(usize, Ty)> = lent
+        let patterns = &lent[..patterns.len()];
+        let places: Vec<(usize, AstType)> = lent
             .iter()
             .zip(
                 actuals
@@ -2512,11 +2508,7 @@ impl Checker<'_> {
             )
             .enumerate()
             .filter(|(_, (pattern, _))| super::origins::names_origin_binder(self.ctx, **pattern))
-            .map(|(index, (_, actual))| Ok((index, self.held_type(*actual)?)))
-            .collect::<Result<_, TypeError>>()?;
-        let places: Vec<(usize, &Ty)> = lent_places
-            .iter()
-            .map(|(index, actual)| (*index, actual))
+            .map(|(index, (_, actual))| (index, *actual))
             .collect();
         let origins = if open.is_empty() || places.is_empty() {
             None
@@ -2524,7 +2516,7 @@ impl Checker<'_> {
             Some(self.bind_callee_origins(
                 name,
                 &lent_names,
-                &lent_tys,
+                &lent,
                 &places,
                 super::origins::CalleeBinders::Declared(open.to_vec()),
             )?)
@@ -2542,7 +2534,7 @@ impl Checker<'_> {
                 name,
                 params,
                 bracket.1,
-                (&lent_names, &lent_tys),
+                (&lent_names, &lent),
                 (&places, origins),
             )?;
         }
@@ -2636,24 +2628,23 @@ impl Checker<'_> {
     pub(super) fn signature_default_solve(
         &self,
         (name, default): (&str, &Expr),
-        expected: &Ty,
+        expected: AstType,
         params: &TableParams,
-    ) -> Option<Ty> {
-        let parameter = self.type_handle(expected).ok()?;
-        if !names_declared_binder(self.ctx, parameter, params) {
+    ) -> Option<AstType> {
+        if !names_declared_binder(self.ctx, expected, params) {
             return None;
         }
         self.probe(|| {
-            let found = self.infer_in_context(default, parameter, true).ok()?;
-            if self.converts_by_origins(found, parameter)
+            let found = self.infer_in_context(default, expected, true).ok()?;
+            if self.converts_by_origins(found, expected)
                 || self
-                    .implicit_conversion_constructor(found, parameter)
+                    .implicit_conversion_constructor(found, expected)
                     .ok()?
                     .is_some()
             {
                 return None;
             }
-            self.solved_default_parameter((name, default), params, parameter, found)
+            self.solved_default_parameter((name, default), params, expected, found)
         })
     }
 
@@ -2669,7 +2660,7 @@ impl Checker<'_> {
         params: &TableParams,
         pattern: AstType,
         found: AstType,
-    ) -> Option<Ty> {
+    ) -> Option<AstType> {
         let named = (params.list(self.ctx))
             .filtered(self.ctx, |param| names_parameter(self.ctx, pattern, param));
         let binders = TableParams::of(self.ctx, named);
@@ -2701,9 +2692,7 @@ impl Checker<'_> {
             super::generics::expand_solved_packs(self.ctx, pattern, &binders, &arguments);
         let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
         let solved = self.resolve_dependent_ty(substituted, &values).ok()?;
-        (!names_declared_binder(self.ctx, solved, &binders))
-            .then(|| self.held_type(solved).ok())
-            .flatten()
+        (!names_declared_binder(self.ctx, solved, &binders)).then_some(solved)
     }
 
     /// [`Self::resolve_call_params`] for a generic call of `name` over its
@@ -2730,7 +2719,7 @@ impl Checker<'_> {
             if let (ArgSlot::Default, Some(Some(solved))) = (slot, default_solves.get(index)) {
                 solve_names.push(names[index].clone());
                 patterns.push(types[index]);
-                actuals.push(solved.handle());
+                actuals.push(*solved);
             }
         }
         self.resolve_call_params(
@@ -2759,8 +2748,11 @@ impl Checker<'_> {
         name: &str,
         params: &TableParams,
         explicit: &ExplicitTypes,
-        (names, patterns): (&[String], &[Ty]),
-        (places, bindings): (&[(usize, &Ty)], &super::origins::ConstructorOriginBindings),
+        (names, patterns): (&[String], &[AstType]),
+        (places, bindings): (
+            &[(usize, AstType)],
+            &super::origins::ConstructorOriginBindings,
+        ),
     ) -> Result<(), TypeError> {
         let fixed = super::origins::bracket_mutable_binders(
             self.ctx,
@@ -2785,16 +2777,17 @@ impl Checker<'_> {
             let Some(pattern) = patterns.get(index) else {
                 continue;
             };
-            if super::origins::names_origin_binder_in(self.ctx, self.asked(pattern), &|id| {
+            if super::origins::names_origin_binder_in(self.ctx, *pattern, &|id| {
                 immutable.contains(&id)
             }) {
                 let parameter = names.get(index).map_or("?", String::as_str);
-                let expected = spelled_with_binders(self.ctx, params, pattern);
+                let expected = spelled_with_binders(self.printer(), params, *pattern);
                 return Err(TypeError::BadCall {
                     func: name.to_string(),
                     reason: format!(
-                        "value passed to '{parameter}' cannot be converted from '{actual}' to \
-                         '{expected}'"
+                        "value passed to '{parameter}' cannot be converted from '{}' to \
+                         '{expected}'",
+                        actual.display(self.printer())
                     ),
                 });
             }
@@ -2836,7 +2829,7 @@ impl Checker<'_> {
         if concatenated {
             for ((_, &found), expression) in pack_arguments {
                 if !found.is_pack_spread(self.ctx) {
-                    let element = self.materialize_pack_element(found)?;
+                    let element = self.materialize_pack_element(found);
                     self.record_implicit_conversion(expression, found, element)?;
                 }
             }
@@ -3634,7 +3627,7 @@ fn bind_unbound_origin_attributes(
 /// MutOrigin](s: Span[Byte, o])` with `bs` a read parameter, whose
 /// conversion builds a `Span` at `mut=False` that cannot bind `o`.
 fn reject_unresolved_conversions(
-    seam: &Seam<'_>,
+    printer: PrinterContext<'_>,
     (name, params): (&str, &TableParams),
     (names, patterns): (&[String], &[AstType]),
     actuals: &[AstType],
@@ -3648,7 +3641,7 @@ fn reject_unresolved_conversions(
             .is_some_and(|origins| origins.bound.origins.contains_key(&id))
     };
     let unresolved = |id| open.contains(&id) && !bound(id);
-    let ctx = seam.ctx();
+    let ctx = printer.ctx();
     let Some((index, id)) =
         patterns
             .iter()
@@ -3682,8 +3675,8 @@ fn reject_unresolved_conversions(
             "value passed to '{}' cannot be converted from '{}' to '{}', it depends on an \
              unresolved parameter '{binder}'",
             names.get(index).map_or("?", String::as_str),
-            held(seam.ty(actuals[index]))?,
-            spelled_with_binders(ctx, params, &held(seam.ty(patterns[index]))?),
+            actuals[index].display(printer),
+            spelled_with_binders(printer, params, patterns[index]),
         ),
     })
 }
@@ -3691,19 +3684,24 @@ fn reject_unresolved_conversions(
 /// `pattern`, a callee's parameter type, with each origin binder of
 /// `params` spelled by its declared name (`Pointer[Int, o]`), as upstream
 /// prints it.
-fn spelled_with_binders(ctx: &Context, params: &TableParams, pattern: &Ty) -> String {
-    let printer = PrinterContext::new(ctx);
+fn spelled_with_binders(
+    printer: PrinterContext<'_>,
+    params: &TableParams,
+    pattern: AstType,
+) -> String {
+    let ctx = printer.ctx();
     let params = params.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
     let mut binders: Vec<_> = (params.params().iter())
         .filter_map(|param| Some((super::param_lists::origin_number(param)?, &param.pog.name)))
         .collect();
     binders.sort_by_key(|(id, _)| std::cmp::Reverse(id.0));
-    binders
-        .iter()
-        .fold(pattern.to_string(), |text, (id, binder)| {
+    binders.iter().fold(
+        pattern.display(printer).to_string(),
+        |text, (id, binder)| {
             text.replace(&printer.source(binder_origin(ctx, *id)).to_string(), binder)
-        })
+        },
+    )
 }
 
 /// Reject a call whose bracket (`explicit`) and arguments' places
@@ -3766,7 +3764,7 @@ type OmittedSolve<'a> = (
     &'a [ArgSlot],
     &'a [String],
     &'a [AstType],
-    &'a [Option<TableType>],
+    &'a [Option<AstType>],
 );
 
 /// A compile-time value parameter whose type names an origin binder: its

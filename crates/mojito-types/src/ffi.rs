@@ -15,9 +15,7 @@
 //! byte images written through pointer arguments — on top of Rust's standard
 //! library.
 
-use crate::types::TyKind;
-use crate::types::{Ty, scalar_simd_dtype, struct_template};
-use mojito_ast::ast::Dtype;
+use crate::types::struct_template;
 use mojito_ast::lang_items::LangItem;
 
 /// One C parameter or return kind.
@@ -347,60 +345,6 @@ pub fn callee_names() -> String {
         .join(", ")
 }
 
-/// Whether a checked argument type may be passed at a parameter of kind
-/// `kind`.
-///
-/// Integer kinds take `Int`, `UInt`, `Bool`, an integer literal, or any
-/// width-1 integer SIMD scalar (the backends resize to the C width); pointer
-/// kinds take any `Pointer` (a byte element for `const char *`) or the
-/// `CStringSpan` view struct.
-///
-/// The verifier of `pop.external_call` has the copy over a type handle, and a
-/// change to one goes in both.
-pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
-    match kind {
-        CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
-            is_integer_scalar(ty)
-        }
-        CType::ConstCharPtr => match ty.kind() {
-            kind if let Some(element) = kind.pointer_element() => is_byte(element),
-            TyKind::Struct(name, _) => is_c_string_span_struct(name),
-            _ => false,
-        },
-        CType::CharPtr | CType::VoidPtr | CType::IntPtr => match ty.kind() {
-            kind if kind.is_pointer() => true,
-            TyKind::Struct(name, _) => is_c_string_span_struct(name),
-            _ => false,
-        },
-        CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
-        CType::Void => false,
-    }
-}
-
-/// Whether the declared `return_type` may receive a result of kind `kind`.
-///
-/// Integer kinds need an integer scalar type, pointer kinds a `Pointer`
-/// (`Pointer[Int32, _]` for `int *`), and `Void` `None` or `NoneType`.
-///
-/// The verifier of `pop.external_call` has the copy, as of [`accepts_arg`].
-pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
-    match kind {
-        CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
-            (ty.kind().is_int() || ty.kind().is_uint())
-                || matches!(scalar_simd_dtype(ty), Some(dtype) if is_integer_dtype(dtype))
-        }
-        CType::IntPtr => ty.pointer_element().is_some_and(|element| {
-            matches!(
-                scalar_simd_dtype(element),
-                Some(Dtype::Int32 | Dtype::UInt32)
-            )
-        }),
-        CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr => ty.is_pointer(),
-        CType::Double => ty.is_float64() || matches!(scalar_simd_dtype(ty), Some(Dtype::Float64)),
-        CType::Void => ty.kind().is_none_or_none_type(),
-    }
-}
-
 /// Whether `name` is the stdlib `CStringSpan` view (qualified or bare),
 /// or an elaborated instance of it.
 pub fn is_c_string_span_struct(name: &str) -> bool {
@@ -412,27 +356,9 @@ pub fn is_c_string_span_struct(name: &str) -> bool {
             .is_some_and(|head| head.ends_with('$'))
 }
 
-fn is_integer_scalar(ty: &Ty) -> bool {
-    ty.is_int_literal()
-        || ty.is_bool()
-        || ty.kind().is_int()
-        || ty.kind().is_uint()
-        || matches!(scalar_simd_dtype(ty), Some(dtype) if is_integer_dtype(dtype))
-}
-
-const fn is_integer_dtype(dtype: Dtype) -> bool {
-    !dtype.is_float() && !matches!(dtype, Dtype::Bool)
-}
-
-fn is_byte(ty: &Ty) -> bool {
-    matches!(scalar_simd_dtype(ty), Some(Dtype::Int8 | Dtype::UInt8))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::symbol_ref::SymbolRef;
-    use crate::types::canonical_simd_ty;
 
     #[test]
     fn callee_names_are_unique_and_identifier_safe() {
@@ -463,41 +389,5 @@ mod tests {
         assert_eq!(variadic[1].name, "fcntl");
         assert_eq!(variadic[1].arity(), (2, 3));
         assert_eq!(variadic[1].param(2), Some(CType::Int));
-    }
-
-    #[test]
-    fn argument_and_return_acceptance() {
-        let int32 = canonical_simd_ty(Dtype::Int32, 1);
-        let byte_ptr = Ty::pointer(
-            canonical_simd_ty(Dtype::UInt8, 1),
-            crate::origin::Origin::Untracked { mutable: true },
-            &crate::origin::Mutability::Mutable,
-            crate::types::AddressSpaceSlot::GENERIC,
-        );
-        assert!(accepts_arg(CType::Int, &int32));
-        assert!(accepts_arg(CType::Int, &Ty::int()));
-        assert!(!accepts_arg(CType::Int, &Ty::string_literal_of("s")));
-        assert!(accepts_arg(CType::ConstCharPtr, &byte_ptr));
-        assert!(accepts_arg(
-            CType::ConstCharPtr,
-            &Ty::new(TyKind::Struct(
-                SymbolRef::new("__module$std$ffi$CStringSpan"),
-                Vec::new()
-            ))
-        ));
-        assert!(!accepts_arg(CType::ConstCharPtr, &Ty::int()));
-        assert!(accepts_ret(CType::Int, &int32));
-        assert!(accepts_ret(CType::SizeT, &Ty::uint()));
-        assert!(accepts_ret(CType::CharPtr, &byte_ptr));
-        assert!(!accepts_ret(CType::IntPtr, &byte_ptr));
-        assert!(!accepts_ret(
-            CType::Int,
-            &Ty::pointer(
-                Ty::int(),
-                crate::origin::Origin::Untracked { mutable: false },
-                &crate::origin::Mutability::Immutable,
-                crate::types::AddressSpaceSlot::GENERIC,
-            )
-        ));
     }
 }

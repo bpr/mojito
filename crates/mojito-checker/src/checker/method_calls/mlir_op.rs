@@ -21,6 +21,7 @@ use super::*;
 use mojito_dialect::kgen::param::list::pointer_remove;
 use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::types::{PointerType, StringType, StructType as LiteralStructType};
+use mojito_dialect::lit::application::{scalar, static_pointer};
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -739,6 +740,9 @@ impl Checker<'_> {
         if op == ParamOp::StringSize {
             return Ok(AstType::scalar_storage(self.ctx, Dtype::Int));
         }
-        self.type_handle(&mojito_types::types::static_string_address_ty())
+        Ok(AstType(static_pointer(
+            self.ctx,
+            scalar(self.ctx, Dtype::UInt8),
+        )))
     }
 }

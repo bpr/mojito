@@ -347,9 +347,9 @@ impl Checker<'_> {
                         match self.instantiate_method_generics(
                             &format!("{sname}.{method}"),
                             sig,
-                            &sig.param_handles(self.ctx),
-                            sig.variadic.as_ref().map(TableType::handle),
-                            sig.kw_variadic.as_ref().map(TableType::handle),
+                            &sig.param_tys(self.ctx),
+                            sig.variadic,
+                            sig.kw_variadic,
                             param_args,
                             args,
                             kwargs,
@@ -372,16 +372,15 @@ impl Checker<'_> {
             let at_instance = |ty: AstType| {
                 self.resolve_assoc_ty(self.substitute_at_instance(ty, info, &instance))
             };
-            let receiver_params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+            let receiver_params: Vec<AstType> = (sig.param_tys(self.ctx).into_iter())
                 .map(at_instance)
                 .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
-                .map(|ty| self.substitute_variadic_at(ty.handle(), info, tyargs))
+                .map(|ty| self.substitute_variadic_at(*ty, info, tyargs))
                 .map(|ty| self.resolve_assoc_ty(ty));
-            let receiver_kw_variadic =
-                (sig.kw_variadic.as_ref()).map(|ty| at_instance(ty.handle()));
+            let receiver_kw_variadic = (sig.kw_variadic.as_ref()).map(|ty| at_instance(*ty));
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
@@ -406,7 +405,7 @@ impl Checker<'_> {
             let references = instantiated.references(self, sig, Some((&info.params, &instance)))?;
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
+                self.substitute_at_instance(sig.result_ty(self.ctx), info, &instance),
             );
             let enclosing = info.instance_substitution(self.ctx, &instance);
             let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
@@ -458,7 +457,7 @@ impl Checker<'_> {
                     &call_values,
                 );
                 let error = sig.error.as_ref().map(|error| {
-                    let error = self.substitute_at(error.handle(), info, tyargs);
+                    let error = self.substitute_at(*error, info, tyargs);
                     method_subst.rebound_type(self.ctx, error)
                 });
                 candidate_sigs.push(sig);
@@ -496,7 +495,7 @@ impl Checker<'_> {
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
                     declared_return: None,
-                    declared_params: sig.param_handles(self.ctx),
+                    declared_params: sig.param_tys(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -585,7 +584,7 @@ impl Checker<'_> {
                 ),
             );
         }
-        let param_types = self.held_types(selected.param_types.clone())?;
+        let param_types = &selected.param_types;
         let mut declared = selected.declared_params.clone();
         let mut accesses = selected.accesses.clone();
         if (0..sig.arguments.len()).any(|index| sig.owner_origin_binder(self.ctx, index).is_some())
@@ -599,7 +598,7 @@ impl Checker<'_> {
                     ArgSlot::Keyword(position) => &kwargs[*position].value,
                     ArgSlot::Default => continue,
                 };
-                bound_slots.push((index, expression, &param_types[index]));
+                bound_slots.push((index, expression, param_types[index]));
                 arg_tys.push(self.infer(expression)?);
             }
             let bindings = self.bind_constructor_origins(
@@ -801,7 +800,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            patterns.push(sig.value_handle(self.ctx, index));
+            patterns.push(sig.value_ty(self.ctx, index));
             actuals.push(self.infer(expression)?);
         }
         // A forwarded pack that is still a parameter (`*args`) solves no
@@ -811,13 +810,13 @@ impl Checker<'_> {
                 if self.forwarded_pack(&args[position]).is_some() {
                     continue;
                 }
-                patterns.push(element.handle());
+                patterns.push(*element);
                 actuals.push(self.infer(&args[position])?);
             }
         }
         if let Some(element) = sig.kw_variadic.as_ref() {
             for position in matched.keyword_overflow {
-                patterns.push(element.handle());
+                patterns.push(*element);
                 actuals.push(self.infer(&kwargs[position].value)?);
             }
         }

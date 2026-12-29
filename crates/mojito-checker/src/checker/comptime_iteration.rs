@@ -26,7 +26,7 @@ impl Checker<'_> {
         var: &str,
         (source, iter): (&Expr, &Expr),
         body: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
     ) -> Result<(), TypeError> {
         let (call, iterator_ty, element_ty) = {
             let _position = self.comptime_position();

@@ -61,11 +61,6 @@ impl Checker<'_> {
         param.read(self.ctx)
     }
 
-    /// The type of the value parameter `param`, or the trait of a type one.
-    pub(super) fn declared_type(&self, param: &DeclaredParam<'_>) -> Result<Ty, TypeError> {
-        self.held_type(AstType(param.input))
-    }
-
     /// The argument that leaves `param` for a later one to decide
     /// ([`DeclaredParam::unsolved`]), of the type its reads have.
     pub(super) fn unsolved_argument(&self, param: &DeclaredParam<'_>) -> PayloadTyArg {
@@ -231,10 +226,10 @@ pub(super) fn callable_names<C: FromIterator<String>>(ctx: &Context, params: &Ta
 /// the pin's note on a parametric function used as a runtime value names it
 /// (`parameter 'T' of type 'Intable'`).
 pub(super) fn first_unbound(
-    seam: &Seam<'_>,
+    printer: PrinterContext<'_>,
     params: &DeclaredParams<'_>,
 ) -> Option<(String, String)> {
-    let ctx = seam.ctx();
+    let ctx = printer.ctx();
     let param = params.first_unbound()?;
     let pack = params.list_of(ctx, param).unwrap_or(param);
     let declared = match pack.bounds(ctx) {
@@ -242,7 +237,7 @@ pub(super) fn first_unbound(
         Some(bounds) => bounds.join(" & "),
         None => {
             let value = param.element_type(ctx).unwrap_or(param.input);
-            seam.ty(AstType(value)).ok()?.to_string()
+            AstType(value).display(printer).to_string()
         }
     };
     let name = param.pog.name.as_str();

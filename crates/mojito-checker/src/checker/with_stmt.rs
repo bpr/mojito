@@ -59,7 +59,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         items: &[WithItem],
         body: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let (item, synth, body) = first_item(stmt, items, body).ok_or_else(|| {
@@ -80,7 +80,7 @@ impl Checker<'_> {
         item: &WithItem,
         body: Vec<Stmt>,
         synth: &Synth,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<StatementDesugar, TypeError> {
         let manager = hidden_name(synth, "mgr");
@@ -89,7 +89,7 @@ impl Checker<'_> {
         let manager_ty = self.lookup(&manager).ok_or_else(|| {
             TypeError::InvariantViolation("with manager binding was not declared".to_string())
         })?;
-        let form = self.context_manager_form(&self.held_type(manager_ty)?)?;
+        let form = self.context_manager_form(manager_ty)?;
         statements.extend(desugar_tail(item, body, synth, &manager, form));
         // A cleanup `try` re-raises only what its body raises, as
         // upstream's `parseWithStmt` finalizes its error slot as optional.
@@ -113,14 +113,15 @@ impl Checker<'_> {
     /// The desugar form a manager's protocol selects, from its declared
     /// methods and whether the context may raise, reporting the pinned
     /// Mojo's diagnostics for the unsupported combinations.
-    fn context_manager_form(&self, ty: &Ty) -> Result<WithForm, TypeError> {
+    fn context_manager_form(&self, ty: AstType) -> Result<WithForm, TypeError> {
         let no_enter = || {
-            TypeError::ContextManager(format!("'{ty}' does not implement the '__enter__' method"))
+            TypeError::ContextManager(format!(
+                "'{}' does not implement the '__enter__' method",
+                ty.display(self.printer())
+            ))
         };
-        let Some((name, _)) = ty.kind().as_non_pointer_struct() else {
-            return Err(no_enter());
-        };
-        let info = self.structs.get(name).ok_or_else(no_enter)?;
+        let applied = ty.non_pointer_struct(self.ctx).ok_or_else(no_enter)?;
+        let info = self.structs.get(&applied.symbol).ok_or_else(no_enter)?;
         let nullary =
             |sig: &&MethodSig| sig.has_self && sig.required.iter().all(|required| !required);
         let enter = info
@@ -134,12 +135,13 @@ impl Checker<'_> {
         let error_exit = exits.iter().any(|sig| {
             sig.has_self
                 && sig.arguments.len() == 1
-                && sig.value_ty(0).kind().is_error()
-                && sig.result_ty().is_bool()
+                && sig.value_ty(self.ctx, 0).is_error(self.ctx)
+                && sig.result_ty(self.ctx).is_bool(self.ctx)
         });
         if enter_consumes && (plain_exit || error_exit) {
             return Err(TypeError::ContextManager(format!(
-                "context manager of type '{ty}' defines a consuming __enter__ method as well as an __exit__ method; either remove 'var' from its '__enter__' method or remove the '__exit__' method"
+                "context manager of type '{}' defines a consuming __enter__ method as well as an __exit__ method; either remove 'var' from its '__enter__' method or remove the '__exit__' method",
+                ty.display(self.printer())
             )));
         }
         if error_exit && !plain_exit {
@@ -150,7 +152,7 @@ impl Checker<'_> {
         }
         Ok(if enter_consumes {
             WithForm::ConsumingEnter {
-                returns_none: enter.result_handle(self.ctx).isa::<NoneType>(self.ctx),
+                returns_none: enter.result_ty(self.ctx).isa::<NoneType>(self.ctx),
             }
         } else if !plain_exit {
             WithForm::KeptManager

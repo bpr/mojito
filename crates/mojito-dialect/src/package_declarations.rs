@@ -795,7 +795,7 @@ pub struct PackagedModule {
 /// The module-table position of a synthesized declaration's record.
 ///
 /// That is a function's inflated type
-/// (`mojito_symbol::symbol::inflated_function_name`), which its signature
+/// ([`crate::mangling::inflated_function_name`]), which its signature
 /// alone determines and no library module declares, as upstream's
 /// `inflated$<signature>` belongs to no source declaration. No link reaches
 /// it, and it makes no module binding; its struct is found by name.

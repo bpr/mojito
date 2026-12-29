@@ -638,7 +638,7 @@ pub fn tuple_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> 
 }
 
 /// The type `ty` of an LLVM intrinsic call's signature, as LLVM translation
-/// sees it ([`SignatureType`], whose `of` is the check's copy).
+/// sees it.
 pub fn signature_type(ctx: &Context, ty: TypeHandle) -> SignatureType {
     let ty = signature_storage(ctx, ty);
     SignatureType {

@@ -309,3 +309,62 @@ fn a_generic_contract_is_named_over_its_slots() {
         );
     }
 }
+
+/// A function's inflated struct is one for each signature: whichever
+/// declaration owns and spells the signature's own binders, but apart for each
+/// enclosing binder it names and each error it types.
+#[test]
+fn an_inflated_function_is_named_by_its_signature() {
+    let ctx = context();
+    let read = |owner: &str, slot, name: &str| -> Ty {
+        TyKind::Param {
+            binder: ParamRef {
+                id: ParamId::new(owner, slot),
+                name: name.into(),
+            },
+            bounds: vec!["Copyable".to_string()],
+            callable_bound: None,
+            trait_param: None,
+        }
+        .into()
+    };
+    let generic = |owner: &str, name: &str| -> Ty {
+        let decls = vec![ParamDecl::Type {
+            id: ParamId::new(owner, 0),
+            name: name.to_string(),
+            bounds: vec!["Copyable".to_string()],
+            trait_param: None,
+            callable_bound: None,
+            default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: false,
+            constraints: Vec::new(),
+        }];
+        let func = takes(vec![read(owner, 0, name)], None, None);
+        Ty::func_generator(GenericFuncTy { decls, func }).into()
+    };
+    let raising = |error: Option<Ty>| {
+        function(FuncTy {
+            raises: true,
+            error,
+            ..takes(vec![Ty::int()], None, None)
+        })
+    };
+    let over = |tys: &[Ty]| function(takes(tys.to_vec(), None, None));
+    let name = |ty: &Ty| inflated_function_name(&ctx, import_type(&ctx, ty).expect("imports"));
+    assert_eq!(name(&generic("f", "T")), name(&generic("g", "U")));
+    let two_owners = [read("Holder", 0, "T"), read("Holder.map", 1, "U")];
+    let apart = [
+        over(&[Ty::int()]),
+        generic("f", "T"),
+        over(&two_owners),
+        over(&[two_owners[0].clone(), read("Holder.fold", 1, "U")]),
+        over(&[read("Other", 0, "T"), two_owners[1].clone()]),
+        raising(None),
+        raising(Some(applied("Failure", Vec::new()))),
+        raising(Some(applied("Timeout", Vec::new()))),
+    ];
+    let names: std::collections::BTreeSet<String> = apart.iter().map(name).collect();
+    assert_eq!(names.len(), apart.len());
+}

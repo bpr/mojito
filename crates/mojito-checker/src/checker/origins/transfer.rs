@@ -427,13 +427,13 @@ impl Checker<'_> {
                 // and the places it then names are what the destination
                 // borrows.
                 SigOrigin::Carried(stored) => {
-                    let Some(stored) = self.call_closed(stored, receiver, bindings) else {
+                    let Some(stored) =
+                        self.call_closed(held(self.seam.handle(stored))?, receiver, bindings)
+                    else {
                         continue;
                     };
-                    let origins = named_place_origins(self.ctx, self.type_handle(&stored)?);
-                    if mojito_types::types::is_symbolic(&stored)
-                        && self.type_may_carry_loans(self.asked(&stored))
-                    {
+                    let origins = named_place_origins(self.ctx, stored);
+                    if stored.is_symbolic(self.ctx) && self.type_may_carry_loans(stored) {
                         symbolic_value = Some(stored);
                     }
                     origins
@@ -448,11 +448,10 @@ impl Checker<'_> {
                             .as_ref()
                             .map(|reference| AstType(reference.referent))
                             .or_else(|| self.infer(src_expr).ok())
-                            .and_then(|ty| self.held_type(ty).ok())
                             .filter(|ty| {
-                                mojito_types::types::is_symbolic(ty)
-                                    && !self.type_carries_loans(self.asked(ty))
-                                    && self.type_may_carry_loans(self.asked(ty))
+                                ty.is_symbolic(self.ctx)
+                                    && !self.type_carries_loans(*ty)
+                                    && self.type_may_carry_loans(*ty)
                             });
                     }
                     exclusive &= effect.src_is_place
@@ -546,13 +545,13 @@ impl Checker<'_> {
                     // summary carries the type on. A nested `def` carries
                     // none: its name is one summary key in every copy of the
                     // enclosing body, which is cloned per instance.
-                    if let Some(stored) = &symbolic_value
+                    if let Some(stored) = symbolic_value
                         && let [frame] = self.transfer_frames.borrow_mut().as_mut_slice()
                     {
                         frame.record(
                             mojito_dialect::declaration::TransferEffect {
                                 dest: dest_sig.clone(),
-                                src: SigOrigin::Carried(stored.clone()),
+                                src: SigOrigin::Carried(held(self.seam.ty(stored))?),
                                 src_is_place: false,
                                 mutable: false,
                             },
@@ -587,7 +586,7 @@ impl Checker<'_> {
                             // A symbolic value read out of this frame's own
                             // storage lends that storage only where an
                             // instance's type carries a loan.
-                            let latent = symbolic_value.clone().filter(|_| src_is_place);
+                            let latent = symbolic_value.filter(|_| src_is_place);
                             if let Some(frame) = self.transfer_frames.borrow_mut().last_mut() {
                                 frame.record(derived, latent);
                             }
@@ -663,7 +662,7 @@ impl Checker<'_> {
         place: &Expr,
         origins: &[OriginKey],
         reference: Option<&RefType>,
-        latent: Option<&Ty>,
+        latent: Option<AstType>,
     ) -> Result<(), TypeError> {
         use mojito_types::origin::SigOrigin;
         if self.self_initializing {
@@ -712,7 +711,7 @@ impl Checker<'_> {
             frame.record(
                 mojito_dialect::declaration::TransferEffect {
                     dest: dest.clone(),
-                    src: SigOrigin::Carried(stored.clone()),
+                    src: SigOrigin::Carried(held(self.seam.ty(stored))?),
                     src_is_place: false,
                     mutable: false,
                 },
@@ -745,7 +744,7 @@ impl Checker<'_> {
                 src_is_place,
                 mutable,
             };
-            frame.record(effect, latent.cloned());
+            frame.record(effect, latent);
         }
         Ok(())
     }
@@ -802,24 +801,24 @@ impl Checker<'_> {
     /// stays unbound.
     fn call_closed(
         &self,
-        stored: &Ty,
+        stored: AstType,
         receiver: Option<&Expr>,
         bindings: &SolvedTypes,
-    ) -> Option<Ty> {
+    ) -> Option<AstType> {
         let mut subst = bindings.clone();
         subst.extend(
             receiver
                 .and_then(|receiver| self.receiver_bindings(receiver))
                 .unwrap_or_default(),
         );
-        let unbound = self.asked(stored).mentions(self.ctx, &|ty| {
+        let unbound = stored.mentions(self.ctx, &|ty| {
             ty.type_binder(self.ctx).is_some_and(|binder| {
                 !subst
                     .iter()
                     .any(|(bound, _)| is_declared_by(&binder, bound))
             })
         });
-        (!unbound).then(|| subst.rebound(&self.seam, stored))
+        (!unbound).then(|| subst.rebound_type(self.ctx, stored))
     }
 
     /// The struct binders of the instance `receiver` is, bound to its

@@ -157,6 +157,12 @@ impl<'c> PrinterContext<'c> {
         }
     }
 
+    /// The context whose nodes are printed.
+    #[must_use]
+    pub const fn ctx(self) -> &'c Context {
+        self.ctx
+    }
+
     /// The context that shows each struct without the arguments its
     /// declaration infers (`Span[Int]`), as upstream's `printParamList` does.
     #[must_use]

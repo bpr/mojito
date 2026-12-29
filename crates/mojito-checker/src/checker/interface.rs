@@ -15,7 +15,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::ast_type::{Seam, SignatureTypes, SpelledArgument, SpelledContract};
+use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::literal::IntLiteral;
 use mojito_dialect::declaration::{
     DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
@@ -303,7 +303,7 @@ impl<'c> InstalledInterfaces<'c> {
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.handle().0),
+            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.0),
             _ => None,
         }
     }
@@ -776,11 +776,11 @@ struct ProjectedStruct {
 struct MethodResidue {
     function: u32,
     variadic_name: Option<String>,
-    refined_self: Option<TableType>,
-    custom_self: Option<TableType>,
+    refined_self: Option<AstType>,
+    custom_self: Option<AstType>,
     view_return_interior: Vec<String>,
     view_return: Vec<ViewReturnOrigin>,
-    default_solves: Vec<Option<TableType>>,
+    default_solves: Vec<Option<AstType>>,
     implicit: bool,
     synthesized_default: bool,
     accesses: mojito_types::origin::AccessContract,
@@ -1343,8 +1343,8 @@ impl DeclarationInterface {
             let (Some(projected), Some((declaration, types))) = (
                 binding
                     .value
-                    .row()
-                    .and_then(|row| ProjectedBinding::of(ctx, &binding.name, row.handle())),
+                    .ty()
+                    .and_then(|row| ProjectedBinding::of(ctx, &binding.name, row)),
                 lowered.function(ctx, &binding.name)?,
             ) else {
                 continue;
@@ -1356,7 +1356,7 @@ impl DeclarationInterface {
                     binding.name
                 ));
             }
-            binding.value = binding_value(ctx, Ty::none())?;
+            binding.value = scopes::ScopeValue::Value(AstType::none(ctx));
             self.projected_bindings.push(projected);
         }
         Ok(())
@@ -1408,7 +1408,7 @@ impl DeclarationInterface {
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
             info.params = TableParams::of_declared(types.param_list);
-            info.fields.replace(table_fields(ctx, &types.fields)?);
+            info.fields.replace(table_fields(&types.fields));
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
             info.provided_defaults
@@ -1435,7 +1435,7 @@ impl DeclarationInterface {
                     (method, qualifier),
                     info.params.len(ctx),
                     (function, &types),
-                )?;
+                );
                 info.methods
                     .entry(method.to_string())
                     .or_default()
@@ -1461,11 +1461,7 @@ impl DeclarationInterface {
                 .binary_search_by(|binding| binding.name.cmp(&projected.name))
                 .map(|position| &mut self.bindings[position])
                 .map_err(|_| format!("function `{}` has no binding", projected.name))?;
-            binding.value = scopes::ScopeValue::Value(Seam::new(ctx).table(projected.ty(
-                ctx,
-                declaration,
-                &types,
-            ))?);
+            binding.value = scopes::ScopeValue::Value(projected.ty(ctx, declaration, &types));
         }
         Ok(())
     }
@@ -1621,7 +1617,7 @@ fn struct_projection_differs(
             info.fields.len() == types.fields.len()
                 && info.fields.iter().zip(&types.fields).all(
                     |((name, ty), (declared, declared_ty))| {
-                        name == declared && ty.handle().0 == *declared_ty
+                        name == declared && ty.0 == *declared_ty
                     },
                 ),
         ),
@@ -1659,8 +1655,8 @@ fn method_projection_differs(
     (declaration, types): (&FunctionDeclaration, &FunctionTypes),
 ) -> Option<&'static str> {
     let owner_count = owner.len(ctx);
-    let alike = |row: &Option<TableType>, declared: Option<TypeHandle>| {
-        row.as_ref().map(|ty| ty.handle().0) == declared
+    let alike = |row: &Option<AstType>, declared: Option<TypeHandle>| {
+        row.as_ref().map(|ty| ty.0) == declared
     };
     [
         (
@@ -1676,7 +1672,7 @@ fn method_projection_differs(
         ),
         (
             "parameter types",
-            (sig.arguments.iter().map(|ty| ty.handle().0)).eq(types.parameters.iter().copied()),
+            (sig.arguments.iter().map(|ty| ty.0)).eq(types.parameters.iter().copied()),
         ),
         ("parameter names", sig.names == declaration.param_names),
         ("required", sig.required == declaration.required),
@@ -1716,7 +1712,7 @@ fn method_projection_differs(
         ),
         (
             "return",
-            sig.result.handle().0 == checked_result(ctx, method, declaration, types).0
+            sig.result.0 == checked_result(ctx, method, declaration, types).0
                 && sig.returns_reference == declaration.returns_reference,
         ),
         (
@@ -1849,8 +1845,8 @@ impl MethodResidue {
         Self {
             function,
             variadic_name: sig.variadic_name.clone(),
-            refined_self: sig.refined_self.clone(),
-            custom_self: sig.custom_self.clone(),
+            refined_self: sig.refined_self,
+            custom_self: sig.custom_self,
             view_return_interior: sig.view_return_interior.clone(),
             view_return: sig.view_return.clone(),
             default_solves: sig.default_solves.clone(),
@@ -1864,28 +1860,18 @@ impl MethodResidue {
     /// The signature of `method`, whose overload qualifier is `qualifier`,
     /// on a struct of `owner_count` parameters, whose lowered declaration is
     /// `declaration` over `types`.
-    ///
-    /// # Errors
-    ///
-    /// A declared type no row holds ([`Seam::table`]).
     fn sig(
         self,
         ctx: &Context,
         (method, qualifier): (&str, Option<&str>),
         owner_count: usize,
         (declaration, types): (&FunctionDeclaration, &FunctionTypes),
-    ) -> Result<MethodSig, String> {
-        let seam = Seam::new(ctx);
-        let row = |ty: TypeHandle| seam.table(AstType(ty));
-        Ok(MethodSig {
+    ) -> MethodSig {
+        MethodSig {
             declared: own_params(ctx, method, owner_count, types),
             availability: types.availability.clone().into(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
-            arguments: types
-                .parameters
-                .iter()
-                .map(|ty| row(*ty))
-                .collect::<Result<_, _>>()?,
+            arguments: types.parameters.iter().copied().map(AstType).collect(),
             names: declaration.param_names.clone(),
             required: declaration.required.clone(),
             defaults: types
@@ -1893,19 +1879,19 @@ impl MethodResidue {
                 .iter()
                 .map(|default| default.map(|held| SignatureDefault::of_declared(ctx, held)))
                 .collect(),
-            variadic: types.variadic.map(row).transpose()?,
+            variadic: types.variadic.map(AstType),
             variadic_index: declaration.variadic_index,
             variadic_convention: (declaration.variadic).and_then(|collector| collector.convention),
             variadic_name: self.variadic_name,
-            kw_variadic: types.kw_variadic.map(row).transpose()?,
+            kw_variadic: types.kw_variadic.map(AstType),
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
-            result: seam.table(checked_result(ctx, method, declaration, types))?,
+            result: checked_result(ctx, method, declaration, types),
             returns_reference: declaration.returns_reference,
             implicit_origins: declaration.implicit_origins,
             raises: declaration.raises,
-            error: types.error.map(row).transpose()?,
+            error: types.error.map(AstType),
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
@@ -1918,7 +1904,7 @@ impl MethodResidue {
             accesses: self.accesses,
             overload: qualifier.map(str::to_string),
             generated: self.generated,
-        })
+        }
     }
 }
 
@@ -1974,20 +1960,10 @@ impl ProjectedBinding {
     }
 }
 
-/// What a module binding of type `ty` holds.
-fn binding_value(ctx: &Context, ty: Ty) -> Result<scopes::ScopeValue, String> {
-    scopes::ScopeValue::new(ctx, ty).map_err(|error| error.to_string())
-}
-
 /// The lowered declaration's `fields` as a struct's row holds them.
-fn table_fields(
-    ctx: &Context,
-    fields: &[(String, TypeHandle)],
-) -> Result<Vec<(String, TableType)>, String> {
-    let seam = Seam::new(ctx);
-    fields
-        .iter()
-        .map(|(name, ty)| Ok((name.clone(), seam.table(AstType(*ty))?)))
+fn table_fields(fields: &[(String, TypeHandle)]) -> Vec<(String, AstType)> {
+    (fields.iter())
+        .map(|(name, ty)| (name.clone(), AstType(*ty)))
         .collect()
 }
 
@@ -2232,7 +2208,6 @@ mod tests {
             0,
             (&function.declaration, &function.types),
         )
-        .expect("the dialects have the types")
     }
 
     /// Struct `S`'s row, with `methods`, and its lowered part, with a
@@ -2379,7 +2354,7 @@ mod tests {
     #[test]
     fn a_method_reads_its_references_from_its_declared_types() {
         use mojito_types::origin::{Mutability, Origin, RefTy};
-        use mojito_types::types::AddressSpaceSlot;
+        use mojito_types::types::{AddressSpaceSlot, Ty};
         let ctx = Context::new();
         let seam = Seam::new(&ctx);
         // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
@@ -2427,8 +2402,9 @@ mod tests {
         };
         let function = DeclaredFunction { declaration, types };
         let sig = method_sig(&ctx, "f", None, &function);
-        assert_eq!(sig.param_tys(), [Ty::float64(), Ty::int()]);
-        assert_eq!(sig.result_ty(), &Ty::int());
+        let parameters: Vec<_> = sig.param_tys(&ctx).into_iter().map(|ty| ty.0).collect();
+        assert_eq!(parameters, [held_ty(Ty::float64()), held_ty(Ty::int())]);
+        assert_eq!(sig.result_ty(&ctx).0, held_ty(Ty::int()));
         assert_eq!(
             sig.owner_origin_binder(&ctx, 1),
             Some((OriginParamId(0), OriginMutSlot::Known(true)))

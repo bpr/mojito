@@ -26,7 +26,7 @@ impl Checker<'_> {
             let Some(applied) = self.nominal_struct(site.obj_ty) else {
                 return Ok(Ok(None));
             };
-            let bound = member_at_receiver(&self.seam, member, trait_name, site.obj_ty)?;
+            let bound = member_at_receiver(self.ctx, member, trait_name, site.obj_ty);
             // The member's declared signature, over its trait's binder,
             // decides each argument's convention, as upstream's generic
             // signature does before any substitution.
@@ -40,8 +40,8 @@ impl Checker<'_> {
                 .map(|selection| {
                     selection.map(|resolution| {
                         resolution.map(|mut resolution| {
-                            resolution.declared_params = member.param_handles(self.ctx);
-                            resolution.declared_return = Some(member.result_handle(self.ctx));
+                            resolution.declared_params = member.param_tys(self.ctx);
+                            resolution.declared_return = Some(member.result_ty(self.ctx));
                             resolution
                         })
                     })
@@ -133,7 +133,7 @@ impl Checker<'_> {
             && let Some(info) = self.structs.get(applied.symbol.as_str())
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
-            let field_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
+            let field_ty = self.substitute_at(*field_ty, info, &applied.args);
             if field_ty.callable_contract(self.ctx).is_some() {
                 return self.infer_field_invocation(span.clone(), object, field_ty, args, kwargs);
             }
@@ -269,16 +269,15 @@ impl Checker<'_> {
         {
             let at_arguments =
                 |ty: AstType| self.resolve_assoc_ty(self.substitute_at(ty, info, targs));
-            let receiver_params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+            let receiver_params: Vec<AstType> = (sig.param_tys(self.ctx).into_iter())
                 .map(at_arguments)
                 .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
-                .map(|ty| self.substitute_variadic_at(ty.handle(), info, targs))
+                .map(|ty| self.substitute_variadic_at(*ty, info, targs))
                 .map(|ty| self.resolve_assoc_ty(ty));
-            let receiver_kw_variadic =
-                (sig.kw_variadic.as_ref()).map(|ty| at_arguments(ty.handle()));
+            let receiver_kw_variadic = (sig.kw_variadic.as_ref()).map(|ty| at_arguments(*ty));
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
@@ -330,7 +329,7 @@ impl Checker<'_> {
             let references = instantiated.references(self, sig, Some((&info.params, targs)))?;
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
+                self.substitute_at_instance(sig.result_ty(self.ctx), info, targs),
             );
             let enclosing = info.instance_substitution(self.ctx, targs);
             let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
@@ -390,7 +389,7 @@ impl Checker<'_> {
                     &call_values,
                 );
                 let error = sig.error.as_ref().map(|error| {
-                    let error = self.substitute_at(error.handle(), info, targs);
+                    let error = self.substitute_at(*error, info, targs);
                     method_subst.rebound_type(self.ctx, error)
                 });
                 matches.push(MethodCallResolution {
@@ -441,8 +440,8 @@ impl Checker<'_> {
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
-                    declared_return: Some(sig.result_handle(self.ctx)),
-                    declared_params: sig.param_handles(self.ctx),
+                    declared_return: Some(sig.result_ty(self.ctx)),
+                    declared_params: sig.param_tys(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -489,7 +488,7 @@ impl Checker<'_> {
         // does.
         let effective_bounds = self.refined_bound(obj_ty).unwrap_or_default();
         let refined_bound = self.recorded_refined_bound(obj_ty);
-        let signatures = self.lookup_bound_methods(&effective_bounds, method, args.len())?;
+        let signatures = self.lookup_bound_methods(&effective_bounds, method, args.len());
         if signatures.is_empty() {
             return Err(TypeError::NoSuchMethod {
                 object_type: obj_ty.display(self.printer()).to_string(),
@@ -503,11 +502,10 @@ impl Checker<'_> {
         let mut requirements = Vec::new();
         for sig in signatures {
             let at_receiver = |ty: AstType| self.substitute_self_members(ty, obj_ty);
-            let receiver_params: Vec<_> = (sig.param_handles(self.ctx).into_iter())
+            let receiver_params: Vec<_> = (sig.param_tys(self.ctx).into_iter())
                 .map(at_receiver)
                 .collect();
-            let collector =
-                |ty: &Option<TableType>| (ty.as_ref()).map(|ty| at_receiver(ty.handle()));
+            let collector = |ty: &Option<AstType>| (ty.as_ref()).map(|ty| at_receiver(*ty));
             let receiver_variadic = collector(&sig.variadic);
             let receiver_kw_variadic = collector(&sig.kw_variadic);
             let instantiated = match self.instantiate_method_generics(
@@ -533,7 +531,7 @@ impl Checker<'_> {
             };
             let references = instantiated.references(self, &sig, None)?;
             let declared_ret =
-                instantiated.bound_result(self, at_receiver(sig.result_handle(self.ctx)));
+                instantiated.bound_result(self, at_receiver(sig.result_ty(self.ctx)));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -593,7 +591,7 @@ impl Checker<'_> {
             };
             let error = sig.error.as_ref().map(|error| {
                 self.close_method_values(
-                    method_subst.rebound_type(self.ctx, at_receiver(error.handle())),
+                    method_subst.rebound_type(self.ctx, at_receiver(*error)),
                     &call_values,
                 )
             });
@@ -864,15 +862,15 @@ fn takes_one_int(ctx: &Context, params: &TableParams) -> bool {
 /// Trait member signature `member` of trait `trait_name` with the trait's
 /// `_Self` binder bound to `receiver`.
 fn member_at_receiver(
-    seam: &Seam<'_>,
+    ctx: &Context,
     member: &MethodSig,
     trait_name: &str,
     receiver: AstType,
-) -> Result<MethodSig, TypeError> {
+) -> MethodSig {
     let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
     let mut subst = SolvedTypes::default();
     subst.bind(binder.id, receiver);
     member
         .clone()
-        .with_types(seam, |ty| subst.rebound_type(seam.ctx(), ty))
+        .with_types(ctx, |ty| subst.rebound_type(ctx, ty))
 }

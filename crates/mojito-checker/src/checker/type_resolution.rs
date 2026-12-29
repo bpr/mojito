@@ -741,8 +741,7 @@ impl Checker<'_> {
         // A parametric function binds none of its parameters, so it is no
         // value of a non-parametric function type: upstream infers no
         // specialization from the slot.
-        if ty.isa::<FuncType>(self.ctx) && super::is_unbound_parametric_function(&self.seam, actual)
-        {
+        if ty.isa::<FuncType>(self.ctx) && super::is_unbound_parametric_function(self.ctx, actual) {
             return Err(TypeError::ParamValueType {
                 callee: super::generics::binder_callee(&param.param_id()),
                 param: name.to_string(),
@@ -779,7 +778,7 @@ impl Checker<'_> {
 
     /// The argument of a generator-typed parameter (`apply[Twice]()`,
     /// `apply[S.k]()`, `apply[G]()`): a generator that converts to the
-    /// declared generator type ([`mojito_types::types::generator_converts`]),
+    /// declared generator type ([`AstType::generator_converts`]),
     /// as upstream converts one, constant or still a parameter. Any other
     /// argument is rejected with the pin's parameter-type mismatch.
     fn resolve_generator_param_arg(
@@ -866,7 +865,7 @@ impl Checker<'_> {
         let params = self.classify_param_list(owner, params)?;
         // The list scopes the result, as a declaration's list scopes its
         // signature: `__generator_type[T: Copyable] List[T]`.
-        self.push_param_scope(&params)?;
+        self.push_param_scope(&params);
         let result = match &result.kind {
             // A trait-valued binder in scope is the trait it binds used as a
             // type (`__generator_type[From: From] To` over `To:
@@ -973,7 +972,7 @@ impl Checker<'_> {
     /// The arguments the enclosing struct's `Self` gives its argument
     /// binders (`self_params`), position by position.
     pub(super) fn self_view_arguments(&self) -> Option<Vec<PayloadTyArg>> {
-        let applied = (self.self_ty.as_ref()?.handle()).non_pointer_struct(self.ctx)?;
+        let applied = (self.self_ty.as_ref()?).non_pointer_struct(self.ctx)?;
         Some(self.structs.get(&applied.symbol).map_or_else(
             || applied.args.clone(),
             |info| info.view_arguments(self.ctx, &applied.args).into_owned(),
@@ -1246,7 +1245,7 @@ impl Checker<'_> {
             // struct) when there is one, so the member resolves concretely;
             // otherwise a trait's abstract `Self`.
             _ if let Some(name) = base.self_member() => {
-                let base = (self.self_ty.as_ref().map(TableType::handle))
+                let base = (self.self_ty)
                     .filter(|ty| ty.isa::<StructType>(self.ctx))
                     .unwrap_or_else(|| AstType::self_type(self.ctx));
                 let args = [mojito_ast::ast::subscript_param_arg(index)];
@@ -1745,7 +1744,7 @@ impl Checker<'_> {
     /// wraps ([`AstType::kgen_pointer`]). `!kgen.struct<:param_list<type> L>`
     /// is the literal struct of a computed list of types
     /// (`VariadicPack._kgen_pack_with_pointer_type`). `!lit.origin<mut>` is
-    /// an origin's raw attribute type ([`Seam::raw_origin`]), and
+    /// an origin's raw attribute type ([`OriginType`]), and
     /// `!lit.ref<T, origin._mlir_origin[, 0]>` and `!lit.ref.pack<…>` the
     /// references a `Pointer` and a `VariadicPack` hold. Every other spelling
     /// is outside the subset.
@@ -2526,7 +2525,7 @@ impl Checker<'_> {
     pub(super) fn application_strictness(&self) -> super::StorageStrictness {
         let generated = self.generated_declaration.get()
             || (self.self_ty.as_ref())
-                .and_then(|ty| ty.handle().non_pointer_struct(self.ctx))
+                .and_then(|ty| ty.non_pointer_struct(self.ctx))
                 .is_some_and(|applied| applied.symbol.contains('$'));
         if self.annotation_depth.get() > 1 && !generated {
             super::StorageStrictness::Full
@@ -2730,7 +2729,7 @@ impl Checker<'_> {
                 }),
             };
         }
-        let Some(self_ty) = self.self_ty.as_ref().map(TableType::handle) else {
+        let Some(self_ty) = self.self_ty else {
             return Err(TypeError::UnknownSelfParam(name.to_string()));
         };
         if self_ty
@@ -2909,12 +2908,8 @@ impl Checker<'_> {
             }
         }
         // A spread of a type pack (`Tuple[*Ts]`) expands to its elements.
-        let template = super::generics::expand_solved_packs(
-            self.ctx,
-            template.handle(),
-            &alias.params,
-            &tyargs,
-        );
+        let template =
+            super::generics::expand_solved_packs(self.ctx, *template, &alias.params, &tyargs);
         // The origin arguments bind the alias's origin binders wherever the
         // template names them, a pointer's provenance included, at the
         // mutability each bound origin gives a parametric binder.
@@ -3080,7 +3075,7 @@ impl Checker<'_> {
             (list.is_type_pack().then(|| list.param_id()))
                 .zip(argument.type_list_elements(self.ctx))
         });
-        let template = super::generics::bind_packs(self.ctx, template.handle(), elements);
+        let template = super::generics::bind_packs(self.ctx, *template, elements);
         // Each of the member's origin `mut=` binders takes the mutability
         // its bound origin decides, as upstream infers it with the origin;
         // one nothing decides yet is deferred as the origin is.
@@ -4933,16 +4928,14 @@ impl Checker<'_> {
         self.local_type_aliases
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name))
-            .map(TableType::handle)
+            .find_map(|scope| scope.get(name).copied())
             .or_else(|| {
                 self.param_scopes
                     .borrow()
                     .types
                     .iter()
                     .rev()
-                    .find_map(|scope| scope.get(name))
-                    .map(TableType::handle)
+                    .find_map(|scope| scope.get(name).copied())
             })
     }
 

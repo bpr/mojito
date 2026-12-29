@@ -64,7 +64,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         target: &DestructureTarget,
         value: &Expr,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let items = match &target.kind {
@@ -83,14 +83,13 @@ impl Checker<'_> {
         // A tuple display is typed against the target's tuple type, so each
         // element converts to its place's type where it is built.
         let vt = match self.display_target_ty(items, value) {
-            Some(expected) => self.infer_in_context(value, self.type_handle(&expected)?, true)?,
+            Some(expected) => self.infer_in_context(value, expected, true)?,
             None => self.infer(value)?,
         };
-        let vt = self.held_type(vt)?;
         // A place is read element by element through the reference it
         // yields; the Tuple's index accessor demands it.
         let place = is_place_expr(value);
-        let served = self.tuple_index_accessor(&vt).is_some();
+        let served = self.tuple_index_accessor(vt).is_some();
         let source = match place
             .then(|| self.materialized_reference_actual(value))
             .transpose()
@@ -111,18 +110,13 @@ impl Checker<'_> {
                 let owner = self.fresh_owner()?;
                 temporary = Some(owner);
                 consumed = self.infer_reference_value(value).is_none() && !binds_reference(items);
-                Some(temporary_source(
-                    self.ctx,
-                    owner,
-                    self.type_handle(&vt)?,
-                    consumed,
-                ))
+                Some(temporary_source(self.ctx, owner, vt, consumed))
             }
             source => source,
         };
         let mut leaves = Vec::new();
         let mut plan =
-            self.destructure_elements(items, &vt, source.as_ref(), consumed, value, &mut leaves)?;
+            self.destructure_elements(items, vt, source.as_ref(), consumed, value, &mut leaves)?;
         if let Some(owner) = temporary {
             for element in &mut plan {
                 element.temporary = Some(owner);
@@ -140,7 +134,7 @@ impl Checker<'_> {
     /// element keeps its own default type. `None` when `value` is not a
     /// display of the target's arity, when no leaf is a place, or when a
     /// place's type is not known before its store is checked.
-    fn display_target_ty(&self, items: &[DestructureTarget], value: &Expr) -> Option<Ty> {
+    fn display_target_ty(&self, items: &[DestructureTarget], value: &Expr) -> Option<AstType> {
         let ExprKind::TupleLit(values) = &value.kind else {
             return None;
         };
@@ -155,10 +149,8 @@ impl Checker<'_> {
                 let element = match &item.kind {
                     DestructureTargetKind::Place(place) => {
                         Some(match self.subscript_lvalue(place).ok()? {
-                            Some(SubscriptLValue::GetterSetter { element, .. }) => {
-                                self.held_type(element).ok()?
-                            }
-                            _ => self.infer(place).and_then(|ty| self.held_type(ty)).ok()?,
+                            Some(SubscriptLValue::GetterSetter { element, .. }) => element,
+                            _ => self.infer(place).ok()?,
                         })
                     }
                     DestructureTargetKind::Tuple(inner) => self.display_target_ty(inner, value),
@@ -166,13 +158,12 @@ impl Checker<'_> {
                 };
                 placed |= element.is_some();
                 element.or_else(|| {
-                    self.infer(value)
-                        .and_then(|ty| self.held_type(ty.default_literal(self.ctx)))
-                        .ok()
+                    let value = self.infer(value).ok()?;
+                    Some(value.default_literal(self.ctx))
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        placed.then(|| mojito_types::types::tuple_type(elements))
+        placed.then(|| AstType::tuple_of(self.ctx, elements))
     }
 
     /// Check the destructuring loop target `target` of a `for` statement or
@@ -183,7 +174,7 @@ impl Checker<'_> {
         &mut self,
         target: &DestructureTarget,
         binder: &str,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         comprehension: bool,
     ) -> Result<(), TypeError> {
         let synth = Synth::for_target(target, target.source.clone());
@@ -243,7 +234,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         items: &[SequenceTarget],
         value: &Expr,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let count = items.len();
@@ -254,7 +245,7 @@ impl Checker<'_> {
         let anchor_name = format!("$seq{}", synth.parent().0);
         let (anchor, ty, _) =
             self.anchor_subject(&synth, &anchor_name, value, true, ret, in_loop)?;
-        self.require_sized(&ty)?;
+        self.require_sized(ty)?;
         let check_list_length = LangItem::CheckListLength.linked();
         if !self.binds(check_list_length) {
             return Err(TypeError::Unsupported(format!(
@@ -363,7 +354,7 @@ impl Checker<'_> {
         item: &DestructureTarget,
         read: Expr,
         statements: &mut Vec<Stmt>,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let read_span = read.source_span();
@@ -389,7 +380,7 @@ impl Checker<'_> {
                     value: read,
                 });
                 self.check_stmt(&declaration, ret, in_loop)?;
-                self.make_reference_immutable(name, &declaration, read_span)?;
+                self.make_reference_immutable(name, &declaration, read_span);
                 statements.push(declaration);
                 return Ok(());
             }
@@ -477,7 +468,7 @@ impl Checker<'_> {
         synth: &Synth,
         read: Expr,
         statements: &mut Vec<Stmt>,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(Expr, bool), TypeError> {
         let name = format!("$elem{}", read.syntax_id.0);
@@ -494,7 +485,7 @@ impl Checker<'_> {
         name: &str,
         read: Expr,
         statements: &mut Vec<Stmt>,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<bool, TypeError> {
         let read_span = read.source_span();
@@ -514,7 +505,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, ret, in_loop)?;
         if reference {
-            self.make_reference_immutable(name, &declaration, read_span)?;
+            self.make_reference_immutable(name, &declaration, read_span);
         }
         statements.push(declaration);
         Ok(!reference)
@@ -530,32 +521,31 @@ impl Checker<'_> {
     fn destructure_elements(
         &mut self,
         items: &[DestructureTarget],
-        vt: &Ty,
+        vt: AstType,
         source: Option<&RefType>,
         consumed: bool,
         value: &Expr,
         leaves: &mut Vec<DeclaredLeaf>,
     ) -> Result<Vec<CheckedTupleUnpackElement>, TypeError> {
-        let Some(elems) = tuple_elements(vt) else {
+        let Some(elems) = vt.tuple_elements(self.ctx) else {
             return Err(TypeError::TypeMismatch {
                 expected: "a tuple".to_string(),
-                found: vt.to_string(),
+                found: vt.display(self.printer()).to_string(),
                 context: "tuple unpacking".to_string(),
             });
         };
         if elems.len() != items.len() {
             return Err(TypeError::TypeMismatch {
                 expected: format!("a {}-element tuple", items.len()),
-                found: vt.to_string(),
+                found: vt.display(self.printer()).to_string(),
                 context: "tuple unpacking".to_string(),
             });
         }
-        let elems = elems.into_iter().cloned().collect::<Vec<_>>();
         let mut plan = self.tuple_unpack_plan(vt, source)?;
         // A reference-valued element forwards its own handle, which owns
         // nothing to take.
         for (element, elem) in plan.iter_mut().zip(&elems) {
-            element.consumed = consumed && !self.asked(elem).isa::<RefType>(self.ctx);
+            element.consumed = consumed && !elem.isa::<RefType>(self.ctx);
         }
         for (index, (item, (element, elem))) in
             items.iter().zip(plan.iter_mut().zip(&elems)).enumerate()
@@ -579,11 +569,11 @@ impl Checker<'_> {
                     if element.consumed && binds_reference(inner) =>
                 {
                     let owner = self.fresh_owner()?;
-                    let held = self.held_type(element.ty)?;
+                    let held = element.ty;
                     let source = temporary_source(self.ctx, owner, element.ty, false);
                     element.elements = self.destructure_elements(
                         inner,
-                        &held,
+                        held,
                         Some(&source),
                         false,
                         element_value,
@@ -596,7 +586,7 @@ impl Checker<'_> {
                 DestructureTargetKind::Tuple(inner) => {
                     element.elements = self.destructure_elements(
                         inner,
-                        &self.held_type(element.ty)?,
+                        element.ty,
                         element.reference.as_ref(),
                         element.consumed,
                         element_value,
@@ -608,7 +598,7 @@ impl Checker<'_> {
                     mode: BindingMode::Var,
                 } => {
                     self.require_element_copy(element)?;
-                    let declared = self.inferred_binding_ty(self.type_handle(elem)?, name)?;
+                    let declared = self.inferred_binding_ty(*elem, name)?;
                     self.declare(name, declared)?;
                     leaves.push(self.declared_leaf(name));
                 }
@@ -635,7 +625,7 @@ impl Checker<'_> {
                     leaves.push(self.declared_leaf(name));
                 }
                 DestructureTargetKind::Place(place) => {
-                    self.destructure_into_place(place, element, elem, element_value)?;
+                    self.destructure_into_place(place, element, *elem, element_value)?;
                 }
                 DestructureTargetKind::Sequence(_) => {
                     return Err(TypeError::Unsupported(
@@ -687,7 +677,7 @@ impl Checker<'_> {
         &self,
         place: &Expr,
         element: &CheckedTupleUnpackElement,
-        elem: &Ty,
+        elem: AstType,
         element_value: &Expr,
     ) -> Result<(), TypeError> {
         if let ExprKind::Identifier(name) = &place.kind {
@@ -702,18 +692,17 @@ impl Checker<'_> {
             ..
         }) = self.subscript_lvalue(place)?
         {
-            let element = self.held_type(element)?;
-            return self.destructure_into_subscript(place, elem, &element, &value_name);
+            return self.destructure_into_subscript(place, elem, element, &value_name);
         }
         let target_ty = self.check_place(place)?;
         self.record_place_write_invalidation(&place.source_span(), place);
-        if !self.converts_by_origins(self.asked(elem), target_ty) {
-            if let Some(mismatch) = self.struct_origin_mismatch(self.asked(elem), target_ty) {
+        if !self.converts_by_origins(elem, target_ty) {
+            if let Some(mismatch) = self.struct_origin_mismatch(elem, target_ty) {
                 return Err(mismatch);
             }
             return Err(TypeError::TypeMismatch {
                 expected: target_ty.display(self.printer()).to_string(),
-                found: elem.to_string(),
+                found: elem.display(self.printer()).to_string(),
                 context: "unpacking into a place".to_string(),
             });
         }
@@ -722,7 +711,7 @@ impl Checker<'_> {
         // copyable elements and place targets type-match exactly), so this is
         // defensive coverage that keeps the boundary closed if those
         // restrictions loosen.
-        self.check_outward_store(place, element_value, self.type_handle(elem)?, None)
+        self.check_outward_store(place, element_value, elem, None)
     }
 
     /// Write element `elem` through the setter of the nominal subscript
@@ -733,18 +722,18 @@ impl Checker<'_> {
     fn destructure_into_subscript(
         &self,
         place: &Expr,
-        elem: &Ty,
-        element: &Ty,
+        elem: AstType,
+        element: AstType,
         value_name: &str,
     ) -> Result<(), TypeError> {
-        if !self.converts_by_origins(self.asked(elem), self.asked(element)) {
+        if !self.converts_by_origins(elem, element) {
             return Err(TypeError::TypeMismatch {
-                expected: element.to_string(),
-                found: elem.to_string(),
+                expected: element.display(self.printer()).to_string(),
+                found: elem.display(self.printer()).to_string(),
                 context: "unpacking into a place".to_string(),
             });
         }
-        let value = self.synthetic_store_value(place, self.type_handle(element)?);
+        let value = self.synthetic_store_value(place, element);
         let mut setter = self.store_through_subscript(place, value_name, &value)?;
         let site = place.source_span();
         self.release_synthetic_store_value(&site, &value, &mut setter);
@@ -760,7 +749,7 @@ impl Checker<'_> {
         place: &Expr,
         name: &str,
         element: &CheckedTupleUnpackElement,
-        elem: &Ty,
+        elem: AstType,
     ) -> Result<(), TypeError> {
         self.require_element_copy(element)?;
         if !self.binds(name) {
@@ -772,10 +761,10 @@ impl Checker<'_> {
         };
         let reference = self.ref_binding(name);
         let target = self.lookup_referent(name).unwrap_or(existing);
-        if !self.converts_by_origins(self.asked(elem), target) {
+        if !self.converts_by_origins(elem, target) {
             return Err(TypeError::TypeMismatch {
                 expected: target.display(self.printer()).to_string(),
-                found: elem.to_string(),
+                found: elem.display(self.printer()).to_string(),
                 context: format!("unpacking into '{name}'"),
             });
         }

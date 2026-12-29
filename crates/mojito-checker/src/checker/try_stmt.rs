@@ -11,7 +11,7 @@
 //! raising context re-raises its body's errors, unified, as one site of
 //! that context.
 
-use super::{Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, Ty, TypeError};
+use super::{AstType, Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
 use mojito_checked::checked::{CheckedRaiseRoute, HandlerFacts, TryHandling, Warning};
 use mojito_dialect::lit::origin::OwnerId;
@@ -25,7 +25,7 @@ impl Checker<'_> {
         body: &[Stmt],
         handlers: &[ExceptClause],
         (orelse, finalbody): (Option<&[Stmt]>, Option<&[Stmt]>),
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         // Upstream gives a `try` its own raise context when it handles its
@@ -64,7 +64,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         handlers: &[ExceptClause],
         sites: Vec<RaiseSite>,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let several = handlers.len() > 1;
@@ -75,13 +75,13 @@ impl Checker<'_> {
         for (index, clause) in handlers.iter().enumerate() {
             let filter = self.except_filter(&clause.head)?;
             let (matched, error_ty) = if let Some(ty) = &filter {
-                let (matched, rest) = self.route_typed_handler(pending, ty)?;
+                let (matched, rest) = self.route_typed_handler(pending, *ty)?;
                 pending = rest;
-                (matched, ty.clone())
+                (matched, *ty)
             } else {
                 let matched = std::mem::take(&mut pending);
                 let unified = self.unify_try_errors(&matched)?;
-                (matched, self.held_type(unified)?)
+                (matched, unified)
             };
             if matched.is_empty() && (filter.is_some() || several) {
                 warnings.push(Warning {
@@ -114,7 +114,7 @@ impl Checker<'_> {
             let unreached = matched.is_empty() && body_raises;
             self.push_scope();
             let result = self.check_handler(
-                (name.as_deref(), &error_ty, unreached),
+                (name.as_deref(), error_ty, unreached),
                 &clause.body,
                 ret,
                 in_loop,
@@ -124,7 +124,7 @@ impl Checker<'_> {
             handling.handlers.push(HandlerFacts {
                 name,
                 binding,
-                error_ty: self.type_handle(&error_ty)?,
+                error_ty,
             });
         }
         if !several {
@@ -152,14 +152,14 @@ impl Checker<'_> {
     /// `unreached` handler starts uninitialized.
     fn check_handler(
         &mut self,
-        (name, error_ty, unreached): (Option<&str>, &Ty, bool),
+        (name, error_ty, unreached): (Option<&str>, AstType, bool),
         body: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<Option<OwnerId>, TypeError> {
         let binding = match name {
             Some(name) => {
-                self.declare(name, self.type_handle(error_ty)?)?;
+                self.declare(name, error_ty)?;
                 self.lookup_owner(name)
             }
             None => None,
@@ -190,10 +190,10 @@ impl Checker<'_> {
     /// `except NAME:` names when `NAME` names exactly one struct
     /// declaration (not a local, a `comptime` alias, or a trait), as
     /// upstream's `lookupAndResolveDecl` finds one `StructASTDecl`.
-    fn except_filter(&self, head: &ExceptHead) -> Result<Option<Ty>, TypeError> {
+    fn except_filter(&self, head: &ExceptHead) -> Result<Option<AstType>, TypeError> {
         match head {
             ExceptHead::CatchAll(_) => Ok(None),
-            ExceptHead::Typed { ty, .. } => self.held_type(self.annotation_type(ty)?).map(Some),
+            ExceptHead::Typed { ty, .. } => self.annotation_type(ty).map(Some),
             ExceptHead::Name(name) => {
                 let names_struct = !self.binds(name)
                     && self.local_comptime_value(name).is_none()
@@ -203,7 +203,7 @@ impl Checker<'_> {
                     return Ok(None);
                 }
                 let reference = Expr::new(ExprKind::Identifier(name.clone()), (0, 0));
-                self.held_type(self.annotation_type(&reference)?).map(Some)
+                self.annotation_type(&reference).map(Some)
             }
         }
     }
@@ -215,9 +215,8 @@ impl Checker<'_> {
     fn route_typed_handler(
         &self,
         pending: Vec<RaiseSite>,
-        ty: &Ty,
+        ty: AstType,
     ) -> Result<(Vec<RaiseSite>, Vec<RaiseSite>), TypeError> {
-        let ty = self.type_handle(ty)?;
         let mut matched = Vec::new();
         let mut rest = Vec::new();
         for site in pending {

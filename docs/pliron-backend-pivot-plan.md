@@ -1312,7 +1312,7 @@ package's checked syntax.
 | W7.14 | R3579 (landed 2026-12-28) | A checked fact holds a `Ty`, which the emitter imports. Landed with every type and bracket argument of a fact a handle, the emitter typing a value by its fact and a callee by its op. What was found is below. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
 | W7.14a | R3749 (landed 2026-12-28) | A type expression is built as a `Ty` and then imported. Landed with every builder of a type in the checker giving an `AstType`, and the three walks over a `Ty` in the resolver as `ParameterReplacer`s. What was found is below. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 (landed 2026-12-29) | A declaration's parameter list is built as `ParamDecl`s and then imported. Landed with each list built as a `ParamList`, upstream's `TypeCheckedParamList`, and with the declaration being checked and a checked fact holding its generator. The rules that read a list are W7.14f and W7.14g. What was found is below. | No list of a declaration is built of `ParamDecl`s. | W7.14a |
-| W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
+| W7.14c | R3761 (landed 2026-12-29) | A declaration table's row holds a `Ty` beside its handle. Landed with every row an `AstType`, and with no `Ty` named in the checker outside its tests. What was found is below. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
 | W7.14d | R3762 (landed 2026-12-29) | A lowered declaration holds `Ty`s that its op holds as handles. Landed with the types beside the facts no context owns, and a package's read from its forms in the reader's context. What was found is below. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.14e | R3763 (landed 2026-12-29) | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. Landed with every argument the check holds a `PayloadTyArg`, a call's and a construction's as well as a bracket's. What was found is below. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14g |
 | W7.14f | R3773 (landed 2026-12-29) | A call reads its callee's parameter list as `ParamDecl`s. Landed with a callee's function type, its key, and its list read off their handles, and with every list a fact of a call holds its generator. What was found is below. | No file of `mojito-checker` names `FuncTy`, and no fact of a call holds a `ParamDecl`. | W7.14b |
@@ -2637,7 +2637,7 @@ package's checked syntax.
   - A `//` after a `*` marker was accepted, and is refused as at the pin.
   - What still holds a Rust form, and the entry that ends each: a default and a
     `where` clause's operands as they are read (R3777), a generator argument's
-    value (R3584), and a package's lowered declaration (R3761; R3781, landed).
+    value (R3584), and a package's lowered declaration (R3761 and R3781, landed).
 - What R3773 (W7.14f) found, on 2026-12-29:
   - The check and the emitter need one reading of a callee's function type, so
     `CallShape` moved from `mojito-emit` to `mojito-dialect`
@@ -2793,7 +2793,7 @@ package's checked syntax.
     sampled print what they did.
 - What R3585 (W7.20) found, on 2026-12-29:
   - The slice's stop condition was not its own. `Seam` and each `import_*` still
-    have callers that R3762, R3761, and R3766 own, so the end is W7.20e.
+    had callers that R3762, R3761, and R3766 own, so the end is W7.20e.
   - Three causes had no entry: the parts of a lowered declaration that are no
     `Ty` (W7.20b), the closed types the dialects' own folds spell (W7.20c), and
     the two files of `mojito-comptime` that name a `Ty` (W7.20d).
@@ -2872,6 +2872,27 @@ package's checked syntax.
     `TYPE_OF_ALL_TYPES`, none of them of the lattice.
   - The 207 parameters the library's structs and aliases declare read as they
     did. `check` over the 3,811 fixtures and `emit-mir` over the 397 programs
+    sampled print what they did.
+- What R3761 (W7.14c) found, on 2026-12-29:
+  - `TableType::ty()` had 174 readers. Most asked a rule that the dialects
+    already had over a handle, so they lost a conversion each way and nothing
+    took its place.
+  - Five rules had only their `Ty` form in reach of the check: which C type a
+    host call's argument fits, an intrinsic's signature, an inflated function's
+    name, a cast's pointer once its mutability settles, and the type a pack's
+    element materializes to. The first four are asked of the dialects' form,
+    which the verifiers and the passes read, and the last moved to the checker,
+    its one caller. The `Ty` forms are gone.
+  - A handle has no `==`, since two are equal only in their context. What compared
+    rows by a derived `==` asks a method with the context (`MethodSig::is_same`).
+  - A row could fail to be made, for a type with no node. None can now, and 18 of
+    the checker's functions return no `Result` for it.
+  - No file of the checker names `Ty` outside its tests. It still asks `Seam` for
+    the origins of a transfer effect, an access contract, and a view result
+    (R3766), one of which carries a `Ty`, so `Seam` ends with those (R3784).
+  - The package's `Ty` section holds 181 bytes, and held 32 KB. The release
+    library's package is 4.20 MB and was 4.23, and its format is 385.
+  - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs
     sampled print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);

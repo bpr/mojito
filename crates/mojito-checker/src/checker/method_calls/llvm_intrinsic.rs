@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::type_facts::signature_type;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 
 impl Checker<'_> {
@@ -111,8 +112,11 @@ impl Checker<'_> {
                 .chain(&operands)
                 .all(|ty| !ty.is_symbolic(self.ctx))
         {
-            let signature = (self.held_type(result)?, self.held_types(operands)?);
-            if let Some(reason) = known.signature_error(&signature.0, &signature.1) {
+            let operands: Vec<_> = (operands.iter())
+                .map(|operand| signature_type(self.ctx, operand.0))
+                .collect();
+            let result = signature_type(self.ctx, result.0);
+            if let Some(reason) = known.signature_error(&result, &operands) {
                 return Err(invalid(reason));
             }
         }

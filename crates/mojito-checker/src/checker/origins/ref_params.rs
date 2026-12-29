@@ -814,10 +814,7 @@ impl Checker<'_> {
             let application =
                 DeclaredParams::new(ctx, &generator).application(ctx, symbol, arguments);
             (info.fields.iter())
-                .map(|(_, field)| {
-                    let field = field.handle();
-                    (application.rebound_type(ctx, field.0)).map_or(field, AstType)
-                })
+                .map(|(_, field)| (application.rebound_type(ctx, field.0)).map_or(*field, AstType))
                 .collect()
         })
     }

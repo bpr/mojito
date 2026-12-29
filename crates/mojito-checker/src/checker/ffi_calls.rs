@@ -7,6 +7,7 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_checked::checked::MlirOpKind;
+use mojito_dialect::pop::call::{accepts_arg, accepts_ret};
 use mojito_types::ffi;
 
 impl Checker<'_> {
@@ -54,7 +55,7 @@ impl Checker<'_> {
             });
         };
         let ret = self.type_param_argument(return_arg, "external_call")?;
-        if !ffi::accepts_ret(row.ret, &self.held_type(ret)?) {
+        if !accepts_ret(self.ctx, row.ret, ret.0) {
             return Err(TypeError::TypeMismatch {
                 expected: row.ret.describe(),
                 found: self.spelled_type(ret),
@@ -106,7 +107,7 @@ impl Checker<'_> {
                     self.record_literal_materializations(arg, ty, runtime_ty)?;
                 }
             }
-            if !ffi::accepts_arg(kind, &self.held_type(ty)?) {
+            if !accepts_arg(self.ctx, kind, ty.0) {
                 return Err(TypeError::TypeMismatch {
                     expected: kind.describe(),
                     found: ty.display(self.printer()).to_string(),

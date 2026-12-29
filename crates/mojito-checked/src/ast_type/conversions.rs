@@ -26,6 +26,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lit::origin::{self, OriginKey, OriginPayload};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
+use mojito_dialect::mangling;
 use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::type_facts::{environment_coerces, same_space};
 use mojito_dialect::types::{PayloadDtype, PayloadOriginKind, PayloadTyArg};
@@ -257,8 +258,7 @@ impl AstType {
     /// the first), whichever declaration owns them; any other type itself.
     #[must_use]
     pub fn canonical_generic_callable(self, ctx: &Context) -> Self {
-        self.contract_identity(ctx)
-            .map_or(self, |contract| Self(declared_type(ctx, contract)))
+        Self(mangling::canonical_generic_callable(ctx, self.0))
     }
 
     /// Whether two function types name and pass their arguments alike, leave

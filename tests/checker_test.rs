@@ -90,7 +90,8 @@ fn declared_params(
 ) -> Vec<mojito::types::ParamDecl> {
     let list = (checked.checked().generic_parameters_at(site))
         .unwrap_or_else(|| panic!("{site:?} declares a list"));
-    (Seam::new(checked.context()).declared(list)).expect("a declared list is spelled")
+    let generator = held_type(checked.context(), list);
+    (generator.generator_params().expect("a list is a generator")).to_vec()
 }
 
 /// `argument`, a checked fact's compile-time one, as a test reads it.

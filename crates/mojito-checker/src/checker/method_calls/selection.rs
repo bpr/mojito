@@ -25,21 +25,21 @@ impl Checker<'_> {
     /// (`p.unsafe_origin_cast[origin_of(self)]()` in a method's body).
     pub(super) fn rebase_self_place_pointer(
         &self,
-        ty: Ty,
+        ty: AstType,
         receiver: &Expr,
-        declared: Option<&Ty>,
-    ) -> Ty {
+        declared: Option<AstType>,
+    ) -> AstType {
         // The projection below `origin_of(self)` a pointer's origin argument
         // names, when that is the receiver's.
-        let self_place_path = |ty: &Ty| {
-            let pointer = self.seam.handle(ty).ok()?.pointer_lit_ref(self.ctx)?;
+        let self_place_path = |ty: AstType| {
+            let pointer = ty.pointer_lit_ref(self.ctx)?;
             let (root, path) = root_and_path(self.ctx, uncast(self.ctx, pointer.origin.origin));
             matches!(root.get(self.ctx), OriginPayload::SelfRef).then_some((pointer, path))
         };
         if declared.is_some_and(|declared| self_place_path(declared).is_none()) {
             return ty;
         }
-        let Some((pointer, path)) = self_place_path(&ty) else {
+        let Some((pointer, path)) = self_place_path(ty) else {
             return ty;
         };
         let rebased = |origin: OriginKey, actual: OriginMutSlot| {
@@ -57,9 +57,7 @@ impl Checker<'_> {
                 ),
                 ..pointer.clone()
             };
-            AstType::pointer_over(self.ctx, &rebased)
-                .and_then(|rebased| self.held_type(rebased).ok())
-                .unwrap_or_else(|| ty.clone())
+            AstType::pointer_over(self.ctx, &rebased).unwrap_or(ty)
         };
         // A `ref[Self.o]` parameter receiver reads as the enclosing struct's
         // binder, as `Pointer(to=xs)` does: `array.unsafe_ptr()` in `Span`'s
@@ -289,7 +287,7 @@ impl Checker<'_> {
                 // materialized type, its segment's element.
                 if element.list_spread(self.ctx).is_some() {
                     let actual = self.infer(expression)?;
-                    let materialized = self.materialize_pack_element(actual)?;
+                    let materialized = self.materialize_pack_element(actual);
                     self.record_implicit_conversion(expression, actual, materialized)?;
                     continue;
                 }
@@ -580,7 +578,7 @@ impl Checker<'_> {
             }
             simd_erasures += usize::from(
                 index < signature.arguments.len()
-                    && (signature.value_handle(self.ctx, index)).is_type_parameter(self.ctx)
+                    && (signature.value_ty(self.ctx, index)).is_type_parameter(self.ctx)
                     && actual.simd_shape(self.ctx).is_some(),
             );
         }
@@ -609,7 +607,7 @@ impl Checker<'_> {
                 if element.list_spread(self.ctx).is_some() {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
-                        let element = self.materialize_pack_element(actual)?;
+                        let element = self.materialize_pack_element(actual);
                         score += self.conversions(actual, element);
                     }
                     continue;
@@ -700,7 +698,7 @@ impl Checker<'_> {
                         && mojito_ast::ast::ref_binder_display(&param.pog.name).is_none()
                 })
                 .count()
-            + inferred_origin_count(self.ctx, signature.param_handles(self.ctx));
+            + inferred_origin_count(self.ctx, signature.param_tys(self.ctx));
         Ok(MethodCallScore {
             rank: overload_rank(
                 score,

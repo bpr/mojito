@@ -25,7 +25,7 @@ use mojito_ast::ast::{AnnotatedParam, ArgConvention, FnParam, Method, ParamKind,
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::param_expr::{ParamContext, ParamExpr};
-use mojito_types::types::{FuncTy, Ty, TyArg, canonical_simd_ty, default_literal};
+use mojito_types::types::{Ty, TyArg, canonical_simd_ty};
 use sha2::{Digest, Sha256};
 
 use crate::type_key::{
@@ -170,20 +170,6 @@ impl CallableLookup for MemberCandidates<'_> {
                 n_params: *n_params,
             })
     }
-}
-
-/// A type pack's inferred element as the call's application records it:
-/// the argument's type, as upstream's inferred pack element is.
-///
-/// Numeric literal types materialize, so two applications differing only
-/// in literal-ness share one clone instead of minting two symbol-equivalent
-/// overloads. A string literal, whose target its struct's
-/// `@__nonmaterializable(String)` declares, arrives materialized. A
-/// callable's capture environment erases ([`erase_capture_environment`]).
-/// The element's origins stay: a clone's name spells every origin alike
-/// ([`mangle`]), so keeping one mints no instance.
-pub fn materialized_pack_element(ty: &Ty) -> Ty {
-    erase_capture_environment(&default_literal(ty))
 }
 
 /// A method symbol split at its receiver separator (`Box` and
@@ -1026,36 +1012,13 @@ pub fn is_closure_storage_name(name: &str) -> bool {
     name.ends_with("$__storage")
 }
 
-/// The struct a function of type `signature` inflates to at a `def(...)`
-/// bound.
+/// The struct a function whose signature is spelled `spelling` inflates to at a
+/// `def(...)` bound.
 ///
 /// As upstream's `inflated$<signature>|<hash>`, it is one declaration per
 /// signature, parameterized by the callee it calls ([`INFLATED_CALLEE`]).
-/// The name digests the signature's spelling with its own binders
-/// alpha-normalized, so a generic signature names one type whichever
-/// declaration owns (and spells) its binders, as upstream's positional
-/// binders make it. Each enclosing binder the signature names is digested
-/// by identity, as upstream's attribute references its parameter, so `Ts[i]`
-/// over two declarations' packs names two types.
-pub fn inflated_function_name(signature: &Ty) -> String {
-    let canonical = mojito_types::types::canonical_generic_callable(signature);
-    // The signature's spelling shows a bare `raises`, so a typed error
-    // (`raises E`) is digested beside it: two functions raising different
-    // types are two signatures.
-    let typed_error = mojito_types::types::callable_contract_ty(&canonical)
-        .and_then(mojito_types::types::Ty::callable)
-        .and_then(mojito_types::types::FuncTy::raised_error)
-        .filter(|error| !error.is_error())
-        .map(|error| format!("raises {error}"));
-    let spelling = std::iter::once(canonical.to_string())
-        .chain(typed_error)
-        .chain(
-            mojito_types::types::referenced_binders(&canonical)
-                .into_iter()
-                .map(|binder| format!("{}#{}", binder.owner, binder.slot)),
-        )
-        .collect::<Vec<_>>()
-        .join("|");
+/// `mojito_dialect::mangling::inflated_function_name` spells a signature.
+pub fn inflated_function_name(spelling: &str) -> String {
     let digest = Sha256::digest(spelling.as_bytes());
     format!("{INFLATED_PREFIX}{}", hex_digest(&digest[..8]))
 }
@@ -1079,23 +1042,6 @@ pub const INFLATED_FUNCTION_CONFORMANCES: [&str; 5] = [
     LangItem::RegisterPassable.linked(),
     LangItem::TrivialRegisterPassable.linked(),
 ];
-
-/// The callee an inflated function type `ty` (through any references)
-/// calls: its [`INFLATED_CALLEE`] argument, when that is closed.
-pub fn inflated_callee(ty: &Ty) -> Option<&mojito_types::ct::FuncSymbolRef> {
-    let mut ty = ty;
-    while let mojito_types::types::TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    let (name, arguments) = ty.kind().as_non_pointer_struct()?;
-    if !is_inflated_function_name(name) {
-        return None;
-    }
-    match arguments.first()?.as_value()? {
-        CtValue::FuncSymbol(callee) => Some(callee),
-        _ => None,
-    }
-}
 
 /// Whose a lifted compile-time function is, as its name says
 /// ([`lifted_owner`]).
@@ -1246,29 +1192,6 @@ pub const OV_SEP: &str = "$ov$";
 /// The separator between a [`declaration_owner`]'s declaration name and
 /// its ordinal: `pick@decl1`, `Box.get@decl0`.
 pub const DECLARATION_OWNER_SEP: &str = "@decl";
-
-/// A callable-typed instantiation argument with its capture environment
-/// erased. A callable-bounded parameter contributes nothing to a clone's
-/// name, and a concrete capture set names per-check owners, which would make
-/// the same instantiation look new on every discovery round.
-fn erase_capture_environment(ty: &Ty) -> Ty {
-    use mojito_types::origin::CallableEnvironment;
-    let mut erased = ty.clone();
-    if matches!(
-        erased.as_func(),
-        Some(FuncTy {
-            environment: CallableEnvironment::Capturing(_),
-            ..
-        })
-    ) {
-        erased.update(|kind| {
-            if let Some(func) = kind.as_func_mut() {
-                func.environment = CallableEnvironment::Default;
-            }
-        });
-    }
-    erased
-}
 
 fn sorted_arities<S: serde::Serializer>(
     map: &HashMap<String, HashSet<usize>>,

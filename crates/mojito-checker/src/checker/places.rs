@@ -576,7 +576,7 @@ impl Checker<'_> {
         self.param_scopes.borrow().types.iter().any(|scope| {
             scope
                 .values()
-                .filter_map(|declared| declared.handle().type_binder(self.ctx))
+                .filter_map(|declared| declared.type_binder(self.ctx))
                 .any(|own| (&own.owner, own.slot) == (&binder.owner, binder.slot))
         })
     }

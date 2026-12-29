@@ -29,7 +29,7 @@ impl Checker<'_> {
     /// `concluding` closing the subject's covering space.
     pub(super) fn plan_match_emission(
         &self,
-        subject: &Ty,
+        subject: AstType,
         cases: &[CoverCase],
         concluding: Option<usize>,
     ) -> Result<MatchEmission, TypeError> {
@@ -48,7 +48,7 @@ impl Checker<'_> {
 
     /// One list of entries, upstream's `emitCases`: its runs, each a case
     /// alone or a cluster.
-    fn emit_cases(&self, subject: &Ty, entries: &[Entry]) -> Result<MatchEmission, TypeError> {
+    fn emit_cases(&self, subject: AstType, entries: &[Entry]) -> Result<MatchEmission, TypeError> {
         let mut arms = Vec::new();
         let mut rest = entries;
         while !rest.is_empty() {
@@ -69,7 +69,11 @@ impl Checker<'_> {
     /// `emitCaseCluster`: the trailing complement split off, the tested
     /// members sorted stably by key and grouped by it, each group's
     /// residuals a list of their own.
-    fn emit_case_cluster(&self, subject: &Ty, entries: &[Entry]) -> Result<CaseCluster, TypeError> {
+    fn emit_case_cluster(
+        &self,
+        subject: AstType,
+        entries: &[Entry],
+    ) -> Result<CaseCluster, TypeError> {
         let last = entries.len() - 1;
         let (tested, complement, drop_test) = if entries[last].always_matches(false) {
             (&entries[..last], &entries[last..], false)
@@ -135,7 +139,7 @@ impl Checker<'_> {
     /// `markResidualConcludingCase`.
     fn mark_residual_concluding<'c>(
         &self,
-        subject: &Ty,
+        subject: AstType,
         mut entries: Vec<Entry<'c>>,
     ) -> Result<Vec<Entry<'c>>, TypeError> {
         let covers: Vec<CoverCase> = entries

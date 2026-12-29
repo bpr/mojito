@@ -255,11 +255,8 @@ a type converts to, and which contract a function fulfills, no pass asks, so
 `ast_type/conversions.rs` decides both, as upstream's `ExprConversions.cpp`
 does over an origin rule of the dialect (`lit::origin`).
 
-Every type in a row of the checker's declaration tables is a
-`TableType`: the type's `AstType` in the compile's context, made when the row
-is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
-stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
-declaration's parameter list is a `TableParams`, a handle alone: the generator
+Every type in a row of the checker's declaration tables is an `AstType` in the
+compile's context, made when the row is. A declaration's parameter list is a `TableParams`, a handle alone: the generator
 that declares the list over nothing, as a struct's op holds its own. Every rule
 of the check reads its parameters through
 `kgen::declared_params::DeclaredParams` (`TableParams::generator`), and so does
@@ -280,10 +277,12 @@ Inference solves a declaration's parameters over handles
 `SolvedTypes`, each parameter's handle, which goes into a declared type through
 the dialects' `ParameterEvaluator`, as upstream's `getReboundType` puts it.
 Values, origins, and `Self` go in through `ParameterReplacer`s of the check's
-own (`checker/generics/replace.rs`, `checker/origins/subst.rs`). A caller still over a `Ty` asks such a rule through
-the check's `Seam` (`ast_type/seam.rs`), which makes a `Ty`'s node, and a node's
-`Ty`, exactly. It is the one place that makes a `Ty` of a handle: the dialects
-have none, and nothing below the check asks for one.
+own (`checker/generics/replace.rs`, `checker/origins/subst.rs`). A transfer effect, an access contract, and a view result still hold their
+origins as Rust ones (`SigOrigin`), and the rules that read them make each one's
+node, and a node's origin, through the check's `Seam` (`ast_type/seam.rs`),
+exactly. It is the one place that makes a `Ty` of a handle, for the source a
+transfer effect carries (`SigOrigin::Carried`): the dialects have none, and
+nothing below the check asks for one.
 
 A resolved call holds its types as handles: the selected method, the parameter
 types an argument is bound at, the result, and the error
@@ -312,7 +311,7 @@ A type expression is built of handles too, as upstream's `emitExprType` gives an
 struct's application, an associated type, a dependent type's resolution, and an
 MLIR type each resolve to an `AstType`, built with the dialects' constructors
 and in the canonical form the elaborator reads (`lit::application`). A row that
-declares one pairs it with its `Ty` (`Checker::table_row`). An argument is bound
+declares one holds it as it is. An argument is bound
 as the attribute the application holds, a `PayloadTyArg` (`kgen/argument.rs`),
 as upstream's `ParamInf` binds each parameter to a `TypedAttr`. A function
 symbol's arguments are the same (`checker/function_symbol.rs`).
@@ -322,14 +321,12 @@ Inferring an expression gives a handle, as upstream's emitted value has an
 (`Checker::{infer, infer_with_expected}`). So does the rule of each expression
 kind below `infer_impl`, and the type a scope answers for a name
 (`Checker::lookup`). Conversions, raise sites, and the argument memo hold those
-handles. A rule makes a `Ty` again to ask an origin's or a parameter list's
-rule.
+handles.
 
 What a type conforms to is decided over handles too
 (`checker/traits.rs`): by its declaration's row, by a parameter's bounds and
 what the scope assumes of it, or by the one rule of its shape that the
-elaborator also asks (`mojito_dialect::conformance`). A caller still over a `Ty`
-asks through `Checker::asked`.
+elaborator also asks (`mojito_dialect::conformance`).
 
 A compile-time expression compiles to a `ParamKey`, the attribute upstream's
 parameter emitter gives (`Checker::{compile_dependent_ct_expr, fold_ct_expr}`),
@@ -489,9 +486,9 @@ import (every compilation that links the bundled library):
   through `Declarations::function_types`), as nodes of the context it runs in,
   as upstream's importer reads them off the op.
 - **The type section** (`mojito_types::type_section`) holds every `Ty`
-  a package's record holds once. No checked fact and no lowered declaration
-  holds one, only a `TableType` of the checker's residue (R3761), so the section
-  goes with those (R3784). A record
+  a package's record holds once. No checked fact, lowered declaration, or row of
+  the checker's residue holds one, only an origin of an access contract or a
+  transfer effect, so the section goes with those (R3766, R3784). A record
   refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
@@ -1305,7 +1302,7 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   value as a struct nested in the closure's declaration
   (`symbol::nested_closure_storage_name`), registered as a checker struct that
   conforms to the closure trait (its `callable_conformance`, which a call binds
-  against and which the type prints as, through `mojito_types::closure_trait`)
+  against and which the type prints as, through `mojito_dialect::display`)
   and to `Copyable`/`RegisterPassable` as its captures allow, and the check's
   last step, as `liftClosure` replaces every reference to the nested struct,
   replaces every such type the checked program records by the lifted storage

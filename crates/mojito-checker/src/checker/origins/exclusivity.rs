@@ -275,12 +275,7 @@ impl Checker<'_> {
         Ok(CollectedArguments {
             name: sig.variadic_name.as_deref().unwrap_or("args"),
             convention: sig.variadic_convention,
-            elements: self.gathered_elements(
-                sig.variadic.as_ref().map(TableType::handle),
-                positions,
-                args,
-                resolve,
-            )?,
+            elements: self.gathered_elements(sig.variadic, positions, args, resolve)?,
         })
     }
 

@@ -90,20 +90,6 @@ fn each_part_comes_back_from_its_node() {
     assert_eq!(seam.origin(key), Ok(origin.clone()));
 }
 
-/// The struct metatype of a trait has no node, and is asked as a function that
-/// is not thin.
-#[test]
-fn a_type_with_no_node_is_asked_as_a_function() {
-    let ctx = registered_context();
-    let seam = Seam::new(&ctx);
-    assert_eq!(seam.asked(&Ty::int()).0, handle(&ctx, &Ty::int()).0);
-    let metatype = metatype_of_a_trait();
-    assert!(seam.handle(&metatype).is_err());
-    let asked = seam.asked(&metatype);
-    assert!(asked.callable(&ctx).is_some());
-    assert!(!asked.is_thin_callable(&ctx));
-}
-
 /// A struct's arguments come back from its node as they were.
 #[test]
 fn an_applications_arguments_come_back() {

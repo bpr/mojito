@@ -8,7 +8,7 @@
 use super::{SolvedTypes, SolvedValues, solve_applied_args};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::boolean::read_binder;
@@ -31,20 +31,21 @@ use pliron::printable::Printable;
 pub(in crate::checker) type Deduce<'a> = &'a dyn Fn(AstType) -> AstType;
 
 /// The walk that solves type parameters.
-pub(in crate::checker) struct TypeSolver<'a, 'c> {
-    pub seam: &'a Seam<'c>,
+pub(in crate::checker) struct TypeSolver<'a> {
+    /// The context a mismatch prints its types with.
+    pub printer: PrinterContext<'a>,
     pub subst: &'a mut SolvedTypes,
     pub deduce: Deduce<'a>,
 }
 
-impl TypeSolver<'_, '_> {
+impl TypeSolver<'_> {
     /// Bind each type parameter `pattern` names to the part of `actual` at its
     /// position.
     ///
     /// Two types of different shapes solve nothing, which the conversion of
     /// the argument reports.
     pub fn unify(&mut self, pattern: AstType, actual: AstType) -> Result<(), TypeError> {
-        let ctx = self.seam.ctx();
+        let ctx = self.printer.ctx();
         if let Some(held) = pattern.dyn_cast::<ParamType>(ctx) {
             return match &held.0 {
                 ParamTypeBody::Binder {
@@ -119,7 +120,7 @@ impl TypeSolver<'_, '_> {
         holds_values: bool,
         actual: AstType,
     ) -> Result<(), TypeError> {
-        let ctx = self.seam.ctx();
+        let ctx = self.printer.ctx();
         // A `_` in the type the pattern meets leaves the parameter for the
         // call's arguments to deduce, as upstream's unbound parameter does.
         if actual.isa::<InferType>(ctx) {
@@ -130,9 +131,9 @@ impl TypeSolver<'_, '_> {
         // contract (`F: def(Int) -> Int`).
         if holds_values
             && actual.generic_func(ctx).is_some()
-            && is_unbound_generic_function(self.seam, actual)
+            && is_unbound_generic_function(ctx, actual)
         {
-            return Err(parametric_runtime_closure(self.seam, actual));
+            return Err(parametric_runtime_closure(self.printer, actual));
         }
         // An argument binds the type it materializes to, as the pin's
         // deduction materializes a `@__nonmaterializable` struct.
@@ -156,8 +157,8 @@ impl TypeSolver<'_, '_> {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
-            expected: held(self.seam.ty(bound))?.to_string(),
-            found: held(self.seam.ty(solved))?.to_string(),
+            expected: bound.display(self.printer).to_string(),
+            found: solved.display(self.printer).to_string(),
             context: format!("type parameter '{}'", binder.name),
         })
     }
@@ -165,7 +166,7 @@ impl TypeSolver<'_, '_> {
     /// Solve the type arguments of the application `pattern` from another of
     /// its struct (`Pair[T]` against `Pair[Int]` solves `T = Int`).
     fn applications(&mut self, pattern: &StructType, actual: AstType) -> Result<(), TypeError> {
-        let ctx = self.seam.ctx();
+        let ctx = self.printer.ctx();
         let applied = actual.non_pointer_struct(ctx);
         // A spread of a pack against a closed element list is a whole argument
         // list, which `ValueSolver` binds: its one slot is no element pattern.
@@ -199,7 +200,7 @@ impl TypeSolver<'_, '_> {
     /// Solve a function type's arguments, result, and error from a function of
     /// the type `actual`, when its environment serves the pattern's.
     fn functions(&mut self, pattern: &FuncType, actual: &FuncType) -> Result<(), TypeError> {
-        let ctx = self.seam.ctx();
+        let ctx = self.printer.ctx();
         if !environment_coerces(
             ctx,
             &actual.metadata.origins.environment,
@@ -220,7 +221,7 @@ impl TypeSolver<'_, '_> {
         pattern: &SignatureTypes,
         actual: &SignatureTypes,
     ) -> Result<(), TypeError> {
-        let ctx = self.seam.ctx();
+        let ctx = self.printer.ctx();
         for (pattern, actual) in pattern.arguments.iter().zip(&actual.arguments) {
             self.unify(*pattern, *actual)?;
         }
@@ -480,7 +481,7 @@ impl Checker<'_> {
         subst: &mut SolvedTypes,
     ) -> Result<(), TypeError> {
         TypeSolver {
-            seam: &self.seam,
+            printer: self.printer(),
             subst,
             deduce: &|actual| self.deduced_type(actual),
         }

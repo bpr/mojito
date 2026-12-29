@@ -338,7 +338,7 @@ impl Checker<'_> {
         info.fields
             .iter()
             .map(|(field, ty)| {
-                let ty = self.substitute_at(ty.handle(), info, &applied.args);
+                let ty = self.substitute_at(*ty, info, &applied.args);
                 (field.clone(), ty.0)
             })
             .collect()
@@ -356,7 +356,7 @@ impl Checker<'_> {
             .and_then(|overloads| {
                 overloads.iter().find(|sig| {
                     sig.names == ["_kgen"]
-                        && matches!(sig.param_handles(self.ctx).as_slice(), [param]
+                        && matches!(sig.param_tys(self.ctx).as_slice(), [param]
                             if param.isa::<StringType>(self.ctx))
                 })
             })
@@ -420,7 +420,7 @@ impl Checker<'_> {
                 ),
             });
         }
-        self.record_default_construction(span, "__init__", &self.held_type(ty)?)?;
+        self.record_default_construction(span, "__init__", ty)?;
         Ok(ty)
     }
 
@@ -715,7 +715,7 @@ impl Checker<'_> {
         }) = argument
             && name == "Self"
         {
-            (self.self_ty.as_ref()).map_or_else(|| AstType::self_type(self.ctx), TableType::handle)
+            self.self_ty.unwrap_or_else(|| AstType::self_type(self.ctx))
         } else {
             self.type_param_argument(argument, "reflect")?
         };

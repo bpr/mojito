@@ -26,14 +26,13 @@ use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::pop::memory::pointer_struct;
-use mojito_dialect::type_facts::same_space;
+use mojito_dialect::type_facts::{erase_captures, same_space};
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
-pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::param_expr::domain::BoolDomain;
 use replace::spread_bounded_by;
 pub(super) use replace::{
     Solutions, SolvedTypes, SolvedValues, StructArguments, bind_packs, holds_instances, replaced,
-    replaced_types, rewritten,
+    replaced_types,
 };
 use unify::ValueSolver;
 pub(super) use unify::{TypeSolver, held, is_declared_by, solve_value_args};
@@ -46,6 +45,26 @@ pub(super) fn binder_callee(id: &ParamId) -> Option<String> {
             .unwrap_or(&id.owner)
             .to_string()
     })
+}
+
+/// A type pack's inferred element as the call's application records it:
+/// the argument's type, as upstream's inferred pack element is.
+///
+/// Numeric literal types materialize, so two applications differing only
+/// in literal-ness share one clone instead of minting two symbol-equivalent
+/// overloads. A string literal, whose target its struct's
+/// `@__nonmaterializable(String)` declares, arrives materialized. A
+/// callable's captures erase: a concrete capture set names per-check owners,
+/// which would make one instantiation look new on every discovery round. The
+/// element's origins stay: a clone's name spells every origin alike, so
+/// keeping one mints no instance.
+pub(super) fn materialized_pack_element(ctx: &Context, ty: AstType) -> AstType {
+    let ty = ty.default_literal(ctx);
+    if ty.isa::<FuncType>(ctx) {
+        AstType(erase_captures(ctx, ty.0))
+    } else {
+        ty
+    }
 }
 
 /// Expand every spread of a variadic struct's pack in a member template type
@@ -686,11 +705,9 @@ impl Checker<'_> {
     /// already has folded to the base ([`Self::fold_origin_mut_cast`]), as
     /// upstream's cast of an `Origin[mut=m]` value to `m` is that value: a
     /// struct type converts between the two slots only then.
-    pub(super) fn fold_origin_mut_casts(&self, ty: &Ty) -> Ty {
-        rewritten(&self.seam, ty, |ty| {
-            Ok(super::origins::map_type_origins(self.ctx, ty, &|origin| {
-                Some(self.fold_origin_mut_cast(origin))
-            }))
+    pub(super) fn fold_origin_mut_casts(&self, ty: AstType) -> AstType {
+        super::origins::map_type_origins(self.ctx, ty, &|origin| {
+            Some(self.fold_origin_mut_cast(origin))
         })
     }
 
@@ -790,7 +807,7 @@ impl Checker<'_> {
     fn method_value_ty(&self, sig: &MethodSig, owner: AstType) -> AstType {
         let (mut types, mut spelled) = method_contract(sig, PayloadEnvironment::Thin);
         if is_initializer_sig(sig) {
-            types.result = Some(sig.refined_self.as_ref().map_or(owner, TableType::handle));
+            types.result = Some(sig.refined_self.unwrap_or(owner));
         } else if let Some(receiver) = sig.receiver_type(self.ctx, owner) {
             types.arguments.insert(0, receiver);
             let receiver = SpelledArgument {
@@ -1117,7 +1134,7 @@ impl Checker<'_> {
         own: &[PayloadTyArg],
         ty: AstType,
     ) -> AstType {
-        if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
+        if !takes_defaults(self.ctx, ty) || !self.crosses_to_runtime() {
             return ty;
         }
         if let Some(function) = self.folded_function_callee(name) {
@@ -1150,7 +1167,7 @@ impl Checker<'_> {
         own: &[PayloadTyArg],
         ty: AstType,
     ) -> AstType {
-        if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
+        if !takes_defaults(self.ctx, ty) || !self.crosses_to_runtime() {
             return ty;
         }
         let mut function = declared.clone();
@@ -1213,7 +1230,7 @@ impl Checker<'_> {
                                 // A parametric function binds none of its
                                 // parameters, so it is of no other type.
                                 let unbound =
-                                    super::is_unbound_parametric_function(&self.seam, specialized);
+                                    super::is_unbound_parametric_function(self.ctx, specialized);
                                 expected.map_or(!unbound, |expected| {
                                     !(expected
                                         .isa::<mojito_dialect::kgen::types::FuncType>(self.ctx)
@@ -1274,7 +1291,7 @@ impl Checker<'_> {
         )?;
         let CallableValueCandidates {
             callable, targets, ..
-        } = self.static_value_candidates(owner, method, &[]).ok()??;
+        } = self.static_value_candidates(owner, method, &[])?;
         callable
             .into_candidates()
             .into_iter()
@@ -1361,7 +1378,7 @@ impl Checker<'_> {
                 })
             })
         };
-        let hole = held(self.seam.handle(&Ty::infer()))?.0;
+        let hole = AstType::infer(self.ctx).0;
         let holed = applied
             .args
             .iter()
@@ -1412,7 +1429,7 @@ impl Checker<'_> {
         // A custom receiver type is argument 0's declared type, at the
         // receiver instance's own arguments (`Self.T` is the receiver's).
         let custom_receiver = receiver.and_then(|(receiver_ty, _)| {
-            let declared = signature.custom_self.as_ref()?.handle();
+            let declared = signature.custom_self?;
             let applied = self.nominal_struct(receiver_ty);
             let owner = applied
                 .as_ref()
@@ -1527,7 +1544,7 @@ impl Checker<'_> {
                         pattern_names.push(signature.names[index].clone());
                         patterns.push(parameter);
                         pattern_arguments.push(None);
-                        actuals.push(solved.handle());
+                        actuals.push(*solved);
                     }
                     continue;
                 }
@@ -1928,7 +1945,7 @@ impl Checker<'_> {
                 owner,
                 method,
                 receiver,
-            } => self.static_value_candidates(owner, method, receiver),
+            } => Ok(self.static_value_candidates(owner, method, receiver)),
             CallableValueSource::Binding(name) => {
                 let callable = match (self.lookup_overloads(name), self.lookup(name)) {
                     (Some(candidates), _) => ReadCallable::Overloads(candidates),
@@ -1967,7 +1984,7 @@ impl Checker<'_> {
         owner: &str,
         method: &str,
         receiver: &[PayloadTyArg],
-    ) -> Result<Option<CallableValueCandidates>, TypeError> {
+    ) -> Option<CallableValueCandidates> {
         let synthesized;
         let signatures = if let Some(signatures) = self
             .structs
@@ -1976,7 +1993,7 @@ impl Checker<'_> {
         {
             signatures
         } else {
-            synthesized = Vec::from_iter(self.fieldwise_initializer_sig(owner, method)?);
+            synthesized = Vec::from_iter(self.fieldwise_initializer_sig(owner, method));
             &synthesized
         };
         // An initializer's `out self` is its result, as upstream's
@@ -2012,15 +2029,15 @@ impl Checker<'_> {
             })
             .collect();
         let callable = match types.len() {
-            0 => return Ok(None),
+            0 => return None,
             1 => ReadCallable::One(types.remove(0)),
             _ => ReadCallable::Overloads(types),
         };
-        Ok(Some(CallableValueCandidates {
+        Some(CallableValueCandidates {
             name: format!("{owner}.{method}"),
             callable,
             targets,
-        }))
+        })
     }
 
     /// `origin` folded as [`Self::fold_origin_mut_casts`] folds a type's
@@ -2415,8 +2432,8 @@ fn spelled_origin_type(binder: &mojito_types::param_expr::ParamRef, lit: bool) -
 
 /// Whether `ty` is a function value's type whose calls may leave an
 /// argument out, and which does not say yet whose defaults they take.
-fn takes_defaults(seam: &Seam<'_>, ty: AstType) -> bool {
-    !super::is_unbound_parametric_function(seam, ty) && ty.elides_defaults(seam.ctx())
+fn takes_defaults(ctx: &Context, ty: AstType) -> bool {
+    !super::is_unbound_parametric_function(ctx, ty) && ty.elides_defaults(ctx)
 }
 
 /// The function values a callable read selects among, as

@@ -14,7 +14,6 @@
 //! backend calls the intrinsic, mangled by [`LlvmIntrinsic::overloads`].
 
 use crate::mlir::Lane;
-use crate::types::{SimdDtype, SimdWidth, Ty, TyKind, canonical_simd_ty, storage_ty};
 use mojito_ast::ast::Dtype;
 
 /// One LLVM intrinsic in the table, named after its LLVM spelling.
@@ -348,48 +347,12 @@ impl IntMath {
 /// from, and the builtin `i1` and a `Bool` are the `!kgen.scalar<bool>` a `Bool`
 /// holds, all `i1` in LLVM. A literal struct's elements translate each.
 ///
-/// `mojito_dialect::type_facts::signature_type` is the dialects' copy of
-/// [`Self::of`], and a change to one goes in both.
+/// `mojito_dialect::type_facts::signature_type` makes one of a type.
 #[derive(Debug, Clone)]
 pub struct SignatureType {
     pub form: SignatureForm,
     /// The translated type, for a diagnostic.
     pub spelled: String,
-}
-
-impl SignatureType {
-    /// `ty` as LLVM translation sees it.
-    pub fn of(ty: &Ty) -> Self {
-        fn translated(ty: &Ty) -> Ty {
-            match ty.kind() {
-                TyKind::Index => storage_ty(&Ty::int()),
-                TyKind::I1 => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
-                _ if ty.is_bool() => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
-                TyKind::Tuple(elements) => {
-                    TyKind::Tuple(elements.iter().map(translated).collect()).into()
-                }
-                _ => storage_ty(ty),
-            }
-        }
-        fn form(ty: &Ty) -> SignatureForm {
-            match ty.kind() {
-                TyKind::None => SignatureForm::Nothing,
-                TyKind::KgenSimd {
-                    dtype: SimdDtype::Known(dtype),
-                    width: SimdWidth::Known(width),
-                } => SignatureForm::Vector(*dtype, *width),
-                TyKind::Tuple(elements) => {
-                    SignatureForm::Struct(elements.iter().map(form).collect())
-                }
-                _ => SignatureForm::Other,
-            }
-        }
-        let ty = translated(ty);
-        Self {
-            form: form(&ty),
-            spelled: ty.to_string(),
-        }
-    }
 }
 
 /// What a signature's rules read of a [`SignatureType`].
@@ -720,16 +683,8 @@ impl LlvmIntrinsic {
     /// `result` is the type as LLVM translation sees it: a one-field
     /// register-passable struct is its field, as upstream's KGEN-to-LLVM
     /// lowering unwraps it, and the caller unwraps it before asking. A
-    /// literal struct is a `TyKind::Tuple`, upstream's
-    /// `!kgen.struct<…>`, which is never unwrapped. Each type translates as
-    /// [`SignatureType::of`] says.
-    pub fn signature_error(self, result: &Ty, operands: &[Ty]) -> Option<String> {
-        let operands: Vec<_> = operands.iter().map(SignatureType::of).collect();
-        self.translated_signature_error(&SignatureType::of(result), &operands)
-    }
-
-    /// [`Self::signature_error`] over the types LLVM translation sees.
-    pub fn translated_signature_error(
+    /// literal struct is never unwrapped.
+    pub fn signature_error(
         self,
         result: &SignatureType,
         operands: &[SignatureType],
@@ -1432,6 +1387,14 @@ const fn lane_mask(width: u32) -> u128 {
 mod tests {
     use super::*;
 
+    /// A vector of `width` lanes of `dtype` as LLVM translation sees it.
+    fn signature_vector(dtype: Dtype, width: i64) -> SignatureType {
+        SignatureType {
+            form: SignatureForm::Vector(dtype, width),
+            spelled: format!("<{width} x {dtype:?}>"),
+        }
+    }
+
     #[test]
     fn upstream_spellings_parse() {
         for intrinsic in LlvmIntrinsic::all() {
@@ -1565,7 +1528,7 @@ mod tests {
             LlvmIntrinsic::FloatMath(FloatMath::Sin).compile_time_error(),
             None
         );
-        let simd = canonical_simd_ty;
+        let simd = signature_vector;
         let floats = simd(Dtype::Float32, 4);
         assert_eq!(
             LlvmIntrinsic::FloatMath(FloatMath::Fma)
@@ -1578,7 +1541,10 @@ mod tests {
                 .is_some()
         );
         assert_eq!(
-            LlvmIntrinsic::Expect.signature_error(&Ty::bool(), &[Ty::bool(), Ty::bool()]),
+            LlvmIntrinsic::Expect.signature_error(
+                &simd(Dtype::Bool, 1),
+                &[simd(Dtype::Bool, 1), simd(Dtype::Bool, 1)]
+            ),
             None
         );
         assert!(
@@ -1625,7 +1591,7 @@ mod tests {
 
     #[test]
     fn signatures_follow_llvm() {
-        let int8 = canonical_simd_ty(Dtype::Int8, 1);
+        let int8 = signature_vector(Dtype::Int8, 1);
         assert_eq!(
             LlvmIntrinsic::Bswap.signature_error(&int8, std::slice::from_ref(&int8)),
             Some("bswap must be an even number of bytes".to_string())
@@ -1640,7 +1606,8 @@ mod tests {
                 .is_some()
         );
         assert_eq!(
-            LlvmIntrinsic::Ctlz.signature_error(&int8, &[int8.clone(), Ty::bool()]),
+            LlvmIntrinsic::Ctlz
+                .signature_error(&int8, &[int8.clone(), signature_vector(Dtype::Bool, 1)]),
             None
         );
         assert!(
@@ -1648,11 +1615,15 @@ mod tests {
                 .signature_error(&int8, std::slice::from_ref(&int8))
                 .is_some()
         );
+        let nothing = SignatureType {
+            form: SignatureForm::Nothing,
+            spelled: "None".to_string(),
+        };
         assert_eq!(
-            LlvmIntrinsic::Donothing.signature_error(&Ty::none(), &[]),
+            LlvmIntrinsic::Donothing.signature_error(&nothing, &[]),
             None
         );
-        let simd = canonical_simd_ty;
+        let simd = signature_vector;
         let mask = simd(Dtype::Bool, 4);
         for reduction in [VectorReduction::And, VectorReduction::Or] {
             assert_eq!(
@@ -1752,7 +1723,7 @@ mod tests {
 
     #[test]
     fn shuffle_signatures_follow_llvm() {
-        let simd = canonical_simd_ty;
+        let simd = signature_vector;
         let (quad, octet) = (simd(Dtype::Int32, 4), simd(Dtype::Int32, 8));
         let (index, offset) = (simd(Dtype::Int64, 1), simd(Dtype::Int32, 1));
         assert_eq!(
@@ -1789,7 +1760,10 @@ mod tests {
                 .is_some()
         );
         let deinterleave = LlvmIntrinsic::VectorDeinterleave2;
-        let halves = |half: &Ty| Ty::from(TyKind::Tuple(vec![half.clone(), half.clone()]));
+        let halves = |half: &SignatureType| SignatureType {
+            form: SignatureForm::Struct(vec![half.form.clone(); 2]),
+            spelled: format!("({0}, {0})", half.spelled),
+        };
         assert_eq!(
             deinterleave.signature_error(&halves(&quad), std::slice::from_ref(&octet)),
             None

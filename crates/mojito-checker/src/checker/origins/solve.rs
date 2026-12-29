@@ -117,12 +117,12 @@ impl Checker<'_> {
     /// upstream's text. Every non-tail part of the type stays as found.
     pub(in crate::checker) fn reconcile_return_origins(
         &self,
-        found: &Ty,
-        declared: &Ty,
-    ) -> Result<Ty, TypeError> {
+        found: AstType,
+        declared: AstType,
+    ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
-            return Ok(found.clone());
+            return Ok(found);
         };
         let resolved = if *generated {
             self.resolve_generated_return_annotation(annotation)
@@ -130,7 +130,7 @@ impl Checker<'_> {
             self.resolve_return_annotation(annotation)
         };
         let Ok(bound) = resolved else {
-            return Ok(found.clone());
+            return Ok(found);
         };
         let frames = self.transfer_frames.borrow();
         let frame = frames.last();
@@ -181,18 +181,18 @@ impl Checker<'_> {
         let mut mismatch = false;
         let reconciled = held(reconcile_origins(
             ctx,
-            [self.asked(found), self.asked(declared), bound],
+            [found, declared, bound],
             &fits,
             &converts,
             &mut mismatch,
         ))?;
         if mismatch {
             return Err(TypeError::OriginIdentityMismatch {
-                found: self.printed_type_with_origins(found),
+                found: self.type_with_origins(found),
                 expected: self.type_with_origins(bound),
             });
         }
-        self.held_type(reconciled)
+        Ok(reconciled)
     }
 
     /// The return annotation a body's `return` re-resolves — a value

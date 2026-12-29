@@ -13,25 +13,29 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_symbol::symbol::contract_symbol;
+use mojito_symbol::symbol::{self, contract_symbol};
 use mojito_symbol::type_key::{
     AddressKind, KeyArg, KeyForm, KeyNode, KeySpace, KeyValue, TypeConstructor, instance_name,
 };
 use mojito_types::types::CONTRACT_BINDER_OWNER;
 
 use crate::call_contract::value_types;
-use crate::display::{known_space, source};
+use crate::display::{PrinterContext, known_space, source};
 use crate::kgen::declared_params::DeclaredParams;
+use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::read_binder;
-use crate::kgen::param::domain::{LiteralKind, holds_value, known, literal_slot, storage, vector};
-use crate::kgen::param::generator::is_closed;
+use crate::kgen::param::domain::{
+    LiteralKind, holds_value, is_struct, known, literal_slot, storage, vector,
+};
+use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
-use crate::kgen::parameter_evaluator::ParameterEvaluator;
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{DeclExtra, OptionalType, PassingKind, VariadicKind};
 use crate::kgen::types::{self as kgen, FuncType, GeneratorType, ParamType, ParamTypeBody};
+use crate::kgen::utils::function;
 use crate::lit::types::{self as lit, MetaType, RefPackType, RefType, TraitType};
 use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{holds_reference, pointer_struct};
@@ -95,6 +99,44 @@ pub fn requirement_target(ctx: &Context, ty: TypeHandle) -> Option<String> {
         let generic = dyn_cast::<GeneratorType>(ctx, contract)?;
         contract_target(ctx, over_slots(ctx, &generic))
     })
+}
+
+/// The struct a function of the type `signature` inflates to at a `def(...)`
+/// bound ([`symbol::inflated_function_name`]).
+///
+/// The name digests the signature's spelling with its own binders
+/// alpha-normalized, so a generic signature names one type whichever
+/// declaration owns (and spells) its binders, as upstream's positional
+/// binders make it. Each enclosing binder the signature names is digested
+/// by identity, as upstream's attribute references its parameter, so `Ts[i]`
+/// over two declarations' packs names two types.
+pub fn inflated_function_name(ctx: &Context, signature: TypeHandle) -> String {
+    let printer = PrinterContext::new(ctx);
+    let canonical = canonical_generic_callable(ctx, signature);
+    // The signature's spelling shows a bare `raises`, so a typed error
+    // (`raises E`) is digested beside it: two functions raising different
+    // types are two signatures.
+    let typed_error = callable_contract(ctx, canonical)
+        .and_then(|contract| error_type(ctx, &function(ctx, contract)?))
+        .filter(|error| !is_struct(ctx, *error, LangItem::Error))
+        .map(|error| format!("raises {}", printer.source(error)));
+    let named = parameter_references(ctx, &PayloadTyArg::Ty(canonical)).unwrap_or_default();
+    let spelling = std::iter::once(printer.source(canonical).to_string())
+        .chain(typed_error)
+        .chain((named.iter()).map(|binder| format!("{}#{}", binder.owner, binder.slot)))
+        .collect::<Vec<_>>()
+        .join("|");
+    symbol::inflated_function_name(&spelling)
+}
+
+/// The generic function type `ty` with its parameters spelled by position (`$0`
+/// the first), whichever declaration owns them; any other type itself.
+pub fn canonical_generic_callable(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    dyn_cast::<GeneratorType>(ctx, ty)
+        .filter(|generator| isa::<FuncType>(ctx, generator.body))
+        .map_or(ty, |generic| {
+            declared_type(ctx, contract_identity(ctx, generic.clone()))
+        })
 }
 
 /// The function type, generic or not, that `ty` is or is bounded by.
@@ -338,6 +380,14 @@ fn called(ctx: &Context, func: &FuncType) -> String {
     parameters.extend(of(&[VariadicKind::PosVararg, VariadicKind::PackVararg]));
     let keywords = of(&[VariadicKind::KwVararg]);
     contract_symbol(&HandleForm(ctx), &parameters, keywords.first())
+}
+
+/// The type `func` raises, when its signature types an error.
+fn error_type(ctx: &Context, func: &FuncType) -> Option<TypeHandle> {
+    (value_types(ctx, func).into_iter())
+        .zip(&func.metadata.conventions)
+        .find(|(_, convention)| **convention == PayloadConvention::ByrefError)
+        .map(|(ty, _)| ty)
 }
 
 /// The function type of the generic `contract` with each parameter it declares

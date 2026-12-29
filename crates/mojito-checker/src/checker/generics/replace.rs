@@ -2,7 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
@@ -99,14 +99,6 @@ impl SolvedTypes {
         self.evaluator(ctx)
             .rebound_type(ctx, ty.0)
             .map_or(ty, AstType)
-    }
-
-    /// [`Self::rebound_type`] of a `Ty`.
-    pub fn rebound(&self, seam: &Seam<'_>, ty: &Ty) -> Ty {
-        if self.is_empty() {
-            return ty.clone();
-        }
-        rewritten(seam, ty, |ty| Ok(self.rebound_type(seam.ctx(), ty)))
     }
 
     /// The evaluator that binds each solution.
@@ -429,21 +421,6 @@ pub(in crate::checker) fn replaced_types<R: ParameterReplacer>(
             argument => Ok(argument.clone()),
         })
         .collect()
-}
-
-/// `ty` as `rule` rewrites it.
-///
-/// It is `ty` itself where the rule refuses it, whose part it could not
-/// replace the check of the use reports, and where no dialect has it.
-pub(in crate::checker) fn rewritten(
-    seam: &Seam<'_>,
-    ty: &Ty,
-    rule: impl FnOnce(AstType) -> Result<AstType, String>,
-) -> Ty {
-    seam.handle(ty)
-        .and_then(rule)
-        .and_then(|replaced| seam.ty(replaced))
-        .unwrap_or_else(|_| ty.clone())
 }
 
 /// `ty`, the spread of a pack, over the pack's binder at the traits `bounds`;

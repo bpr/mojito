@@ -419,10 +419,7 @@ fn verify_optional_result(op: &dyn Op, ctx: &Context) -> Result<()> {
 
 /// Whether an operand of the type `ty` may be passed at a parameter of kind
 /// `kind`.
-///
-/// `mojito_types::ffi::accepts_arg` is the check's copy, and a change to one
-/// goes in both.
-fn accepts_arg(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
+pub fn accepts_arg(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
     let c_string = || {
         dyn_cast::<lit::StructType>(ctx, ty)
             .is_some_and(|applied| ffi::is_c_string_span_struct(&applied.symbol))
@@ -441,10 +438,7 @@ fn accepts_arg(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
 }
 
 /// Whether a result of kind `kind` may be of the type `ty`.
-///
-/// `mojito_types::ffi::accepts_ret` is the check's copy, and a change to one
-/// goes in both.
-fn accepts_ret(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
+pub fn accepts_ret(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
     match kind {
         CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
             holds_integer(ctx, ty)

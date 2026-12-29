@@ -235,14 +235,9 @@ impl Checker<'_> {
         if let Some(reference) = reference_result {
             return Ok(AstType(reference.referent));
         }
-        let declared_return = resolved
-            .declared_return
-            .map(|declared| self.held_type(declared))
-            .transpose()?;
-        let result =
-            self.held_type(self.rebase_self_struct_result(resolved.return_type, object))?;
-        let result = self.rebase_self_place_pointer(result, object, declared_return.as_ref());
-        Ok(self.bind_call_result_origins(span, self.type_handle(&result)?))
+        let result = self.rebase_self_struct_result(resolved.return_type, object);
+        let result = self.rebase_self_place_pointer(result, object, resolved.declared_return);
+        Ok(self.bind_call_result_origins(span, result))
     }
 }
 

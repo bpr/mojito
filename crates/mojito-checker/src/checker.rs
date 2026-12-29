@@ -32,7 +32,7 @@ use function_symbol::FunctionSymbol;
 use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{
-    AstType, Seam, SignatureTypes, TableClauses, TableParam, TableParams, TableType,
+    AstType, Seam, SignatureTypes, TableClauses, TableParam, TableParams,
 };
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
@@ -64,18 +64,16 @@ use mojito_dialect::lit::origin::{
 };
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
-use mojito_dialect::mangling::contract_target;
+use mojito_dialect::mangling::{contract_target, inflated_function_name};
 use mojito_dialect::mojito::{
     ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
 };
 use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::{PayloadTyArg, isa};
+use mojito_dialect::variadic_list;
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    ScalarKind, Ty, array_element, array_type, contains_infer, dict_elements, list_element,
-    tuple_elements, tuple_type as nominal_tuple_type,
-};
+use mojito_types::types::ScalarKind;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -137,7 +135,6 @@ pub fn check_program_in(
     installed: Option<&InstalledInterfaces<'_>>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    let _closure_traits = mojito_types::closure_trait::ClosureTraits::install();
     let handoff = check_program_carrying(ctx, stmts, installed, context)?;
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
@@ -363,25 +360,30 @@ pub fn enum_support_source() -> Option<String> {
 /// The rejection of the parametric function type `ty` read as a runtime
 /// value, as the pin rejects a bare reference that binds none of its
 /// parameters: the note names the first unbound one.
-pub(crate) fn parametric_runtime_closure(seam: &Seam, ty: AstType) -> TypeError {
-    TypeError::ParametricRuntimeClosure {
-        unbound: first_unbound_parameter(seam, ty),
-    }
+pub(crate) fn parametric_runtime_closure(printer: PrinterContext<'_>, ty: AstType) -> TypeError {
+    let ctx = printer.ctx();
+    let unbound = (ty.dyn_cast::<GeneratorType>(ctx))
+        .and_then(|generator| first_unbound(printer, &DeclaredParams::new(ctx, &generator)));
+    TypeError::ParametricRuntimeClosure { unbound }
 }
 
 /// Whether `ty` is a parametric function that leaves a declared parameter
 /// unbound, which converts to no non-parametric function type: upstream
 /// infers no specialization from the slot a reference fills.
-pub(crate) fn is_unbound_parametric_function(seam: &Seam, ty: AstType) -> bool {
-    first_unbound_parameter(seam, ty).is_some()
+pub(crate) fn is_unbound_parametric_function(ctx: &Context, ty: AstType) -> bool {
+    (ty.dyn_cast::<GeneratorType>(ctx)).is_some_and(|generator| {
+        DeclaredParams::new(ctx, &generator)
+            .first_unbound()
+            .is_some()
+    })
 }
 
 /// Whether `ty` is a generic function that leaves a declared parameter
 /// unbound, which is no run-time value. A generator read unapplied
 /// (`Add[1, _]`) is one: upstream's trivial register value of
 /// `!kgen.generator` type.
-pub(crate) fn is_unbound_generic_function(seam: &Seam, ty: AstType) -> bool {
-    ty.generic_func(seam.ctx()).is_some() && is_unbound_parametric_function(seam, ty)
+pub(crate) fn is_unbound_generic_function(ctx: &Context, ty: AstType) -> bool {
+    ty.generic_func(ctx).is_some() && is_unbound_parametric_function(ctx, ty)
 }
 
 /// A static type checker over the parsed AST.
@@ -400,8 +402,8 @@ pub struct Checker<'c> {
     /// borrowed: the driver makes it, and the emitter builds in it after the
     /// check.
     ctx: &'c Context,
-    /// The way between that context's types and the `Ty`s the rules not over
-    /// them yet read.
+    /// The way between that context's types and the `Ty` a carried origin
+    /// source holds.
     seam: Seam<'c>,
     /// Lexical scope chain, innermost last. Starts with the global scope.
     scopes: Vec<HashMap<String, scopes::ScopeValue>>,
@@ -562,7 +564,7 @@ pub struct Checker<'c> {
     param_scopes: RefCell<ParamScopes>,
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
-    pack_element_views: RefCell<HashMap<String, TableType>>,
+    pack_element_views: RefCell<HashMap<String, AstType>>,
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
     /// Saved/restored around a (possibly nested) struct definition.
@@ -582,7 +584,7 @@ pub struct Checker<'c> {
     /// without such a construct is declared but not checked.
     /// Per-scope function-local `comptime NAME = <type>` aliases, each the
     /// type its parameter expression names. Consulted ahead of `tparams`.
-    local_type_aliases: Vec<HashMap<String, TableType>>,
+    local_type_aliases: Vec<HashMap<String, AstType>>,
     /// The parameter expression each of `local_type_aliases` was bound to,
     /// as written: a call of the alias constructs its application.
     local_type_alias_values: Vec<HashMap<String, Expr>>,
@@ -600,7 +602,7 @@ pub struct Checker<'c> {
     /// raw parameter list, scoped as `local_comptime_parameters` is:
     /// a list of types keeps no element trait, so this keeps
     /// `KGENParamList[AnyType]` and `KGENParamList[!kgen.type]` apart.
-    local_comptime_list_types: Vec<HashMap<String, TableType>>,
+    local_comptime_list_types: Vec<HashMap<String, AstType>>,
     /// Per-scope function-local `comptime NAME = <display>` bindings over
     /// the binders of the template body being checked, whose display the
     /// elaborator evaluates per instance: a `comptime for` over the name
@@ -792,9 +794,9 @@ pub struct Checker<'c> {
     /// `o: Origin[mut=m]` and `m` before the list joins
     /// `enclosing_params`.
     classifying_params: std::cell::RefCell<ParamList>,
-    /// The `Ty` denoted by a bare `Self` while checking a struct's members (the
+    /// The type denoted by a bare `Self` while checking a struct's members (the
     /// struct type) or a trait's requirements (its abstract `Self`). `None` elsewhere.
-    self_ty: Option<TableType>,
+    self_ty: Option<AstType>,
     /// Trait-associated comptime requirements in scope while checking a trait's
     /// own method requirement signatures, so `Self.Element` can resolve.
     trait_self_comptime: Vec<HashMap<String, CtMemberReq>>,
@@ -1089,8 +1091,8 @@ impl<'c> Checker<'c> {
     }
 
     /// What `Self` denotes in the declaration being checked.
-    fn self_type(&self) -> Option<&Ty> {
-        self.self_ty.as_ref().map(TableType::ty)
+    const fn self_type(&self) -> Option<AstType> {
+        self.self_ty
     }
 
     /// The context a diagnostic prints a handle with, upstream's
@@ -1109,14 +1111,6 @@ impl<'c> Checker<'c> {
     /// scope (`P[origin_of(xs)]`).
     fn type_with_origins(&self, ty: AstType) -> String {
         ty.unqualified_name(self.printer().naming_origins())
-    }
-
-    /// [`Self::type_with_origins`] of a `Ty`. A type no handle stands for shows
-    /// as its `Ty` does.
-    fn printed_type_with_origins(&self, ty: &Ty) -> String {
-        self.seam
-            .handle(ty)
-            .map_or_else(|_| ty.to_string(), |ty| self.type_with_origins(ty))
     }
 
     /// `origin` as a diagnostic shows it, by the names in scope.
@@ -1147,36 +1141,6 @@ impl<'c> Checker<'c> {
     /// Whether `argument` is the origin of a slot nothing binds.
     fn is_unbound_argument(&self, argument: &PayloadTyArg) -> bool {
         (argument.as_origin()).is_some_and(|origin| self.is_unbound(origin))
-    }
-
-    /// `ty` as a rule of what a type conforms to is asked of it, by a caller
-    /// still over a `Ty` ([`Seam::asked`]).
-    fn asked(&self, ty: &Ty) -> AstType {
-        self.seam.asked(ty)
-    }
-
-    /// `ty` as the check's rules still over a `Ty` read it ([`Seam::ty`]).
-    fn held_type(&self, ty: impl Into<TypeHandle>) -> Result<Ty, TypeError> {
-        held(self.seam.ty(AstType(ty.into())))
-    }
-
-    /// `ty`, a type a value or a declaration has, as the dialects hold it
-    /// ([`Seam::handle`]).
-    fn type_handle(&self, ty: &Ty) -> Result<AstType, TypeError> {
-        held(self.seam.handle(ty))
-    }
-
-    /// [`Self::type_handle`] of each of `types`.
-    fn type_handles<'t>(
-        &self,
-        types: impl IntoIterator<Item = &'t Ty>,
-    ) -> Result<Vec<AstType>, TypeError> {
-        types.into_iter().map(|ty| self.type_handle(ty)).collect()
-    }
-
-    /// [`Self::type_handle`] of a type there may be none of.
-    fn optional_handle(&self, ty: Option<&Ty>) -> Result<Option<AstType>, TypeError> {
-        ty.map(|ty| self.type_handle(ty)).transpose()
     }
 
     /// The type `ty` as a compile-time value.
@@ -1259,11 +1223,6 @@ impl<'c> Checker<'c> {
         error.unwrap_or_else(|| AstType::error(self.ctx))
     }
 
-    /// [`Self::held_type`] of each of `types`.
-    fn held_types(&self, types: Vec<AstType>) -> Result<Vec<Ty>, TypeError> {
-        types.into_iter().map(|ty| self.held_type(ty)).collect()
-    }
-
     /// The type a read of a value of `ty` has: a reference is read through.
     fn read_through(&self, ty: AstType) -> AstType {
         ty.referent(self.ctx).unwrap_or(ty)
@@ -1311,29 +1270,6 @@ impl<'c> Checker<'c> {
     /// The struct `name` applied to `arguments`.
     fn applied(&self, name: &str, arguments: Vec<PayloadTyArg>) -> AstType {
         AstType(application(self.ctx, name, arguments))
-    }
-
-    /// [`table_type`] in the check's context.
-    fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
-        table_type(self.ctx, ty)
-    }
-
-    /// `ty` as a declaration table holds it ([`Seam::table`]).
-    fn table_row(&self, ty: AstType) -> Result<TableType, TypeError> {
-        held(self.seam.table(ty))
-    }
-
-    /// [`table_types`] in the check's context.
-    fn table_types<C: FromIterator<TableType>>(
-        &self,
-        types: impl IntoIterator<Item = Ty>,
-    ) -> Result<C, TypeError> {
-        table_types(self.ctx, types)
-    }
-
-    /// [`Self::table_type`] of a type there may be none of.
-    fn table_option(&self, ty: Option<Ty>) -> Result<Option<TableType>, TypeError> {
-        ty.map(|ty| self.table_type(ty)).transpose()
     }
 
     /// Whether a value of `ty` is memory-only, which upstream passes to and
@@ -1939,13 +1875,13 @@ impl<'c> Checker<'c> {
         &self,
         raises: bool,
         raises_type: Option<&Expr>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         if !raises {
             return Ok(None);
         }
         Ok(Some(match raises_type {
-            Some(error) => self.held_type(self.ty_from_anno(error)?)?,
-            None => Ty::error(),
+            Some(error) => self.ty_from_anno(error)?,
+            None => AstType::error(self.ctx),
         }))
     }
 
@@ -1961,7 +1897,7 @@ impl<'c> Checker<'c> {
             return None;
         }
         let info = self.structs.get(applied.symbol.as_str())?;
-        info.callable_conformance.as_ref().map(TableType::handle)
+        info.callable_conformance
     }
 
     /// Whether `from`, a function's type, is the signature the type `to`
@@ -2144,12 +2080,9 @@ impl<'c> Checker<'c> {
         if self.converts_by_origins(from, to) || self.inflates_to(from, to) {
             return true;
         }
-        let (Ok(from_ty), Ok(to_ty)) = (self.held_type(from), self.held_type(to)) else {
-            return false;
-        };
         if self.converts_by_origins(
-            self.asked(&self.fold_origin_mut_casts(&from_ty)),
-            self.asked(&self.fold_origin_mut_casts(&to_ty)),
+            self.fold_origin_mut_casts(from),
+            self.fold_origin_mut_casts(to),
         ) {
             return true;
         }
@@ -2252,7 +2185,7 @@ impl<'c> Checker<'c> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let subst = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
-        Some(subst.rebound_type(self.ctx, contract.handle()))
+        Some(subst.rebound_type(self.ctx, *contract))
     }
 
     fn validate_callable_parameter_bounds(
@@ -2624,11 +2557,9 @@ impl<'c> Checker<'c> {
             return to;
         };
         let arguments = |ty: AstType| Some(ty.dyn_cast::<StructType>(ctx)?.args.clone());
-        let (Some(refinement), Some(binders), Some(target)) = (
-            arguments(refined.handle()),
-            arguments(instance),
-            arguments(to),
-        ) else {
+        let (Some(refinement), Some(binders), Some(target)) =
+            (arguments(*refined), arguments(instance), arguments(to))
+        else {
             return to;
         };
         if refinement.len() != target.len() || binders.len() != target.len() {
@@ -2695,11 +2626,9 @@ impl<'c> Checker<'c> {
             return true;
         };
         let arguments = |ty: AstType| Some(ty.dyn_cast::<StructType>(self.ctx)?.args.clone());
-        let (Some(refinement), Some(binders), Some(target)) = (
-            arguments(refined.handle()),
-            arguments(instance),
-            arguments(to),
-        ) else {
+        let (Some(refinement), Some(binders), Some(target)) =
+            (arguments(*refined), arguments(instance), arguments(to))
+        else {
             return false;
         };
         let params = self.structs.get(name).map(|info| &info.params);
@@ -2785,7 +2714,7 @@ impl<'c> Checker<'c> {
                         self.self_instance_ty(name).is_some_and(|instance| {
                             let own = sig.declared.generator(self.ctx);
                             self.refinement_admits(
-                                refined.handle(),
+                                *refined,
                                 instance,
                                 &DeclaredParams::new(self.ctx, &own),
                                 &origins::declared_origin_binders(self.ctx, &sig.declared)
@@ -2807,8 +2736,8 @@ impl<'c> Checker<'c> {
                         .bind_callee_origins(
                             name,
                             &sig.names,
-                            &[self.held_type(parameter).ok()?],
-                            &[(0, &self.held_type(from).ok()?)],
+                            &[parameter],
+                            &[(0, from)],
                             origins::CalleeBinders::Declared(
                                 origins::declared_origin_binders(self.ctx, &sig.declared).collect(),
                             ),
@@ -2860,7 +2789,7 @@ impl<'c> Checker<'c> {
             })
             .collect::<Vec<_>>();
         if matches.is_empty() && parametric_parameter.get() {
-            return Err(parametric_runtime_closure(&self.seam, from));
+            return Err(parametric_runtime_closure(self.printer(), from));
         }
         // A candidate binding the source to a regular parameter beats one
         // collecting it, as a call prefers a non-variadic overload.
@@ -2925,10 +2854,8 @@ impl<'c> Checker<'c> {
                             | mojito_ast::ast::ArgConvention::Deinit
                     )
                 );
-                let error = sig
-                    .raises
-                    .then(|| self.raised_type(sig.error.as_ref().map(TableType::handle)));
-                let declared_by_address = sig.param_handles(self.ctx).first().map(|declared| {
+                let error = sig.raises.then(|| self.raised_type(sig.error));
+                let declared_by_address = sig.param_tys(self.ctx).first().map(|declared| {
                     self.declared_by_address(sig.conventions.first().copied().flatten(), *declared)
                 });
                 Ok(Some(SelectedConversion {
@@ -3093,14 +3020,13 @@ impl<'c> Checker<'c> {
         if self.inflates_to(from, to)
             && let Some(signature) = self.inflated_signature(to)
         {
-            let (ty, signature) = (self.held_type(to)?, self.held_type(signature)?);
             // The inflation is the reference's one operation record.
             let mut record = self.record_at(expression.source_span());
             record.clear_operation_record();
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
-                    ty: self.type_handle(&ty)?,
-                    signature: self.type_handle(&signature)?,
+                    ty: to,
+                    signature,
                 }));
             return Ok(true);
         }
@@ -3419,22 +3345,20 @@ impl<'c> Checker<'c> {
     }
 
     /// The type a positional collector of `element`s binds in its callee's
-    /// body ([`mojito_types::types::variadic_collector_type`]), over the
+    /// body ([`variadic_list::variadic_collector_type`]), over the
     /// declared lists of `VariadicList` and `VariadicPack`.
-    fn variadic_collector_ty(&self, element: Ty, convention: Option<ArgConvention>) -> Ty {
-        let params = |item: LangItem| {
-            let list = self.structs.get(item.linked()).map(|info| &info.params);
-            list.and_then(|list| self.seam.declared(list.handle()).ok())
-                .unwrap_or_default()
+    fn variadic_collector_ty(
+        &self,
+        element: AstType,
+        convention: Option<ArgConvention>,
+    ) -> AstType {
+        let declared = |item: LangItem| {
+            let info = self.structs.get(item.linked())?;
+            Some(info.params.generator(self.ctx).clone())
         };
-        mojito_types::types::variadic_collector_type(
-            mojito_types::types::CollectorDecls {
-                list: &params(LangItem::VariadicList),
-                pack: &params(LangItem::VariadicPack),
-            },
-            element,
-            convention,
-        )
+        let collector =
+            variadic_list::variadic_collector_type(self.ctx, declared, element.0, convention);
+        AstType(collector)
     }
 
     /// Compiler-generated keyword collectors use the bundled self-hosted
@@ -3442,25 +3366,24 @@ impl<'c> Checker<'c> {
     /// so accept only element types that it can store without duplicating a
     /// linear value. Reference-bearing values also wait for collector origin
     /// metadata instead of silently losing their loans at the call boundary.
-    fn kwargs_collector_ty(&self, element: &Ty, context: &str) -> Result<Ty, TypeError> {
-        let handle = self.type_handle(element)?;
-        if !self.is_copyable(handle) {
+    fn kwargs_collector_ty(&self, element: AstType, context: &str) -> Result<AstType, TypeError> {
+        if !self.is_copyable(element) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "V".to_string(),
-                ty: element.to_string(),
+                ty: element.display(self.printer()).to_string(),
                 trait_name: "Copyable".to_string(),
                 reason: Some(format!(
                     "{context} is materialized as StringDict[V], whose current storage is copy-based"
                 )),
             });
         }
-        if self.type_contains_reference(handle) {
+        if self.type_contains_reference(element) {
             return Err(TypeError::Unsupported(format!(
                 "{context} cannot contain references until keyword collectors carry origin metadata"
             )));
         }
-        let arguments = vec![PayloadTyArg::Ty(handle.0)];
-        self.held_type(self.applied(LangItem::StringDict.linked(), arguments))
+        let arguments = vec![PayloadTyArg::Ty(element.0)];
+        Ok(self.applied(LangItem::StringDict.linked(), arguments))
     }
 
     /// Require `expr` to be usable as a condition (`if`/`while`/ternary/
@@ -3596,7 +3519,7 @@ impl PrinterDeclarations for Checker<'_> {
             return None;
         }
         let info = self.structs.get(symbol)?;
-        Some(info.callable_conformance.as_ref()?.handle().0)
+        Some(info.callable_conformance.as_ref()?.0)
     }
 
     fn infer_only_parameters(&self, symbol: &str) -> Option<Vec<bool>> {
@@ -3622,8 +3545,8 @@ impl PrinterDeclarations for Checker<'_> {
         if let Some(argument) = argument {
             return Some(OriginBinderName::Argument(argument.to_string()));
         }
-        let (owner, _) = self.self_type()?.kind().as_non_pointer_struct()?;
-        let info = self.structs.get(owner)?;
+        let owner = self.self_type()?.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(&owner.symbol)?;
         let params = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &params);
         let param = declared.origin(binder)?;
@@ -3645,7 +3568,7 @@ struct ParamScopes {
     /// resolves to the complete type parameter, including any anonymous
     /// callable-trait contract. (A `def`'s *value* parameters are ordinary
     /// `Int` locals, not here.)
-    types: Vec<HashMap<String, TableType>>,
+    types: Vec<HashMap<String, AstType>>,
     /// Value parameters by bare name: the typed references a dependent
     /// parameter expression resolves its names to.
     values: Vec<HashMap<String, ParamKey>>,
@@ -3656,7 +3579,7 @@ struct ParamScopes {
     packs: Vec<HashMap<String, ParamKey>>,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "TODO: group the flags into a state enum"
@@ -3675,7 +3598,7 @@ struct MethodSig {
     /// convention but `out`, is a `!lit.ref<T, *[0,k]>` over its implicit
     /// origin. The collectors' types are stored separately.
     /// [`Self::values`] reads each `T`.
-    arguments: Vec<TableType>,
+    arguments: Vec<AstType>,
     names: Vec<String>,
     required: Vec<bool>,
     /// Per regular parameter, its declared default attribute. A conforming
@@ -3687,21 +3610,21 @@ struct MethodSig {
     /// binders that parameter's type names to, when it solves any
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
     /// out solves them from it. The method's check records it.
-    default_solves: Vec<Option<TableType>>,
-    variadic: Option<TableType>,
+    default_solves: Vec<Option<AstType>>,
+    variadic: Option<AstType>,
     variadic_index: Option<usize>,
     /// The positional collector's convention (`var *args`), which a pack
     /// forwarded into it must match.
     variadic_convention: Option<ArgConvention>,
     /// The positional collector's parameter name.
     variadic_name: Option<String>,
-    kw_variadic: Option<TableType>,
+    kw_variadic: Option<AstType>,
     positional_only: Option<usize>,
     keyword_only: Option<usize>,
     conventions: Vec<Option<ArgConvention>>,
     /// The result's type: a `ref` result's is its `!lit.ref<T, o>`.
     /// [`Self::result_ty`] reads `T`.
-    result: TableType,
+    result: AstType,
     /// Upstream's `refresult` effect: whether a `ref` clause makes `result` a
     /// `!lit.ref`.
     returns_reference: bool,
@@ -3709,7 +3632,7 @@ struct MethodSig {
     /// `numImplicitOriginDecls`: `*[0,k]` names the `k`-th.
     implicit_origins: u32,
     raises: bool,
-    error: Option<TableType>,
+    error: Option<AstType>,
     /// Receiver convention. `None` means plain read-only `self`; explicit
     /// conventions (`mut`, `var`, `ref`, ...) are preserved so trait
     /// requirements can compare them exactly. Today only `mut self` changes call
@@ -3720,13 +3643,13 @@ struct MethodSig {
     /// each position is that position's own binder (the parameter stays
     /// free) or a type over the initializer's own binders, which defines
     /// it. `None` for an unannotated receiver and for `Self`.
-    refined_self: Option<TableType>,
+    refined_self: Option<AstType>,
     /// Argument 0's declared type under `@__allow_legacy_custom_self_type`
     /// (`self: Pointer[U, _]`), an application of the enclosing struct over
     /// the method's own binders. A call deduces those binders from the
     /// receiver as from any argument, and the receiver must match it
     /// exactly. `None` when the receiver is `Self`.
-    custom_self: Option<TableType>,
+    custom_self: Option<AstType>,
     /// The receiver's `!lit.ref` type over `Self`, as upstream types argument
     /// 0, when the method takes it by address. `None` for one it takes by
     /// value, and for an initializer's `out self`.
@@ -3803,18 +3726,19 @@ impl MethodSig {
     }
 
     /// The `!lit.ref` type of the regular argument at `index` when the method
-    /// takes it by address ([`Ty::argument_reference`]).
+    /// takes it by address: a `ref` one's, or any other one's over its implicit
+    /// origin. A `read` argument of a reference type is typed by its value.
     fn ref_argument(&self, ctx: &Context, index: usize) -> Option<RefType> {
         let convention = self.conventions.get(index).copied().flatten();
-        let argument = self.arguments.get(index)?;
-        argument.ty().argument_reference(convention)?;
-        held_reference(ctx, argument)
+        held_reference(ctx, *self.arguments.get(index)?).filter(|reference| {
+            convention == Some(ArgConvention::Ref) || reference.over_implicit_origin(ctx)
+        })
     }
 
     /// The `!lit.ref` type of a `ref` result.
     fn ref_result(&self, ctx: &Context) -> Option<RefType> {
         (self.returns_reference)
-            .then(|| held_reference(ctx, &self.result))
+            .then(|| held_reference(ctx, self.result))
             .flatten()
     }
 
@@ -3839,137 +3763,79 @@ impl MethodSig {
 
     /// The type of the value the regular argument at `index` passes: the
     /// referent of one taken by address.
-    fn value_ty(&self, index: usize) -> &Ty {
-        let convention = self.conventions.get(index).copied().flatten();
-        let declared = self.arguments[index].ty();
-        (declared.argument_reference(convention)).map_or(declared, |reference| &reference.referent)
-    }
-
-    /// [`Self::value_ty`], as the dialects hold it.
-    fn value_handle(&self, ctx: &Context, index: usize) -> AstType {
-        self.ref_argument(ctx, index).map_or_else(
-            || self.arguments[index].handle(),
-            |held| AstType(held.referent),
-        )
+    fn value_ty(&self, ctx: &Context, index: usize) -> AstType {
+        self.ref_argument(ctx, index)
+            .map_or(self.arguments[index], |held| AstType(held.referent))
     }
 
     /// [`Self::value_ty`] of every regular argument, in order.
-    fn value_types(&self) -> impl ExactSizeIterator<Item = &Ty> {
-        (0..self.arguments.len()).map(|index| self.value_ty(index))
-    }
-
-    /// [`Self::value_types`], owned.
-    fn param_tys(&self) -> Vec<Ty> {
-        self.value_types().cloned().collect()
-    }
-
-    /// [`Self::value_types`], as the dialects hold them.
-    fn param_handles(&self, ctx: &Context) -> Vec<AstType> {
+    fn param_tys(&self, ctx: &Context) -> Vec<AstType> {
         (0..self.arguments.len())
-            .map(|index| self.value_handle(ctx, index))
+            .map(|index| self.value_ty(ctx, index))
             .collect()
     }
 
     /// The type of the value the method returns: a `ref` result's referent.
-    fn result_ty(&self) -> &Ty {
-        match self.result.ty().kind() {
-            mojito_types::types::TyKind::Ref(reference) if self.returns_reference => {
-                &reference.referent
-            }
-            _ => self.result.ty(),
-        }
-    }
-
-    /// [`Self::result_ty`], as the dialects hold it.
-    fn result_handle(&self, ctx: &Context) -> AstType {
+    fn result_ty(&self, ctx: &Context) -> AstType {
         self.ref_result(ctx)
-            .map_or_else(|| self.result.handle(), |held| AstType(held.referent))
+            .map_or(self.result, |held| AstType(held.referent))
     }
 
     /// The types the signature spells, by the value each types.
     fn signature_types(&self, ctx: &Context) -> SignatureTypes {
-        let handle = |ty: &Option<TableType>| ty.as_ref().map(TableType::handle);
         SignatureTypes {
-            arguments: self.param_handles(ctx),
-            collector: handle(&self.variadic),
-            keywords: handle(&self.kw_variadic),
-            error: handle(&self.error),
-            result: Some(self.result_handle(ctx)),
+            arguments: self.param_tys(ctx),
+            collector: self.variadic,
+            keywords: self.kw_variadic,
+            error: self.error,
+            result: Some(self.result_ty(ctx)),
         }
     }
 
     /// The signature with each value type it spells
     /// ([`Self::signature_types`]) what `rewrite` makes of it, an argument
     /// taken by address keeping its origin.
-    ///
-    /// # Errors
-    ///
-    /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
-    fn with_types(
-        mut self,
-        seam: &Seam<'_>,
-        mut rewrite: impl FnMut(AstType) -> AstType,
-    ) -> Result<Self, TypeError> {
-        let ctx = seam.ctx();
+    fn with_types(mut self, ctx: &Context, mut rewrite: impl FnMut(AstType) -> AstType) -> Self {
         for index in 0..self.arguments.len() {
-            let value = rewrite(self.value_handle(ctx, index));
-            self.set_argument_value(seam, index, value)?;
+            let value = rewrite(self.value_ty(ctx, index));
+            self.set_argument_value(ctx, index, value);
         }
-        let result = rewrite(self.result_handle(ctx));
-        self.set_result_value(seam, result)?;
+        let result = rewrite(self.result_ty(ctx));
+        self.set_result_value(ctx, result);
         for ty in (self.variadic.iter_mut())
             .chain(&mut self.kw_variadic)
             .chain(&mut self.error)
         {
-            *ty = held(seam.table(rewrite(ty.handle())))?;
+            *ty = rewrite(*ty);
         }
-        Ok(self)
+        self
     }
 
     /// Type the value the regular argument at `index` passes as `value`.
-    fn set_argument_value(
-        &mut self,
-        seam: &Seam<'_>,
-        index: usize,
-        value: AstType,
-    ) -> Result<(), TypeError> {
-        self.arguments[index] = match self.ref_argument(seam.ctx(), index) {
-            Some(reference) => table_reference(seam, &over(reference, value))?,
-            None => held(seam.table(value))?,
-        };
-        Ok(())
+    fn set_argument_value(&mut self, ctx: &Context, index: usize, value: AstType) {
+        self.arguments[index] = (self.ref_argument(ctx, index))
+            .map_or(value, |reference| over(reference, value).handle(ctx).into());
     }
 
     /// Type the value the method returns as `value`.
-    fn set_result_value(&mut self, seam: &Seam<'_>, value: AstType) -> Result<(), TypeError> {
-        self.result = match self.ref_result(seam.ctx()) {
-            Some(reference) => table_reference(seam, &over(reference, value))?,
-            None => held(seam.table(value))?,
-        };
-        Ok(())
+    fn set_result_value(&mut self, ctx: &Context, value: AstType) {
+        self.result = (self.ref_result(ctx))
+            .map_or(value, |reference| over(reference, value).handle(ctx).into());
     }
 
     /// The signature with each `!lit.ref` type it holds, its receiver's among
     /// them, what `rewrite` makes of it.
-    ///
-    /// # Errors
-    ///
-    /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
-    fn with_references(
-        mut self,
-        seam: &Seam<'_>,
-        rewrite: impl Fn(RefType) -> RefType,
-    ) -> Result<Self, TypeError> {
+    fn with_references(mut self, ctx: &Context, rewrite: impl Fn(RefType) -> RefType) -> Self {
         self.receiver_ref = self.receiver_ref.map(&rewrite);
         for index in 0..self.arguments.len() {
-            if let Some(reference) = self.ref_argument(seam.ctx(), index).map(&rewrite) {
-                self.arguments[index] = table_reference(seam, &reference)?;
+            if let Some(reference) = self.ref_argument(ctx, index).map(&rewrite) {
+                self.arguments[index] = reference.handle(ctx).into();
             }
         }
-        if let Some(reference) = self.ref_result(seam.ctx()).map(&rewrite) {
-            self.result = table_reference(seam, &reference)?;
+        if let Some(reference) = self.ref_result(ctx).map(&rewrite) {
+            self.result = reference.handle(ctx).into();
         }
-        Ok(self)
+        self
     }
 
     /// The type of argument 0 of a method of `owner`, as upstream's signature
@@ -3991,57 +3857,39 @@ impl MethodSig {
     }
 
     /// The signature with every type it holds a value's.
-    ///
-    /// # Errors
-    ///
-    /// A type a table cannot hold ([`table_type`]).
-    fn by_value(mut self, ctx: &Context) -> Result<Self, TypeError> {
-        let result = self.result_ty().clone();
-        self.arguments = table_types(ctx, self.param_tys())?;
-        self.result = table_type(ctx, result)?;
+    fn by_value(mut self, ctx: &Context) -> Self {
+        let result = self.result_ty(ctx);
+        self.arguments = self.param_tys(ctx);
+        self.result = result;
         self.receiver_ref = None;
         self.returns_reference = false;
         self.implicit_origins = 0;
-        Ok(self)
+        self
     }
 
     /// The signature, each of its types a value's, with the arguments it takes
     /// by address and its `ref` result typed as `references` types them.
-    ///
-    /// # Errors
-    ///
-    /// A type a table cannot hold ([`table_type`]).
-    fn typed_over(
-        mut self,
-        seam: &Seam<'_>,
-        references: origins::ReferenceTypes,
-    ) -> Result<Self, TypeError> {
+    fn typed_over(mut self, ctx: &Context, references: origins::ReferenceTypes) -> Self {
         let mut addresses = references.arguments.into_iter();
         self.receiver_ref = self.has_self.then(|| addresses.next()).flatten().flatten();
         for (argument, address) in self.arguments.iter_mut().zip(addresses) {
             if let Some(address) = address {
-                *argument = table_reference(seam, &address)?;
+                *argument = address.handle(ctx).into();
             }
         }
         self.returns_reference = references.result.is_some();
         if let Some(result) = references.result {
-            self.result = table_reference(seam, &result)?;
+            self.result = result.handle(ctx).into();
         }
         self.implicit_origins = references.implicit_origins;
-        Ok(self)
+        self
     }
 
-    /// The signature of a method taking `params` by position and returning
-    /// `ret`, with no declaration of its own.
-    ///
-    /// # Errors
-    ///
-    /// A type a table cannot hold ([`table_type`]).
-    fn intrinsic(ctx: &Context, params: Vec<Ty>, ret: Ty) -> Result<Self, TypeError> {
-        let arguments: Vec<TableType> = table_types(ctx, params)?;
-        let result = table_type(ctx, ret)?;
+    /// The signature of a method taking `arguments` by position and returning
+    /// `result`, with no declaration of its own.
+    fn intrinsic(ctx: &Context, arguments: Vec<AstType>, result: AstType) -> Self {
         let len = arguments.len();
-        Ok(Self {
+        Self {
             declared: TableParams::empty(ctx),
             availability: TableClauses::default(),
             has_self: true,
@@ -4074,7 +3922,80 @@ impl MethodSig {
             accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
-        })
+        }
+    }
+
+    /// Whether the two are one signature, each type compared whatever sugar
+    /// spells it ([`AstType::is_equal_canon`]).
+    fn is_same(&self, ctx: &Context, other: &Self) -> bool {
+        let Self {
+            declared,
+            availability,
+            has_self,
+            arguments,
+            names,
+            required,
+            defaults,
+            default_solves,
+            variadic,
+            variadic_index,
+            variadic_convention,
+            variadic_name,
+            kw_variadic,
+            positional_only,
+            keyword_only,
+            conventions,
+            result,
+            returns_reference,
+            implicit_origins,
+            raises,
+            error,
+            self_convention,
+            refined_self,
+            custom_self,
+            receiver_ref,
+            view_return_interior,
+            view_return,
+            implicit,
+            synthesized_default,
+            accesses,
+            overload,
+            generated,
+        } = self;
+        *declared == other.declared
+            && *availability == other.availability
+            && *has_self == other.has_self
+            && same_types(ctx, arguments, &other.arguments)
+            && *names == other.names
+            && *required == other.required
+            && *defaults == other.defaults
+            && default_solves.len() == other.default_solves.len()
+            && (default_solves.iter().zip(&other.default_solves))
+                .all(|(l, r)| same_optional_type(ctx, *l, *r))
+            && same_optional_type(ctx, *variadic, other.variadic)
+            && *variadic_index == other.variadic_index
+            && *variadic_convention == other.variadic_convention
+            && *variadic_name == other.variadic_name
+            && same_optional_type(ctx, *kw_variadic, other.kw_variadic)
+            && *positional_only == other.positional_only
+            && *keyword_only == other.keyword_only
+            && *conventions == other.conventions
+            && result.is_equal_canon(ctx, other.result)
+            && *returns_reference == other.returns_reference
+            && *implicit_origins == other.implicit_origins
+            && *raises == other.raises
+            && same_optional_type(ctx, *error, other.error)
+            && *self_convention == other.self_convention
+            && same_optional_type(ctx, *refined_self, other.refined_self)
+            && same_optional_type(ctx, *custom_self, other.custom_self)
+            && *receiver_ref == other.receiver_ref
+            && *view_return_interior == other.view_return_interior
+            && *view_return == other.view_return
+            && *implicit == other.implicit
+            && *synthesized_default == other.synthesized_default
+            && *accesses == other.accesses
+            && *overload == other.overload
+            && *generated == other.generated
     }
 }
 
@@ -4092,13 +4013,8 @@ const fn over(reference: RefType, referent: AstType) -> RefType {
 }
 
 /// The `!lit.ref` the type `row` of a signature is.
-fn held_reference(ctx: &Context, row: &TableType) -> Option<RefType> {
-    (row.handle().dyn_cast::<RefType>(ctx)).map(|held| held.clone())
-}
-
-/// The `!lit.ref` type `reference` as a declaration table holds it.
-fn table_reference(seam: &Seam<'_>, reference: &RefType) -> Result<TableType, TypeError> {
-    held(seam.table(AstType(reference.handle(seam.ctx()))))
+fn held_reference(ctx: &Context, row: AstType) -> Option<RefType> {
+    (row.dyn_cast::<RefType>(ctx)).map(|held| held.clone())
 }
 
 /// A regular parameter's declared default, as a checked signature holds it:
@@ -4138,7 +4054,7 @@ struct StructInfo {
     module: String,
     /// Traits this struct declares conformance to (verified at definition).
     conforms: Vec<String>,
-    callable_conformance: Option<TableType>,
+    callable_conformance: Option<AstType>,
     /// Exact lowered `__call__` method selected by the declared callable
     /// conformance. This is distinct from the callable contract: overloaded
     /// methods with the same arity require the signature-qualified target to
@@ -4184,7 +4100,7 @@ struct StructInfo {
     /// raw-list type of an unannotated list body (`comptime _cases =
     /// Self.Ts.values`), at the struct's own binders: a read of the member
     /// has this type.
-    associated_value_types: struct_types::MemberMap<TableType>,
+    associated_value_types: struct_types::MemberMap<AstType>,
     /// The body expression of each `associated` type alias whose body
     /// names a type (`comptime _Mask = SIMD[.bool, Self.length]`), which a
     /// construction through the alias (`Self._Mask(mlir_value=v)`) calls.
@@ -4209,7 +4125,7 @@ struct StructInfo {
     provided_defaults: Vec<(String, usize)>,
     /// The type its `@__nonmaterializable(T)` names: a value of the struct
     /// becomes one of these where it materializes as a run-time value.
-    materializes_to: Option<TableType>,
+    materializes_to: Option<AstType>,
 }
 
 impl StructInfo {
@@ -4319,23 +4235,6 @@ impl StructInfo {
     }
 }
 
-/// `ty` as a declaration table holds it, a node of `ctx`.
-///
-/// # Errors
-///
-/// A type the dialects have none for.
-fn table_type(ctx: &Context, ty: Ty) -> Result<TableType, TypeError> {
-    TableType::new(ctx, ty).map_err(TypeError::InvariantViolation)
-}
-
-/// [`table_type`] of each of `types`.
-fn table_types<C: FromIterator<TableType>>(
-    ctx: &Context,
-    types: impl IntoIterator<Item = Ty>,
-) -> Result<C, TypeError> {
-    types.into_iter().map(|ty| table_type(ctx, ty)).collect()
-}
-
 /// The value expressions among `param_args` that binding left as runtime
 /// values: those with no attribute among `attributes`, the call's
 /// parameter attributes in source order. A bare type argument
@@ -4385,8 +4284,8 @@ fn explicit_destroy_types(
                             .fields
                             .iter()
                             .filter_map(|(field, ty)| {
-                                let applied = ty.handle().non_pointer_struct(checker.ctx)?;
-                                (!checker.is_deinitable(ty.handle()))
+                                let applied = ty.non_pointer_struct(checker.ctx)?;
+                                (!checker.is_deinitable(*ty))
                                     .then(|| (field.clone(), applied.symbol.clone()))
                             })
                             .collect(),
@@ -4626,7 +4525,7 @@ enum BodyResult {
     /// The result is the `out self` receiver of type `.0`: `return value`
     /// initializes it, as upstream stores a returned value into the
     /// result slot.
-    Receiver(Ty),
+    Receiver(AstType),
 }
 
 /// A generic top-level alias (`comptime Alias[params] = Type` or a Bool
@@ -4725,7 +4624,7 @@ struct SelectedConversion {
 /// binds by substitution and the elaborator folds per instance.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum AliasBody {
-    Type(TableType),
+    Type(AstType),
     Predicate(#[serde(with = "mojito_dialect::bytecode::recorded")] ConstraintKey),
     Value(TableParam),
     /// A parametric struct's generator with no type the alias's own
@@ -4753,7 +4652,7 @@ enum MemberTemplate {
     Type {
         decls: TableParams,
         declared: TableParams,
-        template: TableType,
+        template: AstType,
     },
     /// A value body (`comptime get[idx: Int]: Int = Self.values[idx]`) over
     /// the member's classified binders, which an application binds like a
@@ -4801,7 +4700,7 @@ impl ParameterizedMember {
                 declared, template, ..
             } => {
                 let kind = TypeType::get(ctx).into();
-                (declared, type_shape(ctx, template.handle().0, kind))
+                (declared, type_shape(ctx, template.0, kind))
             }
         }
     }
@@ -4856,7 +4755,7 @@ impl ParameterizedMember {
         Some(PayloadAssociatedType {
             name: name.to_string(),
             params,
-            template: template.handle().0,
+            template: template.0,
         })
     }
 
@@ -4930,7 +4829,7 @@ struct TransferFrame {
     /// carry a loan once instantiated. A latent effect is not published; it
     /// is kept for an instance derived from this body, whose own check would
     /// record it at a loan-carrying argument.
-    recorded: Vec<(mojito_dialect::declaration::TransferEffect, Option<Ty>)>,
+    recorded: Vec<(mojito_dialect::declaration::TransferEffect, Option<AstType>)>,
     /// A latent store whose origin would escape: an instance at a
     /// loan-carrying argument rejects the store, so the body's facts are not
     /// captured for one to be derived from.
@@ -4942,7 +4841,11 @@ impl TransferFrame {
     /// Record `effect`, published unless `latent` names the stored type
     /// that makes it latent. An effect already recorded keeps its place in
     /// the order, and a latent one recorded again for real is published.
-    fn record(&mut self, effect: mojito_dialect::declaration::TransferEffect, latent: Option<Ty>) {
+    fn record(
+        &mut self,
+        effect: mojito_dialect::declaration::TransferEffect,
+        latent: Option<AstType>,
+    ) {
         let published = latent.is_none();
         if let Some((_, kept_latent)) = self.recorded.iter_mut().find(|(kept, _)| *kept == effect) {
             if published && kept_latent.take().is_some() {
@@ -5262,7 +5165,7 @@ struct CallableOriginSignature {
     /// parameter's type names to, when it solves any
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
     /// out solves them from it, as from an argument of that type.
-    default_solves: Vec<Option<TableType>>,
+    default_solves: Vec<Option<AstType>>,
     /// See [`MethodSig::accesses`].
     accesses: mojito_types::origin::AccessContract,
 }
@@ -5503,13 +5406,6 @@ impl RaiseSiteKind {
     }
 }
 
-/// The first declared binder of the generator `ty` a bare reference leaves
-/// unbound, read off its whole declared list ([`first_unbound`]).
-fn first_unbound_parameter(seam: &Seam, ty: AstType) -> Option<(String, String)> {
-    let generator = ty.dyn_cast::<GeneratorType>(seam.ctx())?;
-    first_unbound(seam, &DeclaredParams::new(seam.ctx(), &generator))
-}
-
 mod places;
 
 mod builtin_fold;
@@ -5552,9 +5448,6 @@ mod constraints;
 mod scopes;
 
 mod origins;
-
-pub use mojito_symbol::symbol::callable_contract_target;
-pub use mojito_types::types::callable_contract_ty;
 
 mod traits;
 

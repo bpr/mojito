@@ -366,8 +366,8 @@ impl Checker<'_> {
         ret: Option<&Expr>,
         reference: Option<&mojito_ast::ast::OriginSpec>,
         params: &[FnParam],
-        param_tys: &[Ty],
-        receiver: Option<(Option<ArgConvention>, &Ty)>,
+        param_tys: &[AstType],
+        receiver: Option<(Option<ArgConvention>, AstType)>,
     ) -> Result<(), TypeError> {
         use super::traits::RegisterPassability;
         let Some(annotation) =
@@ -389,7 +389,7 @@ impl Checker<'_> {
             } else {
                 match params.iter().position(|param| param.name == root) {
                     Some(index) if index < param_tys.len() => {
-                        (params[index].convention, &param_tys[index])
+                        (params[index].convention, param_tys[index])
                     }
                     _ => continue,
                 }
@@ -399,23 +399,21 @@ impl Checker<'_> {
             }
             let read = matches!(convention, None | Some(ArgConvention::Imm));
             let place = root.to_string();
-            match self.register_passability(self.asked(ty)) {
+            match self.register_passability(ty) {
                 RegisterPassability::Excluded => {}
                 RegisterPassability::Possible => {
                     return Err(TypeError::ReturnedOriginRegisterPassable { place, ty: None });
                 }
-                RegisterPassability::Proven
-                    if read && self.is_trivial_register_passable(self.asked(ty)) =>
-                {
+                RegisterPassability::Proven if read && self.is_trivial_register_passable(ty) => {
                     return Err(TypeError::NoMemoryOrigin {
-                        ty: ty.to_string(),
+                        ty: ty.display(self.printer()).to_string(),
                         context: "origin specifier".into(),
                     });
                 }
                 RegisterPassability::Proven => {
                     return Err(TypeError::ReturnedOriginRegisterPassable {
                         place,
-                        ty: Some(ty.to_string()),
+                        ty: Some(ty.display(self.printer()).to_string()),
                     });
                 }
             }

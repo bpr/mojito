@@ -34,12 +34,12 @@ pub(in crate::checker) struct AccessSignature<'a> {
     pub(in crate::checker) receiver: Option<(
         Option<ArgConvention>,
         Option<&'a mojito_ast::ast::OriginSpec>,
-        &'a Ty,
+        AstType,
     )>,
     pub(in crate::checker) params: &'a [FnParam],
     /// Each parameter's declared type.
-    pub(in crate::checker) types: &'a [Ty],
-    pub(in crate::checker) result: &'a Ty,
+    pub(in crate::checker) types: &'a [AstType],
+    pub(in crate::checker) result: AstType,
 }
 
 impl Checker<'_> {
@@ -197,16 +197,14 @@ impl Checker<'_> {
     fn access_argument(&self, name: &str, signature: &AccessSignature<'_>) -> Option<AccessPath> {
         let argument = signature.argument(self.ctx, name)?;
         let held_in_register = match argument.convention {
-            None | Some(ArgConvention::Imm) => self.borrowed_in_register(self.asked(argument.ty)),
-            Some(ArgConvention::Var | ArgConvention::Deinit) => {
-                !self.memory_only(self.asked(argument.ty))
-            }
+            None | Some(ArgConvention::Imm) => self.borrowed_in_register(argument.ty),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => !self.memory_only(argument.ty),
             Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => false,
         };
         let held_in_register = held_in_register && !argument.collected;
         Some(AccessPath {
             origin: (!held_in_register).then_some(argument.storage),
-            ty: Some(argument.ty.clone()),
+            ty: Some(argument.ty),
         })
     }
 
@@ -217,11 +215,10 @@ impl Checker<'_> {
             return Ok(AccessPath::default());
         };
         let no_such_field = || TypeError::NoSuchField {
-            object_type: ty.to_string(),
+            object_type: ty.display(self.printer()).to_string(),
             field: field.to_string(),
         };
-        let applied = self.type_handle(&ty)?;
-        let applied = applied
+        let applied = ty
             .dyn_cast::<StructType>(self.ctx)
             .ok_or_else(no_such_field)?;
         let info = (self.structs.get(applied.symbol.as_str())).ok_or_else(no_such_field)?;
@@ -243,7 +240,7 @@ impl Checker<'_> {
             origin: base
                 .origin
                 .map(|origin| project(origin, OriginSeg::Field(field.to_string()))),
-            ty: Some(self.held_type(self.substitute_at(field_ty.handle(), info, &applied.args))?),
+            ty: Some(self.substitute_at(*field_ty, info, &applied.args)),
         })
     }
 
@@ -255,20 +252,23 @@ impl Checker<'_> {
         let Some(ty) = base.ty else {
             return Ok(AccessPath::default());
         };
-        if let Some(reference) = ty.kind().pointer_lit_ref() {
+        if let Some(reference) = ty.pointer_lit_ref(self.ctx) {
+            let origin = matches!(index.kind, ExprKind::EmptySubscript)
+                .then(|| held(self.seam.origin(uncast(self.ctx, reference.origin.origin))))
+                .transpose()?;
             return Ok(AccessPath {
-                origin: matches!(index.kind, ExprKind::EmptySubscript)
-                    .then(|| SigOrigin::Bound(reference.origin.uncast().clone())),
-                ty: Some(reference.referent),
+                origin: origin.map(SigOrigin::Bound),
+                ty: Some(AstType(reference.referent)),
             });
         }
-        let element = tuple_elements(&ty).and_then(|elements| {
+        let element = ty.tuple_elements(self.ctx).and_then(|elements| {
             let position = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
-            Some((position, (*elements.get(position)?).clone()))
+            Some((position, *elements.get(position)?))
         });
         let Some((position, element)) = element else {
             return Err(TypeError::Unsupported(format!(
-                "an access path through a subscript of '{ty}'"
+                "an access path through a subscript of '{}'",
+                ty.display(self.printer())
             )));
         };
         let position = i64::try_from(position).expect("a tuple position fits an `i64`");
@@ -286,18 +286,17 @@ impl Checker<'_> {
         signature.arguments(self.ctx).any(|argument| {
             argument.storage == SigOrigin::Bound(named.clone())
                 || self.names_origin(argument.ty, named)
-        }) || (self.names_origin(signature.result, named)
-            && self.memory_only(self.asked(signature.result)))
+        }) || (self.names_origin(signature.result, named) && self.memory_only(signature.result))
     }
 
     /// Whether `ty` names `origin` or a projection of it.
-    fn names_origin(&self, ty: &Ty, origin: &Origin) -> bool {
+    fn names_origin(&self, ty: AstType, origin: &Origin) -> bool {
         let is_named = |named: OriginKey| {
             self.seam
                 .origin(named)
                 .is_ok_and(|named| named.uncast().projection_base() == origin)
         };
-        self.asked(ty).mentions(self.ctx, &|candidate| {
+        ty.mentions(self.ctx, &|candidate| {
             if let Some(held) = candidate.dyn_cast::<StructType>(self.ctx) {
                 return held.args.iter().any(
                     |argument| matches!(argument, PayloadTyArg::Origin { origin, .. } if is_named(*origin)),
@@ -515,9 +514,9 @@ const VAR_ARGUMENT: &str =
 const OUT_ARGUMENT: &str = "'out' arguments cannot have refined access specifications";
 
 /// One argument as an access specifier reads it.
-struct AccessArgument<'a> {
+struct AccessArgument {
     convention: Option<ArgConvention>,
-    ty: &'a Ty,
+    ty: AstType,
     /// Its storage, or the binder its `ref` clause names.
     storage: SigOrigin,
     collected: bool,
@@ -531,8 +530,8 @@ struct StorageArgument {
     written: bool,
 }
 
-impl<'a> AccessSignature<'a> {
-    fn arguments<'s>(&'s self, ctx: &'s Context) -> impl Iterator<Item = AccessArgument<'a>> + 's {
+impl AccessSignature<'_> {
+    fn arguments<'s>(&'s self, ctx: &'s Context) -> impl Iterator<Item = AccessArgument> + 's {
         let storage = |clause: Option<&mojito_ast::ast::OriginSpec>, own| {
             clause_origins(ctx, clause.map(Vec::as_slice), self.declared)
                 .and_then(|origins| match &*origins {
@@ -558,7 +557,7 @@ impl<'a> AccessSignature<'a> {
                 regular += usize::from(!collected && !param.is_named_result());
                 AccessArgument {
                     convention: param.convention,
-                    ty,
+                    ty: *ty,
                     storage: if collected {
                         SigOrigin::Infer
                     } else {
@@ -569,7 +568,7 @@ impl<'a> AccessSignature<'a> {
             }))
     }
 
-    fn argument(&self, ctx: &Context, name: &str) -> Option<AccessArgument<'a>> {
+    fn argument(&self, ctx: &Context, name: &str) -> Option<AccessArgument> {
         let position = if name == "self" && self.receiver.is_some() {
             0
         } else {
@@ -631,7 +630,7 @@ struct AccessPath {
     /// `None` for a value held in a register, and for what is no origin.
     origin: Option<SigOrigin>,
     /// The type of the value the path names, when it names one.
-    ty: Option<Ty>,
+    ty: Option<AstType>,
 }
 
 impl AccessPath {

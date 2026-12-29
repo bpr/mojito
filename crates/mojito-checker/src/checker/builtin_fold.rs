@@ -375,14 +375,14 @@ impl Checker<'_> {
         &self,
         decorators: &[mojito_ast::ast::Decorator],
         params: &[mojito_ast::ast::FnParam],
-        tys: &[Ty],
-        result: &Ty,
+        tys: &[AstType],
+        result: AstType,
     ) -> Option<TypeError> {
         if !matches!(InlineLevel::of(decorators), Ok(InlineLevel::Builtin)) {
             return None;
         }
-        let in_register = |ty: &Ty| self.passes_in_register(self.asked(ty));
-        let by_value = |param: &mojito_ast::ast::FnParam, ty: &Ty| {
+        let in_register = |ty: AstType| self.passes_in_register(ty);
+        let by_value = |param: &mojito_ast::ast::FnParam, ty: AstType| {
             param.kind == mojito_ast::ast::ParamKind::Regular
                 && matches!(
                     param.convention,
@@ -390,11 +390,11 @@ impl Checker<'_> {
                 )
                 && in_register(ty)
         };
-        let result_by_value = self.asked(result).isa::<NoneType>(self.ctx) || in_register(result);
+        let result_by_value = result.isa::<NoneType>(self.ctx) || in_register(result);
         (params
             .iter()
             .zip(tys)
-            .any(|(param, ty)| !by_value(param, ty))
+            .any(|(param, ty)| !by_value(param, *ty))
             || !result_by_value)
             .then(|| builtin_rejection("does not support this argument convention"))
     }
@@ -476,7 +476,7 @@ impl Checker<'_> {
     ) -> Option<T> {
         self.in_owner_scope(declaration, |checker| {
             let slots = checker.registered_slots(declaration, checker.self_type())?;
-            checker.push_param_scope(&slots).ok()?;
+            checker.push_param_scope(&slots);
             let level = checker.param_depth() - 1;
             checker.local_comptime_parameters.push(HashMap::new());
             checker.local_comptime_list_types.push(HashMap::new());
@@ -500,7 +500,7 @@ impl Checker<'_> {
     fn registered_slots(
         &self,
         declaration: &ApplicableDeclaration<'_>,
-        owner: Option<&Ty>,
+        owner: Option<AstType>,
     ) -> Option<TableParams> {
         use mojito_checked::checked::{AnnotationSite, GenericSite};
         let site = declaration.function.site()?;
@@ -552,7 +552,7 @@ impl Checker<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         let receiver = if declaration.function.takes_self() {
-            Some(("self", self.type_handle(owner?).ok()?))
+            Some(("self", owner?))
         } else {
             None
         };
@@ -765,9 +765,9 @@ impl Checker<'_> {
             }
             let trivial = self
                 .in_struct_scope(statement, |checker| {
-                    checker.self_ty.clone().is_some_and(|self_ty| {
-                        checker.is_trivial_register_passable(self_ty.handle())
-                    })
+                    checker
+                        .self_ty
+                        .is_some_and(|self_ty| checker.is_trivial_register_passable(self_ty))
                 })
                 .unwrap_or(true);
             builtin
@@ -798,10 +798,8 @@ impl Checker<'_> {
     ) -> Option<TypeError> {
         let slots = self.registered_slots(declaration, self.self_type())?;
         let result = match declaration.function.result() {
-            result if result.is_self_annotation() => self.self_type().cloned(),
-            result => {
-                (self.ty_from_anno(result).ok()).and_then(|result| self.held_type(result).ok())
-            }
+            result if result.is_self_annotation() => self.self_type(),
+            result => self.ty_from_anno(result).ok(),
         };
         let runtime = declaration
             .params
@@ -815,12 +813,7 @@ impl Checker<'_> {
         let by_value = slots.params()[runtime..]
             .iter()
             .filter_map(slot_ty)
-            .chain(
-                result
-                    .as_ref()
-                    .filter(|_| !declaration.function.constructs())
-                    .map(|ty| self.asked(ty)),
-            )
+            .chain(result.filter(|_| !declaration.function.constructs()))
             .all(|ty| ty.isa::<NoneType>(self.ctx) || self.passes_in_register(ty));
         (!by_value).then(|| builtin_rejection("does not support this argument convention"))
     }
@@ -1086,10 +1079,9 @@ impl Checker<'_> {
         };
         let mut operations = Operations {
             checker: self,
-            receivers: self.self_type().map_or_default(|self_ty| {
-                let self_ty = self.asked(self_ty);
-                named(&|ty| ty.is_equal_canon(self.ctx, self_ty))
-            }),
+            receivers: self
+                .self_type()
+                .map_or_default(|self_ty| named(&|ty| ty.is_equal_canon(self.ctx, self_ty))),
             methods,
             owner,
             float_literals: named(&|ty| ty.is_float_literal(self.ctx)),
@@ -1147,19 +1139,16 @@ impl Checker<'_> {
                     .folded_construction(declaration, level)
                     .map(FoldedBody::Fields);
             }
-            let self_ty = checker.self_type().cloned();
-            if let Some(self_ty) = &self_ty {
+            let self_ty = checker.self_type();
+            if let Some(self_ty) = self_ty {
                 checker.bind_struct_slots(declaration, level, self_ty)?;
             }
             let result = match declaration.function.result() {
                 result if result.is_self_annotation() => self_ty?,
-                result => {
-                    let result = checker.ty_from_anno(result).ok()?;
-                    checker.held_type(result).ok()?
-                }
+                result => checker.ty_from_anno(result).ok()?,
             };
             checker
-                .folded_statements(declaration.body, level, &result)
+                .folded_statements(declaration.body, level, result)
                 .map(|value| FoldedBody::Value(value.into()))
         })
         .flatten()
@@ -1174,14 +1163,13 @@ impl Checker<'_> {
         &mut self,
         declaration: &ApplicableDeclaration<'_>,
         level: usize,
-        self_ty: &Ty,
+        self_ty: AstType,
     ) -> Option<()> {
         let slots = self.registered_slots(declaration, Some(self_ty))?;
         let slots = slots.generator(self.ctx);
         let slots = DeclaredParams::new(self.ctx, &slots);
-        let of_self = self.type_handle(self_ty).ok()?;
         let mut receivers = (slots.params().iter())
-            .filter(|slot| slot_ty(slot).is_some_and(|ty| ty.is_equal_canon(self.ctx, of_self)))
+            .filter(|slot| slot_ty(slot).is_some_and(|ty| ty.is_equal_canon(self.ctx, self_ty)))
             .peekable();
         if receivers.peek().is_none() {
             return Some(());
@@ -1194,7 +1182,7 @@ impl Checker<'_> {
                 .map(|(name, ty)| {
                     Some(PayloadField {
                         name: name.clone(),
-                        value: self.folded_field(operand, name, ty)?,
+                        value: self.folded_field(operand, name, *ty)?,
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -1207,13 +1195,13 @@ impl Checker<'_> {
     }
 
     /// The field `name`, of type `ty`, of the struct value `base`.
-    fn folded_field(&self, base: ParamKey, name: &str, ty: &Ty) -> Option<ParamKey> {
-        field(self.ctx, base, name, self.folded_kind(ty)?).ok()
+    fn folded_field(&self, base: ParamKey, name: &str, ty: AstType) -> Option<ParamKey> {
+        field(self.ctx, base, name, self.folded_kind(ty)).ok()
     }
 
     /// The type a node whose value is a `ty` has.
-    fn folded_kind(&self, ty: &Ty) -> Option<TypeHandle> {
-        Some(value_type(self.ctx, self.type_handle(ty).ok()?.0))
+    fn folded_kind(&self, ty: AstType) -> TypeHandle {
+        value_type(self.ctx, ty.0)
     }
 
     /// The instance an initializer `declaration` constructs and its fields,
@@ -1223,20 +1211,17 @@ impl Checker<'_> {
     fn constructed_fields(
         &self,
         declaration: &ApplicableDeclaration<'_>,
-    ) -> Option<(Ty, Vec<(String, Ty)>)> {
+    ) -> Option<(AstType, Vec<(String, AstType)>)> {
         let declared = self.declared_fields(declaration)?;
         let Some(refined) = declaration.function.refined_self() else {
-            return Some((self.self_type()?.clone(), declared));
+            return Some((self.self_type()?, declared));
         };
         let refined = self.ty_from_anno(refined).ok()?;
-        let refined = self.held_type(refined).ok()?;
-        if let Some(storage) = mojito_types::types::simd_storage(&refined) {
-            let fields = declared
-                .into_iter()
-                .map(|(name, _)| (name, storage.clone()));
+        if let Some(storage) = refined.simd_storage(self.ctx) {
+            let fields = declared.into_iter().map(|(name, _)| (name, storage));
             return Some((refined, fields.collect()));
         }
-        let applied = (self.type_handle(&refined).ok()?).dyn_cast::<StructType>(self.ctx)?;
+        let applied = refined.dyn_cast::<StructType>(self.ctx)?;
         let owner = applied.symbol.as_str();
         let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
         let info = self.structs.get(owner)?;
@@ -1244,11 +1229,8 @@ impl Checker<'_> {
         let params = DeclaredParams::new(self.ctx, &params);
         let subst = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
         let fields = (declared.into_iter())
-            .map(|(name, ty)| {
-                let ty = subst.rebound_type(self.ctx, self.type_handle(&ty).ok()?);
-                Some((name, self.held_type(ty).ok()?))
-            })
-            .collect::<Option<_>>()?;
+            .map(|(name, ty)| (name, subst.rebound_type(self.ctx, ty)))
+            .collect();
         Some((refined, fields))
     }
 
@@ -1257,7 +1239,7 @@ impl Checker<'_> {
     fn declared_fields(
         &self,
         declaration: &ApplicableDeclaration<'_>,
-    ) -> Option<Vec<(String, Ty)>> {
+    ) -> Option<Vec<(String, AstType)>> {
         let StmtKind::Struct { fields, .. } = &declaration.owner?.kind else {
             return None;
         };
@@ -1265,7 +1247,7 @@ impl Checker<'_> {
             .iter()
             .map(|field| {
                 let ty = self.ty_from_anno(&field.ty).ok()?;
-                Some((field.name.clone(), self.held_type(ty).ok()?))
+                Some((field.name.clone(), ty))
             })
             .collect()
     }
@@ -1307,8 +1289,13 @@ impl Checker<'_> {
     /// `comptime assert` is never judged. A returned initializer list
     /// (`return {}`) is typed against `result`, as the body's check types
     /// it, and folds as the construction that typing spells.
-    fn folded_statements(&mut self, body: &[Stmt], level: usize, result: &Ty) -> Option<ParamKey> {
-        if self.asked(result).isa::<NoneType>(self.ctx)
+    fn folded_statements(
+        &mut self,
+        body: &[Stmt],
+        level: usize,
+        result: AstType,
+    ) -> Option<ParamKey> {
+        if result.isa::<NoneType>(self.ctx)
             && !matches!(
                 body.last().map(|last| &last.kind),
                 Some(StmtKind::Return(Some(_)))
@@ -1330,9 +1317,8 @@ impl Checker<'_> {
         };
         match &value.kind {
             ExprKind::BraceLit(_) | ExprKind::InitializerList { .. } => {
-                let instance = self.type_handle(result).ok()?;
-                let construction = self.display_construction(value, instance)?.ok()?;
-                self.infer_initializer_list(value, construction.clone(), instance, true)
+                let construction = self.display_construction(value, result)?.ok()?;
+                self.infer_initializer_list(value, construction.clone(), result, true)
                     .ok()?;
                 self.applied_call(&construction)
                     .filter(|value| self.is_folded_value_of(*value, result))
@@ -1354,10 +1340,10 @@ impl Checker<'_> {
         declaration: &ApplicableDeclaration<'_>,
         level: usize,
     ) -> Option<Vec<(String, TableParam)>> {
-        let self_ty = self.self_type()?.clone();
+        let self_ty = self.self_type()?;
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = self.listed_symbol(declaration)?;
-        let declared_slots = self.registered_slots(declaration, Some(&self_ty))?;
+        let declared_slots = self.registered_slots(declaration, Some(self_ty))?;
         let declared_slots = declared_slots.generator(self.ctx);
         let declared_slots = DeclaredParams::new(self.ctx, &declared_slots);
         let mut slots: Vec<ParamKey> = (declared_slots.params().iter())
@@ -1368,9 +1354,9 @@ impl Checker<'_> {
             })
             .collect::<Option<_>>()?;
         if !self.enclosing_type_params.is_empty() {
-            slots.insert(0, self.shape(self.type_handle(&self_ty).ok()?));
+            slots.insert(0, self.shape(self_ty));
         }
-        let spelling = apply(self.ctx, &symbol, slots, self.folded_kind(&constructed)?);
+        let spelling = apply(self.ctx, &symbol, slots, self.folded_kind(constructed));
         let mut stored: Vec<Option<ParamKey>> = vec![None; declared.len()];
         for statement in declaration.body {
             let so_far: Vec<_> = declared
@@ -1388,9 +1374,9 @@ impl Checker<'_> {
             if let StmtKind::Assign { name, value, .. } = &statement.kind
                 && name == "self"
             {
-                let whole = self.builtin_value(value, &constructed)?;
+                let whole = self.builtin_value(value, constructed)?;
                 for ((field, field_ty), slot) in declared.iter().zip(&mut stored) {
-                    *slot = Some(self.folded_field(whole, field, field_ty)?);
+                    *slot = Some(self.folded_field(whole, field, *field_ty)?);
                 }
                 continue;
             }
@@ -1405,7 +1391,7 @@ impl Checker<'_> {
                 return None;
             }
             let index = declared.iter().position(|(name, _)| name == field)?;
-            stored[index] = Some(self.builtin_value(value, &declared[index].1)?);
+            stored[index] = Some(self.builtin_value(value, declared[index].1)?);
         }
         declared
             .into_iter()
@@ -1462,17 +1448,20 @@ impl Checker<'_> {
     /// `@implicit` initializer, as the returned `pop.simd.and` storage of
     /// `Bool.__and__` becomes its `Bool`; a conversion whose initializer
     /// has not folded yet folds nothing, and the body waits for it.
-    fn builtin_value(&self, value: &Expr, ty: &Ty) -> Option<ParamKey> {
+    fn builtin_value(&self, value: &Expr, ty: AstType) -> Option<ParamKey> {
         let ctx = self.ctx;
-        let vector = self.type_handle(&mojito_types::types::storage_value_ty(ty));
+        // The vector a `!kgen.simd` stores, whose constants are the storage's.
+        let vector = (ty.storage_slots(ctx))
+            .and_then(|slots| AstType::vector(ctx, &slots.dtype, &slots.width))
+            .unwrap_or(ty);
         let value = self.builtin_operand(value)?;
         let value = match self.constant(value) {
             Some(closed) => {
-                let closed = materialized(ctx, closed, vector.ok()?.0)?;
-                typed_constant(ctx, closed, self.folded_kind(ty)?).ok()?
+                let closed = materialized(ctx, closed, vector.0)?;
+                typed_constant(ctx, closed, self.folded_kind(ty)).ok()?
             }
             None if !self.is_folded_value_of(value, ty) => {
-                let (found, declared) = (self.value_type(value)?, self.type_handle(ty).ok()?);
+                let (found, declared) = (self.value_type(value)?, ty);
                 self.implicit_parameter_application(found, declared, |_| Some(value))
                     .ok()
                     .flatten()
@@ -1486,8 +1475,8 @@ impl Checker<'_> {
     }
 
     /// Whether `value` is a compile-time value of the type `ty`.
-    fn is_folded_value_of(&self, value: ParamKey, ty: &Ty) -> bool {
-        (self.folded_kind(ty)).is_some_and(|ty| same_type(self.ctx, value.get(self.ctx).ty, ty))
+    fn is_folded_value_of(&self, value: ParamKey, ty: AstType) -> bool {
+        same_type(self.ctx, value.get(self.ctx).ty, self.folded_kind(ty))
     }
 
     /// The parameter expression of a builtin body's operand, built as a

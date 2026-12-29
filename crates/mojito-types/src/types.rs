@@ -5592,52 +5592,6 @@ pub fn symbolic_cast_pointer(
     .into())
 }
 
-/// `ty` with each [`symbolic_cast_pointer`] whose `m` stays a binder's read
-/// settled to the pointer to `o` at that binder's mutability.
-///
-/// An `m` the substitution left symbolic (an argument over the caller's
-/// own binders) drops the cast, as upstream's `Pointer[m, T,
-/// o.unsafe_mut_cast[m]()]` is the pointer to `o` at `m`. A cast over a
-/// place or the receiver, which carries no binder, stays nominal.
-pub fn settle_symbolic_cast_pointers(ty: &Ty) -> Ty {
-    struct Settle;
-    impl TyRewrite for Settle {
-        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-            let TyKind::Struct(name, args) = ty.kind() else {
-                return None;
-            };
-            let [
-                TyArg::Val(_),
-                TyArg::Ty(element),
-                TyArg::Origin(origin, ..),
-                space @ TyArg::Val(_),
-            ] = args.as_slice()
-            else {
-                return None;
-            };
-            if name != LangItem::Pointer.linked() {
-                return None;
-            }
-            let mutability =
-                crate::origin::Mutability::of_mut_argument(origin.symbolic_cast_mutability()?)?;
-            let base = origin.uncast();
-            base.binder_projection()?;
-            let (origin, mutability) = base.canonical_pointer_parts(&mutability)?;
-            Some(Ty::pointer_from_lit_ref(&crate::origin::RefTy {
-                referent: settle_symbolic_cast_pointers(element),
-                origin,
-                mutability,
-                address_space: AddressSpaceSlot::of_argument(space)?,
-            }))
-        }
-
-        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-            Ok(expr.clone())
-        }
-    }
-    rewrite_ty(ty, &mut Settle).unwrap_or_else(|_| ty.clone())
-}
-
 /// [`substitute_origin_params`] reaching pointer provenances too, as a
 /// `#kgen.bind_params` substitutes the origins it binds into its result.
 ///

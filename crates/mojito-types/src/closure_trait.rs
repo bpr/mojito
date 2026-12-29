@@ -3,9 +3,10 @@
 //! A capture-list closure's or capturing lambda's value is a struct nested
 //! in its declaration, as upstream's `ClosureEmitter::emitClosure` returns
 //! the storage. Upstream's type printer reads that struct's declaration
-//! and prints the closure trait it conforms to (`def(x: Int) -> Int`); a
-//! `Ty` has no declaration to read, so the check declares each storage's
-//! trait here, for the thread it runs on, while it runs
+//! and prints the closure trait it conforms to (`def(x: Int) -> Int`), as
+//! the printer over the dialects' types does. A `Ty` has no declaration to
+//! read, so its own `Display` reads a table of the thread's, where each
+//! storage's trait is declared while the table is installed
 //! ([`ClosureTraits::install`]).
 
 use crate::types::{Ty, TyArg, TyKind};

@@ -52,11 +52,10 @@ impl Checker<'_> {
                     )
                     .map(Some);
             }
-            let held = self.held_type(ty)?;
             if !self.default_constructs(ty) {
-                return Err(self.not_default_constructible(method, &held));
+                return Err(self.not_default_constructible(method, ty));
             }
-            self.record_default_construction(span.clone(), method, &held)?;
+            self.record_default_construction(span.clone(), method, ty)?;
             return Ok(Some(ty));
         }
         // `Self.width()`: a static method of the enclosing struct, called on
@@ -65,7 +64,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(name) = &object.kind
             && name == "Self"
             && let Some(owner) = self.self_struct_owner()
-            && let Some(instance) = self.self_type().map(|ty| self.asked(ty))
+            && let Some(instance) = self.self_type()
             && self
                 .structs
                 .get(&owner)
@@ -309,17 +308,15 @@ impl Checker<'_> {
         &self,
         owner: &str,
         method: &str,
-    ) -> Result<Option<MethodSig>, TypeError> {
-        let Some(info) = self.synthesizes_initializer(owner, method) else {
-            return Ok(None);
-        };
-        let params = info.fields.iter().map(|(_, ty)| ty.ty().clone()).collect();
-        Ok(Some(MethodSig {
+    ) -> Option<MethodSig> {
+        let info = self.synthesizes_initializer(owner, method)?;
+        let params = info.fields.iter().map(|(_, ty)| *ty).collect();
+        Some(MethodSig {
             names: info.fields.iter().map(|(name, _)| name.clone()).collect(),
             conventions: self.fieldwise_conventions(info),
             self_convention: Some(mojito_ast::ast::ArgConvention::Out),
-            ..MethodSig::intrinsic(self.ctx, params, Ty::none())?
-        }))
+            ..MethodSig::intrinsic(self.ctx, params, AstType::none(self.ctx))
+        })
     }
 
     /// Struct `owner`'s row, when `method` names the `__init__` it
@@ -472,7 +469,7 @@ impl Checker<'_> {
                     sname,
                     method,
                     bracket,
-                    (&sig.param_handles(self.ctx), sig),
+                    (&sig.param_tys(self.ctx), sig),
                 )
             }) {
                 if single_candidate {
@@ -483,9 +480,9 @@ impl Checker<'_> {
             let instantiated = match self.instantiate_method_generics(
                 &format!("{sname}.{method}"),
                 sig,
-                &sig.param_handles(self.ctx),
-                sig.variadic.as_ref().map(TableType::handle),
-                sig.kw_variadic.as_ref().map(TableType::handle),
+                &sig.param_tys(self.ctx),
+                sig.variadic,
+                sig.kw_variadic,
                 param_args,
                 args,
                 kwargs,
@@ -500,7 +497,7 @@ impl Checker<'_> {
                 }
             };
             let references = instantiated.references(self, sig, None)?;
-            let declared_ret = instantiated.bound_result(self, sig.result_handle(self.ctx));
+            let declared_ret = instantiated.bound_result(self, sig.result_ty(self.ctx));
             let accesses = instantiated.bound_accesses(
                 &self.seam,
                 &sig.accesses,
@@ -555,7 +552,7 @@ impl Checker<'_> {
                 let error = sig
                     .error
                     .as_ref()
-                    .map(|error| method_subst.rebound_type(self.ctx, error.handle()));
+                    .map(|error| method_subst.rebound_type(self.ctx, *error));
                 let instantiation =
                     method_instantiation_arguments(self.ctx, sig, &method_arguments);
                 candidate_sigs.push(sig);
@@ -593,7 +590,7 @@ impl Checker<'_> {
                     view_return_interior: Vec::new(),
                     view_return: Vec::new(),
                     declared_return: None,
-                    declared_params: sig.param_handles(self.ctx),
+                    declared_params: sig.param_tys(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -666,7 +663,7 @@ impl Checker<'_> {
         }
         if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
             && let Some(instance) = self.self_type()
-            && let instance = self.type_handle(instance)?
+            && let instance = instance
             && let Some(applied) = instance.non_pointer_struct(self.ctx)
         {
             if record {
@@ -678,7 +675,7 @@ impl Checker<'_> {
             unbound: self.structs.get(owner).and_then(|info| {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params).argument_view();
-                first_unbound(&self.seam, &params)
+                first_unbound(self.printer(), &params)
             }),
         })
     }

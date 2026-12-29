@@ -8,14 +8,19 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 
-use super::{CallLlvmIntrinsicOp, ExternalCallOp};
+use mojito_ast::ast::Dtype;
+use mojito_types::ffi::CType;
+
+use super::{CallLlvmIntrinsicOp, ExternalCallOp, accepts_arg, accepts_ret};
 use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::Constant;
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
+use crate::lit::application::{application, scalar, static_pointer};
 use crate::print::tests::verifier_case;
+use crate::registered_context;
 use crate::rewriter::nested_ops;
 
 /// An external call may do anything; an intrinsic call may only trap under a
@@ -77,6 +82,28 @@ fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     call.set_side_effect(&ctx, &flag.into());
     assert_eq!(call.known_side_effect(&ctx), Some(false));
     assert!(would_be_trivially_dead(&ctx, call.get_operation()));
+}
+
+/// An integer kind takes an integer scalar and gives one, and a pointer kind
+/// takes a `Pointer` or a `CStringSpan`, of bytes where it is a string's.
+#[test]
+fn a_c_type_accepts_the_types_it_holds() {
+    let ctx = registered_context();
+    let int32 = scalar(&ctx, Dtype::Int32);
+    let int = scalar(&ctx, Dtype::Int);
+    let bytes = static_pointer(&ctx, scalar(&ctx, Dtype::UInt8));
+    let c_string = application(&ctx, "__module$std$ffi$CStringSpan", Vec::new());
+    assert!(accepts_arg(&ctx, CType::Int, int32));
+    assert!(accepts_arg(&ctx, CType::Int, int));
+    assert!(!accepts_arg(&ctx, CType::Int, bytes));
+    assert!(accepts_arg(&ctx, CType::ConstCharPtr, bytes));
+    assert!(accepts_arg(&ctx, CType::ConstCharPtr, c_string));
+    assert!(!accepts_arg(&ctx, CType::ConstCharPtr, int));
+    assert!(accepts_ret(&ctx, CType::Int, int32));
+    assert!(accepts_ret(&ctx, CType::SizeT, scalar(&ctx, Dtype::UInt)));
+    assert!(accepts_ret(&ctx, CType::CharPtr, bytes));
+    assert!(!accepts_ret(&ctx, CType::IntPtr, bytes));
+    assert!(!accepts_ret(&ctx, CType::Int, static_pointer(&ctx, int)));
 }
 
 /// The intrinsic calls of `module`, in order.

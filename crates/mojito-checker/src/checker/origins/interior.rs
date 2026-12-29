@@ -212,7 +212,7 @@ impl Checker<'_> {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
                 let slot = slot.slot;
-                let carries = super::field_carries_origin_param(self.ctx, ty.handle(), slot)
+                let carries = super::field_carries_origin_param(self.ctx, *ty, slot)
                     || info.field_origin_arguments.get(field).is_some_and(|pairs| {
                         pairs.iter().any(|(_, enclosing)| *enclosing == slot.0)
                     });
@@ -347,7 +347,7 @@ impl Checker<'_> {
                 let mut result = HashMap::new();
                 if info.fieldwise_init {
                     for ((field_name, field_ty), argument) in fields.into_iter().zip(args) {
-                        let origins = if self.type_may_carry_loans(field_ty.handle()) {
+                        let origins = if self.type_may_carry_loans(field_ty) {
                             self.aggregate_origins(argument)
                         } else {
                             Vec::new()
@@ -374,13 +374,10 @@ impl Checker<'_> {
                 for (field_name, field_ty) in fields {
                     // A `ref[o]` field, or upstream's `Pointer[T, Self.o]`
                     // storage of a forwarded `ref[Self.o]` parameter.
-                    let origin_bearing = field_ty.handle().isa::<RefType>(self.ctx)
-                        || field_ty
-                            .handle()
-                            .pointer_lit_ref(self.ctx)
-                            .is_some_and(|pointer| {
-                                binder_projection(self.ctx, pointer.origin.origin).is_some()
-                            });
+                    let origin_bearing = field_ty.isa::<RefType>(self.ctx)
+                        || field_ty.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
+                            binder_projection(self.ctx, pointer.origin.origin).is_some()
+                        });
                     if !origin_bearing {
                         continue;
                     }

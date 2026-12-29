@@ -335,7 +335,6 @@ impl Checker<'_> {
         value: &Expr,
     ) -> Result<(), TypeError> {
         let empty = || TypeError::InvariantViolation("checker scope stack is empty".to_string());
-        let ty = self.table_row(ty)?;
         self.local_type_aliases
             .last_mut()
             .ok_or_else(empty)?
@@ -374,12 +373,8 @@ impl Checker<'_> {
             } if name == "Self" && param_args.is_empty() && !self.binds(name) => {
                 self.self_struct_owner()?;
                 let self_ty = self.self_type()?;
-                let construction = self.instance_construction(
-                    expression,
-                    self.asked(self_ty),
-                    args.clone(),
-                    kwargs.clone(),
-                )?;
+                let construction =
+                    self.instance_construction(expression, self_ty, args.clone(), kwargs.clone())?;
                 Some(self.infer_spelled(expression, construction))
             }
             // `Self` is bound already: a bracket on it is the pin's
@@ -599,7 +594,8 @@ impl Checker<'_> {
     /// The struct the enclosing declaration's `Self` is bound to. `None`
     /// outside a struct.
     pub(super) fn self_struct_owner(&self) -> Option<String> {
-        let (instance, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
+        let instance = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
+        let instance = instance.symbol.as_str();
         let owner = mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance);
         self.structs.contains_key(owner).then(|| owner.to_string())
     }
@@ -705,7 +701,7 @@ impl Checker<'_> {
                 .get(name)
                 .filter(|alias| alias.params.is_empty(self.ctx))
                 .and_then(|alias| match &alias.body {
-                    AliasBody::Type(ty) => Some((ty.handle(), &alias.value)),
+                    AliasBody::Type(ty) => Some((*ty, &alias.value)),
                     AliasBody::Predicate(_)
                     | AliasBody::Value(_)
                     | AliasBody::Generator
@@ -713,7 +709,7 @@ impl Checker<'_> {
                 });
         };
         Some((
-            self.local_type_aliases[scope].get(name)?.handle(),
+            *self.local_type_aliases[scope].get(name)?,
             self.local_type_alias_values[scope].get(name)?,
         ))
     }
@@ -742,8 +738,8 @@ impl Checker<'_> {
             })
             || self.lookup_value(name).is_some_and(|value| {
                 value
-                    .row()
-                    .is_none_or(|row| row.ty().as_generator().is_none())
+                    .ty()
+                    .is_none_or(|ty| ty.value_generator(self.ctx).is_none())
             })
             || self.structs.contains_key(name)
             || self
@@ -1021,7 +1017,7 @@ impl Checker<'_> {
             return None;
         };
         let owner = if inner.is_self_annotation() {
-            self.self_ty.as_ref()?.handle()
+            self.self_ty?
         } else if self.may_denote_type(inner) {
             // A bare parametric struct's member is read through its
             // unbound generator, as a type member read's base is.
@@ -1128,12 +1124,14 @@ impl Checker<'_> {
         {
             return Some(construction);
         }
+        let self_ty = self.self_type();
+        let instance = self_ty.and_then(|ty| ty.dyn_cast::<StructType>(self.ctx));
         let owner = if object.is_self_annotation() {
             // `Self._T[w](v)`: the enclosing struct's own member.
             if self.binds("Self") {
                 return None;
             }
-            let (instance, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
+            let instance = instance.as_ref()?.symbol.as_str();
             mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance)
         } else {
             object
@@ -1164,8 +1162,8 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<AstType, TypeError>> {
-        let (owner, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
-        let info = self.structs.get(owner)?;
+        let owner = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
+        let info = self.structs.get(&owner.symbol)?;
         if info.methods.contains_key(alias) {
             return None;
         }
@@ -1226,12 +1224,12 @@ impl Checker<'_> {
             .iter()
             .any(|scope| scope.contains_key(name))
         {
-            let owner = if name == "Self" {
-                mojito_types::types::nominal_parts(self.self_type()?)?.0
+            if name == "Self" {
+                let owner = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
+                self.structs.get(&owner.symbol)?;
             } else {
-                name
-            };
-            self.structs.get(owner)?;
+                self.structs.get(name)?;
+            }
         }
         let construction = derived_construction(
             expression,
@@ -1369,7 +1367,7 @@ impl Checker<'_> {
                     .or_else(|| scope.get(name.trim_start_matches('*')))
             })
             .filter(|scoped| {
-                let scoped = scoped.handle().type_binder(self.ctx);
+                let scoped = scoped.type_binder(self.ctx);
                 scoped.is_some_and(|scoped| {
                     (&scoped.owner, scoped.slot) == (&binder.owner, binder.slot)
                 })

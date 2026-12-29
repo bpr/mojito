@@ -28,8 +28,8 @@ use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent}
 use super::overload_support::method_lowered_name;
 use super::places::parameter_is_writable;
 use super::traits_support::{own_origins_past, same_resolved_shape};
-use super::{Checker, MethodSig, StructDeclaration, Ty};
-use mojito_checked::ast_type::{AstType, TableParams, TableType};
+use super::{Checker, MethodSig, StructDeclaration};
+use mojito_checked::ast_type::{AstType, TableParams};
 use mojito_symbol::symbol::lifecycle_method_name;
 
 /// A trait's own default, as its declaration gives it: what a conformer
@@ -393,7 +393,7 @@ impl Checker<'_> {
         declaration: &StructDeclaration<'_>,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
-        let self_ty = self.self_ty.clone().ok_or_else(|| {
+        let self_ty = self.self_ty.ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{name}' is not in scope"))
         })?;
         // The struct's own members, which its registered wrappers follow.
@@ -414,8 +414,8 @@ impl Checker<'_> {
             }
             let mut wrapper = wrapper.clone();
             wrapper.shape = self.registered_default(&wrapper)?.clone();
-            let sig = self.resolved_default(&wrapper, self_ty.ty())?;
-            if self.default_is_provided(name, &wrapper, self_ty.ty(), &spelled)? {
+            let sig = self.resolved_default(&wrapper, self_ty)?;
+            if self.default_is_provided(name, &wrapper, self_ty, &spelled)? {
                 suppressed.push(slot);
                 continue;
             }
@@ -585,7 +585,7 @@ impl Checker<'_> {
                 self.emitter
                     .get_mut()
                     .enter_wrapper_body(*position, &wrapper.body);
-                self.check_default_wrapper(&self_ty, wrapper, index)
+                self.check_default_wrapper(self_ty, wrapper, index)
             });
             self.exit_struct_scope(saved);
             checked?;
@@ -630,9 +630,9 @@ impl Checker<'_> {
     fn resolved_default(
         &self,
         wrapper: &DefaultWrapper,
-        self_ty: &Ty,
+        self_ty: AstType,
     ) -> Result<MethodSig, TypeError> {
-        self.requirement_at(&self.default_requirement(wrapper)?, self_ty)
+        Ok(self.requirement_at(&self.default_requirement(wrapper)?, self_ty))
     }
 
     /// Whether one of struct `name`'s own members, the first `spelled` of
@@ -645,7 +645,7 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         wrapper: &DefaultWrapper,
-        self_ty: &Ty,
+        self_ty: AstType,
         spelled: &HashMap<String, usize>,
     ) -> Result<bool, TypeError> {
         let method = wrapper.shape.method.as_str();
@@ -663,7 +663,7 @@ impl Checker<'_> {
                 info.params.len(self.ctx),
             )?,
             self_ty,
-        )?;
+        );
         let spelled = spelled.get(method).copied().unwrap_or_default();
         for own in info.methods.get(method).into_iter().flatten().take(spelled) {
             if self.method_satisfies_requirement_under(
@@ -741,11 +741,11 @@ impl Checker<'_> {
             .map_err(super::annotations::param_error)?;
         let reowned = |ty: AstType| renaming.ty(self.ctx, ty.0).map_or(ty, AstType);
         sig = sig
-            .with_types(&self.seam, reowned)?
-            .with_references(&self.seam, |reference| {
+            .with_types(self.ctx, reowned)
+            .with_references(self.ctx, |reference| {
                 (reowned(AstType(reference.handle(self.ctx))).dyn_cast::<RefType>(self.ctx))
                     .map_or(reference, |reowned| reowned.clone())
-            })?;
+            });
         sig.declared = TableParams::of(self.ctx, declared);
         if let Some(gate) = &wrapper.gate {
             sig.availability
@@ -764,14 +764,16 @@ impl Checker<'_> {
             },
             sig.declared.handle(),
         );
-        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        sig = self.redeclared_at(&sig, &self_ty)?;
-        let mut regular = sig.param_handles(self.ctx).into_iter();
+        let self_ty = self
+            .self_type()
+            .unwrap_or_else(|| AstType::self_type(self.ctx));
+        sig = self.redeclared_at(&sig, self_ty)?;
+        let mut regular = sig.param_tys(self.ctx).into_iter();
         for (param, declared) in wrapper.shape.params.iter().enumerate() {
             let ty = match declared.kind {
                 ParamKind::Regular => regular.next(),
-                ParamKind::Variadic => sig.variadic.as_ref().map(TableType::handle),
-                ParamKind::KwVariadic => sig.kw_variadic.as_ref().map(TableType::handle),
+                ParamKind::Variadic => sig.variadic,
+                ParamKind::KwVariadic => sig.kw_variadic,
             }
             .ok_or_else(|| {
                 TypeError::InvariantViolation(format!(
@@ -796,16 +798,12 @@ impl Checker<'_> {
         };
         self.declaration_types
             .borrow_mut()
-            .insert(return_site.clone(), sig.result_handle(self.ctx));
+            .insert(return_site.clone(), sig.result_ty(self.ctx));
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {
                 raises: sig.raises,
-                error: sig
-                    .error
-                    .clone()
-                    .filter(|_| sig.raises)
-                    .map(|error| error.handle()),
+                error: sig.error.filter(|_| sig.raises),
                 ref_result: sig.ref_result(self.ctx),
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
@@ -840,12 +838,12 @@ impl Checker<'_> {
         symbol: &str,
     ) -> Result<(), TypeError> {
         let owner = super::annotations::binder_owner(symbol);
-        let (self_ty, saved) = self.enter_trait_scope(trait_name)?;
+        let (self_ty, saved) = self.enter_trait_scope(trait_name);
         let checked = self
             .register_trait_member(module, (trait_name, index), m, (&owner, symbol))
             .and_then(|signature| {
                 self.check_member(
-                    &self_ty,
+                    self_ty,
                     m,
                     (module, trait_name, index),
                     &owner,
@@ -874,7 +872,7 @@ impl Checker<'_> {
             &m.type_params,
             self.enclosing_type_params.len(),
         )?;
-        self.push_param_scope(&method_params)?;
+        self.push_param_scope(&method_params);
         let saved_type_params = self.enclosing_type_params.clone();
         let saved_params = self.enclosing_params.clone();
         let saved_struct_count = self
@@ -889,7 +887,7 @@ impl Checker<'_> {
         self.pop_param_scope();
         let (all_types, mut sig) = signature?;
         sig.overload = mojito_symbol::symbol::overload_qualifier(symbol).map(str::to_string);
-        self.record_method_sites((module, trait_name, index), &all_types, &sig)?;
+        self.record_method_sites((module, trait_name, index), &all_types, &sig);
         if symbol != format!("{trait_name}.{}", m.name) {
             self.declaration_symbols.borrow_mut().insert(
                 mojito_checked::checked::GenericSite::Method {
@@ -932,7 +930,7 @@ impl Checker<'_> {
     /// recorded, in the transfer frame its symbol names.
     fn check_default_wrapper(
         &mut self,
-        self_ty: &Ty,
+        self_ty: AstType,
         wrapper: &DefaultWrapper,
         overload_index: usize,
     ) -> Result<(), TypeError> {
@@ -953,7 +951,7 @@ impl Checker<'_> {
         let saved_site = self
             .method_site
             .replace((wrapper.module.clone(), declaration.to_string()));
-        self.push_param_scope(&self.argument_params(&signature.declared))?;
+        self.push_param_scope(&self.argument_params(&signature.declared));
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(self.enclosing_type_params.len());
@@ -976,32 +974,31 @@ impl Checker<'_> {
 
     fn check_default_wrapper_body(
         &mut self,
-        self_ty: &Ty,
+        self_ty: AstType,
         wrapper: &DefaultWrapper,
         signature: &MethodSig,
         effect_key: String,
     ) -> Result<(), TypeError> {
         let method = wrapper.shape.method.as_str();
         self.push_scope();
-        self.raising_context
-            .push(signature.error.as_ref().map(TableType::handle));
+        self.raising_context.push(signature.error);
         let result = (|| {
             self.declare_value_parameters(&self.argument_params(&signature.declared))?;
             let self_writable = parameter_is_writable(&signature.self_convention);
             self.bind_receiver(self_ty, self_writable)?;
-            let mut regular = signature.value_types();
+            let mut regular = signature.param_tys(self.ctx).into_iter();
             for param in &wrapper.shape.params {
                 let pty = match param.kind {
-                    ParamKind::Regular => regular.next().cloned(),
-                    ParamKind::Variadic => signature.variadic.clone().map(|element| {
-                        self.variadic_collector_ty(element.into_ty(), param.convention)
-                    }),
+                    ParamKind::Regular => regular.next(),
+                    ParamKind::Variadic => signature
+                        .variadic
+                        .map(|element| self.variadic_collector_ty(element, param.convention)),
                     ParamKind::KwVariadic => signature
                         .kw_variadic
                         .as_ref()
                         .map(|element| {
                             self.kwargs_collector_ty(
-                                element.ty(),
+                                *element,
                                 &format!("keyword collector '{}'", param.name),
                             )
                         })
@@ -1019,7 +1016,7 @@ impl Checker<'_> {
                         kind: param.kind,
                         convention: param.convention,
                     },
-                    &pty,
+                    pty,
                     parameter_is_writable(&param.convention),
                     None,
                 )?;
@@ -1048,7 +1045,7 @@ impl Checker<'_> {
                     .transpose()?,
                 return_annotation: None,
                 generic: signature.declared.takes_arguments(self.ctx),
-                ret_ty: signature.result_ty(),
+                ret_ty: signature.result_ty(self.ctx),
                 body: &wrapper.body,
             })
         })();

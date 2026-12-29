@@ -61,7 +61,7 @@ mod table;
 pub use conformance::ElementAnswer;
 pub use seam::Seam;
 pub use signature::{SignatureTypes, SpelledArgument, SpelledContract};
-pub use table::{TableClauses, TableParam, TableParams, TableType};
+pub use table::{TableClauses, TableParam, TableParams};
 
 /// A type of the program, a node of the compile's one context.
 ///
@@ -295,6 +295,18 @@ impl AstType {
     #[must_use]
     pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Option<Self> {
         vector(ctx, dtype, width).map(Self)
+    }
+
+    /// The type of the integer literal `value`.
+    #[must_use]
+    pub fn int_literal_of(ctx: &Context, value: &IntLiteral) -> Self {
+        Self(named_types::int_literal(ctx, value))
+    }
+
+    /// The type of the float literal `value`.
+    #[must_use]
+    pub fn float_literal_of(ctx: &Context, value: &FloatLiteral) -> Self {
+        Self(named_types::float_literal_of(ctx, value.to_string()))
     }
 
     /// The type of the string literal whose text is `slot`, a
@@ -871,6 +883,12 @@ impl AstType {
     #[must_use]
     pub fn callable(self, ctx: &Context) -> Option<FuncType> {
         utils::function(ctx, self.0)
+    }
+
+    /// Whether the type is a function type, generic or not.
+    #[must_use]
+    pub fn is_function(self, ctx: &Context) -> bool {
+        self.callable(ctx).is_some()
     }
 
     /// The generator a generic function's type is.

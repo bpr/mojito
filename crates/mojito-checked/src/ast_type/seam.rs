@@ -1,15 +1,15 @@
-//! The edge between the check's rules that read a dialect's type and those
-//! still over a `Ty`.
+//! The edge between the check's rules, which read the dialects' types and
+//! origins, and the records that hold a Rust origin.
 //!
-//! A rule over handles is asked with a `Ty` by a caller that no slice of stage
-//! W7 (`docs/pliron-backend-pivot-plan.md`) has moved yet, and answers with
-//! one. A [`Seam`] turns a `Ty`, a parameter, or an origin into its node and
-//! back. The way back is what `import_*` of the dialects undoes, exactly: a
+//! A transfer effect, an access contract, and a view result hold their origins
+//! as `SigOrigin`s, and a carried one holds a `Ty`. A [`Seam`] turns such an
+//! origin, a parameter it names, or that `Ty` into its node and back. The way
+//! back is what `import_*` of the dialects undoes, exactly: a
 //! node holds every field its `Ty` holds, so `ty(handle(t))` is `t`.
 //!
 //! The dialects have no way back, since nothing below the check reads a `Ty`.
-//! This one goes with its last caller, as every caller becomes one over
-//! handles.
+//! This one goes with its last caller (`docs/pliron-backend-pivot-plan.md`,
+//! stage W7), when those records hold the dialects' origins.
 
 mod origins;
 mod params;
@@ -30,8 +30,7 @@ use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty,
-    TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -40,7 +39,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use super::{AstType, SignatureTypes, TableType};
+use super::AstType;
 
 /// The two forms of the types a check's rules have been asked of, each made
 /// from the other once.
@@ -92,16 +91,6 @@ impl<'c> Seam<'c> {
         Ok(AstType(handle))
     }
 
-    /// `ty` as a rule of what a type conforms to is asked of it.
-    ///
-    /// The struct metatype of a trait (`AnyStruct`), which alone has no handle,
-    /// is asked as a function that is not thin.
-    #[must_use]
-    pub fn asked(&self, ty: &Ty) -> AstType {
-        self.handle(ty)
-            .unwrap_or_else(|_| AstType(SignatureTypes::default().function(self.ctx)))
-    }
-
     /// The `Ty` that `handle` is the node of.
     ///
     /// # Errors
@@ -110,27 +99,6 @@ impl<'c> Seam<'c> {
     pub fn ty(&self, handle: AstType) -> Result<Ty, String> {
         self.exported(handle.0)
             .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// `handle` as a declaration table holds it, with the `Ty` it is the node
-    /// of.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn table(&self, handle: AstType) -> Result<TableType, String> {
-        self.ty(handle).map(|ty| TableType::paired(handle, ty))
-    }
-
-    /// The `ParamDecl`s of the parameters `list` declares, a parameter list's
-    /// handle ([`TableParams::handle`]).
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn declared(&self, list: AstType) -> Result<Vec<ParamDecl>, String> {
-        let list = self.ty(list)?;
-        Ok(list.generator_params().map_or_default(<[_]>::to_vec))
     }
 
     /// The reference `reference` is the record of.
@@ -155,18 +123,6 @@ impl<'c> Seam<'c> {
         Ok(match space {
             AddressSpaceSlot::Known(space) => PayloadAddressSpace::Known(*space),
             AddressSpaceSlot::Expr(space) => PayloadAddressSpace::Expr(self.key(space)?),
-        })
-    }
-
-    /// `width` as the dialects hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn width(&self, width: &SimdWidth) -> Result<kgen::SimdWidthSlot, String> {
-        Ok(match width {
-            SimdWidth::Known(lanes) => kgen::SimdWidthSlot::Known(*lanes),
-            SimdWidth::Expr(length) => kgen::SimdWidthSlot::Expr(self.key(length)?),
         })
     }
 

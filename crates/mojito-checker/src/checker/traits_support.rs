@@ -46,10 +46,16 @@ pub(super) fn merge_associated_requirement(
             }
             true
         }
+        (
+            CtMemberReq::Type { bounds, params },
+            CtMemberReq::Type {
+                bounds: more,
+                params: more_params,
+            },
+        ) => bounds == more && params == more_params,
         (CtMemberReq::Value(ty), CtMemberReq::Value(more)) => {
-            same_requirement_type(checker.ctx, ty.handle(), more.handle())
+            same_requirement_type(checker.ctx, *ty, *more)
         }
-        (CtMemberReq::Type { .. }, CtMemberReq::Type { .. }) => *existing == *incoming,
         _ => false,
     };
     if agrees {
@@ -152,9 +158,9 @@ pub(super) fn same_method_shape(ctx: &Context, a: &MethodSig, b: &MethodSig) -> 
         None => Vec::new(),
     };
     method_arity_range(a) == method_arity_range(b)
-        && symbol_equivalent_params(&a.param_tys(), &b.param_tys())
-        && a.variadic == b.variadic
-        && a.kw_variadic == b.kw_variadic
+        && symbol_equivalent_params(ctx, &a.param_tys(ctx), &b.param_tys(ctx))
+        && same_optional_type(ctx, a.variadic, b.variadic)
+        && same_optional_type(ctx, a.kw_variadic, b.kw_variadic)
         && keyword_names(a) == keyword_names(b)
         && (!a.arguments.is_empty()
             || a.variadic.is_some()
@@ -191,7 +197,7 @@ fn parameter_packs(ctx: &Context, sig: &MethodSig) -> Vec<bool> {
 ///
 /// # Errors
 ///
-/// A canonical type a table cannot hold ([`super::table_type`]).
+/// What [`Seam`] refuses.
 pub(super) fn method_satisfies_requirement(
     seam: &Seam<'_>,
     got: &MethodSig,
@@ -201,8 +207,8 @@ pub(super) fn method_satisfies_requirement(
     if got.raises && !required.raises {
         return Ok(false);
     }
-    let mut got_shape = canonical_own_binder_reads(seam, got)?;
-    let mut required_shape = canonical_own_binder_reads(seam, required)?;
+    let mut got_shape = canonical_own_binder_reads(ctx, got);
+    let mut required_shape = canonical_own_binder_reads(ctx, required);
     // A witness that raises nothing promises no error of the requirement's.
     // One naming the method's own type parameter (`raises E`) compares by
     // that parameter's position, as the other signature types do.
@@ -241,9 +247,9 @@ pub(super) fn method_satisfies_requirement(
         shape.arguments.clone_from(&required.arguments);
         shape.receiver_ref.clone_from(&required.receiver_ref);
         shape.implicit_origins = required.implicit_origins;
-        shape.variadic.clone_from(&required.variadic);
-        shape.kw_variadic.clone_from(&required.kw_variadic);
-        shape.result.clone_from(&required.result);
+        shape.variadic = required.variadic;
+        shape.kw_variadic = required.kw_variadic;
+        shape.result = required.result;
         shape.returns_reference = required.returns_reference;
         shape.error = None;
         shape.raises = false;
@@ -269,7 +275,7 @@ pub(super) fn method_satisfies_requirement(
     if got_shape.names.len() == required.names.len() {
         got_shape.names[..positional].clone_from_slice(&required.names[..positional]);
     }
-    Ok(got_shape == required_shape)
+    Ok(got_shape.is_same(ctx, &required_shape))
 }
 
 /// `requirement`, a trait method's signature, with each of its own origin
@@ -279,7 +285,7 @@ pub(super) fn method_satisfies_requirement(
 ///
 /// # Errors
 ///
-/// A renumbered type a table cannot hold ([`super::table_type`]).
+/// What [`Seam`] refuses.
 pub(super) fn own_origins_past(
     seam: &Seam<'_>,
     requirement: &MethodSig,
@@ -301,16 +307,16 @@ pub(super) fn own_origins_past(
     }
     let mut shifted_sig = requirement
         .clone()
-        .with_types(seam, |ty| {
+        .with_types(ctx, |ty| {
             renamed.rebound_type(ctx, ty.0).map_or(ty, AstType)
-        })?
-        .with_references(seam, |reference| {
+        })
+        .with_references(ctx, |reference| {
             let origin =
                 super::origins::substitute_origin_params(ctx, reference.origin.origin, &|id| {
                     origins.get(&id).copied()
                 });
             super::origins::at_origin(reference, origin)
-        })?;
+        });
     let mut declared = shifted_sig.declared.list(ctx);
     declared.number_origins_past(offset);
     shifted_sig.declared = TableParams::of(seam.ctx(), declared);
@@ -412,7 +418,7 @@ impl Checker<'_> {
     ///
     /// # Errors
     ///
-    /// An origin of its signature that no `Ty` has.
+    /// An origin of its signature that no carried source has.
     pub(super) fn call_method_matches_contract(
         &self,
         method: &MethodSig,
@@ -443,11 +449,11 @@ pub(super) fn method_contract(
     environment: PayloadEnvironment,
 ) -> (SignatureTypes, SpelledContract) {
     let types = SignatureTypes {
-        arguments: method.arguments.iter().map(TableType::handle).collect(),
-        collector: method.variadic.as_ref().map(TableType::handle),
-        keywords: method.kw_variadic.as_ref().map(TableType::handle),
-        error: method.error.as_ref().map(TableType::handle),
-        result: Some(method.result.handle()),
+        arguments: method.arguments.clone(),
+        collector: method.variadic,
+        keywords: method.kw_variadic,
+        error: method.error,
+        result: Some(method.result),
     };
     let spelled = SpelledContract {
         arguments: SpelledArgument::list(
@@ -496,8 +502,7 @@ fn same_signature(
 /// where a type names them; each declaration's own
 /// binder ids name its owner, and a method numbers its own origin ids past
 /// every origin its owner declares.
-fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<MethodSig, TypeError> {
-    let ctx = seam.ctx();
+fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> MethodSig {
     let mut canonical = ParameterEvaluator::new();
     let mut renames = false;
     for (id, slot) in own_origin_slots(ctx, method) {
@@ -515,9 +520,9 @@ fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<Met
         }
     }
     if !renames {
-        return Ok(method.clone());
+        return method.clone();
     }
-    method.clone().with_types(seam, |ty| {
+    method.clone().with_types(ctx, |ty| {
         canonical.rebound_type(ctx, ty.0).map_or(ty, AstType)
     })
 }
@@ -780,7 +785,7 @@ impl<'m> OwnBinders<'m> {
 /// A requirement's type as upstream spells it in a redefinition error.
 fn requirement_type(checker: &Checker<'_>, requirement: &CtMemberReq) -> String {
     match requirement {
-        CtMemberReq::Value(ty) => ty.handle().display(checker.printer()).to_string(),
+        CtMemberReq::Value(ty) => ty.display(checker.printer()).to_string(),
         CtMemberReq::Type { bounds, params } => {
             let bounds = if bounds.is_empty() {
                 "AnyType".to_string()

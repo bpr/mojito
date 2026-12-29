@@ -13,40 +13,26 @@ use mojito_dialect::lit::types::RefType;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum ScopeValue {
     /// A value of one type, a function's among them.
-    Value(TableType),
+    Value(AstType),
     /// Several functions sharing a name, resolved where it is used.
     Overloads(OverloadSet),
 }
 
 impl ScopeValue {
-    /// What a name of type `ty` is bound to.
-    ///
-    /// # Errors
-    ///
-    /// A type, or a candidate's, a table cannot hold ([`super::table_type`]).
-    pub(super) fn new(ctx: &Context, ty: Ty) -> Result<Self, TypeError> {
-        super::table_type(ctx, ty).map(Self::Value)
-    }
-
     /// The type of the value the name is bound to; none for an overload set,
     /// which has none.
-    pub(super) fn ty(&self) -> Option<AstType> {
-        self.row().map(TableType::handle)
-    }
-
-    /// [`Self::ty`] as the scope holds it.
-    pub(super) const fn row(&self) -> Option<&TableType> {
+    pub(super) const fn ty(&self) -> Option<AstType> {
         match self {
-            Self::Value(ty) => Some(ty),
+            Self::Value(ty) => Some(*ty),
             Self::Overloads(_) => None,
         }
     }
 
     /// The functions the name is bound to, in declaration order; none when
     /// it is bound to any other value.
-    fn functions(&self) -> &[TableType] {
+    fn functions(&self, ctx: &Context) -> &[AstType] {
         match self {
-            Self::Value(ty) if ty.ty().is_function() => std::slice::from_ref(ty),
+            Self::Value(ty) if ty.is_function(ctx) => std::slice::from_ref(ty),
             Self::Value(_) => &[],
             Self::Overloads(set) => &set.candidates,
         }
@@ -59,7 +45,7 @@ impl ScopeValue {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub(super) struct OverloadSet {
-    candidates: Vec<TableType>,
+    candidates: Vec<AstType>,
 }
 
 /// What an open signature gives each of its arguments, by name, as
@@ -265,7 +251,7 @@ impl Checker<'_> {
     /// type_of(x)`, `-> type_of(self.v)`).
     pub(super) fn in_signature_scope<R>(
         &mut self,
-        receiver: Option<&Ty>,
+        receiver: Option<AstType>,
         resolve: impl FnOnce(&mut Self) -> Result<R, TypeError>,
     ) -> Result<R, TypeError> {
         self.push_scope();
@@ -274,9 +260,7 @@ impl Checker<'_> {
             .borrow_mut()
             .push(SignatureArguments::default());
         let resolved = receiver
-            .map_or(Ok(()), |ty| {
-                self.declare_signature_parameter("self", ty.clone())
-            })
+            .map_or(Ok(()), |ty| self.declare_signature_parameter("self", ty))
             .and_then(|()| resolve(self));
         self.signature_arguments.borrow_mut().pop();
         self.signature_scopes -= 1;
@@ -390,9 +374,9 @@ impl Checker<'_> {
     pub(super) fn declare_signature_parameter(
         &mut self,
         name: &str,
-        ty: Ty,
+        ty: AstType,
     ) -> Result<(), TypeError> {
-        let value = ScopeValue::new(self.ctx, ty)?;
+        let value = ScopeValue::Value(ty);
         self.scopes
             .last_mut()
             .ok_or_else(|| {
@@ -448,7 +432,7 @@ impl Checker<'_> {
         ty: AstType,
         mutable: bool,
     ) -> Result<(), TypeError> {
-        let value = ScopeValue::Value(held(self.seam.table(ty))?);
+        let value = ScopeValue::Value(ty);
         let nested_scope = self.scopes.len() > 1;
         let predeclared = !nested_scope && self.predeclared_constants.remove(name);
         let scope = self.scopes.last_mut().ok_or_else(|| {
@@ -457,20 +441,20 @@ impl Checker<'_> {
         if let Some(existing) = scope.get_mut(name)
             && !predeclared
         {
-            let declared = existing.functions();
+            let declared = existing.functions(self.ctx);
             if let ScopeValue::Value(added) = &value
-                && added.handle().callable(self.ctx).is_some()
+                && added.is_function(self.ctx)
                 && !declared.is_empty()
             {
                 if nested_scope {
                     return Err(TypeError::Unsupported("overloaded nested def".to_string()));
                 }
-                if declared.iter().any(|candidate| {
-                    same_callable_signature(self.ctx, candidate.handle(), added.handle())
-                }) {
+                if (declared.iter())
+                    .any(|candidate| same_callable_signature(self.ctx, *candidate, *added))
+                {
                     return Err(TypeError::Redeclaration(name.to_string()));
                 }
-                let candidates = declared.iter().chain([added]).cloned().collect::<Vec<_>>();
+                let candidates = declared.iter().chain([added]).copied().collect::<Vec<_>>();
                 *existing = ScopeValue::Overloads(OverloadSet { candidates });
                 return Ok(());
             }
@@ -507,8 +491,8 @@ impl Checker<'_> {
     }
 
     /// Retype the innermost binding of `name` as `ty`.
-    pub(super) fn set_binding_type(&mut self, name: &str, ty: AstType) -> Result<(), TypeError> {
-        let value = ScopeValue::Value(held(self.seam.table(ty))?);
+    pub(super) fn set_binding_type(&mut self, name: &str, ty: AstType) {
+        let value = ScopeValue::Value(ty);
         if let Some(scope) = self
             .scopes
             .iter_mut()
@@ -517,7 +501,6 @@ impl Checker<'_> {
         {
             scope.insert(name.to_string(), value);
         }
-        Ok(())
     }
 
     pub(super) fn push_scope(&mut self) {
@@ -631,8 +614,8 @@ impl Checker<'_> {
         value_ty: AstType,
         _name: &str,
     ) -> Result<AstType, TypeError> {
-        if super::is_unbound_generic_function(&self.seam, value_ty) {
-            return Err(super::parametric_runtime_closure(&self.seam, value_ty));
+        if super::is_unbound_generic_function(self.ctx, value_ty) {
+            return Err(super::parametric_runtime_closure(self.printer(), value_ty));
         }
         if value_ty.generic_func(self.ctx).is_some() {
             return Ok(value_ty);
@@ -678,15 +661,13 @@ impl Checker<'_> {
     /// Whether `name` is bound to a function or to several.
     pub(super) fn names_function(&self, name: &str) -> bool {
         self.lookup_value(name)
-            .is_some_and(|value| !value.functions().is_empty())
+            .is_some_and(|value| !value.functions(self.ctx).is_empty())
     }
 
     /// The functions sharing the name `name`, when it is bound to several.
     pub(super) fn lookup_overloads(&self, name: &str) -> Option<Vec<AstType>> {
         match self.lookup_value(name)? {
-            ScopeValue::Overloads(set) => {
-                Some(set.candidates.iter().map(TableType::handle).collect())
-            }
+            ScopeValue::Overloads(set) => Some(set.candidates.clone()),
             ScopeValue::Value(_) => None,
         }
     }

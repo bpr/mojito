@@ -748,10 +748,9 @@ impl Checker<'_> {
     /// The whole parameter list of the struct whose members are being
     /// checked, the binders `Self` holds.
     pub(in crate::checker) fn self_struct_params(&self) -> Option<&TableParams> {
-        let (owner, _) = self
-            .self_type()
-            .and_then(mojito_types::types::nominal_parts)?;
-        self.structs.get(owner).map(|info| &info.params)
+        let self_ty = self.self_type()?;
+        let owner = self_ty.dyn_cast::<StructType>(self.ctx)?;
+        self.structs.get(&owner.symbol).map(|info| &info.params)
     }
 
     /// [`Self::own_origin_mutabilities`] as solved values, each binder the
@@ -890,7 +889,7 @@ impl Checker<'_> {
         callee: &str,
         params: &TableParams,
         sig: &MethodSig,
-        bound: &[(usize, &Expr, &Ty)],
+        bound: &[(usize, &Expr, AstType)],
         arg_tys: &[AstType],
         application: StructApplication<'_>,
     ) -> Result<ConstructorOriginBindings, TypeError> {
@@ -906,13 +905,12 @@ impl Checker<'_> {
         for ((index, expression, pattern), &actual) in bound.iter().zip(arg_tys) {
             let parameter = sig.names.get(*index).map_or("?", String::as_str);
             let context = || format!("argument '{parameter}' to '{struct_name}.{callee}'");
-            let pattern = self.asked(pattern);
-            let converted = self.view_conversion_actual((pattern, actual), expression, params);
+            let converted = self.view_conversion_actual((*pattern, actual), expression, params);
             Self::bind_origin_pattern(
                 struct_name,
                 &context,
                 &declared,
-                pattern,
+                *pattern,
                 converted.unwrap_or(actual),
                 explicit,
                 &mut bindings,
@@ -1038,7 +1036,6 @@ impl Checker<'_> {
             return Ok(());
         };
         let refined = refined
-            .handle()
             .dyn_cast::<StructType>(self.ctx)
             .map_or_default(|applied| applied.args.clone());
         let own: Vec<OriginParamId> = declared_origin_binders(self.ctx, &sig.declared).collect();
@@ -1089,9 +1086,9 @@ impl Checker<'_> {
                         context: format!(
                             "parameter '{}' of the return type '{}'",
                             governing.pog.name,
-                            sig.refined_self
-                                .as_ref()
-                                .map_or_else(String::new, |instance| instance.ty().to_string())
+                            sig.refined_self.map_or_else(String::new, |instance| {
+                                instance.display(self.printer()).to_string()
+                            })
                         ),
                     });
                 }
@@ -1128,7 +1125,7 @@ impl Checker<'_> {
         &self,
         struct_name: &str,
         info: &crate::checker::StructInfo,
-        arg_tys: &[Ty],
+        arg_tys: &[AstType],
         explicit: &[super::super::BoundOrigin],
     ) -> Result<ConstructorOriginBindings, TypeError> {
         let receiver = self.receiver_origin();
@@ -1146,8 +1143,8 @@ impl Checker<'_> {
                 struct_name,
                 &context,
                 &params,
-                pattern.handle(),
-                self.asked(actual),
+                *pattern,
+                *actual,
                 explicit,
                 &mut bindings,
             )?;
@@ -1165,8 +1162,8 @@ impl Checker<'_> {
         &self,
         callee: &str,
         names: &[String],
-        params: &[Ty],
-        bound: &[(usize, &Ty)],
+        params: &[AstType],
+        bound: &[(usize, AstType)],
         binders: CalleeBinders,
     ) -> Result<ConstructorOriginBindings, TypeError> {
         let pointers =
@@ -1188,18 +1185,14 @@ impl Checker<'_> {
                 continue;
             };
             let parameter = names.get(*index).map_or("?", String::as_str);
-            bind_callable_tail_pattern(
-                &self.seam,
-                self.asked(pattern),
-                self.asked(actual),
-                &mut bindings,
-                &|| TypeError::BadCall {
+            bind_callable_tail_pattern(&self.seam, *pattern, *actual, &mut bindings, &|| {
+                TypeError::BadCall {
                     func: callee.to_string(),
                     reason: format!(
                         "arguments bind conflicting origins for parameter '{parameter}'"
                     ),
-                },
-            )?;
+                }
+            })?;
         }
         Ok(bindings)
     }
@@ -1215,20 +1208,20 @@ impl Checker<'_> {
         &self,
         callee: &str,
         names: &[String],
-        params: &[Ty],
-        bound: &[(usize, &Ty)],
+        params: &[AstType],
+        bound: &[(usize, AstType)],
         binders: &CalleeBinders,
     ) -> Result<HashMap<OriginParamId, (OriginKey, OriginMutSlot)>, TypeError> {
         let ctx = self.ctx;
         let mut bindings: HashMap<OriginParamId, (OriginKey, OriginMutSlot)> = HashMap::new();
-        let canonical = |ty: &Ty| {
-            (self.asked(ty).pointer_or_lit_ref(ctx))
-                .and_then(|reference| reference_provenance(ctx, &reference))
+        let canonical = |ty: AstType| {
+            (ty.pointer_or_lit_ref(ctx)).and_then(|reference| reference_provenance(ctx, &reference))
         };
         for (index, actual) in bound {
-            let (Some((pattern, mutability)), Some(actual_origin)) =
-                (params.get(*index).and_then(canonical), canonical(actual))
-            else {
+            let (Some((pattern, mutability)), Some(actual_origin)) = (
+                params.get(*index).copied().and_then(canonical),
+                canonical(*actual),
+            ) else {
                 continue;
             };
             let Some((id, projection)) = binder_projection(ctx, pattern) else {

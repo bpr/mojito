@@ -305,7 +305,7 @@ impl Checker<'_> {
             TypeError::Unsupported("origin_of requires parameter places".to_string())
         })?;
         let (origin, mutability) = if let Some(argument) = scope.argument(root) {
-            argument.origin(&self.seam)?
+            argument.origin(self.printer())?
         } else if root == "self" && scope.encloses {
             // A function type takes no receiver, so its clause's `self` is
             // the enclosing method's.
@@ -476,11 +476,11 @@ impl<'s> ClauseScope<'s> {
     /// that is no argument declared so far.
     pub(super) fn argument_at(
         &self,
-        seam: &Seam<'_>,
+        printer: PrinterContext<'_>,
         name: &str,
     ) -> Option<Result<(AstType, OriginKey, OriginMutSlot), TypeError>> {
         self.argument(name).map(|argument| {
-            let (origin, mutability) = argument.origin(seam)?;
+            let (origin, mutability) = argument.origin(printer)?;
             Ok((argument.ty, origin, mutability))
         })
     }
@@ -587,10 +587,10 @@ impl<'s> ClauseScope<'s> {
 
 impl ScopedArgument<'_> {
     /// The origin a clause naming this argument names.
-    fn origin(&self, seam: &Seam<'_>) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    fn origin(&self, printer: PrinterContext<'_>) -> Result<(OriginKey, OriginMutSlot), TypeError> {
         self.origin
             .clone()
-            .ok_or_else(|| no_memory_origin(seam, self.ty))
+            .ok_or_else(|| no_memory_origin(printer, self.ty))
     }
 }
 
@@ -740,7 +740,7 @@ impl ImplicitOrigins {
     /// the same argument's here.
     pub(in crate::checker) fn redeclared(
         &self,
-        seam: &Seam<'_>,
+        (seam, printer): (&Seam<'_>, PrinterContext<'_>),
         sig: &MethodSig,
         self_ty: AstType,
     ) -> Result<ReferenceTypes, TypeError> {
@@ -753,7 +753,7 @@ impl ImplicitOrigins {
         };
         let value = |argument: CalleeArgument| match argument {
             CalleeArgument::Receiver => self_ty,
-            CalleeArgument::Regular(at) => sig.value_handle(ctx, at),
+            CalleeArgument::Regular(at) => sig.value_ty(ctx, at),
         };
         let renumbered = |reference: RefType| {
             let missing = std::cell::Cell::new(None);
@@ -767,7 +767,7 @@ impl ImplicitOrigins {
             });
             match missing.get() {
                 None => Ok(at_origin(reference, origin)),
-                Some(owner) => Err(no_memory_origin(seam, value(owner))),
+                Some(owner) => Err(no_memory_origin(printer, value(owner))),
             }
         };
         let argument = |argument: CalleeArgument| {
@@ -780,7 +780,7 @@ impl ImplicitOrigins {
                     Ok(own(argument).filter(|origin| origin.typed).map(|origin| {
                         let referent = match argument {
                             CalleeArgument::Receiver => AstType::self_type(ctx),
-                            CalleeArgument::Regular(at) => sig.value_handle(ctx, at),
+                            CalleeArgument::Regular(at) => sig.value_ty(ctx, at),
                         };
                         origin.reference(ctx, referent)
                     }))
@@ -835,9 +835,9 @@ fn infers_origin(operand: &Expr) -> bool {
 
 /// The error of a clause that names an argument of type `ty`, which has no
 /// memory to borrow.
-fn no_memory_origin(seam: &Seam<'_>, ty: AstType) -> TypeError {
+fn no_memory_origin(printer: PrinterContext<'_>, ty: AstType) -> TypeError {
     TypeError::NoMemoryOrigin {
-        ty: seam.ty(ty).map_or_else(|error| error, |ty| ty.to_string()),
+        ty: ty.display(printer).to_string(),
         context: "origin specifier".into(),
     }
 }

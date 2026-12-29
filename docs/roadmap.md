@@ -1405,10 +1405,10 @@ copies.
 - The checker reads a dialect's type through `AstType`
   (`crates/mojito-checked/src/ast_type.rs`), upstream's `ASTType`, since R3568
   (2026-12-27). It decides conversions and callable contracts there too since
-  R3570 (2026-12-28), beside the `Ty` copies the checker still asks.
+  R3570 (2026-12-28).
 - A package holds what its declarations' ops hold as the dialects do since
   R3571 (2026-12-28), read into each context on first use
-  (`mojito_dialect::bytecode`), beside the `Ty`s the check still reads.
+  (`mojito_dialect::bytecode`).
 - A compile emits its program into one context, and its module is read once,
   since R3735 (2026-12-28), the last entry of this part.
 
@@ -1416,33 +1416,17 @@ copies.
 
 Track: `waist-w7b2`.
 
-Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part: the
-`Ty`s left beside a handle once an expression, a call, a checked fact, and a
-type expression hold one (R3749, 2026-12-28). The `waist-w7a` track's intro
-holds the stage's rules. A table's row holds each type as a `TableType`, the
-type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
-`AstType` an annotation resolves to. A parameter list is built in the dialects'
-form, a `ParamList`, and a table, the declaration being checked, and a checked
-fact hold its generator (R3750, 2026-12-29), which every rule reads through
-`DeclaredParams` (R3774, 2026-12-29). A lowered declaration's types are handles
-beside the facts no context owns (R3762, 2026-12-29). A slice moves its files'
-readers from `.ty()` to `.handle()`. A caller no slice has moved asks a moved
-rule through `Checker::seam` (`mojito_checked::ast_type::Seam`), which makes a
-`Ty`'s handle and a handle's `Ty`. It asks a rule that takes any type through
-`Checker::asked`, and reads one's answer through `Checker::held_type`.
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part. The
+`waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3761 A declaration table's row holds a `Ty` beside its handle**
-
-  Slice W7.14c of `docs/pliron-backend-pivot-plan.md`.
-  - `TableType` holds both, and 174 lines in 31 files of `mojito-checker` still
-    read the `Ty`. Most are in `declarations.rs`, `type_resolution.rs`,
-    `constraints.rs`, and `traits.rs`.
-  - A package's rows take their types from its `DeclarationForms`, as handles
-    (R3762, 2026-12-29), so `checker/interface.rs` makes the `Ty` only to fill a
-    `TableType`.
-  - Done when `TableType` is gone and each row holds an `AstType`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+- A type expression, an expression, a call, and a checked fact hold their types
+  as handles, and a declaration's parameter list is its generator (R3749,
+  2026-12-28; R3750 and R3774, 2026-12-29).
+- A lowered declaration's types are handles beside the facts no context owns
+  (R3762, 2026-12-29).
+- A declaration table's row holds each type as an `AstType` alone, and no file of
+  the checker names a `Ty` outside its tests, since R3761 (2026-12-29), the last
+  entry of this part.
 
 ### The Check Types With The Dialects' Types: Origins And Parameters
 
@@ -1461,23 +1445,27 @@ track's intro holds the stage's rules.
 
   Slice W7.20e of `docs/pliron-backend-pivot-plan.md`. Delete what the slices
   before it leave with no caller.
-  - `mojito_checked::ast_type::Seam`, `Checker::{seam, asked, held_type}`, and
-    `seam/`.
+  - `mojito_checked::ast_type::Seam`, `Checker::seam`, and `seam/`. Most of what
+    asks it since R3761 (2026-12-29) reads a `SigOrigin`, a `RefSig`, or an access
+    path (R3766). Only the source a transfer effect carries
+    (`SigOrigin::Carried`, `origins/transfer.rs`) asks it for a `Ty`.
+  - Three more callers in the checker are this entry's: a diagnostic that prints an
+    origin (`origins/construct.rs`), and the `mut=` binder a slot names
+    (`checker.rs::mutability_binder`, and `declarations.rs` over
+    `origin_mut_argument`).
   - `import_type`, `import_param`, `import_value`, `import_origin`,
     `import_generator`, `import_reference`, `import_ty_args`, `import_meta`, and
     `import_constraint`, with the tests that compare an import with the check's
     form.
-  - `mojito_types::type_section`, a package's second type section, which the
-    `TableType`s of a checker residue alone use since R3781 (2026-12-29). The
-    package format changes.
+  - `mojito_types::type_section`, a package's second type section, 181 bytes of
+    the library's package since R3761 (2026-12-29). The `Ty`s in it are those
+    that the origins of R3766 name. The package format changes.
   - `TableParams::new` and `declaration/tests.rs`, whose callers are tests that
     write a declaration's parameters and types as Rust ones.
-  - `Checker::variadic_collector_ty`, which makes a collector's type over a `Ty`,
-    where the emitter asks `mojito_dialect::variadic_list`.
   - The entry points of `mojito-symbol` that take a `Ty` or a `CtValue`
     (`symbol.rs`, and `TyForm` in `type_key.rs`).
   - Done when no `import_*` of a type or an attribute has a caller.
-  - Depends on R3761 (W7.14c), R3766, R3782 (W7.20c), R3783 (W7.20d).
+  - Depends on R3766.
   - Model: Opus, Not Planned.
 
 - [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
@@ -1488,7 +1476,7 @@ track's intro holds the stage's rules.
     pins a rule moves to that rule's owner.
   - `closure_trait.rs` goes too: `Ty`'s own `Display` is all that reads its
     table, since a handle's printer reads the struct's row
-    (`Checker::printer`).
+    (`Checker::printer`), and only a test fills it since R3761 (2026-12-29).
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
     `ParamId` and `ParamRef` are left too: they name a parameter, and the
     checker and the dialects both read them.
@@ -3783,9 +3771,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     stays nominal while `m` is the callee's own binder, and settles to
     `o`'s mutability once `m` is still symbolic after the call binds it
     (`Checker::settle_symbolic_cast_pointer`, `checker/generics.rs`; and
-    `types::settle_symbolic_cast_pointers` for an inlined body's
-    values, `mojito-dialect`'s `transforms/instantiation.rs`); the lever
-    replaces both.
+    `settle_symbolic_cast_pointers` for an inlined body's
+    values, `mojito-dialect`'s `instantiation.rs`, which the first asks);
+    the lever replaces both.
   - Found while landing R2427 (2026-11-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.

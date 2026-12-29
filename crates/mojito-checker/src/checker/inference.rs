@@ -83,11 +83,10 @@ impl Checker<'_> {
                         let binding = &binding;
                         self.register_named_bindings(iter)?;
                         let iter_ty = self.convert_literal_iterable(iter, self.infer(iter)?);
-                        let iter_ty = self.held_type(iter_ty)?;
                         let (source, source_mutable) = self.iteration_source(iter);
                         let (protocol, raises) = self.loop_site_protocol(
                             iter,
-                            &iter_ty,
+                            iter_ty,
                             Self::iteration_mode(iter),
                             *binding,
                             source,
@@ -99,7 +98,7 @@ impl Checker<'_> {
                                 .insert(iter.source_span());
                         }
                         for (operation, error) in raises {
-                            self.require_error(operation, self.type_handle(&error)?)?;
+                            self.require_error(operation, error)?;
                         }
                         let binding_plan =
                             protocol.binding.as_deref().cloned().ok_or_else(|| {
@@ -697,10 +696,10 @@ impl Checker<'_> {
             return read;
         }
         match &expr.kind {
-            ExprKind::Int(value) => self.type_handle(&Ty::int_literal_of(value)),
-            ExprKind::Float(value) => self.type_handle(&Ty::float_literal_of(value)),
+            ExprKind::Int(value) => Ok(AstType::int_literal_of(self.ctx, value)),
+            ExprKind::Float(value) => Ok(AstType::float_literal_of(self.ctx, value)),
             ExprKind::Bool(_) | ExprKind::IsRunInComptimeInterpreter => Ok(AstType::bool(self.ctx)),
-            ExprKind::Str(text) => self.type_handle(&Ty::string_literal_of(text)),
+            ExprKind::Str(text) => Ok(AstType::string_literal_of(self.ctx, text)),
             ExprKind::None => Ok(AstType::none(self.ctx)),
             ExprKind::Uninitialized => Err(TypeError::InvariantViolation(
                 "uninitialized marker reached expression inference".to_string(),
@@ -1314,11 +1313,15 @@ impl Checker<'_> {
             ExprKind::ListLit(elems) => {
                 let element = self.infer_list_elem(elems)?;
                 self.check_callable_display_element(element)?;
-                let result = array_type(self.held_type(element)?, elems.len() as i64);
-                let instance = self.type_handle(&result)?;
+                let length = self.constant_argument(PayloadValue::Int(elems.len() as i64))?;
+                let instance = self.applied(
+                    LangItem::Array.linked(),
+                    vec![PayloadTyArg::Ty(element.0), length],
+                );
                 let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
-                        "list display at '{result}' spells no construction"
+                        "list display at '{}' spells no construction",
+                        instance.display(self.printer())
                     ))
                 })?;
                 self.infer_initializer_list(expr, construction?, instance, true)
@@ -2212,9 +2215,9 @@ impl Checker<'_> {
         if param_args.is_empty() {
             return args
                 .iter()
-                .map(|arg| self.held_type(self.materialized_element_ty(arg)?))
+                .map(|arg| self.materialized_element_ty(arg))
                 .collect::<Result<Vec<_>, _>>()
-                .and_then(|elements| self.type_handle(&nominal_tuple_type(elements)));
+                .map(|elements| AstType::tuple_of(self.ctx, elements));
         }
         let (tuple, attributes) = self.tuple_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);

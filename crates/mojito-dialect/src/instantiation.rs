@@ -622,6 +622,14 @@ pub fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
 
+/// `ty` with each symbolic cast pointer (`Pointer[m, T,
+/// o.unsafe_mut_cast[m]()]`) whose `m` a substitution left a binder's read
+/// settled to the pointer to `o` at that binder's mutability
+/// ([`SettledCasts`]).
+pub fn settle_symbolic_cast_pointers(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &SettledCasts).ty(ty).unwrap_or(ty)
+}
+
 /// `ty` with each literal type below it the type it materializes to
 /// ([`default_literal`]). `ty` itself stays, a literal type or not.
 pub fn materialize_nested_literals(ctx: &Context, ty: TypeHandle) -> TypeHandle {
@@ -639,8 +647,6 @@ pub fn materialize_nested_literals(ctx: &Context, ty: TypeHandle) -> TypeHandle 
 /// binders) drops the cast, as upstream's application is the pointer to `o` at
 /// `m`. A cast over a place or the receiver, which carries no binder, stays
 /// nominal.
-///
-/// `mojito_types::types::settle_symbolic_cast_pointers` is the check's copy.
 struct SettledCasts;
 
 impl ParameterReplacer for SettledCasts {

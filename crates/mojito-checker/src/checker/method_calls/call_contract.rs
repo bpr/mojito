@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::instantiation::settle_symbolic_cast_pointers;
 
 /// What `infer_method_call` solved about a selected call beyond its
 /// resolution, recorded into the checked call contract.
@@ -254,27 +255,20 @@ impl Checker<'_> {
         if reference_result.is_none() && !captures.is_empty() {
             self.record_capture_accesses(span.clone(), &captures);
         }
-        let declared_return = resolved
-            .declared_return
-            .map(|declared| self.held_type(declared))
-            .transpose()?;
-        let return_type = self.settle_symbolic_cast_pointer(self.type_handle(
-            &self.rebase_self_place_pointer(
-                self.held_type(self.rebase_self_struct_result(resolved.return_type, object))?,
-                object,
-                declared_return.as_ref(),
-            ),
-        )?);
+        let declared_return = resolved.declared_return;
+        let return_type = self.settle_symbolic_cast_pointer(self.rebase_self_place_pointer(
+            self.rebase_self_struct_result(resolved.return_type, object),
+            object,
+            declared_return,
+        ));
         if reference_result.is_none() && captures.is_empty() {
             self.record_view_result(site, resolved, return_type)?;
         }
         let return_type = self.bind_call_result_origins(span, return_type);
         if reference_result.is_none() {
             let declared = declared_return
-                .as_ref()
-                .map(mojito_types::types::settle_symbolic_cast_pointers);
-            self.record_at(span.clone()).declared_result =
-                self.optional_handle(declared.as_ref())?;
+                .map(|declared| AstType(settle_symbolic_cast_pointers(self.ctx, declared.0)));
+            self.record_at(span.clone()).declared_result = declared;
         }
         let (result_ty, reference_result) = self.held_result(return_type, reference_result);
         self.record_at(span.clone()).selected_call =

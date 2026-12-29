@@ -32,7 +32,7 @@ impl Checker<'_> {
     ) -> Option<Result<AstType, TypeError>> {
         let (info, sig, targs) = self.struct_dunder_signature_for(recv, name, args)?;
         let at_receiver = |ty: AstType| self.substitute_at(ty, info, &targs);
-        let params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+        let params: Vec<AstType> = (sig.param_tys(self.ctx).into_iter())
             .map(at_receiver)
             .collect();
         if params.len() != args.len() {
@@ -51,7 +51,7 @@ impl Checker<'_> {
                 }));
             }
         }
-        Some(Ok(at_receiver(sig.result_handle(self.ctx))))
+        Some(Ok(at_receiver(sig.result_ty(self.ctx))))
     }
 
     /// The dunder overload implicit dispatch selects for `args`: among the
@@ -76,7 +76,7 @@ impl Checker<'_> {
                 .filter(|sig| sig.arguments.len() == args.len())
         };
         let accepts = |sig: &MethodSig| {
-            sig.param_handles(self.ctx)
+            sig.param_tys(self.ctx)
                 .into_iter()
                 .zip(args)
                 .all(|(param, arg)| {

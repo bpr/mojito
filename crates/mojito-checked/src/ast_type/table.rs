@@ -1,10 +1,5 @@
-//! A type, a parameter list, and a list of `where` clauses as a declaration
-//! table holds them, the type as an annotation resolves to it too.
-//!
-//! A parameter list and a clause are the dialects' nodes alone. A type is its
-//! handle beside the `Ty` it was imported from, until the last reader of that
-//! asks the handle: one still on it says so with [`TableType::ty`], and there
-//! is no `Deref` that would hide one.
+//! A parameter list and a list of `where` clauses as a declaration table holds
+//! them: the dialects' nodes, as a row's types are ([`AstType`]).
 
 use std::cell::Ref;
 use std::ops::Deref;
@@ -16,70 +11,12 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::ConstraintKey;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType};
-use mojito_dialect::types::import_type;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::ParamDecl;
 use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use super::AstType;
-
-/// A declaration table's or an annotation's type, a node of the check's
-/// context.
-///
-/// Two are equal when their `Ty`s are. In a package's records the handle is
-/// its entry in the dialects' section, as [`AstType`] encodes.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct TableType {
-    handle: AstType,
-    ty: Ty,
-}
-
-impl TableType {
-    /// `ty` with its handle in `ctx`.
-    ///
-    /// # Errors
-    ///
-    /// A type no dialect has, the struct metatype of a trait among them, naming
-    /// it.
-    pub fn new(ctx: &Context, ty: Ty) -> Result<Self, String> {
-        let handle = import_type(ctx, &ty)
-            .map_err(|error| format!("no dialect type for `{ty}`: {}", error.disp(ctx)))?;
-        Ok(Self {
-            handle: AstType(handle),
-            ty,
-        })
-    }
-
-    /// `ty` with `handle`, the node it is ([`super::Seam::table`]).
-    pub(super) const fn paired(handle: AstType, ty: Ty) -> Self {
-        Self { handle, ty }
-    }
-
-    /// The type as the dialects hold it.
-    #[must_use]
-    pub const fn handle(&self) -> AstType {
-        self.handle
-    }
-
-    /// The type as the check's rules over a `Ty` read it.
-    #[must_use]
-    pub const fn ty(&self) -> &Ty {
-        &self.ty
-    }
-
-    /// The type as the check's rules over a `Ty` read it, alone.
-    #[must_use]
-    pub fn into_ty(self) -> Ty {
-        self.ty
-    }
-}
-
-impl PartialEq for TableType {
-    fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty
-    }
-}
 
 /// A declaration's parameter list, a node of the check's context.
 ///

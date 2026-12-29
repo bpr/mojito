@@ -130,7 +130,6 @@ pub fn variadic_list_type(
 /// pack, and a homogeneous one its `VariadicList` of the element. The origin of
 /// either is the callable's implicit pack origin
 /// ([`OriginParamId::pack_binder`]), and a `var` collector owns its elements.
-/// `mojito_types::types::variadic_collector_type` is the check's copy.
 pub fn variadic_collector_type(
     ctx: &Context,
     declared: impl FnOnce(LangItem) -> Option<GeneratorType>,

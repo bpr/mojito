@@ -1167,19 +1167,15 @@ fn a_declared_application_spells_its_pack_as_its_ty_does() {
     }
 }
 
-/// A row's pair shows as its `Ty` does, reads back whole into another
-/// context, and holds no type the dialects have none for.
+/// A row's type shows as its `Ty` does and reads back whole into another
+/// context.
 #[test]
-fn a_table_type_pairs_a_handle_with_its_ty() {
+fn a_rows_type_reads_back_into_another_context() {
     let source = registered_context();
     let pointer = pointer(Origin::Static);
-    let row = TableType::new(&source, pointer.clone()).expect("the type imports");
-    assert_eq!(row.ty(), &pointer);
-    assert_eq!(row.handle().0, handle(&source, &pointer).0);
+    let row = handle(&source, &pointer);
     assert_eq!(
-        row.handle()
-            .display(PrinterContext::new(&source))
-            .to_string(),
+        row.display(PrinterContext::new(&source)).to_string(),
         pointer.to_string()
     );
 
@@ -1192,14 +1188,9 @@ fn a_table_type_pairs_a_handle_with_its_ty() {
         Arc::new(Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"));
     let mut ctx = registered_context();
     section.attach(&mut ctx);
-    let read = decoding(&ctx, &section, || {
-        postcard::from_bytes::<TableType>(&record)
-    })
-    .expect("the row decodes");
-    assert_eq!(read, row);
-    assert_eq!(read.handle().0, handle(&ctx, &pointer).0);
-
-    assert!(TableType::new(&source, metatype_of_a_trait()).is_err());
+    let read = decoding(&ctx, &section, || postcard::from_bytes::<AstType>(&record))
+        .expect("the row decodes");
+    assert_eq!(read.0, handle(&ctx, &pointer).0);
 }
 
 /// A row's list is the generator that declares it, reads back whole into
@@ -1210,7 +1201,8 @@ fn a_table_list_is_the_generator_of_its_parameters() {
     let count = conversions::value_decl("S", 0, "n", Ty::int());
     let decls = vec![count.clone(), conversions::type_decl("S", 1, "T")];
     let row = TableParams::new(&source, &decls).expect("the list imports");
-    assert_eq!(Seam::new(&source).declared(row.handle()), Ok(decls.clone()));
+    let generator = (Seam::new(&source).ty(row.handle())).expect("the list has a type");
+    assert_eq!(generator.generator_params(), Some(decls.as_slice()));
     let other = TableParams::new(&source, std::slice::from_ref(&count)).expect("the list imports");
     assert!(row == TableParams::new(&source, &decls).expect("the list imports") && row != other);
     assert_eq!((row.len(&source), row.is_empty(&source)), (2, false));

@@ -91,7 +91,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         subject: &Expr,
         cases: &[MatchCase],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let synth = Synth::for_statement(stmt, subject.source.clone());
@@ -123,7 +123,7 @@ impl Checker<'_> {
         stmt: &Stmt,
         subject: &Expr,
         cases: &[MatchCase],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         if !self.reads_compile_time_alone(subject) {
@@ -155,7 +155,7 @@ impl Checker<'_> {
         pattern: &MatchPattern,
         value: &Expr,
         body: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         self.push_scope();
@@ -181,7 +181,7 @@ impl Checker<'_> {
         &mut self,
         cond: &Condition,
         orelse: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let check_else = |this: &mut Self| {
@@ -211,7 +211,7 @@ impl Checker<'_> {
         &mut self,
         pattern: &MatchPattern,
         value: &Expr,
-        (ret, in_loop): (Option<&Ty>, bool),
+        (ret, in_loop): (Option<AstType>, bool),
         unbound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
         bound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
     ) -> Result<(), TypeError> {
@@ -256,9 +256,9 @@ impl Checker<'_> {
         name: &str,
         subject: &Expr,
         read_only: bool,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
-    ) -> Result<(Stmt, Ty, bool), TypeError> {
+    ) -> Result<(Stmt, AstType, bool), TypeError> {
         let bound_place = super::places::is_place_expr(subject)
             && super::overload_support::place_root_name(subject)
                 .is_some_and(|root| self.binds(root));
@@ -277,12 +277,12 @@ impl Checker<'_> {
         });
         self.check_stmt(&anchor, ret, in_loop)?;
         if !temporary && read_only {
-            self.make_reference_immutable(name, &anchor, subject.source_span())?;
+            self.make_reference_immutable(name, &anchor, subject.source_span());
         }
         let ty = self.lookup(name).ok_or_else(|| {
             TypeError::InvariantViolation("the match subject's anchor was not declared".into())
         })?;
-        let ty = self.held_type(self.lookup_referent(name).unwrap_or(ty))?;
+        let ty = self.lookup_referent(name).unwrap_or(ty);
         Ok((anchor, ty, temporary))
     }
 
@@ -294,7 +294,7 @@ impl Checker<'_> {
         name: &str,
         declaration: &Stmt,
         value_span: SourceSpan,
-    ) -> Result<(), TypeError> {
+    ) {
         self.set_binding_mutable(name, false);
         self.record_at(value_span).reference_value_use = Some(false);
         if let Some(mut reference) = self.ref_binding(name) {
@@ -304,10 +304,9 @@ impl Checker<'_> {
                 OriginMutSlot::Known(false),
             );
             let ty = AstType(reference.handle(self.ctx));
-            self.set_binding_type(name, ty)?;
+            self.set_binding_type(name, ty);
             self.record_at(declaration.source_span()).binding_ty = Some(ty);
         }
-        Ok(())
     }
 
     /// What the check proved of how control leaves `stmt`: for a `match`,
@@ -350,17 +349,21 @@ impl Checker<'_> {
     /// and list-pattern stores share, with its two diagnostics: an unknown
     /// conformance of a parameter cannot be proved, any other type does not
     /// conform.
-    pub(super) fn require_sized(&self, ty: &Ty) -> Result<(), TypeError> {
-        if self.conforms_to(self.asked(ty), LangItem::Sized.linked()) {
+    pub(super) fn require_sized(&self, ty: AstType) -> Result<(), TypeError> {
+        if self.conforms_to(ty, LangItem::Sized.linked()) {
             return Ok(());
         }
-        Err(TypeError::MatchPattern(
-            if self.asked(ty).is_type_parameter(self.ctx) {
-                format!("cannot prove that value of type '{ty}' conforms to 'Sized'")
-            } else {
-                format!("value of type '{ty}' does not conform to 'Sized'")
-            },
-        ))
+        Err(TypeError::MatchPattern(if ty.is_type_parameter(self.ctx) {
+            format!(
+                "cannot prove that value of type '{}' conforms to 'Sized'",
+                ty.display(self.printer())
+            )
+        } else {
+            format!(
+                "value of type '{}' does not conform to 'Sized'",
+                ty.display(self.printer())
+            )
+        }))
     }
 
     /// The elements of the `SumType` value member `member` of `ty`, read
@@ -368,10 +371,9 @@ impl Checker<'_> {
     /// not fold to known elements.
     pub(super) fn sum_type_list(
         &self,
-        ty: &Ty,
+        ty: AstType,
         member: &str,
     ) -> Result<Option<Vec<ParamKey>>, TypeError> {
-        let ty = self.type_handle(ty)?;
         let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };
@@ -393,7 +395,7 @@ impl Checker<'_> {
         subject: &MatchSubject,
         anchor: &Stmt,
         cases: &[MatchCase],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let before = self.uninitialized.borrow().clone();
@@ -416,8 +418,8 @@ impl Checker<'_> {
             });
             exits.push(self.uninitialized.borrow().clone());
         }
-        let verdict = self.match_coverage(&subject.ty, &covers, &stmt.source_span())?;
-        let emission = self.plan_match_emission(&subject.ty, &covers, verdict.concluding)?;
+        let verdict = self.match_coverage(subject.ty, &covers, &stmt.source_span())?;
+        let emission = self.plan_match_emission(subject.ty, &covers, verdict.concluding)?;
         // Nothing falls through a concluded match, as its emission seals
         // the fall-through, and no case earlier ones cover is reached.
         let reached = exits
@@ -465,12 +467,10 @@ impl Checker<'_> {
         if named {
             // The name's declared type: reading it is no runtime
             // materialization.
-            let declared = self
+            let ty = self
                 .parameter_value_ty(subject)
-                .and_then(|ty| self.held_type(ty).ok());
-            let ty = declared
-                .or_else(|| self.infer(subject).and_then(|ty| self.held_type(ty)).ok())
-                .unwrap_or_else(Ty::error);
+                .or_else(|| self.infer(subject).ok())
+                .unwrap_or_else(|| AstType::error(self.ctx));
             let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
             root.reading = Reading::Comptime(Some(subject.clone()));
             return Ok((None, root));
@@ -486,7 +486,6 @@ impl Checker<'_> {
         let ty = self.lookup(&name).ok_or_else(|| {
             TypeError::InvariantViolation("the comptime match subject was not declared".into())
         })?;
-        let ty = self.held_type(ty)?;
         let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
         root.reading = Reading::Comptime(None);
         Ok((Some(anchor), root))
@@ -517,7 +516,7 @@ impl Checker<'_> {
         subject: &MatchSubject,
         anchor: Option<Stmt>,
         cases: &[MatchCase],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let before = self.uninitialized.borrow().clone();
@@ -547,7 +546,7 @@ impl Checker<'_> {
             });
             exits.push(self.uninitialized.borrow().clone());
         }
-        let verdict = self.match_coverage(&subject.ty, &covers, &stmt.source_span())?;
+        let verdict = self.match_coverage(subject.ty, &covers, &stmt.source_span())?;
         // The concluding case's tests pass whenever it is reached, so it is
         // the else arm.
         // Its condition was checked only to evaluate the verdict.
@@ -609,7 +608,7 @@ impl Checker<'_> {
         case: &MatchCase,
         subject: &MatchSubject,
         failed: &[(Expr, CompiledCondition)],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<ComptimeCase, TypeError> {
         let synth = subject.synth;
@@ -661,7 +660,7 @@ impl Checker<'_> {
         &mut self,
         case: &MatchCase,
         subject: &MatchSubject,
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<Commands, TypeError> {
         let commands = self.compile_case_pattern(&case.pattern, subject, case.guard.is_some())?;
@@ -688,7 +687,7 @@ impl Checker<'_> {
         let consuming = !guarded
             && subject.anchored == Anchored::Owned
             && matches!(pattern.kind, MatchPatternKind::Tuple(_))
-            && tuple_elements(&subject.ty).is_some()
+            && subject.ty.tuple_elements(self.ctx).is_some()
             && var_bindings_only(pattern) == Some(true);
         let mut commands = Commands {
             deferred: consuming.then(Vec::new),
@@ -719,7 +718,10 @@ impl Checker<'_> {
         let Some(first) = deferred.first() else {
             return Ok(());
         };
-        let arity = tuple_elements(&subject.ty).map_or(0, |elements| elements.len());
+        let arity = subject
+            .ty
+            .tuple_elements(self.ctx)
+            .map_or(0, |elements| elements.len());
         let element = |bind: &DeferredBind| match bind.path.first() {
             Some(Step::Element(index)) => Ok(*index),
             _ => Err(TypeError::InvariantViolation(
@@ -770,7 +772,7 @@ impl Checker<'_> {
             let whole = path.len() == 1;
             let owned = MatchSubject {
                 name: owner(element),
-                ty: bind.ty.clone(),
+                ty: bind.ty,
                 anchored: Anchored::Place,
                 rvalue: false,
                 valued: false,
@@ -866,9 +868,11 @@ impl Checker<'_> {
                 let (case, name) = self.enum_case(head, subject)?;
                 if self.is_union_declaration(subject) {
                     let empty = self
-                        .enum_case_payload(&subject.ty, case)
+                        .enum_case_payload(subject.ty, case)
                         .is_ok_and(|payload| {
-                            tuple_elements(&payload).is_some_and(|elements| elements.is_empty())
+                            payload
+                                .tuple_elements(self.ctx)
+                                .is_some_and(|elements| elements.is_empty())
                         });
                     return Err(TypeError::MatchPattern(if empty {
                         format!(
@@ -1078,21 +1082,20 @@ impl Checker<'_> {
         mut join: Join<'_>,
         commands: &mut Commands,
     ) -> Result<(), TypeError> {
-        let Some(elements) = tuple_elements(&subject.ty) else {
+        let Some(elements) = subject.ty.tuple_elements(self.ctx) else {
             return Err(TypeError::MatchPattern(format!(
                 "expected a tuple type to match against, got '{}'",
-                subject.ty
+                subject.ty.display(self.printer())
             )));
         };
         if elements.len() != items.len() {
             return Err(TypeError::MatchPattern(format!(
                 "cannot match value of '{}' of {} elements against a pattern with {} elements",
-                subject.ty,
+                subject.ty.display(self.printer()),
                 elements.len(),
                 items.len()
             )));
         }
-        let elements: Vec<Ty> = elements.into_iter().cloned().collect();
         for (index, (item, element)) in items.iter().zip(elements).enumerate() {
             let child = subject.project(Step::Element(index), element);
             self.compile_pattern(item, &child, join.reborrow(), commands)?;
@@ -1116,7 +1119,7 @@ impl Checker<'_> {
         mut join: Join<'_>,
         commands: &mut Commands,
     ) -> Result<(), TypeError> {
-        self.require_sized(&subject.ty)?;
+        self.require_sized(subject.ty)?;
         let length_matches = LangItem::ListLengthMatches.linked();
         if !self.binds(length_matches) {
             return Err(TypeError::Unsupported(format!(
@@ -1184,7 +1187,7 @@ impl Checker<'_> {
     ) -> Result<MatchSubject<'s>, TypeError> {
         let mut child = subject.read(
             step,
-            Ty::error(),
+            AstType::error(self.ctx),
             ElementRead {
                 by_reference: subject.paths.mutable_reads,
                 moves: root_bindings(pattern) <= 1,
@@ -1192,7 +1195,7 @@ impl Checker<'_> {
         );
         child.ty = self.evaluating(|| {
             let _position = child.comptime().then(|| self.comptime_position());
-            self.infer(&child.value()).and_then(|ty| self.held_type(ty))
+            self.infer(&child.value())
         })?;
         child.valued = true;
         Ok(child)
@@ -1257,7 +1260,7 @@ impl Checker<'_> {
             synth: subject.synth,
             paths: subject.paths,
             name: read.name,
-            ty: if whole { read.ty } else { subject.ty.clone() },
+            ty: if whole { read.ty } else { subject.ty },
             anchored: Anchored::Place,
             rvalue: subject.rvalue,
             valued: whole && subject.valued,
@@ -1292,9 +1295,8 @@ impl Checker<'_> {
                         | Step::SequenceSlice { .. }
                 )
             )
-            && tuple_elements(&read.ty).is_some()
-            && self.register_passability(self.asked(&read.ty))
-                == super::traits::RegisterPassability::Proven;
+            && read.ty.tuple_elements(self.ctx).is_some()
+            && self.register_passability(read.ty) == super::traits::RegisterPassability::Proven;
         if !consumed {
             return Ok(());
         }
@@ -1340,7 +1342,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, None, false)?;
         if reference && !element.by_reference {
-            self.make_reference_immutable(&name, &declaration, value_span)?;
+            self.make_reference_immutable(&name, &declaration, value_span);
         }
         let ty = self
             .lookup_referent(&name)
@@ -1350,7 +1352,7 @@ impl Checker<'_> {
             })?;
         let read = Read {
             name,
-            ty: self.held_type(ty)?,
+            ty,
             owned: !reference,
         };
         Ok((read, declaration))
@@ -1391,16 +1393,13 @@ impl Checker<'_> {
                 "struct patterns do not support positional or unpacked arguments".into(),
             ));
         }
-        let matches_head = match subject.ty.kind() {
-            struct_ty if let Some((subject_name, _)) = struct_ty.as_non_pointer_struct() => {
-                subject_name == name || subject_name.rsplit('$').next() == Some(name)
-            }
-            _ => false,
-        };
+        let matches_head = (subject.ty.non_pointer_struct(self.ctx)).is_some_and(|applied| {
+            applied.symbol == *name || applied.symbol.rsplit('$').next() == Some(name)
+        });
         if !matches_head {
             return Err(TypeError::MatchPattern(format!(
                 "cannot match value of type '{}' against pattern type '{name}'",
-                subject.ty
+                subject.ty.display(self.printer())
             )));
         }
         self.compile_field_patterns(kwargs, subject, join, commands)
@@ -1436,10 +1435,10 @@ impl Checker<'_> {
                 "enum case '{name}' has no associated value"
             )));
         }
-        let payload = self.enum_case_payload(&subject.ty, case)?;
+        let payload = self.enum_case_payload(subject.ty, case)?;
         let formed;
         let pattern = if !self.is_union_declaration(subject) {
-            enum_case_subpattern(&name, &payload, args, kwargs)?
+            enum_case_subpattern(self.ctx, &name, payload, args, kwargs)?
         } else if !kwargs.is_empty() {
             return Err(TypeError::MatchPattern(
                 "union case patterns do not support keyword arguments; match a struct payload by its fields".into(),
@@ -1480,14 +1479,14 @@ impl Checker<'_> {
             ));
         };
         if subject.valued && !is_contextual(object) {
-            self.check_enum_owner(object, &subject.ty)?;
+            self.check_enum_owner(object, subject.ty)?;
         }
-        Ok((self.enum_case_index(&subject.ty, field)?, field.clone()))
+        Ok((self.enum_case_index(subject.ty, field)?, field.clone()))
     }
 
     /// Require the qualified owner `owner` of an enum case to name the
     /// subject type's nominal family, parameters ignored.
-    fn check_enum_owner(&self, owner: &Expr, subject: &Ty) -> Result<(), TypeError> {
+    fn check_enum_owner(&self, owner: &Expr, subject: AstType) -> Result<(), TypeError> {
         let family = |ty: AstType| {
             ty.non_pointer_struct(self.ctx)
                 .map(|applied| applied.symbol.clone())
@@ -1508,11 +1507,12 @@ impl Checker<'_> {
                 .or_else(|| self.member_type_operand(owner))
                 .and_then(family),
         };
-        if owner_family.is_some() && owner_family == family(self.asked(subject)) {
+        if owner_family.is_some() && owner_family == family(subject) {
             return Ok(());
         }
         Err(TypeError::MatchPattern(format!(
-            "cannot match value of type '{subject}' against enum case of type '{}'",
+            "cannot match value of type '{}' against enum case of type '{}'",
+            subject.display(self.printer()),
             head_spelling(owner)
         )))
     }
@@ -1520,27 +1520,27 @@ impl Checker<'_> {
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `SumType`, which makes its patterns cases.
     fn is_sum_type(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(self.asked(&subject.ty), LangItem::SumType.linked())
+        self.conforms_to(subject.ty, LangItem::SumType.linked())
     }
 
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `UnionLike`, whose cases carry payloads a pattern can match.
     fn is_union_like(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(self.asked(&subject.ty), LangItem::UnionLike.linked())
+        self.conforms_to(subject.ty, LangItem::UnionLike.linked())
     }
 
     /// Whether `subject` is a typed value of a `union` declaration, which
     /// declares `__Union` and whose case patterns always take parentheses:
     /// upstream's `isUnionType`, keyed on the declaration, not the trait.
     fn is_union_declaration(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(self.asked(&subject.ty), LangItem::Union.linked())
+        self.conforms_to(subject.ty, LangItem::Union.linked())
     }
 
     /// The index of the case `name` in `ty`'s `_sum_case_names`, the first
     /// of a repeated name, as upstream reads it. An unknown name suggests
     /// the first case spelled the same up to ASCII case, as upstream's
     /// `lookupEnumCaseIndex` does.
-    fn enum_case_index(&self, ty: &Ty, name: &str) -> Result<usize, TypeError> {
+    fn enum_case_index(&self, ty: AstType, name: &str) -> Result<usize, TypeError> {
         let Some(names) = self.sum_type_list(ty, "_sum_case_names")? else {
             return Err(TypeError::MatchPattern(
                 "cannot match on a parametric enum type".into(),
@@ -1554,7 +1554,7 @@ impl Checker<'_> {
             .iter()
             .position(|case| spelled(case).is_some_and(|case| case == name))
             .ok_or_else(|| {
-                let unknown = format!("'{name}' is not a case of '{ty}'");
+                let unknown = format!("'{name}' is not a case of '{}'", ty.display(self.printer()));
                 TypeError::MatchPattern(
                     match names
                         .iter()
@@ -1594,13 +1594,11 @@ impl Checker<'_> {
 
     /// The payload type of case `index` in `ty`'s `_union_case_types`, read
     /// lazily: only a payload pattern needs the list to reach its case.
-    fn enum_case_payload(&self, ty: &Ty, index: usize) -> Result<Ty, TypeError> {
+    fn enum_case_payload(&self, ty: AstType, index: usize) -> Result<AstType, TypeError> {
         self.sum_type_list(ty, "_union_case_types")?
             .and_then(|types| types.into_iter().nth(index))
             .map(|payload| AstType(resolve(self.ctx, payload)))
-            .map(|payload| self.subject_binder(payload, self.asked(ty)))
-            .map(|payload| self.held_type(payload))
-            .transpose()?
+            .map(|payload| self.subject_binder(payload, ty))
             .ok_or_else(|| {
                 TypeError::MatchPattern(
                     "'_union_case_types' must be a parameter list covering every case".into(),
@@ -1726,11 +1724,11 @@ impl Checker<'_> {
                     "keyword argument '{field}' was already used; remove the duplicate"
                 )));
             }
-            let child = subject.project(Step::Field(field.clone()), Ty::error());
+            let child = subject.project(Step::Field(field.clone()), AstType::error(self.ctx));
             // The field's checked type; an unknown field is the selection's
             // own rejection. The projection is typed only to read its type:
             // each command spells its own.
-            let ty = self.held_type(self.evaluating(|| self.infer(&child.value()))?)?;
+            let ty = self.evaluating(|| self.infer(&child.value()))?;
             let child = MatchSubject { ty, ..child };
             self.compile_pattern(pattern, &child, join.reborrow(), commands)?;
         }
@@ -1762,7 +1760,7 @@ impl Checker<'_> {
                 name: name.to_string(),
                 at: commands.program.len(),
                 path: subject.path.clone(),
-                ty: subject.ty.clone(),
+                ty: subject.ty,
                 reads: subject.reads.clone(),
             });
             return Ok(());
@@ -1838,9 +1836,9 @@ impl Checker<'_> {
             Binding::As => subject.owned.is_some(),
             Binding::Bare | Binding::Var => false,
         };
-        if rvalue && self.is_trivial_register_passable(self.asked(&subject.ty)) {
+        if rvalue && self.is_trivial_register_passable(subject.ty) {
             return Err(TypeError::NoMemoryOrigin {
-                ty: subject.ty.to_string(),
+                ty: subject.ty.display(self.printer()).to_string(),
                 context: "'ref' binding".into(),
             });
         }
@@ -1859,7 +1857,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, None, false)?;
         if binding == Binding::Bare {
-            self.make_reference_immutable(name, &declaration, value_span)?;
+            self.make_reference_immutable(name, &declaration, value_span);
         }
         commands.program.push(CheckedCommand::Bind {
             declaration: self.emitted_statement(&declaration)?,
@@ -1969,7 +1967,7 @@ struct MatchSubject<'a> {
     name: String,
     /// The projection's type, any reference stripped; a sequence path's is
     /// its subscript's result type.
-    ty: Ty,
+    ty: AstType,
     /// What the anchor holds the whole subject as; a projection is never
     /// a temporary.
     anchored: Anchored,
@@ -2001,7 +1999,7 @@ impl<'a> MatchSubject<'a> {
         synth: &'a Synth,
         paths: &'a PathTable,
         name: &str,
-        ty: Ty,
+        ty: AstType,
         anchored: Anchored,
     ) -> Self {
         MatchSubject {
@@ -2048,7 +2046,7 @@ impl<'a> MatchSubject<'a> {
     }
 
     /// The subject one `step` below this one, of type `ty`.
-    fn project(&self, step: Step, ty: Ty) -> Self {
+    fn project(&self, step: Step, ty: AstType) -> Self {
         let mut path = self.path.clone();
         path.push(step);
         MatchSubject {
@@ -2068,7 +2066,7 @@ impl<'a> MatchSubject<'a> {
 
     /// The unread element, slice, or payload `step` of this subject, of
     /// type `ty`, read as `element` says.
-    fn read(&self, step: Step, ty: Ty, element: ElementRead) -> Self {
+    fn read(&self, step: Step, ty: AstType, element: ElementRead) -> Self {
         let mut child = self.project(step, ty);
         child.reads.push((child.path.len(), element));
         child
@@ -2253,7 +2251,7 @@ struct DeferredBind {
     name: String,
     at: usize,
     path: Vec<Step>,
-    ty: Ty,
+    ty: AstType,
     reads: Vec<(usize, ElementRead)>,
 }
 
@@ -2262,7 +2260,7 @@ struct DeferredBind {
 #[derive(Clone)]
 struct Read {
     name: String,
-    ty: Ty,
+    ty: AstType,
     owned: bool,
 }
 
@@ -2483,12 +2481,13 @@ fn substitute_bindings(guard: &Expr, bindings: &[ComptimeBinding]) -> Expr {
 /// payload) takes no parentheses, and a payload case takes exactly one
 /// positional subpattern, matched over the whole payload.
 fn enum_case_subpattern<'p>(
+    ctx: &Context,
     name: &str,
-    payload: &Ty,
+    payload: AstType,
     args: &'p [MatchPattern],
     kwargs: &[(String, MatchPattern)],
 ) -> Result<&'p MatchPattern, TypeError> {
-    if tuple_elements(payload).is_some_and(|elements| elements.is_empty()) {
+    if (payload.tuple_elements(ctx)).is_some_and(|elements| elements.is_empty()) {
         return Err(TypeError::MatchPattern(format!(
             "enum case '{name}' has no associated value"
         )));

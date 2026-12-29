@@ -1057,7 +1057,7 @@ impl Checker<'_> {
                 // A direct ref/pointer field names its binder in its checked
                 // type; a struct-typed field's linkage survives only in the
                 // recorded origin application (`var second: EntryCursor[Self.o2]`).
-                let carries = field_carries_origin_param(self.ctx, ty.handle(), id)
+                let carries = field_carries_origin_param(self.ctx, *ty, id)
                     || info
                         .field_origin_arguments
                         .get(field)

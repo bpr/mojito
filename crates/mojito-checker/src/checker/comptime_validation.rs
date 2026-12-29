@@ -52,7 +52,7 @@ use pliron::builtin::types::IntegerType;
 #[derive(Debug, Clone)]
 pub(in crate::checker) struct BoundDisplay {
     /// The display's own type, which a runtime read would materialize.
-    ty: Ty,
+    ty: AstType,
     /// What the binding denotes in a type or a parameter argument: the
     /// application of the function the emitter lifts for the display to the
     /// binders in scope, a list of the display's elements.
@@ -555,7 +555,7 @@ pub(in crate::checker) struct NestedScope {
     /// The signatures of the nested `def`s bound so far in any block of
     /// the body, by name: a nested `def`'s identity is scoped to its
     /// enclosing function, though its name is looked up in its block.
-    signatures: HashMap<String, Vec<TableType>>,
+    signatures: HashMap<String, Vec<AstType>>,
     /// The index binders of the body's own `comptime for` loops around
     /// the statement being checked, outermost first.
     loops: ParamList,
@@ -613,9 +613,8 @@ impl Checker<'_> {
     pub(super) fn declare_nested_signature(
         &mut self,
         name: &str,
-        ty: &Ty,
+        ty: AstType,
     ) -> Result<(), TypeError> {
-        let ty = self.table_type(ty.clone())?;
         let depth = self.function_bases.len();
         let Some(scope) = self
             .nested_scopes
@@ -627,7 +626,7 @@ impl Checker<'_> {
         let declared = scope.signatures.entry(name.to_string()).or_default();
         if declared
             .iter()
-            .any(|earlier| same_callable_signature(self.ctx, earlier.handle(), ty.handle()))
+            .any(|earlier| same_callable_signature(self.ctx, *earlier, ty))
         {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
@@ -2058,7 +2057,7 @@ impl Checker<'_> {
         var: &str,
         iter: &Expr,
         body: &[Stmt],
-        ret: Option<&Ty>,
+        ret: Option<AstType>,
     ) -> Result<(), TypeError> {
         let inlined = self.inline_local_comptime_values(iter);
         self.check_comptime_iterator_for(stmt, var, (iter, &inlined), body, ret)
@@ -2995,7 +2994,7 @@ impl Checker<'_> {
                 name, args, kwargs, ..
             } if name == "Self" && !self.binds("Self") => {
                 self.self_struct_owner()?;
-                (Some(self.self_ty.as_ref()?.handle()), None, args, kwargs)
+                (Some(self.self_ty?), None, args, kwargs)
             }
             // A local of the name shadows the module function, but a
             // nested `def` that captures nothing is applied as its generator.
@@ -3445,7 +3444,7 @@ impl Checker<'_> {
         };
         // Each element at the collector's element, or at its own element
         // of the struct's type pack (`*args: *Self.Ts`).
-        let declared = self.substitute_variadic_at(collected.handle(), info, instance_args);
+        let declared = self.substitute_variadic_at(*collected, info, instance_args);
         let element_types = declared
             .runtime_pack_elements(self.ctx)
             .unwrap_or_else(|| vec![declared; count]);
@@ -3464,7 +3463,7 @@ impl Checker<'_> {
                 }
             }
             let mut arguments = Vec::with_capacity(own.len() + count + signature.arguments.len());
-            for marker in signature.param_handles(self.ctx) {
+            for marker in signature.param_tys(self.ctx) {
                 let marker = self.substitute_at(marker, info, instance_args);
                 let Some(marker) = self.applied_closed(&PayloadValue::None, marker) else {
                     return Ok(None);
@@ -3509,8 +3508,8 @@ impl Checker<'_> {
         if params.params().is_empty() {
             return Some(Ok(Vec::new()));
         }
-        let refined = signature.refined_self.as_ref()?.handle();
-        let Some(bound) = self.refined_self_binding(name, &params, refined, ty) else {
+        let refined = signature.refined_self.as_ref()?;
+        let Some(bound) = self.refined_self_binding(name, &params, *refined, ty) else {
             return Some(Err(()));
         };
         let solved = Solutions {
@@ -3855,12 +3854,10 @@ impl Checker<'_> {
                 .flatten()
         };
         let instance = match &object.kind {
-            ExprKind::Identifier(name) if name == "Self" => {
-                self.self_ty.as_ref().map(TableType::handle).filter(|ty| {
-                    self.instance_template(*ty)
-                        .is_some_and(|owner| applicable(&owner))
-                })
-            }
+            ExprKind::Identifier(name) if name == "Self" => self.self_ty.filter(|ty| {
+                self.instance_template(*ty)
+                    .is_some_and(|owner| applicable(&owner))
+            }),
             ExprKind::Identifier(name) => named(name, Vec::new()),
             _ if let Some((name, args)) = object.bracket_application() => {
                 named(name, args.into_owned())
@@ -4308,7 +4305,7 @@ impl Checker<'_> {
                     info.fieldwise_init
                         && !info.params.takes_arguments(self.ctx)
                         && !info.fields.is_empty()
-                        && info.fields.iter().all(|(_, ty)| leaf(ty.handle()))
+                        && info.fields.iter().all(|(_, ty)| leaf(*ty))
                 })
         })
     }
@@ -4411,7 +4408,7 @@ impl Checker<'_> {
             return None;
         };
         let operand = self.comptime_type_operand(value).ok()??;
-        self.type_value_mismatch(operand, expected.handle())
+        self.type_value_mismatch(operand, expected)
     }
 
     /// The rejection of a value initializer under a type-of-types
@@ -4720,8 +4717,6 @@ impl Checker<'_> {
                 }
                 .filter(|ty| ty.isa::<ParamListType>(self.ctx));
                 self.check_raw_list_annotation(name, annotation, found)?
-                    .map(|ty| self.held_type(ty).and_then(|ty| self.table_type(ty)))
-                    .transpose()?
             } else {
                 None
             };
@@ -4739,7 +4734,7 @@ impl Checker<'_> {
             // The name is typed for the compile-time expressions that read
             // it, and its statement binding is the one a lifted function
             // binds the display to.
-            self.declare_immutable(name, self.type_handle(&ty)?)?;
+            self.declare_immutable(name, ty)?;
             self.record_statement_binding(stmt, name);
             let display = self.record_display_binding(stmt, name, value, element, ty)?;
             self.local_comptime_displays
@@ -4987,7 +4982,7 @@ impl Checker<'_> {
                 .borrow_mut()
                 .insert(value.source_span(), application);
         }
-        self.load_compile_time_result(value, &self.held_type(ty)?, application.is_some());
+        self.load_compile_time_result(value, ty, application.is_some());
         Ok(application)
     }
 
@@ -5192,7 +5187,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         annotation: Option<&Expr>,
-    ) -> Option<(AstType, Ty)> {
+    ) -> Option<(AstType, AstType)> {
         let annotated = || {
             annotation.and_then(|annotation| {
                 self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
@@ -5216,7 +5211,7 @@ impl Checker<'_> {
         if !self.evaluated_display(value, element) {
             return None;
         }
-        let ty = self.held_type(self.infer(value).ok()?).ok()?;
+        let ty = self.infer(value).ok()?;
         self.has_fact(&value.source_span(), |facts| {
             facts.has_operation_record()
                 || facts.construction.is_some()
@@ -5244,7 +5239,7 @@ impl Checker<'_> {
         name: &str,
         value: &Expr,
         element: AstType,
-        ty: Ty,
+        ty: AstType,
     ) -> Result<BoundDisplay, TypeError> {
         let owner = self.lookup_owner(name).ok_or_else(|| {
             TypeError::InvariantViolation(format!("comptime binding '{name}' has no owner"))
@@ -5316,7 +5311,7 @@ impl Checker<'_> {
             let packs = scopes.packs.get(level);
             let mut types: Vec<ParamKey> = types
                 .values()
-                .filter_map(|ty| ty.handle().type_binder(self.ctx))
+                .filter_map(|ty| ty.type_binder(self.ctx))
                 .map(|binder| {
                     packs
                         .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
@@ -5390,7 +5385,7 @@ impl Checker<'_> {
         }
         if let Some(display) = self.bound_display(expr) {
             return Err(TypeError::ComptimeCrossing(
-                self.materialized_collection_spelling(self.asked(&display.ty)),
+                self.materialized_collection_spelling(display.ty),
             ));
         }
         // A collection a request builds (`comptime l = mk(n)`) is never
@@ -5551,11 +5546,11 @@ impl Checker<'_> {
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
                 if element.is_symbolic(self.ctx) && reads_binder(self.ctx, reference) {
-                    self.record_default_construction(span, &spelled, &self.held_type(element)?)?;
+                    self.record_default_construction(span, &spelled, element)?;
                 }
                 Ok(element)
             } else {
-                Err(self.not_default_constructible(&spelled, &self.held_type(element)?))
+                Err(self.not_default_constructible(&spelled, element))
             }
         }))
     }
@@ -5630,7 +5625,7 @@ impl Checker<'_> {
         };
         if let Some(display) = self.bound_display(operand) {
             return Err(TypeError::ComptimeCrossing(
-                self.materialized_collection_spelling(self.asked(&display.ty)),
+                self.materialized_collection_spelling(display.ty),
             ));
         }
         // The runtime value of a compile-time operand is its implicit copy,
@@ -6416,7 +6411,7 @@ impl Checker<'_> {
                 expected: format!(
                     "{}[{}]",
                     LangItem::VariadicList.name(),
-                    self.held_type(collector)?
+                    collector.display(self.printer())
                 ),
                 found: format!("a variadic pack ('{}')", forwarded.binding),
                 context: format!("argument to '{callee}'"),
@@ -6585,15 +6580,14 @@ impl Checker<'_> {
         }
         // Two packs may share a spelling (`Tuple.Ts`, `Bag.Ts`); a view's name
         // is its element's alone, so the owner qualifies the later one.
-        let element = self.table_type(self.held_type(ty).ok()?).ok()?;
         let mut views = self.pack_element_views.borrow_mut();
         let name = match (views.get(&spelled), pack) {
-            (Some(viewed), Some(reference)) if !viewed.handle().is_equal_canon(self.ctx, ty) => {
+            (Some(viewed), Some(reference)) if !viewed.is_equal_canon(self.ctx, ty) => {
                 format!("{}.{spelled}", reference.owner)
             }
             _ => spelled,
         };
-        views.insert(name.clone(), element);
+        views.insert(name.clone(), ty);
         Some(AstType(super::constraints::type_parameter_handle(
             self.ctx,
             &PayloadBinder::from_ref(&pack_element_view_binder(&name)),
@@ -6636,7 +6630,7 @@ impl Checker<'_> {
         }
         views
             .iter()
-            .map(|(name, element)| (pack_element_view_binder(name).id, element.handle()))
+            .map(|(name, element)| (pack_element_view_binder(name).id, *element))
             .collect::<SolvedTypes>()
             .rebound_type(self.ctx, ty)
     }

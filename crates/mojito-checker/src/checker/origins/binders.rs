@@ -31,11 +31,7 @@ impl Checker<'_> {
             return None;
         }
         fields.reverse();
-        let (owner, _) = self
-            .self_ty
-            .as_ref()
-            .and_then(|ty| ty.ty().kind().as_non_pointer_struct())?;
-        let mut owner = owner.clone();
+        let mut owner = (self.self_ty?.non_pointer_struct(self.ctx)?.symbol).clone();
         let mut current: Option<Vec<(u32, u32)>> = None;
         for field in &fields {
             let info = self.structs.get(&owner)?;
@@ -51,8 +47,7 @@ impl Checker<'_> {
                 })
                 .collect();
             let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
-            let (next, _) = field_ty.ty().kind().as_non_pointer_struct()?;
-            owner = next.clone();
+            owner.clone_from(&field_ty.non_pointer_struct(self.ctx)?.symbol);
             current = Some(composed);
         }
         current
@@ -97,10 +92,10 @@ impl Checker<'_> {
             ));
         };
         let (declared, base, _) = scope
-            .argument_at(&self.seam, name)
+            .argument_at(self.printer(), name)
             .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))??;
         let mut receiver_ty = if name == "self" {
-            (self.self_type()).map_or(Ok(declared), |ty| self.type_handle(ty))?
+            self.self_type().unwrap_or(declared)
         } else {
             declared
         };
@@ -123,7 +118,7 @@ impl Checker<'_> {
                     field: (*field).clone(),
                 });
             };
-            receiver_ty = self.substitute_at(field_ty.handle(), info, &applied.args);
+            receiver_ty = self.substitute_at(*field_ty, info, &applied.args);
         }
         let Some(applied) = receiver_ty.non_pointer_struct(self.ctx) else {
             return Err(TypeError::Unsupported(
@@ -508,7 +503,7 @@ impl Checker<'_> {
         let [sig] = conversions.as_slice() else {
             return None;
         };
-        let refined = sig.refined_self.as_ref()?.handle();
+        let refined = sig.refined_self.as_ref()?;
         let refined = refined.dyn_cast::<StructType>(self.ctx)?;
         let declared_mut =
             (params.source_argument(self.ctx, &refined.args, mut_slot)?).as_bool(self.ctx)?;
@@ -1311,7 +1306,7 @@ impl Checker<'_> {
             return None;
         }
         let declared = sig
-            .result_handle(self.ctx)
+            .result_ty(self.ctx)
             .dyn_cast::<StructType>(self.ctx)
             .filter(|applied| applied.symbol == LangItem::Origin.linked())
             .and_then(|applied| applied.args.iter().find_map(PayloadTyArg::as_origin))?;

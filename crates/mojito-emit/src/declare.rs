@@ -1455,7 +1455,7 @@ fn struct_declaration(
 /// declares `inflated$<signature>`: one value parameter naming the callee,
 /// which is its `__call__` witness, no field, no member, and trivial
 /// lifecycles. Every signature recorded under one name is equal up to its
-/// own binders (`mojito_symbol::symbol::inflated_function_name`), so any
+/// own binders (`mojito_dialect::mangling::inflated_function_name`), so any
 /// one of them declares it.
 fn inflated_function_declarations(ctx: &Context, checked: &CheckedProgram) -> Vec<DeclaredStruct> {
     let signatures: BTreeMap<String, AstType> = checked

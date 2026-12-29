@@ -93,7 +93,7 @@ impl Checker<'_> {
     /// type `subject`, the match-level warning going at `span`.
     pub(super) fn match_coverage(
         &self,
-        subject: &Ty,
+        subject: AstType,
         cases: &[CoverCase],
         span: &SourceSpan,
     ) -> Result<CoverageVerdict, TypeError> {
@@ -149,7 +149,7 @@ impl Checker<'_> {
     /// the root credits nothing. No warning is made.
     pub(super) fn residual_concluding(
         &self,
-        subject: &Ty,
+        subject: AstType,
         cases: &[CoverCase],
     ) -> Result<Option<usize>, TypeError> {
         let mut space = self.covering_space(subject)?;
@@ -174,7 +174,7 @@ impl Checker<'_> {
     /// `createRootCoveringSpace`: an `SumType`'s constructors (opaque when
     /// its names are unknown or empty), else the cells of a product of
     /// closed `SumType` leaves, else the open set of literal spellings.
-    fn covering_space(&self, ty: &Ty) -> Result<Space, TypeError> {
+    fn covering_space(&self, ty: AstType) -> Result<Space, TypeError> {
         if let Some(constructors) = self.enum_constructors(ty)? {
             let Some(names) = constructors.names.filter(|names| !names.is_empty()) else {
                 return Ok(Space::Opaque);
@@ -209,7 +209,7 @@ impl Checker<'_> {
     fn finite_dims(
         &self,
         path: Vec<Step>,
-        ty: &Ty,
+        ty: AstType,
         dims: &mut Vec<Dim>,
     ) -> Result<bool, TypeError> {
         if let Some(constructors) = self.enum_constructors(ty)? {
@@ -230,7 +230,7 @@ impl Checker<'_> {
             child.push(step);
             child
         };
-        if let Some(elements) = tuple_elements(ty.kind()) {
+        if let Some(elements) = ty.tuple_elements(self.ctx) {
             for (index, element) in elements.into_iter().enumerate() {
                 if !self.finite_dims(child(Step::Element(index)), element, dims)? {
                     return Ok(false);
@@ -238,7 +238,6 @@ impl Checker<'_> {
             }
             return Ok(true);
         }
-        let ty = self.type_handle(ty)?;
         let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return Ok(false);
         };
@@ -246,9 +245,8 @@ impl Checker<'_> {
             return Ok(false);
         };
         for (field, field_ty) in &info.fields {
-            let field_ty =
-                self.held_type(self.substitute_at(field_ty.handle(), info, &applied.args))?;
-            if !self.finite_dims(child(Step::Field(field.clone())), &field_ty, dims)? {
+            let field_ty = self.substitute_at(*field_ty, info, &applied.args);
+            if !self.finite_dims(child(Step::Field(field.clone())), field_ty, dims)? {
                 return Ok(false);
             }
         }
@@ -258,8 +256,8 @@ impl Checker<'_> {
     /// The constructors of `ty` when it is an `SumType`: the case names
     /// `_sum_case_names` folds to and the `_enum_is_exhaustive` flag, each
     /// unknown when it does not fold.
-    fn enum_constructors(&self, ty: &Ty) -> Result<Option<Constructors>, TypeError> {
-        if !self.conforms_to(self.asked(ty), LangItem::SumType.linked()) {
+    fn enum_constructors(&self, ty: AstType) -> Result<Option<Constructors>, TypeError> {
+        if !self.conforms_to(ty, LangItem::SumType.linked()) {
             return Ok(None);
         }
         let names = self.sum_type_list(ty, "_sum_case_names")?.map(|names| {
@@ -271,7 +269,6 @@ impl Checker<'_> {
                 })
                 .collect()
         });
-        let ty = self.type_handle(ty)?;
         let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };

@@ -151,14 +151,14 @@ pub(super) fn block_can_escape_owned_iteration(statements: &[Stmt], nested_loops
 }
 
 /// The required kind/type of a trait `comptime NAME: Annotation` member.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum CtMemberReq {
     /// A compile-time value whose value type must match this type. A
     /// parameterized one (`comptime get[idx: Int]: Int`) is typed, as
     /// upstream types it, by the generator type `__generator_type[idx: Int]
     /// Int` ([`GeneratorType`](mojito_dialect::kgen::types::GeneratorType)), which a conformer's member converts to
     /// position by position, names aside.
-    Value(TableType),
+    Value(AstType),
     /// A compile-time type value whose type must conform to these trait bounds.
     /// `params` is non-empty for a parameterized associated type such as
     /// `comptime IteratorType[iterable_mut: Bool, //, iterable_origin:
@@ -298,8 +298,23 @@ pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {
 /// compile-time `StringLiteral` and the nominal stdlib `String` are distinct
 /// keys, so a pair differing only in that type is a legal overload set (a
 /// literal argument selects the exact `StringLiteral` member).
-pub(super) fn symbol_equivalent_params(a: &[Ty], b: &[Ty]) -> bool {
-    a == b
+pub(super) fn symbol_equivalent_params(ctx: &Context, a: &[AstType], b: &[AstType]) -> bool {
+    same_types(ctx, a, b)
+}
+
+/// Whether the two lists hold the same types in order
+/// ([`AstType::is_equal_canon`]).
+pub(super) fn same_types(ctx: &Context, a: &[AstType], b: &[AstType]) -> bool {
+    a.len() == b.len() && (a.iter().zip(b)).all(|(a, b)| a.is_equal_canon(ctx, *b))
+}
+
+/// Whether the two are one type, or both none.
+pub(super) fn same_optional_type(ctx: &Context, a: Option<AstType>, b: Option<AstType>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.is_equal_canon(ctx, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Current Mojo overloads a free function on a read versus an owned (`var`)
@@ -399,8 +414,8 @@ pub(super) fn method_lowered_name(
     sig: &MethodSig,
     self_ty: Option<AstType>,
 ) -> String {
-    let handle = |ty: &Option<TableType>| ty.as_ref().map(|ty| ty.handle().0);
-    let mut types: Vec<TypeHandle> = (sig.param_handles(ctx).into_iter())
+    let handle = |ty: &Option<AstType>| ty.as_ref().map(|ty| ty.0);
+    let mut types: Vec<TypeHandle> = (sig.param_tys(ctx).into_iter())
         .map(TypeHandle::from)
         .collect();
     // The variadic element participates in overload identity at its declared

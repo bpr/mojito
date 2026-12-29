@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration table's row holds each type as the dialects' handle alone
+  (R3761), as upstream's `ASTType` is one, where it held a Rust `Ty` beside it
+  (`TableType`). No file of the checker names a `Ty` outside its tests. Which C
+  types a host call takes, an intrinsic's signature, and an inflated function's
+  name are asked of the rules the verifiers and the passes read, and the copies
+  over a `Ty` are gone. The package format is 385. No program's output changes.
+
 - `mojito-comptime` reads a package's parameters off the generator that declares
   them (R3783), as upstream's `addImplicitTypeParams` reads the resolved struct
   type, where the checker made Rust `ParamDecl`s for it. What a type or a

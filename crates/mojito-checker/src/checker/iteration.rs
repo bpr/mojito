@@ -14,7 +14,7 @@ use mojito_symbol::symbol::TRAIT_DISPATCH;
 
 /// The implicit `__iter__` calls a protocol selection found raising: each
 /// operation's description and its error type.
-pub(super) type IteratorRaises = Vec<(String, Ty)>;
+pub(super) type IteratorRaises = Vec<(String, AstType)>;
 
 /// One iterator-protocol method instantiated at the loop
 /// ([`Checker::instantiate_iteration_method`]): its result, the reference
@@ -22,9 +22,9 @@ pub(super) type IteratorRaises = Vec<(String, Ty)>;
 /// call's solved arguments over its whole declared list (empty when it
 /// declares none).
 pub(super) struct IterationMethod {
-    pub(super) result: Ty,
+    pub(super) result: AstType,
     pub(super) reference: Option<RefType>,
-    pub(super) error: Option<Ty>,
+    pub(super) error: Option<AstType>,
     pub(super) instantiated_args: Vec<PayloadTyArg>,
 }
 
@@ -51,7 +51,7 @@ impl Checker<'_> {
     pub(super) fn loop_site_protocol(
         &self,
         iter: &Expr,
-        iter_ty: &Ty,
+        iter_ty: AstType,
         mode: mojito_checked::checked::IterationMode,
         binding: mojito_ast::ast::BindingMode,
         source: Option<OriginKey>,
@@ -63,7 +63,7 @@ impl Checker<'_> {
         // binds to the transferred value (`for var v in xs^` over a
         // `VariadicList` copies each element).
         let mode = if mode == mojito_checked::checked::IterationMode::Owned
-            && iter_ty.kind().as_non_pointer_struct().is_some()
+            && iter_ty.non_pointer_struct(self.ctx).is_some()
             && !self.declares_consuming_iter(iter_ty)
         {
             mojito_checked::checked::IterationMode::Borrowed
@@ -119,7 +119,7 @@ impl Checker<'_> {
         self.resolve_iterator_origin(source, &mut protocol);
         protocol.iterator_ty = self.settle_member_mutabilities(protocol.iterator_ty);
         if let Some(resolved) =
-            self.resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)?
+            self.resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)
         {
             yielded_ty = resolved;
         }
@@ -132,11 +132,9 @@ impl Checker<'_> {
             ));
         }
         let reference = protocol.next.reference_result.as_ref();
-        protocol.binding = Some(Box::new(self.iteration_binding_plan(
-            binding,
-            &yielded_ty,
-            reference,
-        )?));
+        protocol.binding = Some(Box::new(
+            self.iteration_binding_plan(binding, yielded_ty, reference)?,
+        ));
         Ok((protocol, raises))
     }
 
@@ -180,7 +178,7 @@ impl Checker<'_> {
     pub(super) fn iteration_binding_plan(
         &self,
         mode: mojito_ast::ast::BindingMode,
-        yielded_ty: &Ty,
+        yielded_ty: AstType,
         reference: Option<&RefType>,
     ) -> Result<mojito_checked::checked::CheckedIterationBinding, TypeError> {
         use mojito_ast::ast::BindingMode;
@@ -192,7 +190,7 @@ impl Checker<'_> {
                 BindingMode::Immutable => Ok(CheckedIterationBinding {
                     mode,
                     action: IterationBindingAction::BorrowReference,
-                    yielded_ty: self.type_handle(yielded_ty)?,
+                    yielded_ty,
                     binding_ty: AstType(reference.immutable(self.ctx)),
                     mutable: false,
                 }),
@@ -208,7 +206,7 @@ impl Checker<'_> {
                     Ok(CheckedIterationBinding {
                         mode,
                         action: IterationBindingAction::CopyReference,
-                        yielded_ty: self.type_handle(yielded_ty)?,
+                        yielded_ty,
                         binding_ty: referent,
                         mutable: true,
                     })
@@ -216,27 +214,27 @@ impl Checker<'_> {
                 BindingMode::Ref => Ok(CheckedIterationBinding {
                     mode,
                     action: IterationBindingAction::BorrowReference,
-                    yielded_ty: self.type_handle(yielded_ty)?,
-                    binding_ty: self.type_handle(yielded_ty)?,
+                    yielded_ty,
+                    binding_ty: yielded_ty,
                     mutable: reference.is_mutable(self.ctx),
                 }),
             };
         }
 
-        if !self.is_movable(self.asked(yielded_ty)) {
+        if !self.is_movable(yielded_ty) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "loop item".to_string(),
-                ty: yielded_ty.to_string(),
+                ty: yielded_ty.display(self.printer()).to_string(),
                 trait_name: "Movable".to_string(),
-                reason: self.trait_failure_reason(self.asked(yielded_ty), "Movable"),
+                reason: self.trait_failure_reason(yielded_ty, "Movable"),
             });
         }
         if mode == BindingMode::Var {
             return Ok(CheckedIterationBinding {
                 mode,
                 action: IterationBindingAction::MoveValue,
-                yielded_ty: self.type_handle(yielded_ty)?,
-                binding_ty: self.type_handle(yielded_ty)?,
+                yielded_ty,
+                binding_ty: yielded_ty,
                 mutable: true,
             });
         }
@@ -255,20 +253,19 @@ impl Checker<'_> {
         // `Deinitable` bound (its copies must be destroyed), so it also
         // qualifies; only a linear element with no implicit destructor is
         // rejected.
-        if !self.is_deinitable(self.asked(yielded_ty)) && !self.is_copyable(self.asked(yielded_ty))
-        {
+        if !self.is_deinitable(yielded_ty) && !self.is_copyable(yielded_ty) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "loop item".to_string(),
-                ty: yielded_ty.to_string(),
+                ty: yielded_ty.display(self.printer()).to_string(),
                 trait_name: "Deinitable".to_string(),
-                reason: self.trait_failure_reason(self.asked(yielded_ty), "Deinitable"),
+                reason: self.trait_failure_reason(yielded_ty, "Deinitable"),
             });
         }
         Ok(CheckedIterationBinding {
             mode,
             action: IterationBindingAction::BorrowValue,
-            yielded_ty: self.type_handle(yielded_ty)?,
-            binding_ty: self.type_handle(yielded_ty)?,
+            yielded_ty,
+            binding_ty: yielded_ty,
             mutable: mode == BindingMode::Ref,
         })
     }
@@ -287,7 +284,7 @@ impl Checker<'_> {
     pub(super) fn attach_borrowed_iteration_origin(
         &self,
         source: Option<OriginKey>,
-        iter_ty: &Ty,
+        iter_ty: AstType,
         source_mode: mojito_checked::checked::IterationMode,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
@@ -296,7 +293,7 @@ impl Checker<'_> {
             return;
         }
         if protocol.borrowed_origin.is_none()
-            && self.declares_or_binds_methods(self.asked(iter_ty))
+            && self.declares_or_binds_methods(iter_ty)
             && let Some(source) = source
         {
             let yielded = protocol
@@ -348,17 +345,15 @@ impl Checker<'_> {
     pub(super) fn resolve_borrowed_iteration_reference(
         &self,
         source_mutable: bool,
-        iter_ty: &Ty,
+        iter_ty: AstType,
         protocol: &mut mojito_checked::checked::IterationProtocol,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Option<AstType> {
         let ctx = self.ctx;
         if protocol.mode != mojito_checked::checked::IterationMode::Borrowed {
-            return Ok(None);
+            return None;
         }
         let next = &mut protocol.next;
-        let Some(reference) = next.reference_result.as_mut() else {
-            return Ok(None);
-        };
+        let reference = next.reference_result.as_mut()?;
         let origin = reference.origin.origin;
         let mut mutability = self.reference_mutability(reference);
         let mut resolved = mutability.known().is_none();
@@ -375,16 +370,16 @@ impl Checker<'_> {
                 )
             })
             .filter(|_| {
-                !(self.asked(iter_ty).named_origins(ctx).into_iter())
+                !(iter_ty.named_origins(ctx).into_iter())
                     .any(|at| same_origin(ctx, named(at), origin))
             });
         resolved |= source.is_some();
         if !resolved {
-            return Ok(None);
+            return None;
         }
         reference.origin = TypedOrigin::new(ctx, source.unwrap_or(origin), mutability);
         next.result_ty = AstType(reference.handle(ctx));
-        self.held_type(next.result_ty).map(Some)
+        Some(next.result_ty)
     }
 
     /// Materialize a `StringLiteral` iterable as its nominal `String`
@@ -409,28 +404,29 @@ impl Checker<'_> {
     /// iterable expression the loop calls `__iter__` on, when there is one.
     pub(super) fn iteration_protocol(
         &self,
-        ty: &Ty,
+        ty: AstType,
         receiver: Option<&Expr>,
         mode: mojito_checked::checked::IterationMode,
         raises: &mut IteratorRaises,
-    ) -> Result<(Ty, mojito_checked::checked::IterationProtocol), TypeError> {
+    ) -> Result<(AstType, mojito_checked::checked::IterationProtocol), TypeError> {
         use mojito_checked::checked::{IterationMode, IterationProtocol};
         // Focused checker users may deliberately omit the implicit prelude,
         // where a collection is an abstract struct declaring no `__iter__`:
         // iterating one needs the linked library's declaration.
-        if let Some((name, _)) = ty.kind().as_non_pointer_struct()
-            && self.is_abstract_struct(name)
+        if (ty.non_pointer_struct(self.ctx))
+            .is_some_and(|applied| self.is_abstract_struct(&applied.symbol))
         {
             return Err(TypeError::Unsupported(format!(
-                "iterating '{ty}' requires the linked standard library's '__iter__'"
+                "iterating '{}' requires the linked standard library's '__iter__'",
+                ty.display(self.printer())
             )));
         }
-        match ty.kind() {
-            struct_ty if let Some(_) = struct_ty.as_non_pointer_struct() => {
+        match ty {
+            _ if ty.non_pointer_struct(self.ctx).is_some() => {
                 self.struct_iteration_protocol(ty, receiver, mode, raises)
             }
-            _ if self.asked(ty).is_type_parameter(self.ctx) => {
-                let bounds = &self.refined_bound(self.asked(ty)).unwrap_or_default();
+            _ if ty.is_type_parameter(self.ctx) => {
+                let bounds = &self.refined_bound(ty).unwrap_or_default();
                 let owned = mode == IterationMode::Owned;
                 let required = if owned {
                     LangItem::IterableOwned
@@ -444,7 +440,7 @@ impl Checker<'_> {
                 {
                     return Err(TypeError::TypeMismatch {
                         expected: format!("a type conforming to {}", required.name()),
-                        found: ty.to_string(),
+                        found: ty.display(self.printer()).to_string(),
                         context: "for-loop iterable".to_string(),
                     });
                 }
@@ -455,7 +451,7 @@ impl Checker<'_> {
                 {
                     return Err(TypeError::TraitNotSatisfied {
                         param: "T".to_string(),
-                        ty: ty.to_string(),
+                        ty: ty.display(self.printer()).to_string(),
                         trait_name: LangItem::IterableOwned.name().to_string(),
                         reason: Some(
                             "owned iteration requires an ownership-consuming iterator".to_string(),
@@ -463,17 +459,17 @@ impl Checker<'_> {
                     });
                 }
                 let element = ParamTypeBody::Assoc {
-                    base: self.asked(ty).0,
+                    base: ty.0,
                     name: "Element".to_string(),
                     args: Vec::new(),
                 };
-                let element = self.held_type(ParamType::get(self.ctx, element))?;
+                let element = AstType::param(self.ctx, element);
                 let exhaustion = self.generic_iterator_exhaustion(bounds)?;
                 let (iter, iter_bound) = self.generic_iter_requirement(ty, bounds, mode)?;
                 let (iterator_ty, iter_arguments) = self.generic_iterator_ty(ty, &iter, receiver);
-                let (next, next_bound) = self.generic_next_requirement(&iterator_ty)?;
+                let (next, next_bound) = self.generic_next_requirement(iterator_ty)?;
                 Ok((
-                    element.clone(),
+                    element,
                     IterationProtocol {
                         mode,
                         binding: None,
@@ -488,7 +484,7 @@ impl Checker<'_> {
                             None,
                         ),
                         prepare_raises: None,
-                        prepare_receiver: (!owned && self.memory_only(self.asked(ty)))
+                        prepare_receiver: (!owned && self.memory_only(ty))
                             .then_some(OriginMutSlot::Known(false)),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(self.ctx, &iter, &iter_arguments),
@@ -501,29 +497,29 @@ impl Checker<'_> {
                                 &next,
                                 None,
                             )),
-                            result_ty: self.type_handle(&element)?,
+                            result_ty: element,
                             reference_result: None,
-                            raises: Some(self.type_handle(&exhaustion)?),
+                            raises: Some(exhaustion),
                             result_adapter: Some(
                                 mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference,
                             ),
-                            refined_bound: self.recorded_selecting_bound(&iterator_ty, next_bound),
+                            refined_bound: self.recorded_selecting_bound(iterator_ty, next_bound),
                             param_decls: None,
                             instantiated_args: Vec::new(),
                         }),
-                        iterator_ty: self.type_handle(&iterator_ty)?,
-                        exhaustion: self.type_handle(&exhaustion)?,
+                        iterator_ty,
+                        exhaustion,
                     },
                 ))
             }
-            other => Err(TypeError::TypeMismatch {
+            _ => Err(TypeError::TypeMismatch {
                 expected: if mode == IterationMode::Owned {
                     "a nominal collection or a type with __iter__(var self)"
                 } else {
                     "a nominal collection or a type with borrowed __iter__"
                 }
                 .to_string(),
-                found: other.to_string(),
+                found: ty.display(self.printer()).to_string(),
                 context: "for-loop iterable".to_string(),
             }),
         }
@@ -531,19 +527,18 @@ impl Checker<'_> {
 
     pub(super) fn struct_iteration_protocol(
         &self,
-        c_ty: &Ty,
+        c_ty: AstType,
         receiver: Option<&Expr>,
         mode: mojito_checked::checked::IterationMode,
         raises: &mut IteratorRaises,
-    ) -> Result<(Ty, mojito_checked::checked::IterationProtocol), TypeError> {
+    ) -> Result<(AstType, mojito_checked::checked::IterationProtocol), TypeError> {
         use mojito_checked::checked::IterationMode;
         let no_method = |ty: AstType, m: &str| TypeError::NoSuchMethod {
             object_type: self.spelled_type(ty),
             method: m.to_string(),
         };
-        let collection_ty = self.type_handle(c_ty)?;
-        let Some(collection) = collection_ty.non_pointer_struct(self.ctx) else {
-            return Err(no_method(collection_ty, "__iter__"));
+        let Some(collection) = c_ty.non_pointer_struct(self.ctx) else {
+            return Err(no_method(c_ty, "__iter__"));
         };
         let cname = collection.symbol.as_str();
         let cinfo = self.structs.get(cname).ok_or_else(|| {
@@ -552,7 +547,7 @@ impl Checker<'_> {
         let candidates = cinfo
             .methods
             .get("__iter__")
-            .ok_or_else(|| no_method(collection_ty, "__iter__"))?;
+            .ok_or_else(|| no_method(c_ty, "__iter__"))?;
         let convention_matched = candidates
             .iter()
             .filter(|sig| match mode {
@@ -602,9 +597,10 @@ impl Checker<'_> {
             // gates owned iteration on `Movable & Deinitable` elements.
             if mode == IterationMode::Owned && !convention_matched.is_empty() {
                 return Err(TypeError::Unsupported(format!(
-                    "owned iteration over '{c_ty}' is unavailable for this specialization: \
+                    "owned iteration over '{}' is unavailable for this specialization: \
                      current Mojo requires 'Movable & Deinitable' elements, and the declared \
-                     '__iter__(var self)' where clause is not satisfied"
+                     '__iter__(var self)' where clause is not satisfied",
+                    c_ty.display(self.printer())
                 )));
             }
             return Err(TypeError::TypeMismatch {
@@ -613,22 +609,21 @@ impl Checker<'_> {
                     IterationMode::Borrowed => "a borrowed '__iter__' method",
                 }
                 .to_string(),
-                found: format!("{c_ty}.__iter__"),
+                found: format!("{}.__iter__", c_ty.display(self.printer())),
                 context: "for-loop iterator selection".to_string(),
             });
         };
         if let Some(error) = iter_error {
             raises.push((
                 format!("implicit call to raising method '{cname}.__iter__'"),
-                error.clone(),
+                *error,
             ));
         }
         // `__iter__`'s result binds the receiver's `origin_of(self)` before
         // `__next__` is instantiated on it, as an explicit `xs.__iter__()`
         // call's result does.
-        let it_ty = self.type_handle(it_ty)?;
-        let it_ty = receiver.map_or(it_ty, |receiver| {
-            self.rebase_self_struct_result(it_ty, receiver)
+        let it_ty = receiver.map_or(*it_ty, |receiver| {
+            self.rebase_self_struct_result(*it_ty, receiver)
         });
         let prepare_symbol = if candidates.len() > 1 {
             self.method_symbol(cname, "__iter__", iter_sig)
@@ -701,9 +696,9 @@ impl Checker<'_> {
         };
         let checked_next = mojito_checked::checked::CheckedIteratorCall {
             target: SymbolRef::new(next_symbol),
-            result_ty: self.type_handle(element)?,
+            result_ty: *element,
             reference_result: reference_result.clone(),
-            raises: self.optional_handle(next_error.as_ref())?,
+            raises: *next_error,
             result_adapter: None,
             refined_bound: None,
             param_decls: declared_call_list(self.ctx, next_sig, next_arguments),
@@ -725,10 +720,10 @@ impl Checker<'_> {
             .ref_result(self.ctx)
             .filter(|_| reference_result.as_ref().is_some_and(abstract_result))
             .map_or_default(|declared| root_and_path(self.ctx, declared.origin.origin).1);
-        let exhaustion = next_error.clone().unwrap_or_else(Ty::error);
-        self.require_owned_iteration_element(mode, element)?;
+        let exhaustion = next_error.unwrap_or_else(|| AstType::error(self.ctx));
+        self.require_owned_iteration_element(mode, *element)?;
         Ok((
-            element.clone(),
+            *element,
             mojito_checked::checked::IterationProtocol {
                 mode,
                 binding: None,
@@ -737,14 +732,12 @@ impl Checker<'_> {
                 source_retained: reference_result.is_some()
                     || struct_may_refer_elsewhere(self.ctx, iinfo),
                 prepare: prepare_symbol,
-                prepare_raises: self.optional_handle(iter_error.as_ref())?,
+                prepare_raises: *iter_error,
                 prepare_receiver: match iter_sig.self_convention {
                     Some(
                         mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref,
                     ) => Some(OriginMutSlot::Known(true)),
-                    None | Some(mojito_ast::ast::ArgConvention::Imm)
-                        if self.memory_only(self.asked(c_ty)) =>
-                    {
+                    None | Some(mojito_ast::ast::ArgConvention::Imm) if self.memory_only(c_ty) => {
                         Some(OriginMutSlot::Known(false))
                     }
                     _ => None,
@@ -754,7 +747,7 @@ impl Checker<'_> {
                 prepare_instantiated_args: iter_arguments.clone(),
                 iterator_ty: it_ty,
                 next: Box::new(checked_next),
-                exhaustion: self.type_handle(&exhaustion)?,
+                exhaustion,
             },
         ))
     }
@@ -778,17 +771,18 @@ impl Checker<'_> {
     fn require_owned_iteration_element(
         &self,
         mode: mojito_checked::checked::IterationMode,
-        element: &Ty,
+        element: AstType,
     ) -> Result<(), TypeError> {
         if !matches!(mode, mojito_checked::checked::IterationMode::Owned)
-            || self.is_deinitable(self.asked(element))
+            || self.is_deinitable(element)
         {
             return Ok(());
         }
-        let obligation = self.residual_obligation_suffix(self.asked(element));
+        let obligation = self.residual_obligation_suffix(element);
         Err(TypeError::Unsupported(format!(
             "owned iteration requires 'Movable & Deinitable' elements; non-Deinitable \
-             '{element}' cannot be consumed implicitly{obligation}"
+             '{}' cannot be consumed implicitly{obligation}",
+            element.display(self.printer())
         )))
     }
 
@@ -809,7 +803,7 @@ impl Checker<'_> {
         owner: &str,
         (info, receiver_arguments): (&StructInfo, &[PayloadTyArg]),
         signature: &MethodSig,
-        receiver: Option<(&Ty, &Expr)>,
+        receiver: Option<(AstType, &Expr)>,
     ) -> Option<IterationMethod> {
         if !signature.has_self || !signature.arguments.is_empty() {
             return None;
@@ -817,13 +811,9 @@ impl Checker<'_> {
         let struct_params = info.params.generator(self.ctx);
         let struct_params = DeclaredParams::new(self.ctx, &struct_params);
         let receiver_subst = SolvedTypes::of_instance(self.ctx, &struct_params, receiver_arguments);
-        let at_receiver = |ty: &TableType| receiver_subst.rebound_type(self.ctx, ty.handle());
-        let receiver_variadic = signature.variadic.as_ref().map(at_receiver);
-        let receiver_kw_variadic = signature.kw_variadic.as_ref().map(at_receiver);
-        let receiver = receiver
-            .map(|(ty, expression)| self.type_handle(ty).map(|ty| (ty, expression)))
-            .transpose()
-            .ok()?;
+        let at_receiver = |ty: AstType| receiver_subst.rebound_type(self.ctx, ty);
+        let receiver_variadic = signature.variadic.map(at_receiver);
+        let receiver_kw_variadic = signature.kw_variadic.map(at_receiver);
         let instantiated = self
             .instantiate_method_generics(
                 &format!("{owner} iterator protocol"),
@@ -868,18 +858,15 @@ impl Checker<'_> {
             &struct_params.argument_view(),
             &struct_params.view(receiver_arguments),
         );
-        let instantiate = |ty: &Ty| {
-            rewritten(&self.seam, ty, |ty| {
-                let declared = self.substitute_at_instance(ty, info, receiver_arguments);
-                let substituted =
-                    method_subst.rebound_type(self.ctx, instantiated.bound_result(self, declared));
-                Ok(self
-                    .resolve_dependent_ty(substituted, &values)
-                    .and_then(|closed| self.resolve_call_dependent_ty(closed, call_values))
-                    .unwrap_or(substituted))
-            })
+        let instantiate = |ty: AstType| {
+            let declared = self.substitute_at_instance(ty, info, receiver_arguments);
+            let substituted =
+                method_subst.rebound_type(self.ctx, instantiated.bound_result(self, declared));
+            self.resolve_dependent_ty(substituted, &values)
+                .and_then(|closed| self.resolve_call_dependent_ty(closed, call_values))
+                .unwrap_or(substituted)
         };
-        let referent = instantiate(signature.result_ty());
+        let referent = instantiate(signature.result_ty(self.ctx));
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
         let reference_result = (signature
@@ -890,24 +877,20 @@ impl Checker<'_> {
             instantiate_iterator_reference(
                 &self.seam,
                 &reference,
-                self.asked(&referent),
+                referent,
                 (&info.params, &semantic_arguments),
                 &info.instance_origin_bindings(self.ctx, receiver_arguments),
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
                 &|origin| self.rooted_binder_mutability(origin),
             )
         });
-        let result = match &reference_result {
-            Some(reference) => self.held_type(reference.handle(self.ctx)).ok()?,
-            None => referent,
-        };
+        let result = (reference_result.as_ref())
+            .map_or(referent, |reference| AstType(reference.handle(self.ctx)));
         Some(IterationMethod {
             result,
             reference: reference_result,
-            error: signature.raises.then(|| match &signature.error {
-                Some(error) => instantiate(error.ty()),
-                None => Ty::error(),
-            }),
+            error: (signature.raises)
+                .then(|| (signature.error).map_or_else(|| AstType::error(self.ctx), instantiate)),
             instantiated_args: super::generics::method_declared_arguments(
                 self.ctx,
                 signature,
@@ -923,16 +906,10 @@ impl Checker<'_> {
     /// read from the first of the bound's own traits (or a trait they refine,
     /// or the bounds of an associated iterator type they declare) that
     /// declares one, else from the bundled `std.iter.Iterator`.
-    fn generic_iterator_exhaustion(&self, bounds: &[String]) -> Result<Ty, TypeError> {
+    fn generic_iterator_exhaustion(&self, bounds: &[String]) -> Result<AstType, TypeError> {
         let next_error = |name: &str| {
-            self.traits
-                .get(name)?
-                .methods
-                .get("__next__")?
-                .first()?
-                .error
-                .clone()
-                .map(TableType::into_ty)
+            let info = self.traits.get(name)?;
+            info.methods.get("__next__")?.first()?.error
         };
         let mut pending: Vec<&str> = bounds.iter().map(String::as_str).collect();
         let mut visited: Vec<&str> = Vec::new();
@@ -1014,10 +991,9 @@ impl Checker<'_> {
     }
 
     /// Whether the struct `ty` declares a consuming `__iter__(var self)`.
-    fn declares_consuming_iter(&self, ty: &Ty) -> bool {
-        ty.kind()
-            .as_non_pointer_struct()
-            .and_then(|(name, _)| self.structs.get(name))
+    fn declares_consuming_iter(&self, ty: AstType) -> bool {
+        ty.non_pointer_struct(self.ctx)
+            .and_then(|applied| self.structs.get(&applied.symbol))
             .and_then(|info| info.methods.get("__iter__"))
             .is_some_and(|candidates| {
                 candidates.iter().any(|sig| {
@@ -1035,21 +1011,17 @@ impl Checker<'_> {
     /// included, as an explicit `xs.__iter__()` call does.
     fn generic_iterator_ty(
         &self,
-        ty: &Ty,
+        ty: AstType,
         iter: &MethodSig,
         receiver: Option<&Expr>,
-    ) -> (Ty, Vec<PayloadTyArg>) {
-        let subject = self.asked(ty);
-        let declared = || {
-            rewritten(&self.seam, iter.result_ty(), |ret| {
-                Ok(self.resolve_assoc_ty(self.substitute_self(ret, subject)))
-            })
-        };
+    ) -> (AstType, Vec<PayloadTyArg>) {
+        let result = iter.result_ty(self.ctx);
+        let declared = || self.resolve_assoc_ty(self.substitute_self(result, ty));
         let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty(self.ctx)) else {
             return (declared(), Vec::new());
         };
         let Ok(instantiated) = self.instantiate_method_generics(
-            &format!("{ty}.__iter__"),
+            &format!("{}.__iter__", ty.display(self.printer())),
             iter,
             &[],
             None,
@@ -1057,16 +1029,13 @@ impl Checker<'_> {
             &[],
             &[],
             &[],
-            Some((subject, receiver)),
+            Some((ty, receiver)),
         ) else {
             return (declared(), Vec::new());
         };
-        let result = rewritten(&self.seam, iter.result_ty(), |ret| {
-            let result =
-                instantiated.bound_result(self, self.substitute_self_members(ret, subject));
-            let result = instantiated.subst.rebound_type(self.ctx, result);
-            Ok(self.resolve_assoc_ty(self.close_method_values(result, &instantiated.values)))
-        });
+        let result = instantiated.bound_result(self, self.substitute_self_members(result, ty));
+        let result = instantiated.subst.rebound_type(self.ctx, result);
+        let result = self.resolve_assoc_ty(self.close_method_values(result, &instantiated.values));
         let arguments = super::generics::method_declared_arguments(
             self.ctx,
             iter,
@@ -1083,7 +1052,7 @@ impl Checker<'_> {
     /// `Element`-only iteration, R178).
     fn generic_iter_requirement(
         &self,
-        ty: &Ty,
+        ty: AstType,
         bounds: &[String],
         mode: mojito_checked::checked::IterationMode,
     ) -> Result<(MethodSig, Vec<String>), TypeError> {
@@ -1103,7 +1072,7 @@ impl Checker<'_> {
         })
         .ok_or_else(|| TypeError::TypeMismatch {
             expected: "a type whose bound declares __iter__".to_string(),
-            found: ty.to_string(),
+            found: ty.display(self.printer()).to_string(),
             context: "for-loop iterable".to_string(),
         })
     }
@@ -1113,15 +1082,13 @@ impl Checker<'_> {
     /// the iterator type's bounds declare, else the standard `Iterator`'s.
     fn generic_next_requirement(
         &self,
-        iterator_ty: &Ty,
+        iterator_ty: AstType,
     ) -> Result<(MethodSig, Vec<String>), TypeError> {
-        let bounds = self
-            .refined_bound(self.asked(iterator_ty))
-            .unwrap_or_default();
+        let bounds = self.refined_bound(iterator_ty).unwrap_or_default();
         self.unique_requirement(&bounds, LangItem::Iterator.linked(), "__next__", |_| true)
             .ok_or_else(|| TypeError::TypeMismatch {
                 expected: "an iterator whose bound declares __next__".to_string(),
-                found: iterator_ty.to_string(),
+                found: iterator_ty.display(self.printer()).to_string(),
                 context: "for-loop iterator".to_string(),
             })
     }
@@ -1151,8 +1118,12 @@ impl Checker<'_> {
     /// selected its requirement through, `bound`: none when it is what the
     /// receiver type parameter `receiver` spells, as
     /// `Checker::recorded_refined_bound` records a call's downcast receiver.
-    fn recorded_selecting_bound(&self, receiver: &Ty, bound: Vec<String>) -> Option<Vec<String>> {
-        let spelled = self.asked(receiver).type_binder_bounds(self.ctx);
+    fn recorded_selecting_bound(
+        &self,
+        receiver: AstType,
+        bound: Vec<String>,
+    ) -> Option<Vec<String>> {
+        let spelled = receiver.type_binder_bounds(self.ctx);
         (spelled.as_ref() != Some(&bound)).then_some(bound)
     }
 }
@@ -1165,7 +1136,7 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
         || info
             .fields
             .iter()
-            .any(|(_, ty)| ty.handle().is_pointer(ctx) || ty.handle().isa::<RefType>(ctx))
+            .any(|(_, ty)| ty.is_pointer(ctx) || ty.isa::<RefType>(ctx))
 }
 
 /// The reference `declared`, an iterator method's `ref` result over its own
