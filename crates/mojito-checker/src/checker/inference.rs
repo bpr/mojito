@@ -244,10 +244,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).binding = Some(owner);
         }
         let ty = match self.nested_callable_symbol(expression) {
-            Some(function) => {
-                let ty = self.held_type(ty)?;
-                self.type_handle(&self.with_declared_defaults(&function, &[], ty))?
-            }
+            Some(function) => self.with_declared_defaults(&function, &[], ty)?,
             None => ty,
         };
         self.record_at(span).ty = Some(ty);
@@ -1078,13 +1075,7 @@ impl Checker<'_> {
                                     )
                                 }),
                         },
-                        |ty| {
-                            if ty.callable(self.ctx).is_none() {
-                                return Ok(ty);
-                            }
-                            let ty = self.held_type(ty)?;
-                            self.type_handle(&self.with_named_defaults(name, name, &[], ty))
-                        },
+                        |ty| self.with_named_defaults(name, name, &[], ty),
                     )
             }
             ExprKind::Prefix(op, operand) => {
@@ -1419,7 +1410,10 @@ impl Checker<'_> {
             .and_then(|ty| ty.non_pointer_struct(self.ctx))
             .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .and_then(|info| info.methods.get("__getitem_param__"))
-            .is_some_and(|sigs| sigs.iter().any(|sig| !sig.decls().is_empty()))
+            .is_some_and(|sigs| {
+                sigs.iter()
+                    .any(|sig| sig.declared.takes_arguments(self.ctx))
+            })
     }
 
     /// The receiver type of a subscript-shaped Variant projection when the

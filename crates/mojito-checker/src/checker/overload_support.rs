@@ -3,10 +3,100 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangMethod;
+use mojito_dialect::call_contract::{
+    CallShape, CalleeResults, CalleeSignature, declared_reference,
+};
+use mojito_dialect::kgen::pog::{PassingKind, VariadicKind};
 use mojito_dialect::lit::origin::OriginPayload;
+use mojito_dialect::mangling::HandleForm;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::types::FuncTy;
+use mojito_symbol::symbol::SignatureKey;
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
+
+/// The function type of a callee, generic or not, as a call of it reads it.
+pub(super) struct CalleeType {
+    /// Its arguments' names, passing kinds, and value types.
+    pub(super) shape: CallShape,
+    pub(super) results: CalleeResults,
+    /// The type of each regular argument, the `!lit.ref` of one taken by
+    /// address.
+    pub(super) arguments: Vec<AstType>,
+    pub(super) conventions: Vec<Option<ArgConvention>>,
+    /// The type of the result, the `!lit.ref` of a `ref` one.
+    pub(super) result: AstType,
+    /// How many implicit origins it declares, upstream's
+    /// `numImplicitOriginDecls`.
+    pub(super) implicit_origins: u32,
+}
+
+impl CalleeType {
+    /// What the type `ty` says of a call of its value; `None` for one that is
+    /// no function's.
+    pub(super) fn of(ctx: &Context, ty: AstType) -> Option<Self> {
+        let func = ty.callable(ctx)?;
+        let values = AstType(func.values).dyn_cast::<FunctionType>(ctx)?;
+        let arguments = (values.arg_types().into_iter().zip(&func.args.pogs))
+            .filter(|(_, pog)| {
+                pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
+            })
+            .map(|(ty, _)| AstType(ty))
+            .collect();
+        let shape = CallShape::of_value(ctx, &func)?;
+        Some(Self {
+            results: CalleeResults::of_value(ctx, &func)?,
+            arguments,
+            conventions: (shape.operands.parameters.iter())
+                .map(|parameter| parameter.convention)
+                .collect(),
+            result: AstType(*values.res_types().first()?),
+            implicit_origins: func.metadata.origins.implicit_origins,
+            shape,
+        })
+    }
+
+    /// The type of the value each regular argument passes.
+    pub(super) fn parameters(&self) -> Vec<AstType> {
+        (self.shape.operands.parameters.iter())
+            .map(|parameter| AstType(parameter.ty))
+            .collect()
+    }
+
+    /// The type of what the positional collector gathers.
+    pub(super) fn variadic(&self) -> Option<AstType> {
+        self.shape.variadic().map(AstType)
+    }
+
+    /// The type of what the keyword collector gathers.
+    pub(super) fn kw_variadic(&self) -> Option<AstType> {
+        self.shape.kw_variadic().map(AstType)
+    }
+
+    /// The type of a typed `raises`.
+    pub(super) fn error(&self) -> Option<AstType> {
+        self.results.error.map(AstType)
+    }
+
+    /// The `!lit.ref` type of the regular argument at `index` when it is taken
+    /// by address.
+    pub(super) fn ref_argument(&self, ctx: &Context, index: usize) -> Option<RefType> {
+        let convention = self.conventions.get(index).copied().flatten();
+        declared_reference(ctx, self.arguments.get(index)?.0, convention)
+    }
+
+    /// The `!lit.ref` type of a `ref` result.
+    pub(super) fn ref_result(&self, ctx: &Context) -> Option<RefType> {
+        (self.results.returns_reference)
+            .then(|| {
+                self.result
+                    .dyn_cast::<RefType>(ctx)
+                    .map(|held| held.clone())
+            })
+            .flatten()
+    }
+}
 
 /// Whether control can leave the owned iterator before exhaustion. A `break`
 /// belongs to the nearest loop, while return/raise escape through every nested
@@ -217,25 +307,13 @@ pub(super) fn symbol_equivalent_params(a: &[Ty], b: &[Ty]) -> bool {
 ///
 /// Two generic functions' arguments are compared with each one's parameters
 /// its own by position ([`takes_same_arguments`](mojito_checked::ast_type::AstType::takes_same_arguments)).
-pub(super) fn same_callable_signature(ctx: &Context, a: &TableType, b: &TableType) -> bool {
-    let (left, right) = (a.ty(), b.ty());
-    let collector_position = |ty| {
-        mojito_symbol::symbol::VariadicKey::from_callable(ty).map(|collector| collector.position())
-    };
-    owned_parameters(left) == owned_parameters(right)
-        && collector_position(left) == collector_position(right)
-        && match (left.as_generic_func(), right.as_generic_func()) {
-            (Some(_), Some(_)) => a.handle().takes_same_arguments(ctx, b.handle()),
-            (None, None) => left
-                .callable()
-                .zip(right.callable())
-                .is_some_and(|(left, right)| {
-                    left.value_types().eq(right.value_types())
-                        && left.variadic == right.variadic
-                        && left.kw_variadic == right.kw_variadic
-                }),
-            _ => false,
-        }
+pub(super) fn same_callable_signature(ctx: &Context, a: AstType, b: AstType) -> bool {
+    let operands = |ty: AstType| CalleeSignature::of_value(ctx, &ty.callable(ctx)?);
+    operands(a).zip(operands(b)).is_some_and(|(left, right)| {
+        owned_parameters(&left) == owned_parameters(&right)
+            && left.layout.variadic == right.layout.variadic
+            && a.takes_same_arguments(ctx, b)
+    })
 }
 
 /// Bundled collection mutators store an argument into `self` through
@@ -280,105 +358,31 @@ pub(super) fn argument_is_owned(argument: &Expr) -> bool {
 /// The lowered symbol the checker records as the resolved callee of an
 /// overloaded free-function call — formatted by the canonical symbol module so
 /// it names exactly the function emitted for that definition.
-pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
-    let func = ty.callable()?;
-    let FuncTy {
-        names,
-        variadic,
-        kw_variadic,
-        conventions,
-        ..
-    } = func;
-    let params: Vec<&Ty> = func.value_types().collect();
+pub(super) fn callable_lowered_name(ctx: &Context, name: &str, ty: AstType) -> Option<String> {
+    let shape = CallShape::of_value(ctx, &ty.callable(ctx)?)?;
+    let mut types: Vec<TypeHandle> = (shape.operands.parameters.iter())
+        .map(|parameter| parameter.ty)
+        .collect();
     // Declaration order, as the definition side spells it: every regular
     // parameter after the collector is keyword-only.
-    let collector_position = mojito_symbol::symbol::VariadicKey::from_callable(ty)
-        .map_or(params.len(), |collector| collector.position())
-        .min(params.len());
-    let signature_types: Vec<_> = params[..collector_position]
-        .iter()
-        .copied()
-        .chain(variadic.iter())
-        .chain(params[collector_position..].iter().copied())
-        .collect();
-    Some(function_parts_symbol(
-        name,
-        SignatureParts {
-            types: signature_types,
-            kw_variadic: kw_variadic.as_ref(),
-            keyword_names: names[collector_position..].to_vec(),
-            decls: ty
-                .as_generic_func()
-                .map_or(&[][..], |generic| generic.decls),
-            custom_receiver: None,
-            generated: false,
-        },
-        conventions,
-    ))
-}
-
-/// The facts of a typed signature its overload symbol spells: its
-/// parameter types in declared order, a positional collector's element at
-/// its position, its keyword collector's element, its keyword-only
-/// parameters' names, and its compile-time parameters.
-pub(super) struct SignatureParts<'a> {
-    pub(super) types: Vec<&'a Ty>,
-    pub(super) kw_variadic: Option<&'a Ty>,
-    pub(super) keyword_names: Vec<String>,
-    pub(super) decls: &'a [ParamDecl],
-    /// A method's custom receiver type ([`MethodSig`]'s `custom_self`).
-    pub(super) custom_receiver: Option<&'a Ty>,
-    /// Whether it is a trait default's wrapper beside a same-shape own
-    /// member ([`MethodSig`]'s `generated`).
-    pub(super) generated: bool,
-}
-
-/// The overload symbol of free function `name` over `parts`, its regular
-/// parameters' declared `conventions` telling an owned one.
-pub(super) fn function_parts_symbol(
-    name: &str,
-    parts: SignatureParts<'_>,
-    conventions: &[Option<mojito_ast::ast::ArgConvention>],
-) -> String {
-    let signature = mojito_symbol::symbol::SignatureKey::from_tys(parts.types)
-        .with_kw_variadic(parts.kw_variadic)
-        .with_keyword_names(parts.keyword_names)
-        .with_owned_params(conventions)
-        .with_parameter_names(explicit_parameter_names(parts.decls));
-    mojito_symbol::symbol::function_symbol(name, &signature)
-}
-
-/// The overload symbol of method `method` of `type_name` over `parts`, its
-/// struct's instance type `self_ty` spelled `Self`, its receiver, when it
-/// `has_self`, taken by `self_convention`.
-pub(super) fn method_parts_symbol(
-    type_name: &str,
-    method: &str,
-    parts: SignatureParts<'_>,
-    self_ty: Option<&Ty>,
-    has_self: bool,
-    self_convention: Option<mojito_ast::ast::ArgConvention>,
-) -> String {
-    let signature = mojito_symbol::symbol::SignatureKey::from_tys_with_self(parts.types, self_ty)
-        .with_kw_variadic(parts.kw_variadic)
-        .with_keyword_names(parts.keyword_names)
-        .with_parameter_names(explicit_parameter_names(parts.decls))
-        .with_custom_receiver(parts.custom_receiver, self_ty)
-        .with_generated(parts.generated);
-    if mojito_symbol::symbol::receiver_overloaded_method(method) {
-        if has_self {
-            mojito_symbol::symbol::receiver_method_symbol(
-                type_name,
-                method,
-                self_convention,
-                &signature,
-            )
-        } else {
-            mojito_symbol::symbol::static_method_symbol(type_name, method, &signature)
-        }
-    } else {
-        mojito_symbol::symbol::method_symbol(type_name, method, &signature)
+    let collector = shape.operands.layout.variadic;
+    let keyword_names = collector.map_or_default(|position| shape.names[position..].to_vec());
+    if let Some((position, element)) = collector.zip(shape.variadic()) {
+        types.insert(position, element);
     }
+    let conventions: Vec<Option<ArgConvention>> = (shape.operands.parameters.iter())
+        .map(|parameter| parameter.convention)
+        .collect();
+    let parameters = ty
+        .generic_func(ctx)
+        .map_or_default(|generic| explicit_parameter_names(ctx, &generic));
+    let form = HandleForm(ctx);
+    let signature = SignatureKey::of(&form, &types, None)
+        .with_kw_variadic(&form, shape.kw_variadic().as_ref())
+        .with_keyword_names(keyword_names)
+        .with_owned_params(&conventions)
+        .with_parameter_names(parameters.iter().map(String::as_str));
+    Some(mojito_symbol::symbol::function_symbol(name, &signature))
 }
 
 /// The lowered symbol of an overloaded method/constructor resolution, likewise
@@ -389,60 +393,57 @@ pub(super) fn method_parts_symbol(
 /// `Self` annotation. Pass `None` for abstract trait dispatch, whose `sig`
 /// parameters retain the abstract `Self` and already spell `Self`.
 pub(super) fn method_lowered_name(
+    ctx: &Context,
     type_name: &str,
     method: &str,
     sig: &MethodSig,
-    self_ty: Option<&Ty>,
+    self_ty: Option<AstType>,
 ) -> String {
+    let handle = |ty: &Option<TableType>| ty.as_ref().map(|ty| ty.handle().0);
+    let mut types: Vec<TypeHandle> = (sig.param_handles(ctx).into_iter())
+        .map(TypeHandle::from)
+        .collect();
     // The variadic element participates in overload identity at its declared
     // position (the symbol walks parameters in source order).
-    let mut signature_types: Vec<&Ty> = sig.value_types().collect();
-    if let Some(element) = sig.variadic.as_ref() {
-        let index = sig
-            .variadic_index
-            .unwrap_or(signature_types.len())
-            .min(signature_types.len());
-        signature_types.insert(index, element.ty());
+    if let Some(element) = handle(&sig.variadic) {
+        let index = sig.variadic_index.unwrap_or(types.len()).min(types.len());
+        types.insert(index, element);
     }
-    let keyword_names = match sig.keyword_only {
-        Some(index) => sig.names[index..].to_vec(),
-        None => Vec::new(),
-    };
-    method_parts_symbol(
-        type_name,
-        method,
-        SignatureParts {
-            types: signature_types,
-            kw_variadic: sig.kw_variadic.as_ref().map(TableType::ty),
-            keyword_names,
-            decls: &sig.decls(),
-            custom_receiver: sig.custom_self.as_ref().map(TableType::ty),
-            generated: sig.generated,
-        },
-        self_ty,
-        sig.has_self,
-        sig.self_convention,
-    )
+    let keyword_names = sig
+        .keyword_only
+        .map_or_default(|index| sig.names[index..].to_vec());
+    let parameters = explicit_parameter_names(ctx, &sig.declared.generator(ctx));
+    let self_ty = self_ty.map(TypeHandle::from);
+    let form = HandleForm(ctx);
+    let signature = SignatureKey::of(&form, &types, self_ty.as_ref())
+        .with_kw_variadic(&form, handle(&sig.kw_variadic).as_ref())
+        .with_keyword_names(keyword_names)
+        .with_parameter_names(parameters.iter().map(String::as_str))
+        .with_custom_receiver(&form, handle(&sig.custom_self).as_ref(), self_ty.as_ref())
+        .with_generated(sig.generated);
+    if !mojito_symbol::symbol::receiver_overloaded_method(method) {
+        mojito_symbol::symbol::method_symbol(type_name, method, &signature)
+    } else if sig.has_self {
+        mojito_symbol::symbol::receiver_method_symbol(
+            type_name,
+            method,
+            sig.self_convention,
+            &signature,
+        )
+    } else {
+        mojito_symbol::symbol::static_method_symbol(type_name, method, &signature)
+    }
 }
 
 /// The names a call may bind in brackets, as the declaration side spells
-/// them (a pack's with its leading `*`): every argument binder
-/// ([`ParamDecl::argument_binders`]) after the `//` infer-only marker.
-pub(super) fn explicit_parameter_names(decls: &[ParamDecl]) -> impl Iterator<Item = &str> {
-    ParamDecl::argument_binders(decls)
-        .filter(|decl| {
-            !matches!(
-                decl,
-                ParamDecl::Type {
-                    infer_only: true,
-                    ..
-                } | ParamDecl::Value {
-                    infer_only: true,
-                    ..
-                }
-            )
-        })
-        .map(ParamDecl::name)
+/// them (a pack's with its leading `*`): every parameter of `declared` a call
+/// binds by position after the `//` infer-only marker.
+pub(super) fn explicit_parameter_names(ctx: &Context, declared: &GeneratorType) -> Vec<String> {
+    DeclaredParams::new(ctx, declared)
+        .arguments_params()
+        .filter(|param| !param.infer_only())
+        .map(|param| param.pog.name.clone())
+        .collect()
 }
 
 /// The lowered symbol of registered method `sig` of `type_name`, which a call
@@ -452,13 +453,14 @@ pub(super) fn explicit_parameter_names(decls: &[ParamDecl]) -> impl Iterator<Ite
 /// signatures do not decide it: a stub an own member suppressed counts in the
 /// set and registers nothing.
 pub(super) fn selected_method_symbol(
+    ctx: &Context,
     type_name: &str,
     method: &str,
     sig: &MethodSig,
-    self_ty: Option<&Ty>,
+    self_ty: Option<AstType>,
 ) -> String {
     if sig.overload.is_some() {
-        method_lowered_name(type_name, method, sig, self_ty)
+        method_lowered_name(ctx, type_name, method, sig, self_ty)
     } else {
         format!("{type_name}.{method}")
     }
@@ -942,28 +944,22 @@ pub(super) fn select_callable_overload(
     Ok((ret, target, index, error))
 }
 
-/// Whether each regular parameter of a callable is owned (`var`).
-pub(super) fn owned_parameters(ty: &Ty) -> Vec<bool> {
-    ty.callable().map_or_else(Vec::new, |func| {
-        func.conventions
-            .iter()
-            .map(|convention| matches!(convention, Some(ArgConvention::Var)))
-            .collect()
-    })
+/// Whether each regular parameter of a callee is owned (`var`).
+pub(super) fn owned_parameters(callee: &CalleeSignature) -> Vec<bool> {
+    (callee.parameters.iter())
+        .map(|parameter| parameter.convention == Some(ArgConvention::Var))
+        .collect()
 }
 
-/// Per regular parameter of `callable`, whether the call's argument for it
-/// hands over a value the callee may own: an explicit transfer `x^` or an
-/// rvalue. A place argument is only borrowed or copied, and an unsupplied
-/// parameter supplies nothing.
+/// Per regular parameter of a callee, by its `names`, whether the call's
+/// argument for it hands over a value the callee may own: an explicit transfer
+/// `x^` or an rvalue. A place argument is only borrowed or copied, and an
+/// unsupplied parameter supplies nothing.
 pub(super) fn owned_arguments(
-    callable: &Ty,
+    names: &[String],
     args: &[Expr],
     kwargs: &[mojito_ast::ast::KwArg],
 ) -> Vec<bool> {
-    let Some(FuncTy { names, .. }) = callable.callable() else {
-        return Vec::new();
-    };
     names
         .iter()
         .enumerate()

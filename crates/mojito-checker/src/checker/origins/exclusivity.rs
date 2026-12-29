@@ -232,13 +232,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn generic_collected_arguments<'a>(
         &'a self,
         callee: (&str, Option<ArgConvention>),
-        element: Option<&Ty>,
+        element: Option<AstType>,
         positions: &[usize],
         args: &'a [Expr],
-        resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
+        resolve: impl Fn(AstType) -> Result<AstType, TypeError>,
     ) -> Result<CollectedArguments<'a>, TypeError> {
-        let element = self.optional_handle(element)?;
-        let resolve = |element| self.type_handle(&resolve(&self.held_type(element)?)?);
         let elements = self.gathered_elements(element, positions, args, resolve)?;
         Ok(self.collected_arguments(callee, elements))
     }
@@ -674,37 +672,36 @@ impl Checker<'_> {
         // An origin whose `mut=` binder the instance closes to `False` is
         // only read (`Span[False, T, o]`), whatever its place lends; any
         // other is judged by its place.
-        let read_through = |binder: &mojito_types::param_expr::ParamId| {
-            ParamDecl::aligned_pairs(info.params.decls(), &applied.args).any(
-                |(candidate, argument)| {
-                    candidate.id() == binder
-                        && matches!(argument, PayloadTyArg::Val(value)
-                            if truth(self.ctx, *value) == Some(false))
-                },
-            )
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let read_through = |origin: &DeclaredParam<'_>| {
+            let Some(mutability) = params.governing_mutability(self.ctx, origin) else {
+                return false;
+            };
+            (params.aligned(&applied.args).into_iter()).any(|(candidate, argument)| {
+                candidate.id() == mutability.id()
+                    && matches!(argument, PayloadTyArg::Val(value)
+                        if truth(self.ctx, *value) == Some(false))
+            })
         };
         let origins = applied.args.iter().filter_map(|argument| match argument {
             PayloadTyArg::Origin { origin, .. } => Some(*origin),
             PayloadTyArg::Ty(_) | PayloadTyArg::Val(_) => None,
         });
-        for ((_, decl), origin) in info.origin_decls().zip(origins) {
-            if decl.is_origin_set() {
+        let declared = (params.params().iter()).filter(|param| param.is_origin());
+        for (param, origin) in declared.zip(origins) {
+            let is_set = param.is_origin_set(self.ctx);
+            if is_set {
                 access.holds_sets |= slots == CarriedSlots::Declared;
             }
-            if decl.is_origin_set() != (slots == CarriedSlots::Sets) {
+            if is_set != (slots == CarriedSlots::Sets) {
                 continue;
             }
-            let mutable = match decl {
-                _ if read_only => Some(false),
-                ParamDecl::Origin {
-                    mutability: mojito_types::types::OriginMutability::Fixed(fixed),
-                    ..
-                } => Some(*fixed),
-                ParamDecl::Origin {
-                    mutability: mojito_types::types::OriginMutability::Binder(binder),
-                    ..
-                } if read_through(&binder.id) => Some(false),
-                _ => None,
+            let fixed = || param.declared_mutability(self.ctx)?.known();
+            let mutable = if read_only {
+                Some(false)
+            } else {
+                fixed().or_else(|| read_through(param).then_some(false))
             };
             self.record_origin_places(access, origin, mutable);
         }

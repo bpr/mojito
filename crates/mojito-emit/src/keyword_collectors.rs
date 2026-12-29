@@ -15,6 +15,7 @@
 //! (`call.variadic.unbound`) is refused.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::lit::types::OriginMutSlot;
 use pliron::context::Context;
 use pliron::op::Op;
@@ -31,7 +32,6 @@ use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 
 use crate::call_defaults::{DefaultBindings, constructed_arguments};
-use crate::call_shape::CallShape;
 use crate::collector_rules::keyword_collector_type;
 use crate::emitter::{EmitError, Emitter};
 

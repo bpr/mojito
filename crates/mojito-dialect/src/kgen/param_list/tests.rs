@@ -320,6 +320,23 @@ fn a_list_is_renumbered_extended_and_reowned() {
     assert_eq!(reowned, list(&ctx, &reown_generic_signature(&own, "g").0));
 }
 
+/// The parameters of two declarations, a pack and its list among them, become
+/// one declaration's by their positions.
+#[test]
+fn parameters_of_two_declarations_become_one_s() {
+    let ctx = context();
+    let mut decls = vec![type_param(0, "T", false)];
+    ParamDecl::push_value_pack(&mut decls, value_param(1, "*vs", Ty::int()));
+    let mut own = value_param(0, "n", param_type(1, "T"));
+    if let ParamDecl::Value { id, .. } = &mut own {
+        *id = ParamId::new("g", 0);
+    }
+    decls.push(own);
+    let owned = (list(&ctx, &decls).owned_at(&ctx, "h")).expect("renames");
+    let (checked, _) = mojito_types::types::reown_as_own_parameters(&decls, "h");
+    assert_eq!(owned, list(&ctx, &checked));
+}
+
 #[test]
 fn a_closed_signature_names_its_parameters_by_position() {
     let ctx = context();

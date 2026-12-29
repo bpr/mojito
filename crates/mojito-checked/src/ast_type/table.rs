@@ -8,6 +8,7 @@
 
 use std::cell::Ref;
 
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType};
@@ -131,7 +132,7 @@ impl TableParams {
     }
 
     /// The generator [`Self::handle`] is, whose parameters
-    /// [`DeclaredParams`](mojito_dialect::kgen::declared_params::DeclaredParams)
+    /// [`DeclaredParams`]
     /// reads.
     ///
     /// # Panics
@@ -150,6 +151,12 @@ impl TableParams {
         ParamList::of(&self.generator(ctx))
     }
 
+    /// The list as a checked fact records it, absent for no parameters.
+    #[must_use]
+    pub fn recorded(&self) -> Option<AstType> {
+        (!self.is_empty()).then_some(self.handle)
+    }
+
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.decls.is_empty()
@@ -158,6 +165,21 @@ impl TableParams {
     #[must_use]
     pub const fn len(&self) -> usize {
         self.decls.len()
+    }
+
+    /// Whether a call binds a parameter of the list by position
+    /// ([`DeclaredParam::is_argument`]).
+    #[must_use]
+    pub fn takes_arguments(&self, ctx: &Context) -> bool {
+        let params = self.generator(ctx);
+        (DeclaredParams::new(ctx, &params).params().iter()).any(DeclaredParam::is_argument)
+    }
+
+    /// Whether the list declares an origin, or a set of them.
+    #[must_use]
+    pub fn declares_origins(&self, ctx: &Context) -> bool {
+        let params = self.generator(ctx);
+        (DeclaredParams::new(ctx, &params).params().iter()).any(DeclaredParam::is_origin)
     }
 
     /// The list as the check's rules over a `ParamDecl` read it.

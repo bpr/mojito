@@ -58,6 +58,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
@@ -84,7 +85,6 @@ use mojito_dialect::variadic_list::{
 };
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::CallShape;
 use crate::collector_rules::{
     CollectorKind, Concatenation, Segment, collector_kind, converted_pack_type, kept_order,
     pack_value_type, reference_pack_type,

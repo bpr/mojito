@@ -283,7 +283,7 @@ mod tests {
             captures: Vec::new(),
             reference_result: None,
             parameter_arguments: Vec::new(),
-            param_decls: Vec::new(),
+            param_decls: None,
             instantiated_args: Vec::new(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: None,

@@ -416,15 +416,34 @@ impl ParamList {
     /// conformer gets for its default this way
     /// (`replaceIndexRefsWithNamedRefs`).
     pub fn owned_by(&self, ctx: &Context, owner: &str) -> Result<(Self, Renaming), ParamError> {
-        let renaming = Renaming::new(self.0.decls.iter().map(|decl| {
-            let (own, slot) = decl.id();
-            let renamed = Renamed::Declared((owner.to_string(), slot));
-            ((own.to_string(), slot), renamed)
+        self.moved(ctx, |_, slot| (owner.to_string(), slot))
+    }
+
+    /// Each parameter owned by the declaration `owner` instead, in the slot of
+    /// its position, as a function declares the parameters of the declarations
+    /// it is moved out of. A reference to one is moved with it.
+    pub fn owned_at(&self, ctx: &Context, owner: &str) -> Result<Self, ParamError> {
+        self.moved(ctx, |position, _| (owner.to_string(), position))
+            .map(|(owned, _)| owned)
+    }
+
+    /// Each parameter at the identity `moved` gives its position and its slot,
+    /// with the renaming that moves a reference to one.
+    fn moved(
+        &self,
+        ctx: &Context,
+        moved: impl Fn(u64, u64) -> Identity,
+    ) -> Result<(Self, Renaming), ParamError> {
+        let moved: Vec<Identity> = (self.0.decls.iter().zip(0..))
+            .map(|(decl, position)| moved(position, decl.id().1))
+            .collect();
+        let renaming = Renaming::new(self.0.decls.iter().zip(&moved).map(|(decl, moved)| {
+            let (owner, slot) = decl.id();
+            ((owner.to_string(), slot), Renamed::Declared(moved.clone()))
         }));
         let mut owned = renaming.signature(ctx, &self.0)?;
-        for decl in &mut owned.decls {
-            let slot = decl.id().1;
-            decl.set_id((owner.to_string(), slot));
+        for (decl, moved) in owned.decls.iter_mut().zip(moved) {
+            decl.set_id(moved);
         }
         Ok((Self(owned), renaming))
     }

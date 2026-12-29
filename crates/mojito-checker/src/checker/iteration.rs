@@ -480,7 +480,13 @@ impl Checker<'_> {
                         borrowed_origin: None,
                         yield_interior: Vec::new(),
                         source_retained: true,
-                        prepare: method_lowered_name(TRAIT_DISPATCH, "__iter__", &iter, None),
+                        prepare: method_lowered_name(
+                            self.ctx,
+                            TRAIT_DISPATCH,
+                            "__iter__",
+                            &iter,
+                            None,
+                        ),
                         prepare_raises: None,
                         prepare_receiver: (!owned && self.memory_only(self.asked(ty)))
                             .then_some(OriginMutSlot::Known(false)),
@@ -489,6 +495,7 @@ impl Checker<'_> {
                         prepare_instantiated_args: self.argument_handles(&iter_arguments)?,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(
+                                self.ctx,
                                 TRAIT_DISPATCH,
                                 "__next__",
                                 &next,
@@ -501,7 +508,7 @@ impl Checker<'_> {
                                 mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference,
                             ),
                             refined_bound: self.recorded_selecting_bound(&iterator_ty, next_bound),
-                            param_decls: Vec::new(),
+                            param_decls: None,
                             instantiated_args: Vec::new(),
                         }),
                         iterator_ty: self.type_handle(&iterator_ty)?,
@@ -868,7 +875,7 @@ impl Checker<'_> {
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
         let reference_result = (signature
-            .references_at(&self.seam, info.params.decls(), receiver_arguments)
+            .references_at(&self.seam, &info.params, receiver_arguments)
             .ok()?)
         .receiver_result(self.ctx)
         .map(|reference| {
@@ -876,7 +883,7 @@ impl Checker<'_> {
                 &self.seam,
                 &reference,
                 self.asked(&referent),
-                (info.params.decls(), &semantic_arguments),
+                (&info.params, &semantic_arguments),
                 &info.instance_origin_bindings(&self.seam, receiver_arguments)?,
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
                 &|origin| self.rooted_binder_mutability(origin),
@@ -1031,7 +1038,7 @@ impl Checker<'_> {
                 Ok(self.resolve_assoc_ty(self.substitute_self(ret, subject)))
             })
         };
-        let Some(receiver) = receiver.filter(|_| !iter.declared.decls().is_empty()) else {
+        let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty()) else {
             return (declared(), Vec::new());
         };
         let Ok(instantiated) = self.instantiate_method_generics(
@@ -1146,7 +1153,7 @@ impl Checker<'_> {
 /// arguments are erased from checked identity, so the declaration decides: an
 /// `Origin`/`OriginSet` parameter, or a reference or pointer field.
 fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
-    info.params.decls().iter().any(ParamDecl::is_origin)
+    info.params.declares_origins(ctx)
         || info
             .fields
             .iter()
@@ -1163,7 +1170,7 @@ fn instantiate_iterator_reference(
     seam: &Seam<'_>,
     declared: &RefType,
     referent: AstType,
-    (decls, arguments): (&[ParamDecl], &[TyArg]),
+    (params, arguments): (&TableParams, &[TyArg]),
     receiver_tail: &HashMap<OriginParamId, OriginKey>,
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
@@ -1174,7 +1181,7 @@ fn instantiate_iterator_reference(
     let mutability = if slot.known().is_some() {
         slot
     } else if let Some(binder) = mutability_binder(seam, &slot) {
-        match iterator_mutability_argument(seam, decls, arguments, &binder)? {
+        match iterator_mutability_argument(seam, params, arguments, &binder)? {
             Some(mutability) => mutability,
             None => rooted_mutability(origin).unwrap_or(OriginMutSlot::Known(false)),
         }
@@ -1223,7 +1230,7 @@ fn iterator_result_origin(
     }
 }
 
-/// The mutability the iterator's `Bool` binder `binder`, of its list `decls`,
+/// The mutability the iterator's `Bool` binder `binder`, of its list `params`,
 /// takes: its argument's, a `Bool` or a caller binder's read, else the only
 /// closed `Bool` among `arguments`.
 ///
@@ -1232,13 +1239,13 @@ fn iterator_result_origin(
 /// What [`Seam`] refuses.
 fn iterator_mutability_argument(
     seam: &Seam<'_>,
-    decls: &[ParamDecl],
+    params: &TableParams,
     arguments: &[TyArg],
     binder: &ParamRef,
 ) -> Result<Option<OriginMutSlot>, String> {
-    if let Some(argument) = decls
-        .iter()
-        .position(|decl| *decl.id() == binder.id)
+    let params = params.generator(seam.ctx());
+    if let Some(argument) = (DeclaredParams::new(seam.ctx(), &params).params().iter())
+        .position(|param| param.param_id() == binder.id)
         .and_then(|index| arguments.get(index))
         .and_then(TyArg::as_expr)
         && let Some(mutability) = reference_mutability(seam.ctx(), seam.key(argument)?)
@@ -1264,10 +1271,9 @@ fn lies_within(ctx: &Context, place: OriginKey, source: OriginKey) -> bool {
 /// The declared compile-time parameter list an iterator-protocol call
 /// carries beside its solved `arguments`: `signature`'s, when the call
 /// solved it.
-fn declared_call_list(signature: &MethodSig, arguments: &[TyArg]) -> Vec<ParamDecl> {
-    if arguments.is_empty() {
-        Vec::new()
-    } else {
-        signature.declared.decls().to_vec()
-    }
+fn declared_call_list(signature: &MethodSig, arguments: &[TyArg]) -> Option<AstType> {
+    signature
+        .declared
+        .recorded()
+        .filter(|_| !arguments.is_empty())
 }

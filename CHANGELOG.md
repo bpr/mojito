@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call reads its callee's function type and parameter list as the dialects hold
+  them (R3773), as upstream's parser does, where it read a Rust `FuncTy` and a list
+  of `ParamDecl`s. The facts a call records hold the list's generator too, in
+  package format 377. No program's output changes.
+  `mojito_emit::call_shape::CallShape` is `mojito_dialect::call_contract::CallShape`.
+  `symbol::VariadicKey`, `SignatureKey::from_tys_with_self`,
+  `Ty::update_callable`, and `ParamDecl::origin_arguments` are removed.
+
 - A declaration's parameter list is built as the generator the dialects hold
   (R3750), parameter by parameter, as upstream's `TypeCheckedParamList` is, where
   it was a list of Rust values converted once complete. The checked program and

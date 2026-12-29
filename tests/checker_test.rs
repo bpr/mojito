@@ -1,5 +1,6 @@
 use mojito::ast_type::{AstType, Seam};
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect::kgen::types::GeneratorType;
 use mojito::dialect::lit::origin::{
     OriginPayload, PayloadSeg, PayloadTag, place_parts, places, uncast,
 };
@@ -4147,12 +4148,16 @@ fn closure_uses(source: &str, name: &str) -> Vec<Vec<String>> {
                     .as_ref()
                     .and_then(|storage| storage.uses.as_ref())
                     .expect("the check recorded the closure's uses");
-                Some(
-                    uses.binders
+                let binders = uses
+                    .binders
+                    .and_then(|list| list.dyn_cast::<GeneratorType>(program.context()));
+                Some(binders.map_or_default(|list| {
+                    list.params
+                        .pogs
                         .iter()
-                        .map(|binder| binder.name().to_string())
-                        .collect(),
-                )
+                        .map(|pog| pog.name.clone())
+                        .collect()
+                }))
             }
             _ => None,
         })

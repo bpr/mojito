@@ -25,8 +25,8 @@ use pliron::context::Context;
 use pliron::uniqued_any::Uniqued;
 
 use super::{
-    ArgConvention, FuncTy, HashMap, MethodSig, ParamDecl, bind_origin_operands, rebase_self_origin,
-    substitute_origin_params, try_substitute_origin_params,
+    ArgConvention, CalleeType, HashMap, MethodSig, TableParams, bind_origin_operands,
+    rebase_self_origin, substitute_origin_params, try_substitute_origin_params,
 };
 
 /// One argument of a callee.
@@ -71,35 +71,31 @@ pub(in crate::checker) struct CallReferences {
 }
 
 impl CallReferences {
-    /// Those of the function type `func` over the parameters `decls`
+    /// Those of the function type `callee` over the parameters `params`
     /// ([`Self::of_signature`]).
     ///
     /// # Errors
     ///
-    /// What [`Seam`] and `bound` refuse.
+    /// What `bound` refuses.
     pub(in crate::checker) fn of(
-        seam: &Seam<'_>,
-        func: &FuncTy,
-        decls: &[ParamDecl],
+        ctx: &Context,
+        callee: &CalleeType,
+        params: &TableParams,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
     ) -> Result<Self, String> {
-        let arguments = (0..func.params.len())
-            .map(|at| {
-                let reference = func.ref_argument(at).map(|held| seam.held_ref(held));
-                let convention = func.conventions.get(at).copied().flatten();
-                Ok((reference.transpose()?, convention))
-            })
-            .collect::<Result<_, String>>()?;
+        let arguments = (callee.conventions.iter().enumerate())
+            .map(|(at, convention)| (callee.ref_argument(ctx, at), *convention))
+            .collect();
         Self::of_signature(
-            seam.ctx(),
+            ctx,
             &Signature {
                 receiver: None,
                 arguments,
-                result: (func.ref_result().map(|held| seam.held_ref(held))).transpose()?,
-                names: &func.names,
-                decls,
-                implicit_origins: func.implicit_origins,
+                result: callee.ref_result(ctx),
+                names: &callee.shape.names,
+                params,
+                implicit_origins: callee.implicit_origins,
             },
             open,
             bound,
@@ -132,7 +128,7 @@ impl CallReferences {
                 arguments,
                 result: sig.ref_result(ctx),
                 names: &sig.names,
-                decls: sig.declared.decls(),
+                params: &sig.declared,
                 implicit_origins: sig.implicit_origins,
             },
             open,
@@ -407,7 +403,7 @@ impl CallReferences {
             };
             let id = OriginParamId(*id);
             let infers = signature
-                .bare_reference(id)
+                .bare_reference(ctx, id)
                 .map_or_else(|| open(id), |owner| owner == *argument);
             if infers {
                 let origin = references.implicit(ctx);
@@ -427,7 +423,7 @@ impl CallReferences {
                 },
                 |index| implicit_origin(ctx, index),
             );
-        let bound = |id| match signature.bare_reference(id) {
+        let bound = |id| match signature.bare_reference(ctx, id) {
             Some(_) => Ok(None),
             None => bound(id),
         };
@@ -601,19 +597,17 @@ struct Signature<'s> {
     arguments: Vec<(Option<RefType>, Option<ArgConvention>)>,
     result: Option<RefType>,
     names: &'s [String],
-    decls: &'s [ParamDecl],
+    params: &'s TableParams,
     implicit_origins: u32,
 }
 
 impl Signature<'_> {
     /// The bare `ref` argument the origin parameter `id` is the implicit one
     /// of (`x_is_origin`).
-    fn bare_reference(&self, id: OriginParamId) -> Option<CalleeArgument> {
-        let decl = self
-            .decls
-            .iter()
-            .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))?;
-        let owner = mojito_ast::ast::ref_binder_owner(decl.name())?;
+    fn bare_reference(&self, ctx: &Context, id: OriginParamId) -> Option<CalleeArgument> {
+        let params = self.params.generator(ctx);
+        let params = DeclaredParams::new(ctx, &params);
+        let owner = mojito_ast::ast::ref_binder_owner(&params.origin(id.0)?.pog.name)?;
         (self.names.iter())
             .position(|name| name == owner)
             .map(CalleeArgument::Regular)

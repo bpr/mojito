@@ -1380,19 +1380,6 @@ impl Ty {
         }
     }
 
-    /// Rewrite the signature of a function type, generic or not, by `edit`.
-    pub fn update_callable(&mut self, edit: impl FnOnce(&mut FuncTy)) {
-        self.update(|kind| match kind {
-            TyKind::Func(func) => edit(func),
-            TyKind::Generator(generator) => generator.body.update(|body| {
-                if let TyKind::Func(func) = body {
-                    edit(func);
-                }
-            }),
-            _ => {}
-        });
-    }
-
     /// Whether this is a function type, generic or not.
     pub fn is_function(&self) -> bool {
         self.callable().is_some()
@@ -4782,17 +4769,6 @@ impl ParamDecl {
                     .iter()
                     .filter(move |argument| declares_origins || !argument.is_origin_argument()),
             )
-    }
-
-    /// The origins among an instance's `arguments`, in declared order (none
-    /// for an erased spelling, which carries none).
-    pub fn origin_arguments(
-        arguments: &[TyArg],
-    ) -> impl Iterator<Item = &crate::origin::Origin> + '_ {
-        arguments.iter().filter_map(|argument| match argument {
-            TyArg::Origin(origin, ..) => Some(origin),
-            _ => None,
-        })
     }
 
     /// Each origin binder of `decls` paired with the origin an instance's

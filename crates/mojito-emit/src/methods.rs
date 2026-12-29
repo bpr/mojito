@@ -55,10 +55,9 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::{lends_receiver_immutably, passes_receiver};
-use mojito_dialect::call_contract::{CalleeSignature, method_witness};
-use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::call_contract::{CallShape, CalleeSignature, method_witness, no_binders};
 use mojito_dialect::kgen::param::domain::declared_struct;
-use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
@@ -79,7 +78,7 @@ use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::symbol_ref::SymbolRef;
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::{CallShape, resolve_callee};
+use crate::call_shape::resolve_callee;
 use crate::calls::{
     AwaitedStart, CallSetup, CallTail, CallTarget, FunctionCall, child, raise_conversion,
     unnamed_param_args, written,
@@ -288,7 +287,7 @@ impl Emitter<'_> {
             .op
             .call_arguments()
             .map_or(&[][..], |(_, keywords)| keywords);
-        let arguments = if contract.param_decls.is_empty() {
+        let arguments = if contract.param_decls.is_none() {
             Vec::new()
         } else {
             instantiated_args(node)
@@ -363,7 +362,7 @@ impl Emitter<'_> {
             (receiver_value, filled.placed.len(), spread),
             ty,
         )?;
-        target.set_param_args(method_param_args(node));
+        target.set_param_args(method_param_args(ctx, node));
         let location = node.location();
         let dest = self.fresh(&location, None);
         let invalidations: Vec<_> = self
@@ -875,7 +874,7 @@ impl Emitter<'_> {
         (receiver, count, spread): (Value, usize, Option<usize>),
         ty: TypeHandle,
     ) -> Result<CallTarget, EmitError> {
-        let arguments = if contract.param_decls.is_empty() {
+        let arguments = if contract.param_decls.is_none() {
             &[]
         } else {
             arguments
@@ -1095,8 +1094,7 @@ impl Emitter<'_> {
             result_adapter: PayloadResultAdapter::import(adapter.as_deref()),
             recv_writes: receiver_writes(contract),
             receiver_convention: OptionalConvention::import(contract.receiver_convention),
-            param_decls: import_generator(ctx, &contract.param_decls, NoneType::get(ctx).into())
-                .map_err(|error| self.failed(&error))?,
+            param_decls: (contract.param_decls).map_or_else(|| no_binders(ctx), |list| list.0),
             instantiated_args: arguments.to_vec(),
             spread: import_spread(spread).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
@@ -1123,8 +1121,8 @@ impl Emitter<'_> {
             let Some(target) = node.op.callable_target() else {
                 return self.refuse("method.unresolved");
             };
-            let param_args = method_param_args(node);
-            let arguments = if declares_parameters(node) {
+            let param_args = method_param_args(ctx, node);
+            let arguments = if declares_parameters(ctx, node) {
                 instantiated_args(node)
             } else {
                 Vec::new()
@@ -1205,12 +1203,12 @@ impl Emitter<'_> {
             closure: None,
             keywords: kwargs.to_vec(),
             copies: false,
-            arguments: if contract.param_decls.is_empty() {
+            arguments: if contract.param_decls.is_none() {
                 Vec::new()
             } else {
                 instantiated_args(node)
             },
-            param_args: method_param_args(node),
+            param_args: method_param_args(ctx, node),
             receiver: self.static_receiver(ctx, receiver),
             result,
             anchors: anchors_call_arguments(node),
@@ -1748,9 +1746,9 @@ pub fn lends_mutably(ctx: &Context, ty: TypeHandle) -> bool {
 /// The compile-time parameters method call `node` is spelled at: none for a
 /// call inferring them all, or for one of a per-call clone, which declares
 /// none.
-fn method_param_args(node: &CheckedExpr) -> Vec<PayloadParamArg> {
+fn method_param_args(ctx: &Context, node: &CheckedExpr) -> Vec<PayloadParamArg> {
     match &node.op {
-        CheckedOp::Invoke { param_args, .. } if declares_parameters(node) => {
+        CheckedOp::Invoke { param_args, .. } if declares_parameters(ctx, node) => {
             unnamed_param_args(param_args)
         }
         _ => Vec::new(),
@@ -1759,11 +1757,11 @@ fn method_param_args(node: &CheckedExpr) -> Vec<PayloadParamArg> {
 
 /// Whether the method call `node` calls at explicit compile-time
 /// parameters declares any, which a per-call clone does not.
-fn declares_parameters(node: &CheckedExpr) -> bool {
+fn declares_parameters(ctx: &Context, node: &CheckedExpr) -> bool {
     node.op
         .callee()
-        .and_then(|callee| callee.param_decls.as_ref())
-        .is_some_and(|decls| !decls.is_empty())
+        .and_then(|callee| callee.param_decls?.dyn_cast::<GeneratorType>(ctx))
+        .is_some_and(|list| !list.decls.is_empty())
 }
 
 /// How a method takes its receiver by address: as mutable as

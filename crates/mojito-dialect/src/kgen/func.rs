@@ -26,6 +26,7 @@
 //!
 //! Import refuses a shape the type does not keep.
 
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
@@ -47,7 +48,7 @@ use crate::kgen::param::{PayloadBinder, import_key};
 use crate::lit::origin::origin_type;
 use crate::lit::signature::FnOriginMetadata;
 use crate::lit::types::{OriginSetType, TraitType};
-use crate::types::{import_ty_args, import_type};
+use crate::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -121,6 +122,40 @@ impl PayloadConvention {
                 return input_err_noloc!("`byref_error` is the implicit error argument's alone");
             }
         })
+    }
+}
+
+impl FuncType {
+    /// The function type with each type of its signature rewritten by `f`: the
+    /// arguments, collectors and a typed `raises` among them, then the result,
+    /// then the types a declared default's function is applied to.
+    ///
+    /// Its environment and the origins it captures are kept.
+    pub fn try_map_types<E>(
+        &self,
+        ctx: &Context,
+        mut f: impl FnMut(TypeHandle) -> std::result::Result<TypeHandle, E>,
+    ) -> std::result::Result<TypeHandle, E> {
+        let mut map = |types: Vec<TypeHandle>| types.into_iter().map(&mut f).collect();
+        let values = match dyn_cast::<FunctionType>(ctx, self.values) {
+            Some(values) => {
+                let inputs = map(values.arg_types())?;
+                let results: std::result::Result<_, E> = map(values.res_types());
+                FunctionType::get(ctx, inputs, results?).into()
+            }
+            None => self.values,
+        };
+        let mut args = self.args.clone();
+        for pog in &mut args.pogs {
+            if let PogDefault::Declared { arguments, .. } = &mut pog.default {
+                for argument in arguments {
+                    if let PayloadTyArg::Ty(ty) = argument {
+                        *ty = f(*ty)?;
+                    }
+                }
+            }
+        }
+        Ok(Self::get(ctx, values, self.metadata.clone(), args).into())
     }
 }
 

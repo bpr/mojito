@@ -35,7 +35,7 @@ use crate::kgen::types::{self as kgen, FuncType, GeneratorType, ParamType, Param
 use crate::lit::types::{self as lit, MetaType, RefPackType, RefType, TraitType};
 use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{holds_reference, pointer_struct};
-use crate::type_facts::erase_origins;
+use crate::type_facts::{erase_origin_arguments, erase_origins};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 
 /// The name of the instance of `template` that `arguments` apply. An origin
@@ -111,8 +111,8 @@ pub fn callable_contract(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     isa::<FuncType>(ctx, generic.map_or(ty, |generic| generic.body)).then_some(ty)
 }
 
-/// The dialects' types and parameter values.
-struct HandleForm<'c>(&'c Context);
+/// The dialects' types and parameter values, as a symbol's key opens one.
+pub struct HandleForm<'c>(pub &'c Context);
 
 impl HandleForm<'_> {
     /// An open type list keys by its elements, as its closed tuple does, and
@@ -264,7 +264,8 @@ impl KeyForm for HandleForm<'_> {
     }
 
     fn is_receiver(&self, receiver: &TypeHandle, ty: &TypeHandle) -> bool {
-        receiver == ty || erase_origins(self.0, *receiver) == erase_origins(self.0, *ty)
+        receiver == ty
+            || erase_origin_arguments(self.0, *receiver) == erase_origin_arguments(self.0, *ty)
     }
 
     fn value_text(&self, value: &PayloadValue) -> String {

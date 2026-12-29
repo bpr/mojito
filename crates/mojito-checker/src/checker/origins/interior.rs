@@ -246,9 +246,10 @@ impl Checker<'_> {
         self.structs
             .get(applied.symbol.as_str())
             .and_then(|info| {
-                info.origin_decls()
+                let params = info.params.generator(self.ctx);
+                (DeclaredParams::new(self.ctx, &params).origin_numbers())
                     .zip(origins)
-                    .find(|((binder, _), _)| *binder == id)
+                    .find(|(binder, _)| *binder == id.0)
             })
             .and_then(|(_, origin)| cast_parts(self.ctx, origin))
             .is_some_and(|(_, mutability)| mutability == OriginMutSlot::Known(false))

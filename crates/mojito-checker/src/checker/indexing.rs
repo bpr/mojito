@@ -1348,6 +1348,7 @@ impl Checker<'_> {
                     method.arguments.is_empty() && *method.result_ty() == Ty::index()
                 })?;
                 Some(method_lowered_name(
+                    self.ctx,
                     "__trait_dispatch",
                     "__mlir_index__",
                     selected,
@@ -2080,7 +2081,7 @@ impl Checker<'_> {
         let collects = match self.nominal_struct(receiver) {
             Some(applied) => {
                 let name = applied.symbol.as_str();
-                let self_ty = self.held_self_instance(name);
+                let self_ty = self.self_instance_ty(name);
                 self.structs
                     .get(name)
                     .and_then(|info| info.methods.get(accessor))
@@ -2088,7 +2089,7 @@ impl Checker<'_> {
                     .flatten()
                     .any(|sig| {
                         sig.kw_variadic.is_some()
-                            && selected_method_symbol(name, accessor, sig, self_ty.as_ref())
+                            && selected_method_symbol(self.ctx, name, accessor, sig, self_ty)
                                 == contract.target
                     })
             }
@@ -2229,7 +2230,7 @@ impl Checker<'_> {
         .into_owned();
         let mut viable = Vec::new();
         for signature in constructors.iter().filter(|signature| {
-            signature.decls().is_empty()
+            !signature.declared.takes_arguments(self.ctx)
                 && signature.keyword_only.is_none_or(|first| first >= 3)
                 && mojito_symbol::symbol::is_slice_literal_constructor(
                     &signature.names,

@@ -17,6 +17,7 @@ mod signatures;
 
 use std::cell::RefCell;
 
+use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
 use mojito_dialect::kgen::param_list::ParamList;
@@ -148,6 +149,32 @@ impl<'c> Seam<'c> {
     pub fn declared(&self, list: AstType) -> Result<Vec<ParamDecl>, String> {
         let list = self.ty(list)?;
         Ok(list.generator_params().map_or_default(<[_]>::to_vec))
+    }
+
+    /// The parameters the function type `callee` declares, over nothing; none
+    /// for one that is not generic.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn callee_params(&self, callee: AstType) -> Result<TableParams, String> {
+        let Some(generic) = callee.generic_func(self.ctx) else {
+            return Ok(TableParams::empty(self.ctx));
+        };
+        self.recorded_params(Some(AstType(declared_binders(self.ctx, &generic))))
+    }
+
+    /// The parameters a checked fact records as `list`
+    /// ([`TableParams::recorded`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn recorded_params(&self, list: Option<AstType>) -> Result<TableParams, String> {
+        list.map_or_else(
+            || Ok(TableParams::empty(self.ctx)),
+            |list| Ok(TableParams::paired(list, self.declared(list)?)),
+        )
     }
 
     /// The struct `symbol` applied to `arguments`.

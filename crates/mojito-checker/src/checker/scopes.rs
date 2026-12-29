@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::FuncType;
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::RefType;
@@ -234,24 +235,26 @@ impl Checker<'_> {
         self.ref_bindings.contains(&owner)
     }
 
-    /// Bind every value parameter among `decls` at its declared type, a
+    /// Bind every value parameter among `params` at its declared type, a
     /// pack as its visible `ParameterList[T, vs.values]` or `TypeList[Tr,
     /// Ts.values]` binder.
     pub(super) fn declare_value_parameters(
         &mut self,
-        decls: &[ParamDecl],
+        params: &TableParams,
     ) -> Result<(), TypeError> {
-        decls.iter().try_for_each(|decl| match decl {
-            // A pack's list binder is read through its visible binder's type.
-            ParamDecl::Value { .. } if decl.is_pack_list() => Ok(()),
-            ParamDecl::Value { name, ty, .. } => {
-                self.declare_value_parameter(name.trim_start_matches('*'), self.type_handle(ty)?)
-            }
-            ParamDecl::Origin { name, .. } => decl.origin_value_ty().map_or(Ok(()), |ty| {
-                self.declare_value_parameter(name, self.type_handle(&ty)?)
-            }),
-            ParamDecl::Type { .. } => Ok(()),
-        })
+        let ctx = self.ctx;
+        let params = params.generator(ctx);
+        (DeclaredParams::new(ctx, &params).params().iter())
+            // A pack's list is read through its visible parameter's type.
+            .filter(|param| !param.is_pack_list())
+            .try_for_each(|param| {
+                let ty = match param.decl {
+                    DeclExtra::Value { .. } => param.input,
+                    DeclExtra::Origin { .. } => param.value_type(ctx),
+                    DeclExtra::Type { .. } => return Ok(()),
+                };
+                self.declare_value_parameter(param.pog.name.trim_start_matches('*'), AstType(ty))
+            })
     }
 
     /// Resolve a signature inside its own value scope, as upstream's
@@ -462,10 +465,9 @@ impl Checker<'_> {
                 if nested_scope {
                     return Err(TypeError::Unsupported("overloaded nested def".to_string()));
                 }
-                if declared
-                    .iter()
-                    .any(|candidate| same_callable_signature(self.ctx, candidate, added))
-                {
+                if declared.iter().any(|candidate| {
+                    same_callable_signature(self.ctx, candidate.handle(), added.handle())
+                }) {
                     return Err(TypeError::Redeclaration(name.to_string()));
                 }
                 let candidates = declared.iter().chain([added]).cloned().collect::<Vec<_>>();

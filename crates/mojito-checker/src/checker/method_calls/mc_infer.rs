@@ -38,11 +38,11 @@ impl Checker<'_> {
                 })
             })
             .flat_map(|(name, info)| {
-                let self_ty = self.instance_of(name, &info.self_arguments()).ok();
+                let self_ty = self.seam.applied(name, &info.self_arguments()).ok();
                 info.methods[method]
                     .iter()
                     .map(|signature| {
-                        selected_method_symbol(name, method, signature, self_ty.as_ref())
+                        selected_method_symbol(self.ctx, name, method, signature, self_ty)
                     })
                     .collect::<Vec<_>>()
             })
@@ -186,7 +186,7 @@ impl Checker<'_> {
         self.type_runtime_param_args(call.param_args, &resolved.bracket_attributes.source_order())?;
         if parameterized_syntax {
             self.record_at(span.clone()).parameterized_method_call =
-                Some(resolved.param_decls.decls().to_vec());
+                Some(resolved.param_decls.handle());
         }
         let boundary_before = self.call_boundary_snapshot(span, args, kwargs);
         self.record_selected_method_conversions(method, resolved, args, kwargs)?;

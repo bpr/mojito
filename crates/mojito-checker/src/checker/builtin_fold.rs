@@ -857,15 +857,12 @@ impl Checker<'_> {
             let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(owner, target)?;
             let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
             let overloads = self.structs.get(owner)?.methods.get(method)?;
-            let self_ty = self.held_self_instance(owner);
+            let self_ty = self.self_instance_ty(owner);
             overloads
                 .iter()
                 .find(|sig| {
                     mojito_symbol::symbol::overload_qualifier(&method_lowered_name(
-                        owner,
-                        method,
-                        sig,
-                        self_ty.as_ref(),
+                        self.ctx, owner, method, sig, self_ty,
                     )) == qualifier
                 })
                 .or_else(|| overloads.first().filter(|_| overloads.len() == 1))
@@ -877,24 +874,20 @@ impl Checker<'_> {
                 .map(|_| sig.variadic_index.unwrap_or(sig.arguments.len()));
         }
         let name = name?;
-        let callee = &match self.lookup_overloads(name) {
-            Some(candidates) => {
-                self.held_types(candidates)
-                    .ok()?
-                    .into_iter()
-                    .find(|candidate| {
-                        target.is_some()
-                            && callable_lowered_name(name, candidate).as_deref()
-                                == target.as_deref()
-                    })?
-            }
-            None => self.held_type(self.lookup(name)?).ok()?,
+        let callee = match self.lookup_overloads(name) {
+            Some(candidates) => candidates.into_iter().find(|candidate| {
+                target.is_some()
+                    && callable_lowered_name(self.ctx, name, *candidate).as_deref()
+                        == target.as_deref()
+            })?,
+            None => self.lookup(name)?,
         };
-        let function = callee.callable()?;
-        function.variadic.as_ref().map(|_| {
-            mojito_symbol::symbol::VariadicKey::from_callable(callee)
-                .map_or(function.params.len(), |collector| collector.position())
-        })
+        mojito_dialect::call_contract::CalleeSignature::of_value(
+            self.ctx,
+            &callee.callable(self.ctx)?,
+        )?
+        .layout
+        .variadic
     }
 
     /// The pin's rejection of a builtin body that its statements show: a

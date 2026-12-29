@@ -88,11 +88,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_call_through(
         &self,
         callee_name: &str,
-        callee_ty: &Ty,
+        callee: AstType,
         args: &[Expr],
     ) {
         use mojito_dialect::declaration::{CallThroughCallee, CallThroughEffect};
-        if callable_contract_ty(callee_ty).is_none() {
+        if callee.callable_contract(self.ctx).is_none() {
             return;
         }
         let Some((callee, param_owners, self_owner)) = ({
@@ -177,7 +177,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn apply_call_through_effects(
         &self,
         callee: &str,
-        callee_decls: &[mojito_types::types::ParamDecl],
+        declared: Option<&GeneratorType>,
         receiver: Option<&Expr>,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
@@ -206,9 +206,9 @@ impl Checker<'_> {
                         _ => None,
                     })
                 }
-                CallThroughCallee::ValueParam(decl_name) => {
-                    callable_value_argument(callee_decls, decl_name, param_args)
-                }
+                CallThroughCallee::ValueParam(decl_name) => declared.and_then(|declared| {
+                    callable_value_argument(self.ctx, declared, decl_name, param_args)
+                }),
             };
             let Some(concrete) = concrete else {
                 // An unnamed or defaulted callable actual stays permissive;

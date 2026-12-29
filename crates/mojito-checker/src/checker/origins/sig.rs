@@ -101,13 +101,14 @@ pub(in crate::checker) struct OriginApplication<'e> {
 /// space rather than one of its origins. Upstream classifies a
 /// specifier's operands by type: an `AddressSpace` value — spelled through
 /// the type (`AddressSpace.generic`, `AddressSpace(1)`, `.generic`), or a
-/// binder `decls` declares of type `AddressSpace` (`a`, `Self.a`) — is the
+/// binder `params` declares of type `AddressSpace` (`a`, `Self.a`) — is the
 /// address space, in any position; every other operand is an origin.
-pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDecl]) -> bool {
+fn is_address_space_operand(ctx: &Context, expr: &Expr, params: &DeclaredParams<'_>) -> bool {
     mojito_ast::ast::is_address_space_operand(expr, |name| {
-        decls.iter().any(|decl| {
-            matches!(decl, ParamDecl::Value { name: declared, ty, .. }
-                if declared == name && mojito_types::types::is_address_space(ty))
+        params.params().iter().any(|param| {
+            param.is_value()
+                && param.pog.name == name
+                && AstType(param.value_type(ctx)).is_address_space(ctx)
         })
     })
 }
@@ -117,17 +118,20 @@ pub(in crate::checker) fn is_address_space_operand(expr: &Expr, decls: &[ParamDe
 /// naming no origin, whose origin infers as a bare `ref`'s does
 /// (`ref[AddressSpace.generic] x`).
 pub(in crate::checker) fn clause_origins<'s>(
+    ctx: &Context,
     spec: Option<&'s [Expr]>,
-    decls: &[ParamDecl],
+    params: &TableParams,
 ) -> Option<std::borrow::Cow<'s, [Expr]>> {
     let spec = spec?;
+    let params = params.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
     let origins = if spec
         .iter()
-        .any(|operand| is_address_space_operand(operand, decls))
+        .any(|operand| is_address_space_operand(ctx, operand, &params))
     {
         std::borrow::Cow::Owned(
             spec.iter()
-                .filter(|operand| !is_address_space_operand(operand, decls))
+                .filter(|operand| !is_address_space_operand(ctx, operand, &params))
                 .cloned()
                 .collect(),
         )
@@ -141,8 +145,9 @@ pub(in crate::checker) fn clause_origins<'s>(
 /// and the address space it names, `AddressSpace.generic` when it names
 /// none. A second address-space operand is the pin's error.
 pub(in crate::checker) fn split_ref_clause<'s>(
+    ctx: &Context,
     spec: &'s [Expr],
-    decls: &[ParamDecl],
+    list: &TableParams,
     values: &dyn OriginDecls,
 ) -> Result<
     (
@@ -151,9 +156,11 @@ pub(in crate::checker) fn split_ref_clause<'s>(
     ),
     TypeError,
 > {
+    let params = list.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
     let mut spaces = spec
         .iter()
-        .filter(|operand| is_address_space_operand(operand, decls));
+        .filter(|operand| is_address_space_operand(ctx, operand, &params));
     let address_space = match (spaces.next(), spaces.next()) {
         (None, _) => mojito_types::types::AddressSpaceSlot::GENERIC,
         (Some(operand), None) => values.address_space(operand)?,
@@ -165,7 +172,7 @@ pub(in crate::checker) fn split_ref_clause<'s>(
             ));
         }
     };
-    let origins = clause_origins(Some(spec), decls).unwrap_or_default();
+    let origins = clause_origins(ctx, Some(spec), list).unwrap_or_default();
     Ok((origins, address_space))
 }
 
@@ -471,10 +478,11 @@ impl Checker<'_> {
             ),
         ) {
             if convention == Some(ArgConvention::Ref)
-                && let Some(operands) = clause_origins(clause.as_deref(), clauses.decls)
+                && let Some(operands) =
+                    clause_origins(self.ctx, clause.as_deref(), clauses.declared)
                 && let [operand] = &*operands
-                && let Some((_, id)) =
-                    origin_binder_name(operand).and_then(|name| origin_decl(clauses.decls, name))
+                && let Some(id) = origin_binder_name(operand)
+                    .and_then(|name| origin_named(self.ctx, clauses.declared, name))
             {
                 (bound.entry(id).or_default()).push(super::implicit_origin(self.ctx, index));
             }
@@ -565,47 +573,42 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(name) else {
             return;
         };
-        let explicit: Vec<&ParamDecl> = info.explicit_params().collect();
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let explicit: Vec<(usize, &DeclaredParam<'_>)> = explicit_params(&params).collect();
         let mut positional = explicit.iter();
         for argument in arguments.iter() {
-            let (decl, expression) = match argument {
+            let ((position, param), expression) = match argument {
                 mojito_ast::ast::ParamArg::Named { name, value } => {
-                    let Some(decl) = explicit.iter().find(|decl| decl.name() == name) else {
+                    let Some(param) = (explicit.iter()).find(|(_, param)| param.pog.name == *name)
+                    else {
                         continue;
                     };
                     match value.as_ref() {
-                        mojito_ast::ast::ParamArg::Value(expression) => (*decl, expression),
+                        mojito_ast::ast::ParamArg::Value(expression) => (*param, expression),
                         mojito_ast::ast::ParamArg::Named { .. } => continue,
                     }
                 }
                 mojito_ast::ast::ParamArg::Value(expression) => {
-                    let Some(decl) = positional.next() else {
+                    let Some(param) = positional.next() else {
                         break;
                     };
-                    (*decl, expression)
+                    (*param, expression)
                 }
             };
-            match decl {
-                ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => {
+            match origin_number(param) {
+                Some(slot) if !param.is_origin_set(self.ctx) => {
                     if let Some(sig) = contract(expression) {
                         slots.push(ViewReturnOrigin {
                             slot: ViewReturnSlot::Struct(ResultOriginSlot {
                                 path: path.clone(),
-                                slot: *origin,
+                                slot,
                             }),
                             sig,
                         });
                     }
                 }
-                ParamDecl::Type { .. } => {
-                    let Some(position) = info
-                        .params
-                        .decls()
-                        .iter()
-                        .position(|candidate| candidate.id() == decl.id())
-                    else {
-                        continue;
-                    };
+                None if !param.is_value() => {
                     path.push(position);
                     self.struct_view_return_slots(expression, contract, path, slots);
                     path.pop();
@@ -720,20 +723,17 @@ pub(in crate::checker) fn names_pack_origin(member: &Expr, collector: &str) -> b
         }
 }
 
-/// The `Origin` binder `name` declares in the classified list `decls`
-/// (never an `OriginSet` one), with the
-/// [`OriginParamId`](OriginParamId) it was classified
-/// at.
-pub(in crate::checker) fn origin_decl<'a>(
-    decls: &'a [ParamDecl],
+/// The number of the `Origin` parameter `name` of `params`, which is no
+/// `OriginSet` one.
+pub(in crate::checker) fn origin_named(
+    ctx: &Context,
+    params: &TableParams,
     name: &str,
-) -> Option<(&'a ParamDecl, OriginParamId)> {
-    decls.iter().find_map(|decl| match decl {
-        ParamDecl::Origin { origin, .. } if decl.name() == name && !is_origin_set(decl) => {
-            Some((decl, *origin))
-        }
-        _ => None,
-    })
+) -> Option<OriginParamId> {
+    let params = params.generator(ctx);
+    (DeclaredParams::new(ctx, &params).params().iter())
+        .find(|param| param.is_origin() && param.pog.name == name && !param.is_origin_set(ctx))
+        .and_then(origin_number)
 }
 
 /// The root of every `origin_of(...)` place a result annotation names, in

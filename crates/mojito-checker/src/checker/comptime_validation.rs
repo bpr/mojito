@@ -508,7 +508,7 @@ pub(super) fn binder_slots(
 pub(in crate::checker) struct DeclaredDefaults {
     function: FuncSymbolRef,
     /// Its value type, naming no function for its defaults.
-    ty: Ty,
+    ty: AstType,
     /// The default each parameter declares; `None` for a function no
     /// compile-time call can apply.
     values: Option<Vec<Option<ListedDefault>>>,
@@ -617,7 +617,7 @@ impl Checker<'_> {
         let declared = scope.signatures.entry(name.to_string()).or_default();
         if declared
             .iter()
-            .any(|earlier| same_callable_signature(self.ctx, earlier, &ty))
+            .any(|earlier| same_callable_signature(self.ctx, earlier.handle(), ty.handle()))
         {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
@@ -644,7 +644,7 @@ impl Checker<'_> {
         &self,
         function: FuncSymbolRef,
         nested: Option<&str>,
-        ty: &Ty,
+        ty: AstType,
     ) -> FuncSymbolRef {
         let listed = match nested {
             Some(name) => self
@@ -654,7 +654,7 @@ impl Checker<'_> {
         };
         let read = DeclaredDefaults {
             function,
-            ty: ty.clone(),
+            ty,
             values: listed.map(|listed| listed.defaults.clone()),
             depth: nested.map(|_| self.nested_scopes.len()),
         };
@@ -664,7 +664,8 @@ impl Checker<'_> {
             .iter()
             .find(|earlier| {
                 earlier.function == read.function
-                    || (earlier.ty == read.ty && self.declares_equal_defaults(earlier, &read))
+                    || (earlier.ty.is_equal_canon(self.ctx, read.ty)
+                        && self.declares_equal_defaults(earlier, &read))
             })
             .map(|earlier| earlier.function.clone());
         shared.unwrap_or_else(|| {
@@ -2637,18 +2638,11 @@ impl Checker<'_> {
             Some(id) => match self.structs.get(template_name(owner)) {
                 Some(info) => {
                     let origin = static_at(self.ctx, false).origin;
-                    let immutable = OriginMutSlot::Known(false);
                     self.instance_with_origin(
-                        info.params.decls(),
+                        &info.params,
                         conversion.constructed,
                         (id, origin),
-                        |decl| {
-                            self.origin_mutability_slot(
-                                decl.binder_meta(),
-                                origin,
-                                Some(&immutable),
-                            )
-                        },
+                        Some(&OriginMutSlot::Known(false)),
                     )?
                 }
                 None => slot,
@@ -3169,15 +3163,19 @@ impl Checker<'_> {
         // The application binds every binder but an origin, each origin's
         // `mut=` binder at the value the call solved it to, as upstream's
         // binds the whole list.
-        let declared = &contract.param_decls;
+        let declared = self.seam.recorded_params(contract.param_decls).ok()?;
         let bound = self.held_arguments(&contract.instantiated_args).ok()?;
-        let (decls, own): (Vec<ParamDecl>, Vec<TyArg>) = ParamDecl::aligned_pairs(declared, &bound)
-            .filter(|(decl, _)| !decl.is_origin())
-            .map(|(decl, argument)| (decl.clone(), argument.clone()))
-            .unzip();
-        if decls.len() != ParamDecl::instance_binders(declared).count() {
+        let list = declared.list(self.ctx);
+        let own: Vec<TyArg> = (list.params(self.ctx).aligned(&bound).into_iter())
+            .filter(|(param, _)| !param.is_origin())
+            .map(|(_, argument)| argument.clone())
+            .collect();
+        let bound = list.filtered(self.ctx, |param| !param.is_origin());
+        if own.len() != bound.len() {
             return None;
         }
+        let bound = self.listed(bound).ok()?;
+        let decls = bound.decls();
         // A parameter typed by its struct's parameters (`v: Self.T`) is
         // typed at the instance, and by its own at the call's arguments.
         let owner = instance
@@ -3190,13 +3188,13 @@ impl Checker<'_> {
                 self.substitute_at(ty, info, instance_args)
             })
         };
-        let subst = SolvedTypes::of_instance(&self.seam, &decls, &own).ok()?;
-        let values = DependentValues::own(&decls, &own);
+        let subst = SolvedTypes::of_instance(&self.seam, decls, &own).ok()?;
+        let values = DependentValues::own(decls, &own);
         let resolve = |ty: AstType| {
             self.resolve_dependent_ty(subst.rebound_type(self.ctx, at_owner(ty)), &values)
                 .ok()
         };
-        let mut arguments = self.own_parameter_arguments(&decls, &own, resolve)?;
+        let mut arguments = self.own_parameter_arguments(decls, &own, resolve)?;
         if let Some(receiver) = receiver {
             arguments.push(if contract.receiver_requires_place {
                 self.param_context.store_to_mem(receiver).ok()?
@@ -3441,10 +3439,11 @@ impl Checker<'_> {
         };
         // The constructor's registered signature: its own parameters, its
         // collector's element, and its marker parameters.
-        let self_ty = self.held_self_instance(&name);
+        let self_ty = self.self_instance_ty(&name);
         let signature = info.methods.get("__init__").and_then(|sigs| {
-            sigs.iter()
-                .find(|sig| method_lowered_name(&name, "__init__", sig, self_ty.as_ref()) == symbol)
+            sigs.iter().find(|sig| {
+                method_lowered_name(self.ctx, &name, "__init__", sig, self_ty) == symbol
+            })
         });
         let Some((signature, collected)) =
             signature.and_then(|sig| Some((sig, sig.variadic.as_ref()?)))
@@ -4262,7 +4261,7 @@ impl Checker<'_> {
                 read.extend(
                     self.self_struct_params()
                         .into_iter()
-                        .flat_map(ParamDecl::mutability_binders)
+                        .flat_map(|params| ParamDecl::mutability_binders(params.decls()))
                         .map(|decl| decl.id().clone()),
                 );
                 continue;
@@ -4368,7 +4367,7 @@ impl Checker<'_> {
             applied.args.is_empty()
                 && self.structs.get(&applied.symbol).is_some_and(|info| {
                     info.fieldwise_init
-                        && info.decls().is_empty()
+                        && !info.params.takes_arguments(self.ctx)
                         && !info.fields.is_empty()
                         && info.fields.iter().all(|(_, ty)| leaf(ty.handle()))
                 })
@@ -5382,7 +5381,7 @@ impl Checker<'_> {
         let mutability_binders = self
             .self_struct_params()
             .into_iter()
-            .flat_map(ParamDecl::mutability_binders);
+            .flat_map(|params| ParamDecl::mutability_binders(params.decls()));
         let mut binders: Vec<ParamExpr> = self
             .self_params
             .decls()
@@ -7945,7 +7944,7 @@ fn nested_def_spellings(body: &[Stmt]) -> HashMap<String, usize> {
 fn conversion_own_arguments(
     conversion: &super::SelectedConversion,
 ) -> Option<(Vec<ParamDecl>, Vec<TyArg>)> {
-    let decls = &conversion.own_decls;
+    let decls = conversion.own_params.decls();
     if conversion.own_arguments.is_empty() && ParamDecl::mutability_binders(decls).next().is_none()
     {
         return Some((Vec::new(), Vec::new()));

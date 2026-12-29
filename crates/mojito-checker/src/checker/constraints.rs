@@ -1143,7 +1143,7 @@ impl Checker<'_> {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
-        if alias.params.decls().is_empty() {
+        if alias.params.is_empty() {
             return None;
         }
         let body = match &alias.body {
@@ -2364,7 +2364,7 @@ impl Checker<'_> {
             _ if let Some(specialized) = self.function_specialization_symbol(expr) => {
                 let (ty, symbol) = specialized?;
                 context
-                    .constant_as(CtValue::FuncSymbol(symbol), &ty)
+                    .constant_as(CtValue::FuncSymbol(symbol), &self.held_type(ty)?)
                     .map_err(param_error)
             }
             _ if let Some(applied) = self.type_application_value(expr) => {
@@ -3490,7 +3490,7 @@ impl Checker<'_> {
             .map(|specialized| {
                 specialized.and_then(|(ty, symbol)| {
                     self.param_context
-                        .constant_as(CtValue::FuncSymbol(symbol), &ty)
+                        .constant_as(CtValue::FuncSymbol(symbol), &self.held_type(ty)?)
                         .map_err(param_error)
                 })
             })
@@ -3544,7 +3544,7 @@ impl Checker<'_> {
     pub(super) fn function_specialization_symbol(
         &self,
         expr: &Expr,
-    ) -> Option<Result<(Ty, mojito_types::ct::FuncSymbolRef), TypeError>> {
+    ) -> Option<Result<(AstType, mojito_types::ct::FuncSymbolRef), TypeError>> {
         let bracket = self
             .static_method_bracket(expr)
             .or_else(|| self.static_method_read(expr));

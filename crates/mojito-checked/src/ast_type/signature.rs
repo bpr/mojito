@@ -10,6 +10,7 @@ use mojito_dialect::kgen::param::generator::{contract_identity, declared_type, r
 use mojito_dialect::kgen::pog::{PassingKind, PogDefault, PogList, PogMetadata, VariadicKind};
 use mojito_dialect::kgen::types::{FuncType, GeneratorType};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
+use mojito_dialect::types::PayloadTyArg;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -260,7 +261,73 @@ impl AstType {
             return self;
         };
         func.metadata.origins.environment = environment;
-        let body = declared(ctx, func);
+        self.with_signature(ctx, declared(ctx, func))
+    }
+
+    /// This function type, generic or not, with each type of its signature what
+    /// `f` makes of it ([`FuncType::try_map_types`]); any other type itself.
+    ///
+    /// # Errors
+    ///
+    /// What `f` refuses.
+    pub fn try_map_signature<E>(
+        self,
+        ctx: &Context,
+        mut f: impl FnMut(Self) -> Result<Self, E>,
+    ) -> Result<Self, E> {
+        let Some(func) = self.callable(ctx) else {
+            return Ok(self);
+        };
+        let body = func.try_map_types(ctx, |ty| f(Self(ty)).map(|ty| ty.0))?;
+        Ok(self.with_signature(ctx, body))
+    }
+
+    /// Whether a call of a value of this function type may leave an argument
+    /// out whose default the type does not say the function of.
+    #[must_use]
+    pub fn elides_defaults(self, ctx: &Context) -> bool {
+        self.callable(ctx).is_some_and(|func| {
+            (func.args.pogs.iter()).any(|pog| pog.default == PogDefault::Elided)
+        })
+    }
+
+    /// The function whose defaults the arguments a call of a value of this type
+    /// leaves out take, and what it is applied to; `None` for a type that names
+    /// none.
+    #[must_use]
+    pub fn declared_defaults(self, ctx: &Context) -> Option<(String, Vec<PayloadTyArg>)> {
+        (self.callable(ctx)?.args.pogs.into_iter()).find_map(|pog| match pog.default {
+            PogDefault::Declared { symbol, arguments } => Some((symbol, arguments)),
+            _ => None,
+        })
+    }
+
+    /// This function type with each default whose function it does not say the
+    /// one `symbol` declares, applied to `arguments`.
+    #[must_use]
+    pub fn declaring_defaults(
+        self,
+        ctx: &Context,
+        symbol: &str,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        let Some(mut func) = self.callable(ctx) else {
+            return self;
+        };
+        for pog in &mut func.args.pogs {
+            if pog.default == PogDefault::Elided {
+                pog.default = PogDefault::Declared {
+                    symbol: symbol.to_string(),
+                    arguments: arguments.to_vec(),
+                };
+            }
+        }
+        self.with_signature(ctx, declared(ctx, func))
+    }
+
+    /// The function type `body` over the parameters this function type, generic
+    /// or not, declares.
+    fn with_signature(self, ctx: &Context, body: TypeHandle) -> Self {
         Self(self.generic_func(ctx).map_or(body, |generator| {
             declared_type(
                 ctx,
@@ -272,20 +339,23 @@ impl AstType {
         }))
     }
 
-    /// Whether two generic functions take arguments of the same types over the
-    /// same parameters, so that a call could not tell them apart; false when
-    /// either is no generic function.
+    /// Whether two functions take arguments of the same types, two generic ones
+    /// over the same parameters, so that a call could not tell them apart; false
+    /// when either is no function, or one alone is generic.
     #[must_use]
     pub fn takes_same_arguments(self, ctx: &Context, other: Self) -> bool {
-        let generic = |ty: Self| {
-            let generator = ty.generic_func(ctx)?.clone();
-            let taken = SignatureTypes::taken(ctx, &*Self(generator.body).dyn_cast(ctx)?);
-            Some((generator, taken))
+        let taken = |ty: Self| Some(SignatureTypes::taken(ctx, &ty.callable(ctx)?));
+        let Some((taken, other_taken)) = taken(self).zip(taken(other)) else {
+            return false;
         };
-        generic(self).zip(generic(other)).is_some_and(
-            |((declared, taken), (other_declared, other_taken))| {
+        match (self.generic_func(ctx), other.generic_func(ctx)) {
+            (Some(declared), Some(other_declared)) => {
                 taken.are_same_over(ctx, &declared, (&other_taken, &other_declared))
-            },
-        )
+            }
+            (None, None) => {
+                Self(taken.function(ctx)).is_equal_canon(ctx, Self(other_taken.function(ctx)))
+            }
+            _ => false,
+        }
     }
 }

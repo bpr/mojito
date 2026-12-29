@@ -74,22 +74,20 @@ impl OriginBindings {
         }
     }
 
-    /// Know each `mut=` binder of the bound list `decls` by the origin
+    /// Know each `mut=` binder of the bound list `params` by the origin
     /// binder it governs, so a type reading that binder (`Span[m, T, o]`
     /// over `o: Origin[mut=m]`) takes the `mut` the origin binds with, as
     /// upstream substitutes `m` with `o`.
-    pub(in crate::checker) fn govern(&mut self, decls: &[ParamDecl]) {
+    pub(in crate::checker) fn govern(&mut self, ctx: &Context, params: &DeclaredParams<'_>) {
         self.listed = true;
-        self.governing.extend(decls.iter().filter_map(|decl| {
-            match decl {
-                ParamDecl::Origin {
-                    mutability: mojito_types::types::OriginMutability::Binder(binder),
-                    ..
-                } => ParamDecl::governing_origin(decls, &binder.id)
-                    .map(|origin| (binder.id.clone(), origin)),
-                _ => None,
-            }
-        }));
+        self.governing
+            .extend(params.mutability_params().filter_map(|mutability| {
+                let governed = params.governed_origin_position(ctx, mutability)?;
+                Some((
+                    mutability.param_id(),
+                    origin_number(&params.params()[governed])?,
+                ))
+            }));
         for (binder, value) in std::mem::take(&mut self.read_mutabilities) {
             if let Some(origin) = self.governing.get(&binder) {
                 self.mutabilities.entry(*origin).or_insert(value);
@@ -535,19 +533,12 @@ pub(in crate::checker) fn map_every_origin(
     replaced(ctx, ty, &TypeOrigins { map, pointers })
 }
 
-/// The bare-`ref` binders (`x_is_origin`) among `decls`
+/// The bare-`ref` binders (`x_is_origin`) among `params`
 /// ([`mojito_ast::ast::ref_binder_names`]).
-pub(in crate::checker) fn implicit_ref_origins(decls: &[ParamDecl]) -> Vec<OriginParamId> {
-    decls
-        .iter()
-        .filter_map(|decl| match decl {
-            ParamDecl::Origin { origin, name, .. }
-                if mojito_ast::ast::ref_binder_owner(name).is_some() =>
-            {
-                Some(*origin)
-            }
-            _ => None,
-        })
+pub(in crate::checker) fn implicit_ref_origins(params: &DeclaredParams<'_>) -> Vec<OriginParamId> {
+    (params.params().iter())
+        .filter(|param| mojito_ast::ast::ref_binder_owner(&param.pog.name).is_some())
+        .filter_map(origin_number)
         .collect()
 }
 
@@ -837,14 +828,16 @@ pub(in crate::checker) fn translate_call_through(
 /// ([`mojito_ast::call::bind_parameter_slots`]). `None` for a defaulted,
 /// unnamed, unbound (`_`, `...`), or unmatched argument (permissive).
 pub(in crate::checker) fn callable_value_argument(
-    decls: &[mojito_types::types::ParamDecl],
+    ctx: &Context,
+    declared: &GeneratorType,
     decl_name: &str,
     param_args: &[mojito_ast::ast::ParamArg],
 ) -> Option<String> {
     use mojito_ast::ast::ParamArg;
-    let index = decls.iter().position(|decl| decl.name() == decl_name)?;
+    let view = DeclaredParams::new(ctx, declared).argument_view();
+    let index = (view.params().iter()).position(|param| param.pog.name == decl_name)?;
     let keywords = mojito_ast::call::bracket_keywords(param_args);
-    let argument = mojito_ast::call::bind_parameter_slots(decls, &keywords)
+    let argument = mojito_ast::call::bind_parameter_slots(view.params(), &keywords)
         .into_iter()
         .zip(param_args)
         .find_map(|(slot, argument)| (slot == Ok(index)).then_some(argument))?;

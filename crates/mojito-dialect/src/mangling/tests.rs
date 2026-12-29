@@ -1,12 +1,13 @@
 use mojito_ast::ast::Dtype;
-use mojito_symbol::symbol::{self, InstanceArg};
+use mojito_symbol::symbol::{self, InstanceArg, TypeKey};
+use mojito_symbol::type_key::TyForm;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, FuncTy, GenericFuncTy, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
-    kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
+    AddressSpaceSlot, FuncTy, GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty,
+    TyArg, TyKind, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
 };
 
 use super::*;
@@ -189,6 +190,55 @@ fn a_vector_an_address_and_a_text_are_named_as_the_check_names_them() {
         }
     }
     assert_types(&ctx, tys);
+}
+
+/// A method's parameter of its struct's own type is `Self` whatever origin a
+/// struct names, but a pointer at another origin is no `Self`, so
+/// `Pointer.__eq__`'s two overloads are two symbols.
+#[test]
+fn a_parameter_of_the_enclosing_type_is_named_as_the_check_names_it() {
+    let ctx = context();
+    let origin = |slot| Origin::Param(OriginParamId(slot));
+    let pointer = |slot, mutability: &Mutability| {
+        Ty::pointer(
+            Ty::int(),
+            origin(slot),
+            mutability,
+            AddressSpaceSlot::Known(0),
+        )
+    };
+    let view = |slot, mutable: bool| {
+        applied(
+            "View",
+            vec![
+                TyArg::Val(ParamContext::shared().boolean(mutable)),
+                TyArg::Origin(origin(slot), OriginKind::Origin),
+            ],
+        )
+    };
+    let deciding = |slot| {
+        Mutability::param(ParamRef {
+            id: ParamId::new("f", slot),
+            name: "m".into(),
+        })
+    };
+    let cases = [
+        (pointer(1, &deciding(0)), pointer(1, &deciding(0)), true),
+        (pointer(1, &deciding(0)), pointer(2, &deciding(3)), false),
+        (pointer(1, &deciding(0)), pointer(2, &deciding(0)), false),
+        (view(1, false), view(2, false), true),
+        (view(1, false), view(2, true), false),
+    ];
+    for (receiver, ty, is_self) in cases {
+        let import = |ty: &Ty| import_type(&ctx, ty).expect("imports");
+        let key = TypeKey::of(&HandleForm(&ctx), &import(&ty), Some(&import(&receiver)));
+        assert_eq!(
+            key.as_str(),
+            TypeKey::of(&TyForm, &ty, Some(&receiver)).as_str(),
+            "`{ty}` in `{receiver}`"
+        );
+        assert_eq!(key.as_str() == "Self", is_self, "`{ty}` in `{receiver}`");
+    }
 }
 
 /// A generic contract's requirement is spelled over its parameters' slots: a

@@ -457,3 +457,29 @@ fn shapes_the_type_does_not_keep_are_refused() {
         }
     }));
 }
+
+/// A rewrite reaches each type of a signature, a declared default's among them,
+/// and leaves what its environment captures.
+#[test]
+fn a_signature_is_rewritten_as_the_check_rewrites_it() {
+    let mut ctx = Context::new();
+    crate::register(&mut ctx).expect("registers");
+    let params = ParamContext::shared();
+    let mut func = full_func(&params);
+    func.defaults = Some(Box::new(FuncSymbolRef {
+        symbol: SymbolRef::new("f"),
+        arguments: vec![TyArg::Ty(Ty::int()), TyArg::value(CtValue::Int(3))],
+    }));
+    let (int, bool) = (Ty::int(), Ty::bool());
+    let rewritten = func.map_types(|ty| if *ty == int { bool.clone() } else { ty.clone() });
+    let import = |func: &FuncTy| {
+        import_type(&ctx, &TyKind::Func(Box::new(func.clone())).into()).expect("imports")
+    };
+    let [from, to] = [&int, &bool].map(|ty| import_type(&ctx, ty).expect("imports"));
+    let made = function(&ctx, import(&func))
+        .expect("a function")
+        .try_map_types(&ctx, |ty| {
+            Ok::<_, std::convert::Infallible>(if ty == from { to } else { ty })
+        });
+    assert_eq!(made, Ok(import(&rewritten)));
+}

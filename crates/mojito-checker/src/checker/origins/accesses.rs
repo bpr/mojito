@@ -28,7 +28,7 @@ use mojito_types::origin::{
 pub(in crate::checker) struct AccessSignature<'a> {
     /// The binders in scope: an enclosing struct's first, `struct_params`
     /// origin ids of them, then the callable's own.
-    pub(in crate::checker) decls: &'a [ParamDecl],
+    pub(in crate::checker) declared: &'a TableParams,
     pub(in crate::checker) struct_params: usize,
     /// `self`'s convention, `ref` clause, and type.
     pub(in crate::checker) receiver: Option<(
@@ -103,10 +103,10 @@ impl Checker<'_> {
         let Some(root_name) = access_path_root(expr) else {
             return error("access origin must be a name, field, or element path");
         };
-        if signature.is_out(root_name) {
+        if signature.is_out(self.ctx, root_name) {
             return error(OUT_ARGUMENT);
         }
-        if matches!(expr.kind, ExprKind::Identifier(_)) && signature.is_owned(root_name) {
+        if matches!(expr.kind, ExprKind::Identifier(_)) && signature.is_owned(self.ctx, root_name) {
             return error(VAR_ARGUMENT);
         }
         let Some(origin) = self.access_path(expr, signature)?.origin else {
@@ -124,7 +124,7 @@ impl Checker<'_> {
         {
             return error("access origin is not reachable through any argument");
         }
-        let storage = signature.stored_at(&root);
+        let storage = signature.stored_at(self.ctx, &root);
         if storage.iter().any(|argument| argument.owned) {
             return error(VAR_ARGUMENT);
         }
@@ -136,7 +136,7 @@ impl Checker<'_> {
         }
         let mutable = match access {
             AccessKind::None | AccessKind::Imm => Some(false),
-            AccessKind::Mut => signature.binder_mutability(&root),
+            AccessKind::Mut => signature.binder_mutability(self.ctx, &root),
         };
         let allowed = (access != AccessKind::None).then(|| OriginAccess {
             origin: path.iter().cloned().fold(root.clone(), project),
@@ -161,7 +161,7 @@ impl Checker<'_> {
             if !qualified && let Some(argument) = self.access_argument(name, signature) {
                 return Ok(argument);
             }
-            if let Some((_, id)) = origin_decl(signature.decls, name) {
+            if let Some(id) = origin_named(self.ctx, signature.declared, name) {
                 if !qualified
                     && !name.starts_with("__")
                     && (id.0 as usize) < signature.struct_params
@@ -195,7 +195,7 @@ impl Checker<'_> {
     /// The path argument `name` is: its storage, which an argument held in
     /// a register has none of, or the binder its `ref` clause names.
     fn access_argument(&self, name: &str, signature: &AccessSignature<'_>) -> Option<AccessPath> {
-        let argument = signature.argument(name)?;
+        let argument = signature.argument(self.ctx, name)?;
         let held_in_register = match argument.convention {
             None | Some(ArgConvention::Imm) => self.borrowed_in_register(self.asked(argument.ty)),
             Some(ArgConvention::Var | ArgConvention::Deinit) => {
@@ -223,10 +223,12 @@ impl Checker<'_> {
         let (name, arguments) =
             mojito_types::types::nominal_parts(&ty).ok_or_else(no_such_field)?;
         let info = self.structs.get(name).ok_or_else(no_such_field)?;
-        if let Some(origin) = info
-            .origin_decls()
-            .zip(ParamDecl::origin_arguments(&arguments))
-            .find_map(|((_, decl), origin)| (decl.name() == field).then_some(origin))
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if let Some(origin) = (params.params().iter())
+            .filter(|param| param.is_origin())
+            .zip(arguments.iter().filter_map(TyArg::as_origin))
+            .find_map(|(param, origin)| (param.pog.name == field).then_some(origin))
         {
             return Ok(AccessPath::origin(origin.uncast().clone()));
         }
@@ -279,7 +281,7 @@ impl Checker<'_> {
     /// Whether an argument of `signature` carries the origin `named`, a
     /// result returned in memory being an argument as well.
     fn reaches_origin(&self, signature: &AccessSignature<'_>, named: &Origin) -> bool {
-        signature.arguments().any(|argument| {
+        signature.arguments(self.ctx).any(|argument| {
             argument.storage == SigOrigin::Bound(named.clone())
                 || self.names_origin(argument.ty, named)
         }) || (self.names_origin(signature.result, named)
@@ -528,14 +530,14 @@ struct StorageArgument {
 }
 
 impl<'a> AccessSignature<'a> {
-    fn arguments(&self) -> impl Iterator<Item = AccessArgument<'a>> + '_ {
+    fn arguments<'s>(&'s self, ctx: &'s Context) -> impl Iterator<Item = AccessArgument<'a>> + 's {
         let storage = |clause: Option<&mojito_ast::ast::OriginSpec>, own| {
-            clause_origins(clause.map(Vec::as_slice), self.decls)
+            clause_origins(ctx, clause.map(Vec::as_slice), self.declared)
                 .and_then(|origins| match &*origins {
-                    [origin] => origin_decl(self.decls, origin_binder_name(origin)?),
+                    [origin] => origin_named(ctx, self.declared, origin_binder_name(origin)?),
                     _ => None,
                 })
-                .map_or(own, |(_, id)| SigOrigin::Bound(Origin::Param(id)))
+                .map_or(own, |id| SigOrigin::Bound(Origin::Param(id)))
         };
         let receiver = self
             .receiver
@@ -565,23 +567,23 @@ impl<'a> AccessSignature<'a> {
             }))
     }
 
-    fn argument(&self, name: &str) -> Option<AccessArgument<'a>> {
+    fn argument(&self, ctx: &Context, name: &str) -> Option<AccessArgument<'a>> {
         let position = if name == "self" && self.receiver.is_some() {
             0
         } else {
             usize::from(self.receiver.is_some())
                 + self.params.iter().position(|param| param.name == name)?
         };
-        self.arguments().nth(position)
+        self.arguments(ctx).nth(position)
     }
 
-    fn is_out(&self, name: &str) -> bool {
-        self.argument(name)
+    fn is_out(&self, ctx: &Context, name: &str) -> bool {
+        self.argument(ctx, name)
             .is_some_and(|argument| argument.convention == Some(ArgConvention::Out))
     }
 
-    fn is_owned(&self, name: &str) -> bool {
-        self.argument(name).is_some_and(|argument| {
+    fn is_owned(&self, ctx: &Context, name: &str) -> bool {
+        self.argument(ctx, name).is_some_and(|argument| {
             !argument.collected
                 && matches!(
                     argument.convention,
@@ -591,8 +593,8 @@ impl<'a> AccessSignature<'a> {
     }
 
     /// The arguments whose own storage `root` is.
-    fn stored_at(&self, root: &SigOrigin) -> Vec<StorageArgument> {
-        self.arguments()
+    fn stored_at(&self, ctx: &Context, root: &SigOrigin) -> Vec<StorageArgument> {
+        self.arguments(ctx)
             .filter(|argument| argument.storage == *root)
             .map(|argument| StorageArgument {
                 owned: matches!(
@@ -607,21 +609,17 @@ impl<'a> AccessSignature<'a> {
 
     /// Whether a `mut` access of `root` writes, `None` when its `mut=`
     /// binder decides at each call.
-    fn binder_mutability(&self, root: &SigOrigin) -> Option<bool> {
+    fn binder_mutability(&self, ctx: &Context, root: &SigOrigin) -> Option<bool> {
         let SigOrigin::Bound(origin) = root else {
             return Some(true);
         };
         let Origin::Param(id) = origin else {
             return origin.static_mutability();
         };
-        self.decls.iter().find_map(|decl| match decl {
-            ParamDecl::Origin {
-                origin,
-                mutability: OriginMutability::Fixed(mutable),
-                ..
-            } if origin == id => Some(*mutable),
-            _ => None,
-        })
+        let declared = self.declared.generator(ctx);
+        (DeclaredParams::new(ctx, &declared).origin(id.0)?)
+            .declared_mutability(ctx)?
+            .known()
     }
 }
 

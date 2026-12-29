@@ -9,6 +9,9 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
+use mojito_dialect::call_contract::{CallShape, CalleeResults};
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
@@ -18,7 +21,6 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
-use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
 /// A call typed against one callable: its result, rank, error type, the
 /// erased-origin bindings, and how many arguments with a lane it binds to a
@@ -363,7 +365,9 @@ impl Checker<'_> {
         candidate: AstType,
         signature: Option<&CallableOriginSignature>,
     ) -> CandidateOutcome {
-        let Ok(declared) = self.held_type(candidate) else {
+        let shape =
+            (candidate.callable(self.ctx)).and_then(|func| CallShape::of_value(self.ctx, &func));
+        let Some(shape) = shape else {
             return CandidateOutcome::Rejected;
         };
         match self.infer_callable_ty(
@@ -375,7 +379,7 @@ impl Checker<'_> {
             call.kwargs,
         ) {
             Ok((ret, score, error, simd_erasures, ..)) => {
-                let Some(target) = callable_lowered_name(call.name, &declared) else {
+                let Some(target) = callable_lowered_name(self.ctx, call.name, candidate) else {
                     return CandidateOutcome::Rejected;
                 };
                 CandidateOutcome::Match(CallableOverloadMatch {
@@ -384,8 +388,8 @@ impl Checker<'_> {
                     target,
                     index,
                     error,
-                    owned: owned_parameters(&declared),
-                    owned_arguments: owned_arguments(&declared, call.args, call.kwargs),
+                    owned: owned_parameters(&shape.operands),
+                    owned_arguments: owned_arguments(&shape.names, call.args, call.kwargs),
                     simd_erasures,
                 })
             }
@@ -754,16 +758,14 @@ impl Checker<'_> {
     /// `object` is `Self` or a struct type (`S[seven]`), and `name` one of
     /// its parameters of a callable type.
     pub(super) fn is_struct_callable_parameter(&self, object: &Expr, name: &str) -> bool {
-        let declares = |decls: &[ParamDecl]| {
-            decls.iter().any(|decl| {
-                matches!(decl, ParamDecl::Value { name: parameter, ty, .. }
-                    if parameter == name
-                        && ty.is_function())
-            })
+        let declares = |params: &TableParams| {
+            let params = params.generator(self.ctx);
+            (DeclaredParams::new(self.ctx, &params).params().iter())
+                .any(|param| param.pog.name == name && param.is_callable(self.ctx))
         };
         match &object.kind {
             ExprKind::Identifier(spelled) if spelled == "Self" => {
-                !self.binds("Self") && declares(self.self_params.decls())
+                !self.binds("Self") && declares(&self.self_params)
             }
             _ => self
                 .member_type_operand(object)
@@ -771,7 +773,7 @@ impl Checker<'_> {
                     let applied = ty.non_pointer_struct(self.ctx)?;
                     self.structs
                         .get(&applied.symbol)
-                        .map(|info| declares(&info.decls()))
+                        .map(|info| declares(&info.params))
                 })
                 .unwrap_or(false),
         }
@@ -1058,14 +1060,10 @@ impl Checker<'_> {
                                 &span,
                                 &bindings.unwrap_or_default(),
                             )?;
-                            let prepared = self.held_type(prepared)?;
-                            self.record_call_through(name, &prepared, args);
-                            let callee_decls = prepared
-                                .as_generic_func()
-                                .map_or_default(|generic| generic.argument_view());
+                            self.record_call_through(name, prepared, args);
                             self.apply_call_through_effects(
                                 name,
-                                &callee_decls,
+                                prepared.generic_func(self.ctx).as_deref(),
                                 None,
                                 param_args,
                                 args,
@@ -1073,7 +1071,7 @@ impl Checker<'_> {
                             )?;
                             self.record_free_call_result_origins(
                                 &span,
-                                &prepared,
+                                prepared,
                                 origin_signatures.get(selected_index),
                                 args,
                                 kwargs,
@@ -1201,15 +1199,10 @@ impl Checker<'_> {
             .flatten();
         let contract = self.closure_contract(ty).unwrap_or(ty);
         if indirect_target.is_some() && contract.generic_func(self.ctx).is_some() {
-            let (contract, arguments) = self.instantiate_generic_callable_value(
-                name,
-                self.held_type(contract)?,
-                param_args,
-            )?;
-            self.record_at(span.clone()).instantiated_callable_contract = Some((
-                self.type_handle(&contract)?,
-                self.argument_handles(&arguments)?,
-            ));
+            let (contract, arguments) =
+                self.instantiate_generic_callable_value(name, contract, param_args)?;
+            self.record_at(span.clone()).instantiated_callable_contract =
+                Some((contract, self.argument_handles(&arguments)?));
         }
         self.reject_trait_callable_call(ty)?;
         self.record_callable_defaults(&span, ty)?;
@@ -1241,12 +1234,15 @@ impl Checker<'_> {
         // records a higher-order residue for this body's callers to resolve;
         // a call to a callee WITH such residues resolves them against the
         // concrete callables this call supplies.
-        let callee = self.held_type(ty)?;
-        self.record_call_through(name, &callee, args);
-        let callee_decls = callee
-            .as_generic_func()
-            .map_or_default(|generic| generic.argument_view());
-        self.apply_call_through_effects(name, &callee_decls, None, param_args, args, &span)?;
+        self.record_call_through(name, ty, args);
+        self.apply_call_through_effects(
+            name,
+            ty.generic_func(self.ctx).as_deref(),
+            None,
+            param_args,
+            args,
+            &span,
+        )?;
         // A callable struct value dispatches `Struct.__call__`; replay its
         // effects with the callee binding as the receiver actual.
         if let Some(applied) = ty.non_pointer_struct(self.ctx) {
@@ -1278,17 +1274,12 @@ impl Checker<'_> {
             self.record_at(span.clone()).overload_target = Some(target);
         }
         self.record_view_result_borrow(&span, ret);
-        if let Some(generic) = callee.as_generic_func() {
-            self.record_at(span.clone()).declared_result =
-                Some(self.type_handle(generic.func.result_ty())?);
+        if let Some(generic) = ty.generic_func(self.ctx)
+            && let Some(results) = CalleeResults::of(self.ctx, generic.body)
+        {
+            self.record_at(span.clone()).declared_result = Some(AstType(results.returned));
         }
-        self.record_free_call_result_origins(
-            &span,
-            &callee,
-            origin_signatures.first(),
-            args,
-            kwargs,
-        )?;
+        self.record_free_call_result_origins(&span, ty, origin_signatures.first(), args, kwargs)?;
         // A call through a module constant's function value (`comptime g =
         // twice[4]`, `g()`, or an overload its annotation selected), typed
         // by the selected signature, is the call of that function, as
@@ -1305,17 +1296,16 @@ impl Checker<'_> {
                     contract
                 });
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
-            let arguments = self.folded_call_arguments(&span, &callee, &function)?;
+            let arguments = self.folded_call_arguments(&span, ty, &function)?;
             // The call applies the function the constant folds to, over
             // its whole declared list.
             if let Some(contract) = bound_call.as_mut() {
                 contract.target = function.symbol.to_string();
                 if !function.is_bare() {
-                    contract.param_decls = self
-                        .function_symbol_signature(&function.symbol)
-                        .as_ref()
-                        .and_then(Ty::as_generic_func)
-                        .map_or_default(|generic| generic.decls.to_vec());
+                    contract.param_decls = match self.function_symbol_signature(&function.symbol) {
+                        Some(signature) => held(self.seam.callee_params(signature))?.recorded(),
+                        None => None,
+                    };
                     contract.instantiated_args.clone_from(&arguments);
                 }
             }
@@ -1353,16 +1343,13 @@ impl Checker<'_> {
     fn folded_call_arguments(
         &self,
         span: &SourceSpan,
-        value: &Ty,
+        value: AstType,
         function: &mojito_types::ct::FuncSymbolRef,
     ) -> Result<Vec<PayloadTyArg>, TypeError> {
         let bound = self.argument_handles(&function.arguments)?;
-        let open = value.as_generic_func().map(|generic| generic.decls);
-        let declared = self
-            .function_symbol_signature(&function.symbol)
-            .as_ref()
-            .and_then(Ty::as_generic_func)
-            .map(|generic| generic.decls.to_vec());
+        let open = value.generic_func(self.ctx);
+        let signature = self.function_symbol_signature(&function.symbol);
+        let declared = signature.and_then(|signature| signature.generic_func(self.ctx));
         let inferred = self.fact(span, |facts| {
             facts
                 .generic_instantiation
@@ -1372,15 +1359,16 @@ impl Checker<'_> {
         let (Some(open), Some(declared), Some(inferred)) = (open, declared, inferred) else {
             return Ok(bound);
         };
-        if bound.len() != declared.len() {
+        let open = DeclaredParams::new(self.ctx, &open);
+        let declared = DeclaredParams::new(self.ctx, &declared);
+        if bound.len() != declared.params().len() {
             return Ok(bound);
         }
-        Ok(declared
-            .iter()
+        Ok((declared.params().iter())
             .zip(&bound)
-            .map(|(decl, bound)| {
-                open.iter()
-                    .position(|candidate| candidate.id() == decl.id())
+            .map(|(param, bound)| {
+                (open.params().iter())
+                    .position(|candidate| candidate.id() == param.id())
                     .and_then(|slot| inferred.get(slot))
                     .unwrap_or(bound)
                     .clone()
@@ -1391,16 +1379,16 @@ impl Checker<'_> {
     /// The declared parameter types of the function the module constant
     /// `name` folds to when it applies that function at compile-time
     /// arguments (`comptime b = ident[Int]`), before their substitution.
-    fn folded_declared_params(&self, name: &str) -> Option<Vec<Ty>> {
+    fn folded_declared_params(&self, name: &str) -> Option<Vec<AstType>> {
         if self.binding_scope(name) != Some(0) {
             return None;
         }
         let function = self
             .folded_function_callee(name)
             .filter(|function| function.symbol != name && !function.is_bare())?;
-        self.function_symbol_signature(&function.symbol)?
-            .as_generic_func()
-            .map(|generic| generic.func.value_types().cloned().collect())
+        let signature = self.function_symbol_signature(&function.symbol)?;
+        let generic = signature.generic_func(self.ctx)?;
+        CalleeType::of(self.ctx, AstType(generic.body)).map(|callee| callee.parameters())
     }
 
     /// A non-method call whose result is a ref-field struct (a borrowing
@@ -1430,7 +1418,7 @@ impl Checker<'_> {
     fn record_free_call_result_origins(
         &self,
         span: &SourceSpan,
-        callee: &Ty,
+        callee: AstType,
         signature: Option<&super::CallableOriginSignature>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
@@ -1439,16 +1427,9 @@ impl Checker<'_> {
         else {
             return Ok(());
         };
-        let Some(FuncTy {
-            names,
-            required,
-            variadic,
-            kw_variadic,
-            positional_only,
-            keyword_only,
-            ..
-        }) = callee.callable()
-        else {
+        let shape =
+            (callee.callable(self.ctx)).and_then(|func| CallShape::of_value(self.ctx, &func));
+        let Some(shape) = shape else {
             return Ok(());
         };
         let kw_names: Vec<&str> = kwargs
@@ -1456,18 +1437,7 @@ impl Checker<'_> {
             .filter(|argument| !argument.is_forwarded())
             .map(|argument| argument.name.as_str())
             .collect();
-        let Ok(matched) = match_call_slots(
-            names,
-            required,
-            *positional_only,
-            *keyword_only,
-            args.len(),
-            &kw_names,
-            CallVariadics {
-                positional: variadic.is_some(),
-                keyword: kw_variadic.is_some(),
-            },
-        ) else {
+        let Ok(matched) = shape.match_slots(0, args.len(), &kw_names) else {
             return Ok(());
         };
         self.record_call_result_origins(
@@ -1531,12 +1501,12 @@ impl Checker<'_> {
         span: &SourceSpan,
         ty: AstType,
     ) -> Result<(), TypeError> {
-        if ty.callable(self.ctx).is_none() {
-            return Ok(());
-        }
-        let ty = self.held_type(ty)?;
-        if let Some(defaults) = ty.callable().and_then(|func| func.defaults.clone()) {
-            self.record_at(span.clone()).callable_defaults = Some(defaults);
+        if let Some((symbol, arguments)) = ty.declared_defaults(self.ctx) {
+            self.record_at(span.clone()).callable_defaults =
+                Some(Box::new(mojito_types::ct::FuncSymbolRef {
+                    symbol: SymbolRef::new(symbol),
+                    arguments: self.held_arguments(&arguments)?,
+                }));
         }
         Ok(())
     }
@@ -1579,14 +1549,12 @@ impl Checker<'_> {
         // bound is substituted into the signature; then the ordinary
         // arguments bind, and infer the compile-time parameters left open.
         if ty.generic_func(self.ctx).is_some() {
-            let callee = self.held_type(ty)?;
-            let decls = callee.generator_params().unwrap_or_default();
-            let explicit = self.explicit_type_args(name, decls, param_args)?;
-            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins());
+            let params = held(self.seam.callee_params(ty))?;
+            let explicit = self.explicit_type_args(name, params.decls(), param_args)?;
             return self.infer_generic_call(
                 span,
                 (name, signature),
-                self.type_handle(&bound)?,
+                self.bind_bracket_origins(ty, explicit.origins()),
                 (param_args, explicit),
                 args,
                 kwargs,
@@ -1608,8 +1576,7 @@ impl Checker<'_> {
                 .infer_callable_ty(span, name, callable, (param_args, signature), args, kwargs)
                 .map(|call| with_callee(call, ty));
         }
-        let callee = self.held_type(ty)?;
-        let Some(func) = callee.as_func() else {
+        let Some(callee) = CalleeType::of(self.ctx, ty) else {
             return Err(TypeError::NotCallable {
                 name: name.to_string(),
                 ty: ty.display(self.printer()).to_string(),
@@ -1624,26 +1591,16 @@ impl Checker<'_> {
             });
         }
         let references = held(CallReferences::of(
-            &self.seam,
-            func,
-            &[],
+            self.ctx,
+            &callee,
+            &TableParams::empty(self.ctx),
             &|_| false,
             &|_| Ok(None),
         ))?;
-        let params: Vec<Ty> = func.value_types().cloned().collect();
-        let ret = func.result_ty().clone();
-        let FuncTy {
-            names,
-            required,
-            variadic,
-            variadic_convention,
-            kw_variadic,
-            positional_only,
-            keyword_only,
-            error,
-            conventions,
-            ..
-        } = func.clone();
+        let bound = callee.parameters();
+        let (names, conventions) = (&callee.shape.names, &callee.conventions);
+        let (variadic, kw_collector) = (callee.variadic(), callee.kw_variadic());
+        let variadic_convention = callee.shape.variadic_convention();
 
         // Match positional then keyword arguments to the regular parameter slots
         // (extra positional args overflow into a `*args` parameter), then check
@@ -1655,8 +1612,6 @@ impl Checker<'_> {
             .filter(|argument| !argument.is_forwarded())
             .map(|argument| argument.name.as_str())
             .collect();
-        let has_kw_collector = kw_variadic.is_some();
-        let kw_collector = kw_variadic;
         if forwarded_element.is_some() && kw_collector.is_none() {
             return Err(TypeError::BadCall {
                 func: name.to_string(),
@@ -1664,21 +1619,10 @@ impl Checker<'_> {
             });
         }
         let forwards = self.forwarded_pack_arguments(name, args, variadic.is_some())?;
-        let matched = match_call_slots(
-            &names,
-            &required,
-            positional_only,
-            keyword_only,
-            args.len(),
-            &kw_names,
-            CallVariadics {
-                positional: variadic.is_some(),
-                keyword: kw_collector.is_some(),
-            },
-        )
-        .map_err(|e| e.into_type_error(name))?;
-        let collector = self.optional_handle(variadic.as_ref())?;
-        self.reject_forwarded_pack(name, args, (&forwards, collector), &matched)?;
+        let matched = (callee.shape)
+            .match_slots(0, args.len(), &kw_names)
+            .map_err(|e| e.into_type_error(name))?;
+        self.reject_forwarded_pack(name, args, (&forwards, variadic), &matched)?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
         let (slots, overflow, kw_overflow) = (
@@ -1691,10 +1635,8 @@ impl Checker<'_> {
         // whose declaration says which parameters it receives by address.
         let addressed = self
             .folded_declared_params(name)
-            .filter(|folded| folded.len() == params.len())
-            .unwrap_or_else(|| params.clone());
-        let addressed = self.type_handles(&addressed)?;
-        let expecteds = self.type_handles(&params)?;
+            .filter(|folded| folded.len() == bound.len())
+            .unwrap_or_else(|| bound.clone());
         let mut score = 0;
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
@@ -1702,7 +1644,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(k) => &kwargs[*k].value,
                 ArgSlot::Default => continue,
             };
-            let expected = expecteds[i];
+            let expected = bound[i];
             let arg_ty = self.infer_with_expected(arg, expected, true)?;
             self.reject_generic_function_value(name, &names[i], arg, arg_ty, expected)?;
             if !self.record_implicit_conversion(arg, arg_ty, expected)? {
@@ -1721,7 +1663,7 @@ impl Checker<'_> {
                 )?;
             }
         }
-        let collected = match &variadic {
+        let collected = match variadic {
             Some(element) => {
                 let (collected_score, collected) =
                     self.check_collected_arguments(name, element, &overflow, args)?;
@@ -1731,14 +1673,13 @@ impl Checker<'_> {
             None => Vec::new(),
         };
         self.check_owned_collector((name, variadic_convention), &overflow, args)?;
-        if let Some(elem) = kw_collector {
-            let expected = self.type_handle(&elem)?;
+        if let Some(expected) = kw_collector {
             for index in kw_overflow {
                 let expression = &kwargs[index].value;
                 let found = self.infer_with_expected(expression, expected, true)?;
                 if !self.record_implicit_conversion(expression, found, expected)? {
                     return Err(TypeError::TypeMismatch {
-                        expected: elem.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
                         found: found.display(self.printer()).to_string(),
                         context: format!(
                             "keyword '{}' collected by '{}'",
@@ -1769,8 +1710,8 @@ impl Checker<'_> {
         // borrowed again — mutably, shared, or moved.
         let call = CallArguments {
             slots: &slots,
-            conventions: &conventions,
-            names: &names,
+            conventions,
+            names,
             callee: name,
             overflow: &overflow,
             args,
@@ -1782,13 +1723,12 @@ impl Checker<'_> {
                 let returned = self.call_reference_result(&call, &references, origins, None)?;
                 Ok((effective, returned))
             })
-            .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
+            .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
-        let bound = self.type_handles(&params)?;
         self.check_free_call_aliasing(
             &ExclusivityCallee::of_function(
                 (span, name),
-                &names,
+                names,
                 (&bound, &bound),
                 &references,
                 signature.map_or_else(Default::default, |signature| {
@@ -1805,7 +1745,7 @@ impl Checker<'_> {
             span,
             &slots,
             &effective_conventions,
-            &self.declared_slots(&conventions, &addressed, &bound),
+            &self.declared_slots(conventions, &addressed, &bound),
             Gathered::of_convention(variadic_convention, &overflow),
         );
         self.record_argument_borrows(
@@ -1823,41 +1763,38 @@ impl Checker<'_> {
                 &slots,
                 &addressed,
                 &bound,
-                &conventions,
+                conventions,
                 &effective_conventions,
             ),
             (
-                gathered_at_elements(
-                    &self.seam,
-                    variadic.as_ref(),
-                    &overflow,
-                    (&[], &[]),
-                    |element| Ok(element.clone()),
-                )?,
+                gathered_at_elements(&self.seam, variadic, &overflow, None, Ok)?,
                 variadic_convention,
             ),
-            (&[], &[]),
-            (&ret, return_ref.as_ref(), error.as_ref()),
+            (None, &[]),
+            (
+                AstType(callee.results.returned),
+                return_ref.as_ref(),
+                callee.error(),
+            ),
         )?;
-        let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
-            self.type_handle(&result)?,
+            self.free_call_result(span, return_ref, AstType(callee.results.returned))?,
             concrete_overload_rank(
                 self.ctx,
                 score,
-                variadic.is_some() || has_kw_collector,
+                variadic.is_some() || kw_collector.is_some(),
                 bound.iter().copied(),
             ) + self
                 .argument_binding(
-                    variadic.as_ref().map(|_| overflow.len()),
+                    variadic.map(|_| overflow.len()),
                     &slots,
-                    &conventions,
-                    &expecteds,
+                    conventions,
+                    &bound,
                     args,
                     kwargs,
                 )
                 .rank(),
-            self.optional_handle(error.as_ref())?,
+            callee.error(),
             0,
             DeclaredAttributes::default(),
             ty,
@@ -1881,32 +1818,18 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<InferredCall, TypeError> {
-        let callee = self.held_type(generic)?;
-        let Some(FuncGeneratorTy {
-            decls: binders,
-            func:
-                func @ FuncTy {
-                    names,
-                    required,
-                    variadic,
-                    variadic_convention,
-                    kw_variadic,
-                    positional_only,
-                    keyword_only,
-                    raises: _,
-                    error,
-                    conventions,
-                    ..
-                },
-        }) = callee.as_generic_func()
-        else {
+        let Some(callee) = CalleeType::of(self.ctx, generic) else {
             return Err(TypeError::InvariantViolation(format!(
                 "generic call inference received non-generic callee '{name}'"
             )));
         };
-        let patterns: Vec<Ty> = func.value_types().cloned().collect();
+        let list = held(self.seam.callee_params(generic))?;
+        let (names, conventions) = (&callee.shape.names, &callee.conventions);
+        let (collector_element, kw_variadic) = (callee.variadic(), callee.kw_variadic());
+        let variadic_convention = callee.shape.variadic_convention();
+        let patterns = callee.parameters();
+        let view = self.argument_params(&list)?;
         let default_solves = signature.map_or(&[][..], |signature| &signature.default_solves);
-        let decls = &*ParamDecl::argument_view(binders);
         let forwarded_element = self.forwarded_kwargs_element(name, kwargs)?;
         if forwarded_element.is_some() && kw_variadic.is_none() {
             return Err(TypeError::BadCall {
@@ -1919,20 +1842,10 @@ impl Checker<'_> {
             .filter(|argument| !argument.is_forwarded())
             .map(|argument| argument.name.as_str())
             .collect();
-        let forwards = self.forwarded_pack_arguments(name, args, variadic.is_some())?;
-        let matched = match_call_slots(
-            names,
-            required,
-            *positional_only,
-            *keyword_only,
-            args.len(),
-            &kw_names,
-            CallVariadics {
-                positional: variadic.is_some(),
-                keyword: kw_variadic.is_some(),
-            },
-        )
-        .map_err(|e| e.into_type_error(name))?;
+        let forwards = self.forwarded_pack_arguments(name, args, collector_element.is_some())?;
+        let matched = (callee.shape)
+            .match_slots(0, args.len(), &kw_names)
+            .map_err(|e| e.into_type_error(name))?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
         let spread_binding = Self::bind_spreads(name, &matched, &forwards)?;
@@ -1949,7 +1862,7 @@ impl Checker<'_> {
         // `AddressSpace` binder solves as the reference it lends.
         let (mut solve_params, mut solve_actuals) = (Vec::new(), Vec::new());
         let solving = |arg: &Expr, parameter: AstType, earlier: (&[AstType], &[AstType])| {
-            self.solving_argument_ty(arg, parameter, decls, &explicit.subst, earlier)
+            self.solving_argument_ty(arg, parameter, &list, &explicit.subst, earlier)
         };
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
@@ -1957,31 +1870,27 @@ impl Checker<'_> {
                 ArgSlot::Keyword(k) => &kwargs[*k].value,
                 ArgSlot::Default => continue,
             };
-            let parameter = &patterns[i];
-            use_params.push(parameter.clone());
+            let pattern = patterns[i];
+            use_params.push(pattern);
             use_names.push(names[i].clone());
-            let pattern = self.type_handle(parameter)?;
             let actual = solving(arg, pattern, (&solve_params, &solve_actuals))?;
             let actual = self.callable_bound_argument(name, &names[i], arg, actual, pattern)?;
-            let reference = (func.ref_argument(i))
-                .filter(|_| conventions[i] == Some(ArgConvention::Ref))
-                .map(|reference| held(self.seam.held_ref(reference)))
-                .transpose()?;
+            let reference = (callee.ref_argument(self.ctx, i))
+                .filter(|_| conventions[i] == Some(ArgConvention::Ref));
             let (solve_param, solve_actual) = self.reference_solve_pair(
                 (reference.as_ref()).map(|reference| (names[i].as_str(), reference)),
                 (pattern, actual),
                 arg,
-                binders,
-            )?;
+                &list,
+            );
             solve_params.push(solve_param);
             solve_actuals.push(solve_actual);
             arg_tys.push(actual);
             arg_exprs.push(arg);
         }
-        if let Some(elem) = variadic.as_ref() {
-            let pattern = self.type_handle(elem)?;
+        if let Some(pattern) = collector_element {
             for &p in &overflow {
-                use_params.push(elem.clone());
+                use_params.push(pattern);
                 use_names.push(self.collector_name(name).to_string());
                 let actual = match Self::unpacked_at(&forwards, spread_binding, p) {
                     Some(unpacked) => self.bind_unpacked_pack(
@@ -1989,7 +1898,7 @@ impl Checker<'_> {
                         &args[p],
                         unpacked,
                         pattern,
-                        Some(*variadic_convention == Some(ArgConvention::Var)),
+                        Some(variadic_convention == Some(ArgConvention::Var)),
                     )?,
                     None => solving(&args[p], pattern, (&solve_params, &solve_actuals))?,
                 };
@@ -1998,16 +1907,16 @@ impl Checker<'_> {
             }
         }
         let mut keyword_actuals = Vec::new();
-        if let Some(element) = kw_variadic.as_ref() {
+        if let Some(element) = kw_variadic {
             for &index in &kw_overflow {
                 let actual = self.infer(&kwargs[index].value)?;
-                use_params.push(element.clone());
+                use_params.push(element);
                 use_names.push(kwargs[index].name.clone());
                 arg_tys.push(actual);
                 keyword_actuals.push((index, actual));
             }
             if let Some(actual) = forwarded_element {
-                use_params.push(element.clone());
+                use_params.push(element);
                 use_names.push("kwargs".to_string());
                 arg_tys.push(actual);
             }
@@ -2025,7 +1934,7 @@ impl Checker<'_> {
                 },
             origins,
         } = self.resolve_generic_call_params(
-            (name, binders),
+            (name, &list),
             (param_args, &explicit),
             (
                 &use_names,
@@ -2035,25 +1944,22 @@ impl Checker<'_> {
             (&slots, names, &patterns, default_solves),
         )?;
         if spread_binding == Some(SpreadBinding::Concatenated) {
-            Self::reject_concatenation_into_bracket(name, decls, &tyargs)?;
+            Self::reject_concatenation_into_bracket(name, view.decls(), &tyargs)?;
         }
         let (use_params, params, variadic, ret) =
-            self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
+            self.bound_generic_callee(&callee, origins.as_ref(), &use_params, &list);
         let bracket = super::generics::bracket_origin_keys(explicit.origins());
-        let declared =
-            self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref())?;
-        let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
+        let declared = self.declared_call_arguments(&list, &tyargs, &bracket, origins.as_ref())?;
+        let CallValues { values, open } = self.call_values((&list, &declared), &tyargs);
         let resolve_type = |ty: AstType| {
-            let expanded = super::generics::expand_solved_packs(&self.seam, ty, decls, &tyargs);
+            let expanded = super::generics::expand_solved_packs(&self.seam, ty, &list, &tyargs);
             let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
             self.resolve_dependent_ty(substituted, &values)
                 .map(|resolved| self.defer_mutability_reads(resolved, &open))
         };
-        let resolve = |ty: &Ty| self.held_type(resolve_type(self.type_handle(ty)?)?);
-        self.record_pack_element_conversions(decls, &tyargs, &use_params, &arg_tys, &arg_exprs)?;
+        self.record_pack_element_conversions(&list, &tyargs, &use_params, &arg_tys, &arg_exprs)?;
         let (mut conversions, mut simd_erasures) = (0, 0);
-        for ((aty, pty), expression) in arg_tys.iter().zip(&use_params).zip(arg_exprs) {
-            let pattern = self.type_handle(pty)?;
+        for ((aty, &pattern), expression) in arg_tys.iter().zip(&use_params).zip(arg_exprs) {
             if pattern.is_pack_spread(self.ctx) {
                 // Each pack element was checked independently against the pack's
                 // bounds during inference; there is intentionally no single
@@ -2080,32 +1986,34 @@ impl Checker<'_> {
             }
             conversions += self.conversions(actual, expected);
         }
-        if let Some(element) = kw_variadic.as_ref() {
+        if let Some(element) = kw_variadic {
             conversions += self.check_collected_keywords(
                 name,
-                resolve_type(self.type_handle(element)?)?,
+                resolve_type(element)?,
                 (keyword_actuals, forwarded_element),
                 kwargs,
             )?;
         }
-        let expected = |slot: usize| resolve_type(self.type_handle(&params[slot])?);
+        let expected = |slot: usize| resolve_type(params[slot]);
         self.check_consumed_slots((name, names), &slots, conventions, expected, args, kwargs)?;
-        let collector = (name, *variadic_convention);
+        let collector = (name, variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
-        let open = |id| binds_from_arguments(binders, &explicit, id);
+        let open = |id| binds_from_arguments(self.ctx, &list, &explicit, id);
         let solved = |id| match &origins {
             Some(origins) => Ok(origins.operand(id, self)),
             None => Ok(None),
         };
         let mut operands = mojito_types::param_expr::ParamBindings::new();
-        operands.bind_value_arguments(binders, &declared);
-        let references = held(CallReferences::of(
-            &self.seam, func, binders, &open, &solved,
-        ))?
-        .with_operands(&self.seam, &operands)
-        .map(&|reference| {
-            close_address_space(self.ctx, reference, &|ty| resolve_type(ty).unwrap_or(ty))
-        });
+        {
+            let params = list.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
+            super::param_lists::bind_value_arguments(&mut operands, &params, &declared);
+        }
+        let references = held(CallReferences::of(self.ctx, &callee, &list, &open, &solved))?
+            .with_operands(&self.seam, &operands)
+            .map(&|reference| {
+                close_address_space(self.ctx, reference, &|ty| resolve_type(ty).unwrap_or(ty))
+            });
         let call = CallArguments {
             slots: &slots,
             conventions,
@@ -2122,72 +2030,72 @@ impl Checker<'_> {
                 Ok((effective, returned))
             })
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
-        let declared_types = self.type_handles(&params)?;
-        let bound = self.bound_parameter_types(&params, resolve)?;
-        let elements = variadic.as_ref();
+        // A parameter the call refuses to resolve binds as declared.
+        let bound: Vec<AstType> = (params.iter())
+            .map(|ty| resolve_type(*ty).unwrap_or(*ty))
+            .collect();
         let collected =
-            self.generic_collected_arguments(collector, elements, &overflow, args, resolve)?;
+            self.generic_collected_arguments(collector, variadic, &overflow, args, resolve_type)?;
         let accesses = signature
             .map(|signature| signature.bound_accesses(&self.seam, &bracket, origins.as_ref()))
             .transpose()?
             .unwrap_or_default();
         let accesses = std::borrow::Cow::Owned(accesses);
-        let (slot_types, gathers) = ((&declared_types[..], &bound[..]), Some(&collected));
+        let (slot_types, gathers) = ((&params[..], &bound[..]), Some(&collected));
         let site = (span, name);
         let aliasing =
             ExclusivityCallee::of_function(site, names, slot_types, &references, accesses, gathers);
         self.check_free_call_aliasing(&aliasing, &effective_conventions, &slots, args, kwargs)?;
-        let facts = self.declared_slots(conventions, &declared_types, &bound);
-        let gathered = Gathered::of_convention(*variadic_convention, &overflow);
+        let facts = self.declared_slots(conventions, &params, &bound);
+        let gathered = Gathered::of_convention(variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
         let view_return = signature.map_or(&[][..], |signature| &signature.view_return);
-        let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
-        let referent = resolve(&ret)?;
-        let error = error.as_ref().map(resolve).transpose()?;
+        let ret = self.bind_member_result_origins(ret, view_return, &slots, args, kwargs);
+        let referent = resolve_type(ret)?;
+        let error = callee.error().map(resolve_type).transpose()?;
         self.stash_direct_call(
             (span, name),
+            (&slots, &params, &bound, conventions, &effective_conventions),
             (
-                &slots,
-                &declared_types,
-                &bound,
-                conventions,
-                &effective_conventions,
+                gathered_at_elements(
+                    &self.seam,
+                    variadic,
+                    &overflow,
+                    Some((&list, &tyargs)),
+                    resolve_type,
+                )?,
+                variadic_convention,
             ),
-            (
-                gathered_at_elements(&self.seam, elements, &overflow, (decls, &tyargs), resolve)?,
-                *variadic_convention,
-            ),
-            (binders, &declared),
-            (&referent, return_ref.as_ref(), error.as_ref()),
+            (list.recorded(), &declared),
+            (referent, return_ref.as_ref(), error),
         )?;
         let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings.borrow_mut().insert(span.clone(), subst);
         attributes.merge(folded_parameter_attributes(
-            &self.seam, binders, param_args, &tyargs,
+            &self.seam, &list, param_args, &tyargs,
         )?);
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
-        let solved = (binders, declared);
-        self.record_generic_application(span, name, &callee, (param_args, decls), &tyargs, solved)?;
+        self.record_generic_application(span, name, (param_args, &list), &tyargs, &declared)?;
         Ok((
-            self.type_handle(&result)?,
+            result,
             overload_rank(
                 conversions,
                 variadic.is_some() || kw_variadic.is_some(),
-                decls.len(),
+                view.len(),
                 true,
             ) + self
                 .argument_binding(
-                    variadic.as_ref().map(|_| overflow.len()),
+                    variadic.map(|_| overflow.len()),
                     &slots,
                     conventions,
-                    &declared_types,
+                    &params,
                     args,
                     kwargs,
                 )
                 .rank(),
-            self.optional_handle(error.as_ref())?,
+            error,
             simd_erasures,
             attributes,
             generic,
@@ -2236,24 +2144,21 @@ impl Checker<'_> {
     /// parameters the signature spells.
     fn bind_member_result_origins(
         &self,
-        ret: &Ty,
+        ret: AstType,
         contract: &[super::ViewReturnOrigin],
         slots: &[ArgSlot],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Ty {
+    ) -> AstType {
         let ctx = self.ctx;
-        let Ok(handle) = self.seam.handle(ret) else {
-            return ret.clone();
-        };
-        let held = handle.dyn_cast::<ParamType>(ctx);
+        let held = ret.dyn_cast::<ParamType>(ctx);
         let Some(ParamType(ParamTypeBody::Assoc {
             base,
             name,
             args: members,
         })) = held.as_deref()
         else {
-            return ret.clone();
+            return ret;
         };
         let mut positions = contract
             .iter()
@@ -2263,7 +2168,7 @@ impl Checker<'_> {
             })
             .peekable();
         if positions.peek().is_none() {
-            return ret.clone();
+            return ret;
         }
         // A contract position counts the explicit parameters a signature
         // spells; the application carries the whole list.
@@ -2282,7 +2187,7 @@ impl Checker<'_> {
                 },
             );
         let Ok(actual) = self.call_slot_origins(slots, args, kwargs) else {
-            return ret.clone();
+            return ret;
         };
         let mut members = members.clone();
         for (position, sig) in positions {
@@ -2317,9 +2222,7 @@ impl Checker<'_> {
             name: name.clone(),
             args: members,
         };
-        let bound = AstType(ParamType::get(ctx, bound).into());
-        self.held_type(self.settle_member_mutabilities(bound))
-            .unwrap_or_else(|_| ret.clone())
+        self.settle_member_mutabilities(AstType(ParamType::get(ctx, bound).into()))
     }
 
     /// A free call's result: `referent`, read through the reference it
@@ -2330,16 +2233,11 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         returned: Option<RefType>,
-        referent: Ty,
-    ) -> Result<Ty, TypeError> {
-        let held = self.type_handle(&referent)?;
-        reject_parametric_interior(self.ctx, returned.as_ref(), held)?;
+        referent: AstType,
+    ) -> Result<AstType, TypeError> {
+        reject_parametric_interior(self.ctx, returned.as_ref(), referent)?;
         if let Some(reference) = returned {
-            let reference = RefType {
-                referent: held.0,
-                ..reference
-            };
-            self.record_reference_result(span, reference);
+            self.record_reference_result(span, over(reference, referent));
         }
         Ok(referent)
     }
@@ -2353,9 +2251,11 @@ impl Checker<'_> {
     fn validate_mutability_clauses(
         &self,
         name: &str,
-        binders: &[ParamDecl],
+        params: &TableParams,
         declared: &[TyArg],
     ) -> Result<(), TypeError> {
+        // The clauses are a `Constraint`'s, which only a `ParamDecl` holds.
+        let binders = params.decls();
         if declared.len() != binders.len()
             || ParamDecl::mutability_binders(binders).all(|binder| binder.constraints().is_empty())
         {
@@ -2370,9 +2270,9 @@ impl Checker<'_> {
     }
 
     /// Record the call at `span` of `generic`, named `name`, with bracket
-    /// `param_args` and solved arguments `tyargs` over its argument view
-    /// `decls`, once its `mut=` binders' clauses hold over its arguments
-    /// over the whole declared list `binders`
+    /// `param_args` and solved arguments `tyargs` over the argument view of
+    /// `params`, once its `mut=` binders' clauses hold over its arguments
+    /// over that whole declared list
     /// ([`Self::validate_mutability_clauses`]): the already-minted clone a
     /// closed inferred application retargets to by exact name instead of
     /// requesting a discovery round of its own (an earlier round minted it
@@ -2383,17 +2283,13 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        generic: &Ty,
-        (param_args, decls): (&[mojito_ast::ast::ParamArg], &[ParamDecl]),
+        (param_args, params): (&[mojito_ast::ast::ParamArg], &TableParams),
         tyargs: &[TyArg],
-        (binders, declared): (&[ParamDecl], Vec<TyArg>),
+        declared: &[TyArg],
     ) -> Result<(), TypeError> {
-        if generic.as_generic_func().is_none() {
-            return Ok(());
-        }
-        self.validate_mutability_clauses(name, binders, &declared)?;
+        self.validate_mutability_clauses(name, params, declared)?;
         if param_args.is_empty()
-            && let Some(clone) = self.existing_def_clone(name, decls, tyargs)
+            && let Some(clone) = self.existing_def_clone(name, params, tyargs)
         {
             self.clear_fact(span, |facts| facts.generic_instantiation.take());
             self.record_at(span.clone()).overload_target = Some(clone);
@@ -2401,7 +2297,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).generic_instantiation =
                 Some(mojito_checked::checked::GenericInstantiation {
                     callee: name.to_string(),
-                    arguments: self.argument_handles(&declared)?,
+                    arguments: self.argument_handles(declared)?,
                 });
         }
         Ok(())
@@ -2416,27 +2312,28 @@ impl Checker<'_> {
     pub(super) fn existing_def_clone(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         arguments: &[TyArg],
     ) -> Option<String> {
-        if decls.is_empty() || decls.len() != arguments.len() {
+        let params = params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params).argument_view();
+        if params.params().is_empty() || params.params().len() != arguments.len() {
             return None;
         }
         let mut values = Vec::new();
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            match (decl, argument) {
-                (ParamDecl::Type { variadic: true, .. }, _) => return None,
+        for (param, argument) in params.aligned(arguments) {
+            match argument {
+                _ if param.is_type_pack() => return None,
                 // A deferred callable-value slot or an unsolved `mut=` is
                 // not part of the key; a residual value names no clone at
                 // all (`mangle` refuses it).
-                (_, argument) if argument.leaves_open(decl) || argument.is_unsolved() => continue,
-                (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
-                    values.push(CtValue::Type(ty.clone()));
+                TyArg::Val(value)
+                    if value.is_unsolved() || value.leaves_open(&param.param_id()) =>
+                {
+                    continue;
                 }
-                (ParamDecl::Value { .. }, TyArg::Val(_)) => {
-                    let value = argument.as_value()?;
-                    values.push(value.clone());
-                }
+                TyArg::Ty(ty) if !param.is_value() => values.push(CtValue::Type(ty.clone())),
+                TyArg::Val(value) if param.is_value() => values.push(value.as_constant()?.clone()),
                 _ => return None,
             }
         }
@@ -2533,7 +2430,7 @@ impl Checker<'_> {
         binding
     }
 
-    /// [`Self::resolve_use_params`] for a call of `name`, over `decls`, its
+    /// [`Self::resolve_use_params`] for a call of `name`, over `params`, its
     /// callee's whole declared list, as upstream's one solve binds it: the
     /// origin binders the bracket leaves open bind from the places the
     /// arguments lend the parameters naming them (`patterns`, named
@@ -2546,12 +2443,12 @@ impl Checker<'_> {
     pub(super) fn resolve_call_params(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
         (names, patterns): (&[String], &[AstType]),
         (actuals, arguments): (&[AstType], &[Option<&Expr>]),
     ) -> Result<SolvedCall, TypeError> {
-        let open: Vec<_> = super::origins::declared_origin_binders(decls)
+        let open: Vec<_> = super::origins::declared_origin_binders(self.ctx, params)
             .filter(|id| !bracket.1.origins().iter().any(|bound| bound.id == *id))
             .collect();
         // A compile-time argument lends the origin binders its parameter's
@@ -2559,11 +2456,11 @@ impl Checker<'_> {
         let compile_time = if open.is_empty() {
             Vec::new()
         } else {
-            self.bracket_origin_places(name, decls, bracket.0)
+            self.bracket_origin_places(name, params.decls(), bracket.0)
         };
         let solved = self.solve_call_lending(
             name,
-            decls,
+            params,
             bracket,
             (names, patterns),
             actuals,
@@ -2576,18 +2473,18 @@ impl Checker<'_> {
         // upstream unifies the parameter's type with the converted value's:
         // the solve runs again over that type.
         let run_time = self.converted_run_time_actuals(
-            decls,
+            params,
             (patterns, actuals, arguments),
             (&open, &solved),
         );
         let converted =
-            converted_compile_time_places(&self.seam, decls, &compile_time, &solved.bound);
+            converted_compile_time_places(&self.seam, params, &compile_time, &solved.bound);
         let solved = if run_time.is_none() && converted.is_none() {
             solved
         } else {
             self.solve_call_lending(
                 name,
-                decls,
+                params,
                 bracket,
                 (names, patterns),
                 run_time.as_deref().unwrap_or(actuals),
@@ -2596,7 +2493,7 @@ impl Checker<'_> {
         };
         reject_unresolved_conversions(
             &self.seam,
-            (name, decls),
+            (name, params),
             (names, patterns),
             actuals,
             &open,
@@ -2612,7 +2509,7 @@ impl Checker<'_> {
     /// ([`Self::view_conversion_actual`]), or `None` when none converts.
     fn converted_run_time_actuals(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         (patterns, actuals, arguments): (&[AstType], &[AstType], &[Option<&Expr>]),
         (open, solved): (&[OriginParamId], &SolvedCall),
     ) -> Option<Vec<AstType>> {
@@ -2637,7 +2534,7 @@ impl Checker<'_> {
                     })
                     .and_then(|(pattern, argument)| {
                         let pattern = solved.bound.subst.rebound_type(self.ctx, pattern);
-                        self.view_conversion_actual((pattern, *actual), argument, decls)
+                        self.view_conversion_actual((pattern, *actual), argument, params)
                     });
                 converted |= conversion.is_some();
                 conversion.unwrap_or(*actual)
@@ -2653,7 +2550,7 @@ impl Checker<'_> {
     fn solve_call_lending(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
         (names, patterns): (&[String], &[AstType]),
         actuals: &[AstType],
@@ -2699,15 +2596,17 @@ impl Checker<'_> {
             )?)
             .filter(|origins| !origins.is_empty())
             .map(|mut origins| {
-                origins.bound.govern(decls);
-                origins.fix_declared_mutabilities(self.ctx, decls);
+                let params = params.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params);
+                origins.bound.govern(self.ctx, &params);
+                origins.fix_declared_mutabilities(self.ctx, &params);
                 origins
             })
         };
         if let Some(origins) = &origins {
             self.check_bracket_fixed_mutability(
                 name,
-                decls,
+                params,
                 bracket.1,
                 (&lent_names, &lent_tys),
                 (&places, origins),
@@ -2722,7 +2621,13 @@ impl Checker<'_> {
                 super::origins::names_origin_binder_in(self.ctx, *pattern, &|named| named == id)
             })
         };
-        reject_uninferred_origins(name, decls, bracket.1, origins.as_ref(), &named)?;
+        reject_uninferred_origins(
+            self.ctx,
+            (name, params),
+            bracket.1,
+            origins.as_ref(),
+            &named,
+        )?;
         let substituted = origins.as_ref().map_or_else(
             || lent[..patterns.len()].to_vec(),
             |origins| {
@@ -2735,54 +2640,66 @@ impl Checker<'_> {
         // with the origins the call bound, as a run-time one is, and one
         // still open is the conversion's to bind, as the run-time view
         // conversion's target leaves it ([`Self::view_target`]).
-        let typed: Option<Vec<ParamDecl>> = (!compile_time.is_empty()).then(|| {
-            let unsolved = |id| {
-                open.contains(&id)
-                    && origins
-                        .as_ref()
-                        .is_none_or(|origins| !origins.bound.origins.contains_key(&id))
-            };
-            decls
-                .iter()
-                .map(|decl| match decl {
-                    ParamDecl::Value { ty, .. }
-                        if super::origins::names_origin_binder(self.ctx, self.asked(ty)) =>
-                    {
-                        // The `mut=` binder its type reads binds with the
-                        // origin, as a result's does.
-                        decl.with_value_type(rewritten(&self.seam, ty, |ty| {
-                            let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
-                            Ok(origins.as_ref().map_or(ty, |origins| {
-                                origins.substitute_result(&self.seam, ty, &|_, origin| {
-                                    self.bound_origin_mutability(origin)
-                                })
-                            }))
-                        }))
-                    }
-                    _ => decl.clone(),
-                })
-                .collect()
-        });
+        let typed = (!compile_time.is_empty())
+            .then(|| self.with_lent_origins(params, (open, origins.as_ref())))
+            .transpose()?;
         let mut bound = self
             .resolve_explicit_use_params(
                 name,
-                typed.as_deref().unwrap_or(decls),
+                typed.as_ref().unwrap_or(params).decls(),
                 bracket,
                 &substituted,
                 actuals,
             )
-            .map_err(|failure| self.collector_element_failure(name, decls, failure))?;
+            .map_err(|failure| self.collector_element_failure(name, params, failure))?;
         bind_unbound_origin_attributes(
-            &self.seam,
+            self.ctx,
             &mut bound.attributes,
-            (decls, bracket.0),
+            (params, bracket.0),
             origins.as_ref(),
-        )?;
+        );
         Ok(SolvedCall { bound, origins })
     }
 
+    /// `params` with the type of each value parameter naming an origin
+    /// parameter at the origins a call bound (`origins`), and its slots over
+    /// one of `open` they leave out unbound ([`Self::view_target`]).
+    fn with_lent_origins(
+        &self,
+        params: &TableParams,
+        (open, origins): (
+            &[OriginParamId],
+            Option<&super::origins::ConstructorOriginBindings>,
+        ),
+    ) -> Result<TableParams, TypeError> {
+        let unsolved = |id| {
+            open.contains(&id)
+                && origins.is_none_or(|origins| !origins.bound.origins.contains_key(&id))
+        };
+        let mut list = params.list(self.ctx);
+        let declared = params.generator(self.ctx);
+        for (at, param) in (DeclaredParams::new(self.ctx, &declared).params().iter()).enumerate() {
+            let ty = AstType(param.input);
+            if !param.is_value() || !super::origins::names_origin_binder(self.ctx, ty) {
+                continue;
+            }
+            let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
+            // The `mut=` binder its type reads binds with the origin, as a
+            // result's does.
+            let ty = origins.map_or(ty, |origins| {
+                origins.substitute_result(&self.seam, ty, &|_, origin| {
+                    self.bound_origin_mutability(origin)
+                })
+            });
+            let mut typed = Parameter::of(param);
+            typed.input = ty.0;
+            list.redeclare(at, typed);
+        }
+        self.listed(list)
+    }
+
     /// The type the default `default` of the parameter `name`, of type
-    /// `expected`, solves the binders of `decls` that type names to, as a
+    /// `expected`, solves the binders of `params` that type names to, as a
     /// signature reads it before its declaration's check, which records
     /// the default's facts ([`Self::solved_default_parameter`]); `None`
     /// when the type names none, the default fits it as it is, or it does
@@ -2791,15 +2708,12 @@ impl Checker<'_> {
         &self,
         (name, default): (&str, &Expr),
         expected: &Ty,
-        decls: &[ParamDecl],
+        params: &TableParams,
     ) -> Option<Ty> {
-        if !decls
-            .iter()
-            .any(|decl| names_declared_binder(&self.seam, expected, decl))
-        {
+        let parameter = self.type_handle(expected).ok()?;
+        if !names_declared_binder(self.ctx, parameter, params) {
             return None;
         }
-        let parameter = self.type_handle(expected).ok()?;
         self.probe(|| {
             let found = self.infer_in_context(default, parameter, true).ok()?;
             if self.converts_by_origins(found, parameter)
@@ -2810,12 +2724,12 @@ impl Checker<'_> {
             {
                 return None;
             }
-            self.solved_default_parameter((name, default), decls, expected, found)
+            self.solved_default_parameter((name, default), params, parameter, found)
         })
     }
 
     /// The parameter type `pattern`, of the parameter `name`, with the
-    /// binders of `decls` it names solved from its default's type `found`
+    /// binders of `params` it names solved from its default's type `found`
     /// in the one solve a call passing the default binds them in, as
     /// upstream's call leaving the argument out binds them from its typed
     /// default attribute; `None` when that solve fails or leaves one of
@@ -2823,22 +2737,18 @@ impl Checker<'_> {
     pub(super) fn solved_default_parameter(
         &self,
         (name, default): (&str, &Expr),
-        decls: &[ParamDecl],
-        pattern: &Ty,
+        params: &TableParams,
+        pattern: AstType,
         found: AstType,
     ) -> Option<Ty> {
-        let binders: Vec<ParamDecl> = decls
-            .iter()
-            .filter(|decl| names_declared_binder(&self.seam, pattern, decl))
-            .cloned()
-            .collect();
+        let named = (params.list(self.ctx))
+            .filtered(self.ctx, |param| names_parameter(self.ctx, pattern, param));
+        let binders = self.listed(named).ok()?;
         if binders.is_empty() {
             return None;
         }
-        let pattern = self.seam.handle(pattern).ok()?;
         let pair = (pattern, found);
-        let (solve_pattern, actual) =
-            (self.reference_solve_pair(None, pair, default, &binders)).ok()?;
+        let (solve_pattern, actual) = self.reference_solve_pair(None, pair, default, &binders);
         let SolvedCall {
             bound: BoundParameters {
                 subst, arguments, ..
@@ -2858,20 +2768,18 @@ impl Checker<'_> {
         let declared =
             (self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref()))
                 .ok()?;
-        let view = ParamDecl::argument_view(&binders);
-        let CallValues { values, .. } = Self::call_values((&binders, &declared), &view, &arguments);
-        let expanded = super::generics::expand_solved_packs(&self.seam, pattern, &view, &arguments);
+        let CallValues { values, .. } = self.call_values((&binders, &declared), &arguments);
+        let expanded =
+            super::generics::expand_solved_packs(&self.seam, pattern, &binders, &arguments);
         let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
         let solved = self.resolve_dependent_ty(substituted, &values).ok()?;
-        let solved = self.held_type(solved).ok()?;
-        (!binders
-            .iter()
-            .any(|decl| names_declared_binder(&self.seam, &solved, decl)))
-        .then_some(solved)
+        (!names_declared_binder(self.ctx, solved, &binders))
+            .then(|| self.held_type(solved).ok())
+            .flatten()
     }
 
     /// [`Self::resolve_call_params`] for a generic call of `name` over its
-    /// declared list `decls`: the supplied arguments' names `use_names`,
+    /// declared list `params`: the supplied arguments' names `use_names`,
     /// with the solve pairs `solve_params` and `solve_actuals` leading the
     /// parameters `use_params` and argument types `arg_tys`, then, for each
     /// parameter whose slot the call leaves out (`ArgSlot::Default`) and
@@ -2879,27 +2787,27 @@ impl Checker<'_> {
     /// its name, its declared type, and that solved type.
     fn resolve_generic_call_params(
         &self,
-        (name, decls): (&str, &[ParamDecl]),
+        (name, params): (&str, &TableParams),
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
         supplied: SuppliedSolve<'_>,
-        (slots, names, params, default_solves): OmittedSolve<'_>,
+        (slots, names, types, default_solves): OmittedSolve<'_>,
     ) -> Result<SolvedCall, TypeError> {
         let (use_names, (solve_params, use_params), (solve_actuals, arg_tys, arguments)) = supplied;
         let mut solve_names = use_names.to_vec();
         let mut patterns = solve_params.to_vec();
-        patterns.extend(self.type_handles(&use_params[solve_params.len()..])?);
+        patterns.extend_from_slice(&use_params[solve_params.len()..]);
         let mut actuals = solve_actuals.to_vec();
         actuals.extend_from_slice(&arg_tys[solve_actuals.len()..]);
         for (index, slot) in slots.iter().enumerate() {
             if let (ArgSlot::Default, Some(Some(solved))) = (slot, default_solves.get(index)) {
                 solve_names.push(names[index].clone());
-                patterns.push(self.type_handle(&params[index])?);
+                patterns.push(types[index]);
                 actuals.push(solved.handle());
             }
         }
         self.resolve_call_params(
             name,
-            decls,
+            params,
             bracket,
             (&solve_names, &patterns),
             (
@@ -2921,13 +2829,14 @@ impl Checker<'_> {
     fn check_bracket_fixed_mutability(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         explicit: &ExplicitTypes,
         (names, patterns): (&[String], &[Ty]),
         (places, bindings): (&[(usize, &Ty)], &super::origins::ConstructorOriginBindings),
     ) -> Result<(), TypeError> {
         let fixed = super::origins::bracket_mutable_binders(
-            decls,
+            self.ctx,
+            params,
             explicit
                 .mutabilities()
                 .iter()
@@ -2952,7 +2861,7 @@ impl Checker<'_> {
                 immutable.contains(&id)
             }) {
                 let parameter = names.get(index).map_or("?", String::as_str);
-                let expected = spelled_with_binders(self.ctx, decls, pattern);
+                let expected = spelled_with_binders(self.ctx, params, pattern);
                 return Err(TypeError::BadCall {
                     func: name.to_string(),
                     reason: format!(
@@ -2973,16 +2882,17 @@ impl Checker<'_> {
     /// it as.
     fn record_pack_element_conversions(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         tyargs: &[TyArg],
-        use_params: &[Ty],
+        use_params: &[AstType],
         arg_tys: &[AstType],
         arg_exprs: &[&Expr],
     ) -> Result<(), TypeError> {
         let mut solved = None;
         let mut concatenated = false;
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, tyargs) {
-            if let ParamDecl::Type { variadic: true, .. } = decl {
+        let params = params.generator(self.ctx);
+        for (param, argument) in DeclaredParams::new(self.ctx, &params).aligned(tyargs) {
+            if param.is_type_pack() {
                 solved = solved.or_else(|| argument.type_list_elements());
                 concatenated |= matches!(argument,
                     TyArg::Ty(ty) if mojito_types::types::list_spread(ty).is_some());
@@ -2992,7 +2902,7 @@ impl Checker<'_> {
             .iter()
             .zip(arg_tys)
             .zip(arg_exprs)
-            .filter(|((pty, _), _)| self.asked(pty).is_pack_spread(self.ctx));
+            .filter(|((pattern, _), _)| pattern.is_pack_spread(self.ctx));
         // A plain operand concatenated with unpacked packs binds its
         // materialized type, its segment's element.
         if concatenated {
@@ -3017,19 +2927,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The type a call binds each of a generic callee's `params` at: as
-    /// `resolve` closes it, or as declared where it refuses to.
-    fn bound_parameter_types(
-        &self,
-        params: &[Ty],
-        resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
-    ) -> Result<Vec<AstType>, TypeError> {
-        params
-            .iter()
-            .map(|ty| self.type_handle(&resolve(ty).unwrap_or_else(|_| ty.clone())))
-            .collect()
-    }
-
     /// Check each argument a `*args` collector gathers at `overflow` against
     /// its element type, returning the
     /// conversion score and each element's declared and found types for the
@@ -3037,7 +2934,7 @@ impl Checker<'_> {
     fn check_collected_arguments<'a>(
         &self,
         name: &str,
-        element: &Ty,
+        element: AstType,
         overflow: &[usize],
         args: &'a [Expr],
     ) -> Result<(usize, CollectedElements<'a>), TypeError> {
@@ -3046,29 +2943,27 @@ impl Checker<'_> {
             expected,
             got: overflow.len(),
         };
-        let element = self.type_handle(element)?;
         let pack = element.runtime_pack_elements(self.ctx);
         let mut score = 0;
         let mut collected = Vec::new();
         for (pack_index, &position) in overflow.iter().enumerate() {
-            let bound = self
+            let expected = self
                 .collected_type(element, pack_index)
                 .ok_or_else(|| arity_mismatch(pack.as_ref().map_or(0, Vec::len)))?;
-            let expected = &self.held_type(bound)?;
             let argument = &args[position];
-            let found = self.infer_with_expected(argument, self.type_handle(expected)?, true)?;
+            let found = self.infer_with_expected(argument, expected, true)?;
             // A checker-minted pack clone materializes a literal element
             // as its nominal type (`"lit"` → `String`): the element
             // converts exactly as a regular argument does.
-            if !self.record_implicit_conversion(argument, found, self.type_handle(expected)?)? {
+            if !self.record_implicit_conversion(argument, found, expected)? {
                 return Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
+                    expected: expected.display(self.printer()).to_string(),
                     found: found.display(self.printer()).to_string(),
                     context: format!("variadic argument to '{name}'"),
                 });
             }
-            score += self.conversions(found, self.type_handle(expected)?);
-            collected.push((argument, vec![bound, found]));
+            score += self.conversions(found, expected);
+            collected.push((argument, vec![expected, found]));
         }
         match pack {
             Some(elements) if elements.len() != overflow.len() => {
@@ -3101,7 +2996,7 @@ impl Checker<'_> {
     fn collector_element_failure(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         failure: TypeError,
     ) -> TypeError {
         let TypeError::TraitNotSatisfied {
@@ -3116,7 +3011,7 @@ impl Checker<'_> {
         let Some(collector) = self.collector_names.get(name) else {
             return failure;
         };
-        if ParamDecl::type_pack_list(decls, param).is_none() {
+        if !super::param_lists::declares_type_pack(self.ctx, params, param) {
             return failure;
         }
         TypeError::BadCall {
@@ -3267,17 +3162,17 @@ impl Checker<'_> {
     /// `o`'s `mut=` binder to the capability it lends; any other as its
     /// parameter type against its own. A temporary argument lends its
     /// materialized slot ([`Self::solving_reference_actual`]). Only a binder
-    /// of the callee's own declared list (`decls`) binds so: an enclosing
+    /// of the callee's own declared list (`params`) binds so: an enclosing
     /// struct's is its instance's.
     pub(super) fn reference_solve_pair(
         &self,
         reference: Option<(&str, &RefType)>,
         (parameter, actual): (AstType, AstType),
         argument: &Expr,
-        decls: &[ParamDecl],
-    ) -> Result<(AstType, AstType), TypeError> {
+        params: &TableParams,
+    ) -> (AstType, AstType) {
         let binder =
-            reference.and_then(|reference| own_origin_parameter(self.ctx, reference, decls));
+            reference.and_then(|reference| own_origin_parameter(self.ctx, reference, params));
         let reference = reference.map(|(_, reference)| reference);
         let lent = binder
             .and(reference)
@@ -3285,14 +3180,14 @@ impl Checker<'_> {
         let Some(reference) = reference
             .filter(|reference| reference.address_space.known().is_none() || lent.is_some())
         else {
-            let converted = self.view_conversion_actual((parameter, actual), argument, decls);
-            return Ok((parameter, converted.unwrap_or(actual)));
+            let converted = self.view_conversion_actual((parameter, actual), argument, params);
+            return (parameter, converted.unwrap_or(actual));
         };
         let address_space = self.place_address_space(argument);
         if let (Some(id), Some(lent)) = (binder, lent) {
             return lent_reference_solve_pair(
-                &self.seam,
-                (reference, decls),
+                self.ctx,
+                (reference, params),
                 id,
                 (parameter, actual),
                 &lent.origin,
@@ -3303,15 +3198,15 @@ impl Checker<'_> {
             let origin = static_at(self.ctx, false);
             AstType(RefType::get(self.ctx, referent.0, origin, space).into())
         };
-        Ok((
+        (
             reference_to(parameter, reference.address_space.clone()),
             reference_to(actual, address_space),
-        ))
+        )
     }
 
     /// The type `argument` solves as where it converts implicitly to
     /// `parameter`, a view naming one of the callee's own origin binders
-    /// (`decls`): the instance its converting constructor builds, as
+    /// (`params`): the instance its converting constructor builds, as
     /// upstream unifies the parameter with the converted value's type and
     /// so solves the binder and its `mut=` binder together. A constructor
     /// borrowing the argument by `ref [Self.origin]` builds one whose origin
@@ -3325,7 +3220,7 @@ impl Checker<'_> {
         &self,
         (parameter, actual): (AstType, AstType),
         argument: &Expr,
-        decls: &[ParamDecl],
+        params: &TableParams,
     ) -> Option<AstType> {
         let view = parameter.non_pointer_struct(self.ctx)?;
         if actual
@@ -3334,7 +3229,8 @@ impl Checker<'_> {
         {
             return None;
         }
-        let own = |id| super::origins::declared_origin_binders(decls).any(|own| own == id);
+        let own =
+            |id| super::origins::declared_origin_binders(self.ctx, params).any(|own| own == id);
         let target = self.view_target(parameter, &own)?;
         self.converted_instance(target, actual, argument)
     }
@@ -3348,51 +3244,45 @@ impl Checker<'_> {
         parameter: AstType,
         own: &dyn Fn(OriginParamId) -> bool,
     ) -> Option<AstType> {
-        use mojito_types::types::OriginMutability;
-        let binds_own = |argument: &TyArg| {
-            self.argument_origin(argument).is_some_and(|origin| {
-                matches!(origin.get(self.ctx), OriginPayload::Binder(id) if own(OriginParamId(*id)))
-            })
-        };
-        let unbound = self.seam.origin(self.unbound_origin()).ok()?;
         let view = parameter.non_pointer_struct(self.ctx)?;
         if !super::origins::names_origin_binder_in(self.ctx, parameter, own) {
             return None;
         }
-        let params = self.structs.get(view.symbol.as_str())?.params.decls();
-        let arguments = self.seam.arguments(&view.args).ok()?;
-        if params.len() != arguments.len() {
+        let params = (self.structs.get(view.symbol.as_str())?.params).generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if params.params().len() != view.args.len() {
             return None;
         }
-        let open: Vec<_> = params
-            .iter()
-            .zip(&arguments)
-            .filter_map(|(decl, argument)| match (decl, argument) {
-                (
-                    ParamDecl::Origin {
-                        mutability: OriginMutability::Binder(binder),
-                        ..
-                    },
-                    argument,
-                ) if binds_own(argument) => Some(binder.id.clone()),
-                _ => None,
-            })
-            .collect();
-        let target: Vec<TyArg> = params
-            .iter()
-            .zip(&arguments)
-            .map(|(decl, argument)| match argument {
-                TyArg::Origin(..) if binds_own(argument) => argument.with_origin(unbound.clone()),
-                TyArg::Val(_)
-                    if open.contains(decl.id())
-                        && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
-                {
-                    TyArg::unsolved(decl)
+        let unbound = |argument: &PayloadTyArg| match argument {
+            PayloadTyArg::Origin { origin, kind } => match origin.get(self.ctx) {
+                OriginPayload::Binder(id) if own(OriginParamId(*id)) => {
+                    Some(PayloadTyArg::Origin {
+                        origin: self.unbound_origin(),
+                        kind: *kind,
+                    })
                 }
-                argument => argument.clone(),
+                _ => None,
+            },
+            _ => None,
+        };
+        let open: Vec<_> = (params.params().iter().zip(&view.args))
+            .filter(|(_, argument)| unbound(argument).is_some())
+            .filter_map(|(param, _)| params.governing_mutability(self.ctx, param))
+            .map(DeclaredParam::id)
+            .collect();
+        let target = (params.params().iter().zip(&view.args))
+            .map(|(param, argument)| {
+                unbound(argument).unwrap_or_else(|| match argument {
+                    PayloadTyArg::Val(value)
+                        if open.contains(&param.id()) && truth(self.ctx, *value).is_none() =>
+                    {
+                        param.unsolved(self.ctx)
+                    }
+                    argument => argument.clone(),
+                })
             })
             .collect();
-        self.seam.applied(&view.symbol, &target).ok()
+        Some(AstType(application(self.ctx, &view.symbol, target)))
     }
 
     /// The instance the implicit conversion of `argument`, of type
@@ -3410,7 +3300,7 @@ impl Checker<'_> {
         argument: &Expr,
     ) -> Option<AstType> {
         let view = target.non_pointer_struct(self.ctx)?;
-        let params = self.structs.get(view.symbol.as_str())?.params.decls();
+        let params = &self.structs.get(view.symbol.as_str())?.params;
         let selected = self
             .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;
@@ -3430,90 +3320,81 @@ impl Checker<'_> {
         // The instance unifies with `target`: one fixing the borrowed
         // origin's `mut=` slot at `True` (`Span[Byte, o]` over `o:
         // MutOrigin`) meets no place lending less than a mutable reference.
-        let instance = self.held_type(constructed).ok()?;
-        if super::governing_mutability_argument(params, &instance, id)
-            .and_then(|slot| slot.as_bool())
-            == Some(true)
+        if super::governing_mutability_argument(self.ctx, params, constructed, id)
+            .is_some_and(|slot| truth(self.ctx, slot) == Some(true))
             && self
                 .slot_mutability(origin, lent.as_ref())
                 .is_some_and(|lends| lends.as_bool() != Some(true))
         {
             return None;
         }
-        self.instance_with_origin(params, constructed, (id, origin), |decl| {
-            self.origin_mutability_slot(decl.binder_meta(), origin, lent.as_ref())
-        })
-        .ok()
+        self.instance_with_origin(params, constructed, (id, origin), lent.as_ref())
+            .ok()
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,
     /// `*args` element, and result, each a value's type, with the origin
     /// binders its call's solve bound (`origins`) substituted, its type
     /// parameters still abstract. The result reads each bare-`ref` binder
-    /// of `binders`, the callee's declared list, as `origin_of` of what it
+    /// of `params`, the callee's declared list, as `origin_of` of what it
     /// binds ([`super::origins::mark_implicit_origin_of`]).
     fn bound_generic_callee(
         &self,
-        func: &FuncTy,
+        callee: &CalleeType,
         origins: Option<&super::origins::ConstructorOriginBindings>,
-        use_params: &[Ty],
-        binders: &[ParamDecl],
+        use_params: &[AstType],
+        params: &TableParams,
     ) -> GenericCalleeOrigins {
         let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
-        let bind = |ty: &Ty| {
-            origins.map_or_else(
-                || ty.clone(),
-                |origins| {
-                    rewritten(&self.seam, ty, |ty| {
-                        Ok(origins.substitute_result(&self.seam, ty, &binder_mutability))
-                    })
-                },
-            )
+        let bind = |ty: AstType| {
+            origins.map_or(ty, |origins| {
+                origins.substitute_result(&self.seam, ty, &binder_mutability)
+            })
         };
-        let implicit = super::origins::implicit_ref_origins(binders);
-        let ret = rewritten(&self.seam, func.result_ty(), |ret| {
-            Ok(super::origins::mark_implicit_origin_of(
-                self.ctx, ret, &implicit,
-            ))
-        });
+        let params = params.generator(self.ctx);
+        let implicit =
+            super::origins::implicit_ref_origins(&DeclaredParams::new(self.ctx, &params));
+        let returned = AstType(callee.results.returned);
+        let ret = super::origins::mark_implicit_origin_of(self.ctx, returned, &implicit);
         (
-            use_params.iter().map(bind).collect(),
-            func.value_types().map(bind).collect(),
-            func.variadic.as_ref().map(bind),
-            bind(&ret),
+            use_params.iter().copied().map(bind).collect(),
+            callee.parameters().into_iter().map(bind).collect(),
+            callee.variadic().map(bind),
+            bind(ret),
         )
     }
 }
 
 /// The attributes of the bracket arguments `param_args` supplies to a
-/// non-variadic value parameter of `decls` solved to a closed value
+/// non-variadic value parameter of `params` solved to a closed value
 /// ([`CtValue::is_parameter_attribute`]), each that value keyed by its
-/// declaration. `decls` is the whole declared list and `arguments` the
+/// declaration. `params` is the whole declared list and `arguments` the
 /// values its argument view's binders solved to. Mojo's call carries such
 /// an argument as a parameter attribute alone, so it has no run-time form
 /// at the call site.
 pub(super) fn folded_parameter_attributes(
     seam: &Seam<'_>,
-    decls: &[ParamDecl],
+    params: &TableParams,
     param_args: &[mojito_ast::ast::ParamArg],
     arguments: &[TyArg],
 ) -> Result<DeclaredAttributes, TypeError> {
-    let mut folded = DeclaredAttributes::new(decls);
+    let params = params.generator(seam.ctx());
+    let params = DeclaredParams::new(seam.ctx(), &params);
+    let mut folded = DeclaredAttributes::new(params.params());
     for (position, (argument, index)) in param_args
         .iter()
-        .zip(bracket_argument_slots(decls, param_args))
+        .zip(bracket_argument_slots(&params, param_args))
         .enumerate()
     {
         let Some(index) = index else {
             continue;
         };
-        let Some(ParamDecl::Value {
-            variadic: false, ..
-        }) = decls.get(index)
-        else {
+        if !(params.params().get(index))
+            .is_some_and(|param| param.is_value() && !param.is_variadic())
+        {
             continue;
-        };
-        let Some(value) = ParamDecl::argument_position(decls, index)
+        }
+        let Some(value) = (params.argument_position(index))
             .and_then(|index| arguments.get(index))
             .filter(|value| value.is_value())
         else {
@@ -3546,51 +3427,47 @@ pub(super) struct SolvedCall {
 /// argument lends, so the solve binds `o` to the lent origin and `o`'s
 /// `mut=` binder to the lent capability.
 pub(super) fn lent_reference_solve_pair(
-    seam: &Seam<'_>,
-    (reference, decls): (&RefType, &[ParamDecl]),
+    ctx: &Context,
+    (reference, params): (&RefType, &TableParams),
     id: OriginParamId,
     (parameter, actual): (AstType, AstType),
     lent: &TypedOrigin,
     address_space: &PayloadAddressSpace,
-) -> Result<(AstType, AstType), TypeError> {
-    let ctx = seam.ctx();
+) -> (AstType, AstType) {
+    let params = params.generator(ctx);
     let declared = (reference.origin.mutability(ctx))
         .filter(|slot| slot.reads_binder(ctx))
-        .and_then(|_| ParamDecl::origin_mutability(decls, id))
-        .map_or(Ok(OriginMutSlot::Known(false)), |declared| {
-            held(seam.mutability_slot(&declared))
-        })?;
+        .and_then(|_| (DeclaredParams::new(ctx, &params).origin(id.0)?).declared_mutability(ctx))
+        .unwrap_or(OriginMutSlot::Known(false));
     let declared = RefType {
         referent: parameter.0,
         origin: TypedOrigin::new(ctx, binder_origin(ctx, id), declared),
         address_space: reference.address_space.clone(),
     };
-    Ok((
+    (
         AstType(declared.handle(ctx)),
         AstType(RefType::get(ctx, actual.0, lent.clone(), address_space.clone()).into()),
-    ))
+    )
 }
 
-/// The origin parameter of `decls`, its callee's own list, a call binds from
+/// The origin parameter of `params`, its callee's own list, a call binds from
 /// the `ref` argument named `name`, of type `reference`: the one that type is
 /// over (`ref[o] x`), unless it is the implicit one of another bare `ref`
 /// argument (`ref[y] x`), which that argument binds.
 pub(super) fn own_origin_parameter(
     ctx: &Context,
     (name, reference): (&str, &RefType),
-    decls: &[ParamDecl],
+    params: &TableParams,
 ) -> Option<OriginParamId> {
     let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
         return None;
     };
-    let id = OriginParamId(*id);
-    decls
-        .iter()
-        .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
-        .filter(|decl| {
-            mojito_ast::ast::ref_binder_owner(decl.name()).is_none_or(|owner| owner == name)
+    let params = params.generator(ctx);
+    (DeclaredParams::new(ctx, &params).origin(*id))
+        .filter(|param| {
+            mojito_ast::ast::ref_binder_owner(&param.pog.name).is_none_or(|owner| owner == name)
         })
-        .map(|_| id)
+        .map(|_| OriginParamId(*id))
 }
 
 /// Reject a call result, its reference `returned` or its `referent` type,
@@ -3692,7 +3569,7 @@ pub(super) fn name_ref_origin_mismatch(
 
 /// A generic callee's origin-bound argument patterns, parameters, `*args`
 /// element, and result.
-type GenericCalleeOrigins = (Vec<Ty>, Vec<Ty>, Option<Ty>, Ty);
+type GenericCalleeOrigins = (Vec<AstType>, Vec<AstType>, Option<AstType>, AstType);
 
 /// A free call whose callee is an overload set, as each candidate is
 /// checked against it.
@@ -3740,16 +3617,15 @@ fn without_constraints(ctx: &Context, candidate: AstType) -> AstType {
     AstType(declared_type(ctx, generator))
 }
 
-/// Whether origin binder `id` of the declared list `binders` is one a call
+/// Whether origin binder `id` of the declared list `params` is one a call
 /// binds from its arguments: one its bracket (`explicit`) left open.
 fn binds_from_arguments(
-    binders: &[ParamDecl],
+    ctx: &Context,
+    params: &TableParams,
     explicit: &ExplicitTypes,
     id: OriginParamId,
 ) -> bool {
-    binders
-        .iter()
-        .any(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
+    super::origins::declared_origin_binders(ctx, params).any(|own| own == id)
         && !explicit.origins().iter().any(|bound| bound.id == id)
 }
 
@@ -3765,11 +3641,11 @@ fn reject_unavailable(signature: Option<&CallableOriginSignature>) -> Result<(),
 /// [`mojito_ast::call::match_parameter_slots`] binds them; every entry is
 /// `None` when the list does not bind.
 fn bracket_argument_slots(
-    decls: &[ParamDecl],
+    params: &DeclaredParams<'_>,
     param_args: &[mojito_ast::ast::ParamArg],
 ) -> Vec<Option<usize>> {
     let keywords = mojito_ast::call::bracket_keywords(param_args);
-    mojito_ast::call::match_parameter_slots(decls, &keywords).map_or_else(
+    mojito_ast::call::match_parameter_slots(params.params(), &keywords).map_or_else(
         |_| vec![None; param_args.len()],
         |slots| slots.into_iter().map(Some).collect(),
     )
@@ -3784,16 +3660,16 @@ fn with_callee(call: InferredCall, callee: AstType) -> InferredCall {
 }
 
 /// Record, as the attribute of each `_` a call's bracket `param_args`
-/// spells for an origin binder of `decls`, the origin the call's arguments
+/// spells for an origin binder of `params`, the origin the call's arguments
 /// bound that binder to (`origins`), as upstream's call carries every bound
 /// parameter. One no argument's place binds the call already rejected
 /// ([`reject_uninferred_origins`]).
 fn bind_unbound_origin_attributes(
-    seam: &Seam<'_>,
+    ctx: &Context,
     attributes: &mut DeclaredAttributes,
-    (decls, param_args): (&[ParamDecl], &[mojito_ast::ast::ParamArg]),
+    (params, param_args): (&TableParams, &[mojito_ast::ast::ParamArg]),
     origins: Option<&super::origins::ConstructorOriginBindings>,
-) -> Result<(), TypeError> {
+) {
     let listed = match param_args.last() {
         Some(last)
             if mojito_ast::call::unbound_marker(last) == Some(mojito_ast::call::Unbound::Rest) =>
@@ -3802,10 +3678,11 @@ fn bind_unbound_origin_attributes(
         }
         _ => param_args,
     };
-    let Ok(slots) =
-        mojito_ast::call::match_parameter_slots(decls, &mojito_ast::call::bracket_keywords(listed))
-    else {
-        return Ok(());
+    let params = params.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
+    let keywords = mojito_ast::call::bracket_keywords(listed);
+    let Ok(slots) = mojito_ast::call::match_parameter_slots(params.params(), &keywords) else {
+        return;
     };
     for (position, (argument, slot)) in listed.iter().zip(slots).enumerate() {
         let argument = match argument {
@@ -3815,16 +3692,16 @@ fn bind_unbound_origin_attributes(
         if mojito_ast::call::unbound_marker(argument) != Some(mojito_ast::call::Unbound::Hole) {
             continue;
         }
-        let Some(decl @ ParamDecl::Origin { origin, .. }) = decls.get(slot) else {
+        let Some(param) = params.params().get(slot) else {
             continue;
         };
-        if let Some(bound) = origins.and_then(|origins| origins.tail(seam.ctx(), *origin)) {
-            let bound = held(seam.origin(bound))?;
-            let bound = held(seam.argument(&TyArg::origin_for(decl, bound)))?;
-            attributes.bind(slot, position, Some(bound));
+        if let Some(id) = super::param_lists::origin_number(param)
+            && let Some(origin) = origins.and_then(|origins| origins.tail(ctx, id))
+        {
+            let kind = param.origin_kind(ctx);
+            attributes.bind(slot, position, Some(PayloadTyArg::Origin { origin, kind }));
         }
     }
-    Ok(())
 }
 
 /// Reject an argument that converts to its parameter (`patterns`, named
@@ -3835,7 +3712,7 @@ fn bind_unbound_origin_attributes(
 /// conversion builds a `Span` at `mut=False` that cannot bind `o`.
 fn reject_unresolved_conversions(
     seam: &Seam<'_>,
-    (name, decls): (&str, &[ParamDecl]),
+    (name, params): (&str, &TableParams),
     (names, patterns): (&[String], &[AstType]),
     actuals: &[AstType],
     open: &[OriginParamId],
@@ -3874,7 +3751,7 @@ fn reject_unresolved_conversions(
         return Ok(());
     };
     let binder =
-        super::origins::uninferred_origin_parameter(decls, &|other| other != id, &|_| true)
+        super::origins::uninferred_origin_parameter(ctx, params, &|other| other != id, &|_| true)
             .unwrap_or_else(|| "?".to_string());
     Err(TypeError::BadCall {
         func: name.to_string(),
@@ -3883,22 +3760,20 @@ fn reject_unresolved_conversions(
              unresolved parameter '{binder}'",
             names.get(index).map_or("?", String::as_str),
             held(seam.ty(actuals[index]))?,
-            spelled_with_binders(ctx, decls, &held(seam.ty(patterns[index]))?),
+            spelled_with_binders(ctx, params, &held(seam.ty(patterns[index]))?),
         ),
     })
 }
 
 /// `pattern`, a callee's parameter type, with each origin binder of
-/// `decls` spelled by its declared name (`Pointer[Int, o]`), as upstream
+/// `params` spelled by its declared name (`Pointer[Int, o]`), as upstream
 /// prints it.
-fn spelled_with_binders(ctx: &Context, decls: &[ParamDecl], pattern: &Ty) -> String {
+fn spelled_with_binders(ctx: &Context, params: &TableParams, pattern: &Ty) -> String {
     let printer = PrinterContext::new(ctx);
-    let mut binders: Vec<_> = decls
-        .iter()
-        .filter_map(|decl| match decl {
-            ParamDecl::Origin { origin, .. } => Some((*origin, decl.name())),
-            _ => None,
-        })
+    let params = params.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
+    let mut binders: Vec<_> = (params.params().iter())
+        .filter_map(|param| Some((super::param_lists::origin_number(param)?, &param.pog.name)))
         .collect();
     binders.sort_by_key(|(id, _)| std::cmp::Reverse(id.0));
     binders
@@ -3909,13 +3784,13 @@ fn spelled_with_binders(ctx: &Context, decls: &[ParamDecl], pattern: &Ty) -> Str
 }
 
 /// Reject a call whose bracket (`explicit`) and arguments' places
-/// (`origins`) leave an origin binder of `decls` unbound, or the `mut=`
+/// (`origins`) leave an origin binder of `params` unbound, or the `mut=`
 /// binder governing one, as upstream's call fails to infer it, naming it in
 /// upstream's words ([`super::origins::uninferred_origin_parameter`]). A
 /// binder `named` holds of counts as bound, left to a later check.
 fn reject_uninferred_origins(
-    name: &str,
-    decls: &[ParamDecl],
+    ctx: &Context,
+    (name, params): (&str, &TableParams),
     explicit: &ExplicitTypes,
     origins: Option<&super::origins::ConstructorOriginBindings>,
     named: &dyn Fn(OriginParamId) -> bool,
@@ -3928,7 +3803,7 @@ fn reject_uninferred_origins(
     let value_bound = |id: &mojito_types::param_expr::ParamId| {
         explicit.mutabilities().iter().any(|bound| bound.id == *id)
     };
-    super::origins::uninferred_origin_parameter(decls, &origin_bound, &value_bound).map_or(
+    super::origins::uninferred_origin_parameter(ctx, params, &origin_bound, &value_bound).map_or(
         Ok(()),
         |parameter| {
             Err(TypeError::BadCall {
@@ -3939,15 +3814,17 @@ fn reject_uninferred_origins(
     )
 }
 
-/// Whether `ty` names the binder `decl` declares.
-fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
-    match decl {
-        ParamDecl::Origin { origin, .. } => {
-            super::origins::names_origin_binder_in(seam.ctx(), seam.asked(ty), &|id| id == *origin)
-        }
-        decl => seam
-            .handle(ty)
-            .is_ok_and(|ty| ty.names_binder(seam.ctx(), decl.id())),
+/// Whether `ty` names one of `params`.
+fn names_declared_binder(ctx: &Context, ty: AstType, params: &TableParams) -> bool {
+    let params = params.generator(ctx);
+    (DeclaredParams::new(ctx, &params).params().iter()).any(|param| names_parameter(ctx, ty, param))
+}
+
+/// Whether `ty` names the parameter `param`.
+fn names_parameter(ctx: &Context, ty: AstType, param: &DeclaredParam<'_>) -> bool {
+    match super::param_lists::origin_number(param) {
+        Some(origin) => super::origins::names_origin_binder_in(ctx, ty, &|id| id == origin),
+        None => ty.names_binder(ctx, &param.param_id()),
     }
 }
 
@@ -3956,7 +3833,7 @@ fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
 /// actuals leading the argument types, beside each argument's expression.
 type SuppliedSolve<'a> = (
     &'a [String],
-    (&'a [AstType], &'a [Ty]),
+    (&'a [AstType], &'a [AstType]),
     (&'a [AstType], &'a [AstType], &'a [&'a Expr]),
 );
 
@@ -3965,7 +3842,7 @@ type SuppliedSolve<'a> = (
 type OmittedSolve<'a> = (
     &'a [ArgSlot],
     &'a [String],
-    &'a [Ty],
+    &'a [AstType],
     &'a [Option<TableType>],
 );
 
@@ -3979,7 +3856,7 @@ pub(super) type CompileTimePlace = (String, AstType, AstType);
 /// display at `Span[Float64, _]`), or `None` when the check converted none.
 fn converted_compile_time_places(
     seam: &Seam<'_>,
-    decls: &[ParamDecl],
+    params: &TableParams,
     compile_time: &[CompileTimePlace],
     bound: &BoundParameters,
 ) -> Option<Vec<CompileTimePlace>> {
@@ -3987,14 +3864,14 @@ fn converted_compile_time_places(
         ty.dyn_cast::<StructType>(seam.ctx())
             .map(|applied| applied.symbol.clone())
     };
-    let view = ParamDecl::argument_view(decls);
+    let params = params.generator(seam.ctx());
+    let view = DeclaredParams::new(seam.ctx(), &params).argument_view();
     let mut converted = false;
     let places = compile_time
         .iter()
         .map(|(name, declared, actual)| {
-            let value = view
-                .iter()
-                .position(|decl| decl.name() == name)
+            let value = (view.params().iter())
+                .position(|param| param.pog.name == *name)
                 .and_then(|index| bound.arguments.get(index)?.as_residual())
                 .and_then(|value| seam.handle(value.meta().as_value()?).ok())
                 .filter(|value| {
@@ -4009,22 +3886,26 @@ fn converted_compile_time_places(
 }
 
 /// The argument each of a collector's `overflow` positions gathers, at its
-/// element: the solved element of a type pack among `decls` (`cnt(5,
+/// element: the solved element of a type pack among `application`'s parameters
+/// (`cnt(5,
 /// True)` binds `*Ts` to `(Int, Bool)`), else the collector's element as
 /// `resolve` closes it. `None` when one has no element to take it.
 fn gathered_at_elements(
     seam: &Seam<'_>,
-    element: Option<&Ty>,
+    element: Option<AstType>,
     overflow: &[usize],
-    (decls, arguments): (&[ParamDecl], &[TyArg]),
-    resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
+    application: Option<(&TableParams, &[TyArg])>,
+    resolve: impl Fn(AstType) -> Result<AstType, TypeError>,
 ) -> Result<Option<Vec<(usize, AstType)>>, TypeError> {
     let Some(element) = element else {
         return Ok(Some(Vec::new()));
     };
-    let pack = (held(seam.handle(element))?.pack_binder(seam.ctx())).map(|binder| {
-        ParamDecl::aligned_pairs(decls, arguments)
-            .find(|(decl, _)| is_declared_by(&binder, decl.id()))
+    let ctx = seam.ctx();
+    let pack = element.pack_binder(ctx).map(|binder| {
+        let (params, arguments) = application?;
+        let params = params.generator(ctx);
+        (DeclaredParams::new(ctx, &params).aligned(arguments).iter())
+            .find(|(param, _)| param.is(&binder))
             .and_then(|(_, argument)| argument.type_list_elements())
     });
     overflow
@@ -4032,12 +3913,13 @@ fn gathered_at_elements(
         .enumerate()
         .map(|(index, position)| {
             match &pack {
-                Some(elements) => {
-                    (elements.as_ref()).and_then(|elements| elements.get(index).cloned())
-                }
+                Some(elements) => (elements.as_ref())
+                    .and_then(|elements| elements.get(index))
+                    .map(|element| held(seam.handle(element)))
+                    .transpose()?,
                 None => resolve(element).ok(),
             }
-            .map(|ty| held(seam.handle(&ty)).map(|ty| (*position, ty)))
+            .map(|ty| Ok((*position, ty)))
             .transpose()
         })
         .collect()

@@ -318,12 +318,6 @@ impl TypeKey {
     pub fn from_ty(ty: &Ty) -> Self {
         Self::of(&TyForm, ty, None)
     }
-
-    /// Like [`TypeKey::from_ty`], but canonicalizes the enclosing struct type
-    /// (however spelled) to `Self` ([`TypeKey::of`]).
-    pub fn from_ty_with_self(ty: &Ty, self_ty: &Ty) -> Self {
-        Self::of(&TyForm, ty, Some(self_ty))
-    }
 }
 
 /// An overload signature as typed data: the ordered parameter type keys.
@@ -406,15 +400,6 @@ impl SignatureKey {
         Self::of(&TyForm, tys, None)
     }
 
-    /// Like [`SignatureKey::from_tys`], but canonicalizes the enclosing struct
-    /// type to `Self` in every parameter ([`SignatureKey::of`]).
-    pub fn from_tys_with_self<'a>(
-        tys: impl IntoIterator<Item = &'a Ty>,
-        self_ty: Option<&Ty>,
-    ) -> Self {
-        Self::of(&TyForm, tys, self_ty)
-    }
-
     /// Attach which regular parameters are owned (`var`) to a free function's
     /// identity, from the per-parameter conventions in declaration order. The
     /// suffix stays empty when no parameter is owned.
@@ -431,19 +416,21 @@ impl SignatureKey {
 
     /// Attach the homogeneous keyword-variadic collector to callable identity.
     #[must_use]
-    pub fn with_kw_variadic(mut self, ty: Option<&Ty>) -> Self {
-        self.kw_variadic = ty.map(TypeKey::from_ty);
+    pub fn with_kw_variadic<F: KeyForm>(mut self, form: &F, ty: Option<&F::Ty>) -> Self {
+        self.kw_variadic = ty.map(|ty| TypeKey::of(form, ty, None));
         self
     }
 
     /// Attach a method's custom receiver type (see [`SignatureKey`]'s
     /// `receiver`), canonicalized as its parameters are.
     #[must_use]
-    pub fn with_custom_receiver(mut self, ty: Option<&Ty>, self_ty: Option<&Ty>) -> Self {
-        self.receiver = ty.map(|ty| match self_ty {
-            Some(self_ty) => TypeKey::from_ty_with_self(ty, self_ty),
-            None => TypeKey::from_ty(ty),
-        });
+    pub fn with_custom_receiver<F: KeyForm>(
+        mut self,
+        form: &F,
+        ty: Option<&F::Ty>,
+        self_ty: Option<&F::Ty>,
+    ) -> Self {
+        self.receiver = ty.map(|ty| TypeKey::of(form, ty, self_ty));
         self
     }
 
@@ -543,40 +530,6 @@ impl SignatureKey {
             receiver: self.receiver.clone(),
             generated: self.generated,
         }
-    }
-}
-
-/// A callable's `*args` collector as typed data: how many caller-visible
-/// regular parameters precede it, and its element type's key.
-///
-/// A specialization request names one overload of a template by its regular
-/// parameters' names and types, and a collector is spelled by neither: two
-/// type-pack declarations can agree on both and differ only here, in the
-/// collector's position (`f(a: Int, *rest: *Ts)` beside
-/// `f(*rest: *Ts, a: Int)`) or in its pack's bounds. The collector's own name
-/// and convention are not part of the key, since no call can select by them.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct VariadicKey {
-    position: usize,
-    element: TypeKey,
-}
-
-impl VariadicKey {
-    /// The collector of a checker-resolved callable type. Every regular
-    /// parameter after a collector is keyword-only, so the callable's
-    /// keyword-only index is the collector's position.
-    pub fn from_callable(ty: &Ty) -> Option<Self> {
-        let func = ty.callable()?;
-        let element = func.variadic.as_ref()?;
-        Some(Self {
-            position: func.keyword_only.unwrap_or(func.params.len()),
-            element: TypeKey::from_ty(element),
-        })
-    }
-
-    /// How many caller-visible regular parameters precede the collector.
-    pub const fn position(&self) -> usize {
-        self.position
     }
 }
 

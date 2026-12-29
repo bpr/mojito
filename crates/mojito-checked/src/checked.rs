@@ -238,8 +238,10 @@ pub struct CheckedCallContract {
     /// view of `param_decls` ([`CheckedCallParameter`]), as the method
     /// binder binds them.
     pub parameter_arguments: Vec<CheckedCallParameter>,
-    /// The selected callee's whole declared list, origin binders in place.
-    pub param_decls: Vec<mojito_types::types::ParamDecl>,
+    /// The selected callee's whole declared list, origin binders in place, as
+    /// [`TableParams::recorded`](crate::ast_type::TableParams::recorded) gives
+    /// it. Absent when the callee declares none.
+    pub param_decls: Option<AstType>,
     /// The solved arguments over `param_decls`, one per declared binder, in
     /// the caller's binder scope, as a call's `instantiated_args`: the
     /// application the call carries. Empty when the callee declares none.
@@ -416,10 +418,10 @@ pub struct CheckedIteratorCall {
     /// The selected `__next__`'s declared compile-time parameter list and
     /// the loop's solved arguments over it, as an ordinary method call's
     /// [`CheckedCallContract::param_decls`] and
-    /// [`CheckedCallContract::instantiated_args`]; empty when it declares
-    /// none.
+    /// [`CheckedCallContract::instantiated_args`]; absent and empty when it
+    /// declares none.
     #[serde(default)]
-    pub param_decls: Vec<mojito_types::types::ParamDecl>,
+    pub param_decls: Option<AstType>,
     #[serde(default)]
     pub instantiated_args: Vec<PayloadTyArg>,
 }
@@ -443,7 +445,7 @@ impl CheckedIteratorCall {
             captures: Vec::new(),
             reference_result: self.reference_result.clone(),
             parameter_arguments: Vec::new(),
-            param_decls: self.param_decls.clone(),
+            param_decls: self.param_decls,
             instantiated_args: self.instantiated_args.clone(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: self.refined_bound.clone(),
@@ -525,10 +527,10 @@ pub struct IterationProtocol {
     /// clause (`ref[o] self`) binding its origin binders from the source's
     /// place, as an ordinary `source.__iter__()` call's
     /// [`CheckedCallContract::param_decls`] and
-    /// [`CheckedCallContract::instantiated_args`]; empty when it declares
-    /// none.
+    /// [`CheckedCallContract::instantiated_args`]; absent and empty when it
+    /// declares none.
     #[serde(default)]
-    pub prepare_param_decls: Vec<mojito_types::types::ParamDecl>,
+    pub prepare_param_decls: Option<AstType>,
     #[serde(default)]
     pub prepare_instantiated_args: Vec<PayloadTyArg>,
     /// The type of the iterator `prepare` produces: its `__iter__`
@@ -560,7 +562,7 @@ impl IterationProtocol {
             captures: Vec::new(),
             reference_result: None,
             parameter_arguments: Vec::new(),
-            param_decls: self.prepare_param_decls.clone(),
+            param_decls: self.prepare_param_decls,
             instantiated_args: self.prepare_instantiated_args.clone(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: self.prepare_refined_bound.clone(),
@@ -1573,7 +1575,7 @@ pub struct CheckedTupleUnpackElement {
     pub accessor: Option<String>,
     /// The accessor's own compile-time parameters, which the element's
     /// index binds (`Tuple.__getitem_param__[index: Int]`).
-    pub param_decls: Vec<mojito_types::types::ParamDecl>,
+    pub param_decls: Option<AstType>,
     /// The accessor's application, one argument per binder of
     /// `param_decls`, as [`CheckedCallContract::instantiated_args`]: the
     /// element's index in the accessor's argument binder.
@@ -1705,8 +1707,9 @@ pub struct CheckedCallee {
     /// The declared parameters of a parameterized method applied in place
     /// (`receiver.method[parameters](arguments)`, an `Invoke` of a
     /// `Member`): lowering emits an ordinary method call rather than a
-    /// bound method value.
-    pub param_decls: Option<Vec<mojito_types::types::ParamDecl>>,
+    /// bound method value. A method that declares none records the empty list
+    /// ([`no_binders`](mojito_dialect::call_contract::no_binders)).
+    pub param_decls: Option<AstType>,
     /// The monomorphic contract a generic callable value takes under its
     /// explicit compile-time arguments, with the complete arguments in
     /// declaration order, defaults included: the substitution witness an
@@ -5151,17 +5154,19 @@ pub struct CheckedCollector {
 
 /// The enclosing binders a closure names, as upstream's `usesFromAbove`
 /// collects them after its body is emitted.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedClosureUses {
-    /// In scope order: the arguments its storage type is applied to.
-    pub binders: Vec<mojito_types::types::ParamDecl>,
+    /// In scope order: the arguments its storage type is applied to. Absent
+    /// when it names none.
+    pub binders: Option<AstType>,
     /// The storage struct's whole declared list: `binders` declared as its
     /// own, position for position, as upstream's `liftClosure` declares
     /// them, reusing their spellings, then the origin parameter each
     /// reference field refers through
     /// ([`CheckedClosureStorage::origin_parameters`]), so the list matches
-    /// the storage's instance argument for argument.
-    pub parameters: Vec<mojito_types::types::ParamDecl>,
+    /// the storage's instance argument for argument. Absent when the struct
+    /// declares none.
+    pub parameters: Option<AstType>,
 }
 
 /// The passability of a [`CheckedClosureStorage`]: `TrivialRegisterPassable`
@@ -7144,7 +7149,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
             .map(|instantiation| instantiation.arguments.clone())
             .or_else(|| facts.method_instantiation.clone())
             .or_else(|| facts.bound_instantiation.clone()),
-        param_decls: facts.parameterized_method_call.clone(),
+        param_decls: facts.parameterized_method_call,
         callable_contract: facts.instantiated_callable_contract.clone(),
         callable_defaults: facts.callable_defaults.clone(),
         conventions: facts.call_conventions.clone(),
@@ -7315,7 +7320,7 @@ node_facts! {
         /// borrow of it ([`ImplicitOp::MaterializeTemporary`]).
         materialized_temporary: MaterializedTemporary,
         /// See [`CheckedCallee::param_decls`].
-        parameterized_method_call: Vec<mojito_types::types::ParamDecl>,
+        parameterized_method_call: AstType,
         /// The field a `reflect[T].field_ref[idx](s)` call references,
         /// which the seal installs as its op ([`CheckedOp::FieldRef`]).
         reflected_field: ReflectedFieldStep,

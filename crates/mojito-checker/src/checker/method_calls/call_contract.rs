@@ -34,7 +34,8 @@ pub(in crate::checker) struct BoundCall<'a> {
     /// Each positional argument its collector gathers, at the type it binds.
     pub(in crate::checker) gathered: Vec<(usize, AstType)>,
     pub(in crate::checker) collector_convention: Option<ArgConvention>,
-    pub(in crate::checker) param_decls: Vec<ParamDecl>,
+    /// The callee's whole declared list, as a fact records it.
+    pub(in crate::checker) param_decls: Option<AstType>,
     pub(in crate::checker) instantiated_args: Vec<PayloadTyArg>,
     /// The value it returns, the referent of a reference result.
     pub(in crate::checker) result: AstType,
@@ -138,13 +139,12 @@ impl Checker<'_> {
             SlotConventions<'_>,
         ),
         (gathered, collector_convention): (Option<Vec<(usize, AstType)>>, Option<ArgConvention>),
-        (param_decls, instantiated_args): (&[ParamDecl], &[TyArg]),
-        (result, reference, raises): (&Ty, Option<&RefType>, Option<&Ty>),
+        (param_decls, instantiated_args): (Option<AstType>, &[TyArg]),
+        (result, reference, raises): (AstType, Option<&RefType>, Option<AstType>),
     ) -> Result<(), TypeError> {
         let Some(gathered) = gathered.filter(|_| !self.crosses_to_runtime()) else {
             return Ok(());
         };
-        let result = self.type_handle(result)?;
         let by_address = self.declared_by_address_slots(conventions, declared, bound);
         let contract = self.bound_call_contract(
             name.to_string(),
@@ -156,13 +156,11 @@ impl Checker<'_> {
                 by_address: &by_address,
                 gathered,
                 collector_convention,
-                param_decls: param_decls.to_vec(),
+                param_decls,
                 instantiated_args: self.argument_handles(instantiated_args)?,
                 result,
                 reference_result: reference.map(|reference| over(reference.clone(), result)),
-                raises: self
-                    .optional_handle(raises)?
-                    .filter(|error| !self.is_never(*error)),
+                raises: raises.filter(|error| !self.is_never(*error)),
             },
         );
         self.bound_direct_calls
@@ -297,7 +295,7 @@ impl Checker<'_> {
                 captures,
                 reference_result,
                 parameter_arguments,
-                param_decls: resolved.param_decls.decls().to_vec(),
+                param_decls: resolved.param_decls.recorded(),
                 instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary,
                 refined_bound: resolved.refined_bound.clone(),
@@ -356,7 +354,7 @@ impl Checker<'_> {
                 captures: Vec::new(),
                 reference_result,
                 parameter_arguments,
-                param_decls: resolved.param_decls.decls().to_vec(),
+                param_decls: resolved.param_decls.recorded(),
                 instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
                 refined_bound: None,
@@ -376,10 +374,10 @@ impl Checker<'_> {
                         // The target spells the overload symbol only when
                         // the name is overloaded (see `lowered_name` above).
                         let name = applied.symbol.as_str();
-                        let self_ty = self.held_self_instance(name);
+                        let self_ty = self.self_instance_ty(name);
                         signatures.iter().any(|sig| {
                             !sig.has_self
-                                && selected_method_symbol(name, method, sig, self_ty.as_ref())
+                                && selected_method_symbol(self.ctx, name, method, sig, self_ty)
                                     == target
                         })
                     })

@@ -143,7 +143,7 @@ impl Checker<'_> {
             )));
         };
         let result = callee
-            .references_at(&self.seam, info.params.decls(), receiver_args)?
+            .references_at(&self.seam, &info.params, receiver_args)?
             .receiver_result(self.ctx)
             .expect("filtered above");
         let path: Vec<_> = (fields.iter())
@@ -156,18 +156,9 @@ impl Checker<'_> {
         // when both the callee and the delegating signature declare exactly
         // one origin binder, the field application can only have bound the
         // caller's binder to the callee's.
-        let callee_origin_binders = info
-            .origin_decls()
-            .filter(|(_, decl)| !is_origin_set(decl))
-            .count();
-        let mut caller_binders = scope.decls().iter().filter_map(|decl| match decl {
-            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => Some(*origin),
-            _ => None,
-        });
-        let caller_binder = match (caller_binders.next(), caller_binders.next()) {
-            (Some(origin), None) if callee_origin_binders == 1 => {
-                Some(binder_origin(self.ctx, origin))
-            }
+        let callee_origin_binders = single_origins(self.ctx, &info.params).len();
+        let caller_binder = match single_origins(self.ctx, scope.declared()).as_slice() {
+            [origin] if callee_origin_binders == 1 => Some(binder_origin(self.ctx, *origin)),
             _ => None,
         };
         // A receiver rooted at a bare carrier argument (`ref[c.current().key]`
@@ -194,8 +185,10 @@ impl Checker<'_> {
         let declared = result.origin.mutability(self.ctx);
         let binder = (declared.as_ref()).and_then(|declared| self.mutability_binder(declared));
         let decided = match binder {
-            Some(binder) => (info.params.decls().iter())
-                .position(|decl| *decl.id() == binder.id)
+            Some(binder) => (DeclaredParams::new(self.ctx, &info.params.generator(self.ctx)))
+                .params()
+                .iter()
+                .position(|param| param.param_id() == binder.id)
                 .and_then(|index| receiver_args.get(index)?.as_bool())
                 .map(OriginMutSlot::Known),
             None => declared,
@@ -302,10 +295,9 @@ impl Checker<'_> {
             }
             None => (info.associated.get(field)?, Vec::new()),
         };
-        let own = info.params.decls().iter().find_map(|decl| match decl {
-            ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
-            _ => None,
-        })?;
+        let params = info.params.generator(self.ctx);
+        let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
+            .and_then(|(_, param)| origin_number(param))?;
         let (name, arguments) = nominal_parts(value.meta().as_value()?)?;
         if name != LangItem::Origin.linked() {
             return None;
@@ -362,7 +354,8 @@ impl Checker<'_> {
         expr: &'e Expr,
     ) -> Option<super::OriginApplication<'e>> {
         let (declared, body) = self.origin_generator(expr)?;
-        let decls = declared.decls();
+        let params = declared.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
         let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
         let (binder, path) = arguments.iter().find_map(|argument| {
             let origin = self.argument_origin(argument)?;
@@ -373,17 +366,22 @@ impl Checker<'_> {
             }
         })?;
         // A raw `_mlir_origin` binder holds its sibling's origin.
-        let binder = ParamDecl::raw_origin_source(decls, binder).unwrap_or(binder);
-        let position = decls.iter().position(
-            |decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == binder),
-        )?;
+        let binder = params.origin(binder.0)?;
+        let number = params.raw_origin_source(binder);
+        let binder = number.map_or(Some(binder), |number| params.origin(number))?;
+        let position_of =
+            |id: &ParamId| (params.params().iter()).position(|param| param.param_id() == *id);
+        let position = position_of(&binder.param_id())?;
         // The value's `mut` is the binder's own when it reads the binder's
         // governing `mut` (`Origin[mut=origin.mut]`).
         let follows_operand = arguments.iter().any(|argument| {
             argument
                 .as_residual()
                 .and_then(ParamExpr::as_decl_ref)
-                .and_then(|reference| ParamDecl::governing_origin_position(decls, &reference.id))
+                .and_then(|reference| position_of(&reference.id))
+                .and_then(|mutability| {
+                    params.governed_origin_position(self.ctx, &params.params()[mutability])
+                })
                 == Some(position)
         });
         let operands: Vec<(Option<&str>, &Expr)> = match &expr.kind {
@@ -398,7 +396,7 @@ impl Checker<'_> {
             _ => return None,
         };
         let keywords: Vec<Option<&str>> = operands.iter().map(|(name, _)| *name).collect();
-        let slots = mojito_ast::call::bind_parameter_slots(decls, &keywords);
+        let slots = mojito_ast::call::bind_parameter_slots(params.params(), &keywords);
         let operand_at = |position: usize| {
             slots
                 .iter()
@@ -414,8 +412,7 @@ impl Checker<'_> {
                 PayloadSeg::Interior(PayloadTag::Expr(tag)) => {
                     let tag = self.seam.param(tag).ok()?;
                     let binder = tag.as_decl_ref()?;
-                    let operand =
-                        operand_at(decls.iter().position(|decl| *decl.id() == binder.id)?)?;
+                    let operand = operand_at(position_of(&binder.id)?)?;
                     self.interior_step(operand).ok()
                 }
                 segment => Some(segment),
@@ -499,16 +496,10 @@ impl Checker<'_> {
             return None;
         }
         let info = self.structs.get(head)?;
-        let mut_slot = info
-            .params
-            .decls()
-            .iter()
-            .position(|decl| decl.name() == "mut")?;
-        let origin_slot = info
-            .params
-            .decls()
-            .iter()
-            .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let mut_slot = (params.params().iter()).position(|param| param.pog.name == "mut")?;
+        let (origin_slot, _) = raw_origin_param(&params)?;
         let conversions: Vec<&MethodSig> = info
             .methods
             .get("__init__")?
@@ -519,12 +510,11 @@ impl Checker<'_> {
             return None;
         };
         let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?.ty())?.1;
-        let declared_mut =
-            ParamDecl::source_argument(info.params.decls(), &refinement, mut_slot)?.as_bool()?;
-        let template = ParamDecl::source_argument(info.params.decls(), &refinement, origin_slot)?
-            .as_origin()?;
-        let own: Vec<_> = super::declared_origin_binders(sig.declared.decls()).collect();
-        let callee_mut = ParamDecl::source_argument(info.params.decls(), arguments, mut_slot)
+        let declared_mut = (params.source_argument(self.ctx, &refinement, mut_slot)?).as_bool()?;
+        let template = (params.source_argument(self.ctx, &refinement, origin_slot)?).as_origin()?;
+        let own: Vec<_> = super::declared_origin_binders(self.ctx, &sig.declared).collect();
+        let callee_mut = params
+            .source_argument(self.ctx, arguments, mut_slot)
             .and_then(TyArg::as_bool);
         Some((|| {
             if callee_mut.is_some_and(|mutable| mutable != declared_mut) {
@@ -792,11 +782,10 @@ impl Checker<'_> {
         let ty = self.lookup(name)?;
         let applied = ty.non_pointer_struct(self.ctx)?;
         let arguments = &self.held_arguments(&applied.args).ok()?;
-        let params = self.structs.get(applied.symbol.as_str())?.params.decls();
-        let slot = params
-            .iter()
-            .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
-        let origin = ParamDecl::source_argument(params, arguments, slot)?.as_origin()?;
+        let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let (slot, _) = raw_origin_param(&params)?;
+        let origin = (params.source_argument(self.ctx, arguments, slot)?).as_origin()?;
         let origin = self.seam.origin_key(origin).ok()?;
         Some((origin, self.bound_origin_mutability(origin)))
     }
@@ -969,12 +958,14 @@ impl Checker<'_> {
         };
         if let Some((name, args)) = application.filter(|(name, _)| *name != "Self") {
             let info = self.structs.get(name)?;
-            let explicit: Vec<&ParamDecl> = info.explicit_params().collect();
+            let params = info.params.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
+            let explicit: Vec<_> = explicit_params(&params).collect();
             if args.len() != explicit.len() {
                 return None;
             }
-            for (decl, argument) in explicit.iter().zip(args.iter()) {
-                let ParamDecl::Origin { origin, .. } = decl else {
+            for ((_, param), argument) in explicit.iter().zip(args.iter()) {
+                let Some(origin) = origin_number(param) else {
                     continue;
                 };
                 if let Some(binder) = applied_binder(argument) {
@@ -1327,20 +1318,18 @@ impl Checker<'_> {
             .filter(|(name, _)| *name == LangItem::Origin.linked())
             .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin).cloned())?;
         let declared = self.seam.origin_key(&template).ok()?;
-        let own = info.params.decls().iter().find_map(|decl| match decl {
-            ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
-            _ => None,
-        })?;
+        let params = info.params.generator(self.ctx);
+        let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
+            .and_then(|(_, param)| origin_number(param))?;
         Some((|| {
             let (base, _) = self.resolve_origin_param_arg(&substitute_binding(
                 ParamArg::Value((**object).clone()),
                 bindings,
             ))?;
-            let binders: Vec<&ParamDecl> = sig
-                .declared
-                .decls()
-                .iter()
-                .filter(|decl| matches!(decl, ParamDecl::Value { .. }))
+            let declared_params = sig.declared.generator(self.ctx);
+            let declared_params = DeclaredParams::new(self.ctx, &declared_params);
+            let binders: Vec<&DeclaredParam<'_>> = (declared_params.params().iter())
+                .filter(|param| param.is_value())
                 .collect();
             let mismatch = || TypeError::TypeMismatch {
                 expected: format!("{} compile-time argument(s)", binders.len()),
@@ -1354,7 +1343,9 @@ impl Checker<'_> {
             for (position, argument) in param_args.iter().enumerate() {
                 let (binder, value) = match argument {
                     ParamArg::Named { name, value } => (name.as_str(), value.as_ref()),
-                    positional @ ParamArg::Value(_) => (binders[position].name(), positional),
+                    positional @ ParamArg::Value(_) => {
+                        (binders[position].pog.name.as_str(), positional)
+                    }
                 };
                 let ParamArg::Value(value) = value else {
                     return Err(mismatch());
@@ -1767,7 +1758,7 @@ fn raw_origin_operand_mismatch(attribute: &str) -> TypeError {
 }
 
 /// The `Origin` binder holding its raw `!lit.origin` attribute.
-const MLIR_ORIGIN_BINDER: &str = "_mlir_origin";
+pub(in crate::checker) const MLIR_ORIGIN_BINDER: &str = "_mlir_origin";
 
 /// A declared origin value's origin and closed mutability: a named origin
 /// is a closed value, which a symbolic cast mutability cannot give.

@@ -75,7 +75,7 @@ impl Checker<'_> {
             return;
         }
         let address_space = origin
-            .and_then(|spec| split_ref_clause(spec, self.enclosing_params.decls(), self).ok())
+            .and_then(|spec| split_ref_clause(self.ctx, spec, &self.enclosing_params, self).ok())
             .and_then(|(_, space)| self.seam.address_space(&space).ok())
             .unwrap_or(PayloadAddressSpace::Known(0));
         if address_space != PayloadAddressSpace::Known(0)
@@ -144,12 +144,12 @@ impl Checker<'_> {
         &self,
         origin: Option<&[Expr]>,
     ) -> Option<(OriginParamId, OriginMutSlot)> {
-        let origins = clause_origins(origin, self.enclosing_params.decls())?;
+        let origins = clause_origins(self.ctx, origin, &self.enclosing_params)?;
         let [expression] = &*origins else {
             return None;
         };
         let name = origin_binder_name(expression)?;
-        let (_, id) = origin_decl(self.enclosing_params.decls(), name)?;
+        let id = origin_named(self.ctx, &self.enclosing_params, name)?;
         let enclosing = self.enclosing_params.generator(self.ctx);
         let enclosing = DeclaredParams::new(self.ctx, &enclosing);
         Some((
@@ -529,13 +529,10 @@ impl Checker<'_> {
                                 facts.overload_target.as_ref()
                             })
                             .and_then(|target| {
-                                let instance = self.held_self_instance(name);
+                                let instance = self.self_instance_ty(name);
                                 signatures.iter().find(|signature| {
                                     super::super::overload_support::selected_method_symbol(
-                                        name,
-                                        "__init__",
-                                        signature,
-                                        instance.as_ref(),
+                                        self.ctx, name, "__init__", signature, instance,
                                     ) == target
                                 })
                             });

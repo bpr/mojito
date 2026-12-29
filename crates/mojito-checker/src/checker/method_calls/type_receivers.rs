@@ -299,8 +299,8 @@ impl Checker<'_> {
             }
         };
         let info = self.structs.get(&owner)?;
-        let parametric =
-            !info.decls().is_empty() || !matches!(object.kind, ExprKind::Identifier(_));
+        let parametric = info.params.takes_arguments(self.ctx)
+            || !matches!(object.kind, ExprKind::Identifier(_));
         (info.methods.contains_key(method)
             || self.synthesizes_initializer(&owner, method).is_some())
         .then_some((owner, parametric))
@@ -438,7 +438,7 @@ impl Checker<'_> {
         // bare name then denotes the instance it was solved at (`T` in
         // `T.answer()` is `T[3]`), which lowering hands the elaborator.
         // Non-parametric statics keep the established path below.
-        if !info.decls().is_empty() && signatures.iter().any(|sig| !sig.has_self) {
+        if info.params.takes_arguments(self.ctx) && signatures.iter().any(|sig| !sig.has_self) {
             let (ty, receiver) =
                 self.infer_struct_static_call(span.clone(), sname, (&[], None), method, call)?;
             self.record_static_receiver(object, sname, &receiver);
@@ -469,9 +469,8 @@ impl Checker<'_> {
         // A struct declaring only origin binders binds none from a bare
         // name: a static no argument of which names one fails to infer it.
         let bracket = info
-            .origin_decls()
-            .next()
-            .is_some()
+            .params
+            .declares_origins(self.ctx)
             .then(|| self.struct_bracket(sname, &[]))
             .transpose()?;
         for sig in signatures.iter().filter(|sig| !sig.has_self) {
@@ -551,7 +550,7 @@ impl Checker<'_> {
                 let expanded = super::super::generics::expand_solved_packs(
                     &self.seam,
                     declared_ret,
-                    &sig.decls(),
+                    &sig.declared,
                     &method_arguments,
                 );
                 let return_type = self.close_method_values(
@@ -622,7 +621,7 @@ impl Checker<'_> {
                     span.clone(),
                     (sname, method),
                     (matches.swap_remove(selected), candidate_sigs[selected]),
-                    info.params.decls(),
+                    &info.params,
                     &[],
                     call,
                 )

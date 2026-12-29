@@ -359,6 +359,21 @@ pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &ErasedOrigins).ty(ty).unwrap_or(ty)
 }
 
+/// `ty` with every struct origin argument unbound, and nothing else changed.
+///
+/// A pointer keeps its origin and every struct keeps its mutability, so
+/// `Pointer[T, _]` is not `Pointer[T, origin]`: two overloads of a method that
+/// take one each are told apart by it. A function, a generator, a parameter's
+/// type, and a parameter value keep theirs.
+///
+/// `mojito_types::types::erase_origin_arguments` is the check's copy, and a
+/// change to one goes in both.
+pub fn erase_origin_arguments(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &UnboundOriginArguments)
+        .ty(ty)
+        .unwrap_or(ty)
+}
+
 /// The parameter `key` with the origins erased from the types it holds and
 /// from its type ([`erase_origins`]). A function's application holds its
 /// arguments erased, and any other expression keeps its own.
@@ -1152,6 +1167,40 @@ impl ParameterReplacer for ErasedOrigins {
             PayloadNode::Constant(_) => walk.retyped(key).map(Some),
             _ => Ok(Some(key)),
         }
+    }
+}
+
+/// The replacement [`erase_origin_arguments`] is.
+struct UnboundOriginArguments;
+
+impl ParameterReplacer for UnboundOriginArguments {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        if let Some(held) = dyn_cast::<lit::StructType>(ctx, ty) {
+            let addresses = pointer_struct(ctx, ty).is_some();
+            let args = (held.args.iter())
+                .map(|argument| match argument {
+                    PayloadTyArg::Origin { kind, .. } if !addresses => Ok(PayloadTyArg::Origin {
+                        origin: Uniqued::new(ctx, OriginPayload::Unbound),
+                        kind: *kind,
+                    }),
+                    PayloadTyArg::Ty(held) => walk.ty(*held).map(PayloadTyArg::Ty),
+                    argument => Ok(argument.clone()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Some(application(ctx, &held.symbol, args)));
+        }
+        let keeps =
+            isa::<FuncType>(ctx, ty) || isa::<GeneratorType>(ctx, ty) || isa::<ParamType>(ctx, ty);
+        Ok(keeps.then_some(ty))
+    }
+
+    fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        Ok(Some(key))
     }
 }
 

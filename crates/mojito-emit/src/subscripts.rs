@@ -19,7 +19,11 @@
 //! parameter its contract binds it to, as a call's are. A compile-time index
 //! the check recorded no argument for is refused by label.
 
-use mojito_checked::ast_type::Seam;
+use mojito_ast::call::CompileTimeParam;
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
@@ -33,17 +37,17 @@ use mojito_checked::checked::{
     CheckedParamArg, CheckedSubscriptArg,
 };
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_contract::CalleeSignature;
+use mojito_dialect::call_contract::{CallShape, CalleeSignature};
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_dialect::type_facts::literal_materializes_to;
 use mojito_dialect::value::CallParamArg;
 use mojito_hir::hir::HirExpr;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{ParamDecl, TyArg, is_symbolic};
+use mojito_types::types::TyArg;
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::{CallShape, resolve_callee, subscript_keyword_names};
+use crate::call_shape::{resolve_callee, subscript_keyword_names};
 use crate::calls::{
     CallInvalidation, CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child,
     raise_conversion,
@@ -96,7 +100,7 @@ pub enum AccessorEdge {
 /// The compile-time arguments the check solved for accessor `contract`
 /// of subscript `node`, none when the accessor declares no parameters.
 pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) -> Vec<PayloadTyArg> {
-    if contract.param_decls.is_empty() {
+    if contract.param_decls.is_none() {
         Vec::new()
     } else {
         instantiated_args(node)
@@ -594,12 +598,16 @@ impl Emitter<'_> {
             .filter(|_| matches!(node.op, CheckedOp::Index { .. }))
             .and_then(|index| self.tables.expression(*index))
             .map(CheckedExpr::location);
+        let list = contract
+            .param_decls
+            .and_then(|list| list.dyn_cast::<GeneratorType>(ctx));
+        let declared = (list.as_deref()).map(|list| DeclaredParams::new(ctx, list));
+        let declared = (declared.as_ref()).map_or(&[][..], DeclaredParams::params);
         let mut arguments = Vec::new();
         let mut passed = None;
         for (position, parameter) in contract.parameter_arguments.iter().enumerate() {
-            let declaration = contract.param_decls.get(position);
-            let name = declaration
-                .map(|decl| mojito_ast::call::CompileTimeParam::keyword(decl).to_string());
+            let declaration = declared.get(position);
+            let name = declaration.map(|param| param.keyword().to_string());
             for argument in &parameter.arguments {
                 if argument.operand.is_some() && argument.operand == index_location {
                     passed = Some((position, declaration));
@@ -612,22 +620,17 @@ impl Emitter<'_> {
             }
         }
         if let Some((position, declaration)) = passed {
-            if let (
-                Some(ParamDecl::Value {
-                    ty,
-                    variadic: false,
-                    ..
-                }),
-                Some(operand),
-            ) = (declaration, operands.first())
-                && !is_symbolic(ty)
+            if let Some((param, operand)) = declaration.zip(operands.first())
+                && matches!(param.decl, DeclExtra::Value { .. })
+                && !param.is_variadic()
+                && !AstType(param.input).is_symbolic(ctx)
                 && let Some(found) = self.value_tys.get(operand)
-                && literal_materializes_to(ctx, *found, self.handle_of(ctx, ty)?)
+                && literal_materializes_to(ctx, *found, param.input)
             {
                 return self.refuse("access.index_conversion");
             }
             if let [argument] = arguments.as_mut_slice() {
-                let own = (position, contract.param_decls.len());
+                let own = (position, declared.len());
                 argument.expr = self.compile_time_index(ctx, node, indexes, own)?;
             }
         }

@@ -768,15 +768,9 @@ impl Checker<'_> {
     /// binder `binder`, when it is one and the instance decides it.
     fn receiver_bool_argument(&self, object: &Expr, binder: &PayloadBinder) -> Option<bool> {
         let applied = self.nominal_struct(self.infer(object).ok()?)?;
-        let position = self
-            .structs
-            .get(applied.symbol.as_str())?
-            .params
-            .decls()
-            .iter()
-            .position(|decl| {
-                *decl.id().owner == *binder.owner && decl.id().slot as u64 == binder.slot
-            })?;
+        let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
+        let position = (DeclaredParams::new(self.ctx, &params).params().iter())
+            .position(|param| param.is(binder))?;
         match applied.args.get(position)? {
             PayloadTyArg::Val(value) => truth(self.ctx, *value),
             _ => None,

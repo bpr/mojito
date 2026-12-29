@@ -15,9 +15,10 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::{Ty, binds_pack_elementwise};
+use mojito_types::types::{ApplicationArgument, Ty, binds_pack_elementwise};
 
 use super::param::boolean::read_binder;
 use super::param::domain::{closed_type, is_function, value_type};
@@ -29,7 +30,8 @@ use super::parameter_evaluator::{
 };
 use super::parameter_replacer::is_pack_value;
 use super::pog::{
-    DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PogDefault, PogMetadata, VariadicKind,
+    DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind, PogDefault, PogMetadata,
+    VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload};
@@ -134,12 +136,12 @@ impl<'g> DeclaredParams<'g> {
     /// An application that carries no origin leaves its origin parameters out,
     /// and one of the arguments a call binds leaves out an origin's `mut=`
     /// parameter too.
-    pub fn aligned<'a>(
+    pub fn aligned<'a, A: ApplicationArgument>(
         &self,
-        arguments: &'a [PayloadTyArg],
-    ) -> Vec<(&DeclaredParam<'g>, &'a PayloadTyArg)> {
+        arguments: &'a [A],
+    ) -> Vec<(&DeclaredParam<'g>, &'a A)> {
         let declares_origins = self.0.iter().any(DeclaredParam::is_origin);
-        let erased = declares_origins && !arguments.iter().any(is_origin);
+        let erased = declares_origins && !arguments.iter().any(A::is_origin_argument);
         let mut paired: Vec<_> = self
             .0
             .iter()
@@ -150,7 +152,7 @@ impl<'g> DeclaredParams<'g> {
         }
         let arguments = arguments
             .iter()
-            .filter(|argument| declares_origins || !is_origin(argument));
+            .filter(|argument| declares_origins || !argument.is_origin_argument());
         paired.into_iter().zip(arguments).collect()
     }
 
@@ -283,7 +285,7 @@ impl<'g> DeclaredParams<'g> {
 
     /// Give each raw origin binder the origin its sibling holds in `arguments`,
     /// one for each parameter, as upstream infers `o._mlir_origin` from `o`.
-    pub fn place_raw_origins(&self, arguments: &mut [PayloadTyArg]) {
+    pub fn place_raw_origins<A: ApplicationArgument>(&self, arguments: &mut [A]) {
         if arguments.len() != self.0.len() {
             return;
         }
@@ -294,13 +296,11 @@ impl<'g> DeclaredParams<'g> {
             let source = self.0.iter().position(|candidate| {
                 matches!(candidate.decl, DeclExtra::Origin { origin, .. } if *origin == number)
             });
-            if let Some(PayloadTyArg::Origin { origin, .. }) =
-                source.and_then(|source| arguments.get(source))
+            if let Some(origin) = source
+                .map(|source| &arguments[source])
+                .filter(|argument| argument.is_origin_argument())
             {
-                arguments[index] = PayloadTyArg::Origin {
-                    origin: *origin,
-                    kind: PayloadOriginKind::Origin,
-                };
+                arguments[index] = origin.clone();
             }
         }
     }
@@ -368,6 +368,67 @@ impl<'g> DeclaredParams<'g> {
                 })
                 && self.raw_origin_source(param).is_none()
         })
+    }
+
+    /// The `mut=` parameter whose value is the mutability of the origin
+    /// parameter `origin` (`m` of `o: Origin[mut=m]`). `None` when the list
+    /// declares no such parameter.
+    pub fn governing_mutability(
+        &self,
+        ctx: &Context,
+        origin: &DeclaredParam<'_>,
+    ) -> Option<&DeclaredParam<'g>> {
+        let OriginMutSlot::Expr(read) = origin.declared_mutability(ctx)? else {
+            return None;
+        };
+        let binder = read_binder(ctx, read)?;
+        self.mutability_params().find(|param| param.is(binder))
+    }
+
+    /// The number of each origin parameter, a set of origins included, in
+    /// declared order.
+    pub fn origin_numbers(&self) -> impl Iterator<Item = u32> {
+        self.0.iter().filter_map(|param| match param.decl {
+            DeclExtra::Origin { origin, .. } => Some(*origin),
+            _ => None,
+        })
+    }
+
+    /// The first parameter a bare reference to the declaration leaves unbound.
+    ///
+    /// An origin is none: a function whose only unbound parameters are origins
+    /// is a value of a function type. An origin's `mut=` parameter is one.
+    pub fn first_unbound(&self) -> Option<&DeclaredParam<'g>> {
+        (self.0.iter()).find(|param| !param.is_origin() && !param.is_pack_list())
+    }
+
+    /// The position among the arguments a call binds by position of the
+    /// parameter at `index`; `None` when a call binds it otherwise
+    /// ([`DeclaredParam::is_argument`]).
+    pub fn argument_position(&self, index: usize) -> Option<usize> {
+        self.0.get(index)?.is_argument().then(|| {
+            (self.0[..index].iter())
+                .filter(|param| param.is_argument())
+                .count()
+        })
+    }
+
+    /// The argument `arguments` gives the parameter at `index` as a source
+    /// parameter reads it: a value pack's list, which its implicit list
+    /// parameter holds, and any other's own.
+    pub fn source_argument<'a, A: ApplicationArgument>(
+        &self,
+        ctx: &Context,
+        arguments: &'a [A],
+        index: usize,
+    ) -> Option<&'a A> {
+        let aligned = self.aligned(arguments);
+        let list = self.0.get(index)?.pack_list(ctx).and_then(|list| {
+            let slot = self.0.iter().position(|param| param.is(&list))?;
+            aligned.get(slot)
+        });
+        list.or_else(|| aligned.get(index))
+            .map(|(_, argument)| *argument)
     }
 
     /// The pack's visible parameter whose implicit list (`vs.values`) is the
@@ -803,6 +864,16 @@ impl DeclaredParam<'_> {
         PayloadTyArg::Val(Uniqued::new(ctx, ParamPayload { ty, node }))
     }
 
+    /// Whether the parameter is a value one, an origin's `mut=` included.
+    pub const fn is_value(&self) -> bool {
+        matches!(self.decl, DeclExtra::Value { .. })
+    }
+
+    /// Whether the parameter takes a set of origins.
+    pub fn is_origin_set(&self, ctx: &Context) -> bool {
+        isa::<OriginSetType>(ctx, self.input)
+    }
+
     /// Whether the parameter is an origin's raw `!lit.origin<m>` attribute.
     pub const fn is_raw_origin(&self) -> bool {
         matches!(self.decl, DeclExtra::Origin { lit: true, .. })
@@ -810,7 +881,7 @@ impl DeclaredParam<'_> {
 
     /// The kind of origin the parameter takes.
     pub fn origin_kind(&self, ctx: &Context) -> PayloadOriginKind {
-        if isa::<OriginSetType>(ctx, self.input) {
+        if self.is_origin_set(ctx) {
             PayloadOriginKind::Set
         } else {
             PayloadOriginKind::Origin
@@ -871,6 +942,22 @@ impl DeclaredParam<'_> {
             .map_or(Cow::Borrowed(&self.pog.name), |pack| {
                 Cow::Owned(format!("*{pack}"))
             })
+    }
+}
+
+/// A bracket binds an origin by its position alone, and does not yet refuse a
+/// keyword-only parameter given one.
+impl CompileTimeParam for DeclaredParam<'_> {
+    fn keyword(&self) -> &str {
+        self.pog.name.trim_start_matches('*')
+    }
+
+    fn infer_only(&self) -> bool {
+        self.pog.passing == PassingKind::Inferred
+    }
+
+    fn variadic(&self) -> bool {
+        self.is_variadic() && !self.is_origin()
     }
 }
 

@@ -1424,8 +1424,8 @@ type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
 `AstType` an annotation resolves to. A parameter list is built in the dialects'
 form, a `ParamList`, and a table, the declaration being checked, and a checked
 fact hold its generator (R3750, 2026-12-29). `TableParams` keeps the list's
-`ParamDecl`s beside it, read back from the generator, for the rules R3773 and
-R3774 move. A slice moves its files' readers from `.ty()` to `.handle()`, and
+`ParamDecl`s beside it, read back from the generator, for the rules R3774
+moves. A slice moves its files' readers from `.ty()` to `.handle()`, and
 from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
 slice has moved asks a moved rule through `Checker::seam`
 (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
@@ -1468,40 +1468,26 @@ one's answer through `Checker::held_type`.
   - Depends on R3762 (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
-- [ ] **R3773 A call reads its callee's parameter list as `ParamDecl`s**
-
-  Slice W7.14f of `docs/pliron-backend-pivot-plan.md`.
-  - The rules of a call read `TableParams::decls`, about 100 calls of it and the
-    functions they pass the list to: `generics.rs`, `call_inference.rs`,
-    `initializer_list.rs`, `iteration.rs`, `statements.rs`, `method_calls/`, and
-    `origins/`.
-  - 55 more lines read a `FuncTy`, most in `infer_generic_call`
-    (`call_inference.rs`), `generics.rs`, and `overload_support.rs`.
-  - The facts a call records hold `Vec<ParamDecl>`: `CheckedCallContract`,
-    `CheckedIteratorCall`, `CheckedCallee`, `CheckedTupleUnpackElement`,
-    `CheckedClosureStorage`, `CheckedClosureUses`, and
-    `parameterized_method_call`. The emitter imports the first again in
-    `methods.rs`.
-  - `DeclaredParam` needs `mojito_ast::call::CompileTimeParam`, which only
-    `ParamDecl` and `BuiltinParam` implement.
-  - Done when no file of `mojito-checker` names `FuncTy`, and no fact of a call
-    holds a `ParamDecl`.
-  - Depends on R3750 (W7.14b), whose lists it reads.
-  - Model: Opus, Planned.
-
 - [ ] **R3774 A bracket's and a declaration's rules read a list as `ParamDecl`s**
 
   Slice W7.14g of `docs/pliron-backend-pivot-plan.md`.
-  - Most of the 411 calls of `TableParams::decls` are here: `declarations.rs`
-    (88), `checker.rs` (38), `constraints.rs` (33), `type_resolution.rs` (30),
-    `traits.rs` (20), `comptime_validation.rs` (17), and
-    `origins/construct.rs` (10), with the functions they pass the list to.
-  - A bracket holds `TyArg`s until R3763, and `DeclaredParams::aligned` pairs
-    only handles. Make it generic over the argument.
+  - 226 calls of `TableParams::decls` are left, with the functions they pass the
+    list to: `declarations.rs` (41), `constraints.rs` (32),
+    `type_resolution.rs` (26), `checker.rs` (25), `comptime_validation.rs` (19),
+    `traits.rs` (16), `interface.rs` and `generics.rs` (9 each), and 16 more
+    files with 49 between them.
+  - `DeclaredParams::aligned` pairs a `TyArg` as well as a handle.
+  - A rule of a call passes `.decls()` only to these: `resolve_use_params` and
+    its kin, `bracket_origin_places`, `ConstraintEnvironment`,
+    `SolvedTypes::of_instance`, `DependentValues::own`,
+    `method_constraints_apply`, `positional_pack_arguments`, `baked_decl_count`,
+    and `deferred_mutability_value`. Moving one ends its callers' reads.
   - `Checker::declared_mutability` reads a binder's `mut` off its `ParamDecl`
-    for `origins/clause.rs` and `type_resolution.rs`. A list in the dialects'
-    form answers through `Checker::binder_mutability`.
-  - `TableParams` becomes its handle with its last `.decls()`.
+    for `type_resolution.rs`. `DeclaredParam::declared_mutability` replaces it.
+  - `TableParams` becomes its handle with its last `.decls()`. Its `into_decls`
+    has no caller.
+  - `closure_uses::LoopIndex` (`mojito-checked`) holds a loop's index as a
+    `ParamDecl`.
   - `struct_parameters` and `parametric_alias_parameters` give `ParamDecl`s to
     `mojito-comptime`, which has no dialects until R3584. They convert through
     `Seam`.

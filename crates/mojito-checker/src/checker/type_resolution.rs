@@ -573,13 +573,13 @@ impl Checker<'_> {
     }
 
     /// The function type `callable` spells, its signature resolved in the
-    /// scopes already open; `decls` is the classified list its origin
+    /// scopes already open; `declared` holds the parameters its origin
     /// reference signatures (`ref[o] T`) read, its own followed by any
     /// context.
     pub(super) fn function_signature_type(
         &self,
         callable: &FunctionTypeExpr,
-        decls: &[ParamDecl],
+        declared: &TableParams,
     ) -> Result<AstType, TypeError> {
         use mojito_ast::ast::ParamKind as ArgumentKind;
         let FunctionTypeExpr {
@@ -649,14 +649,18 @@ impl Checker<'_> {
                 self.ctx,
                 regular.iter().map(|parameter| {
                     parameter.convention == Some(ArgConvention::Ref)
-                        && super::origins::clause_infers_origin(parameter.origin.as_ref(), decls)
+                        && super::origins::clause_infers_origin(
+                            self.ctx,
+                            parameter.origin.as_ref(),
+                            declared,
+                        )
                 }),
             );
         let clauses = super::origins::SignatureClauses {
             receiver: None,
             params: &function_params,
             result: ret_reference.as_ref(),
-            decls,
+            declared,
             struct_params: 0,
         };
         let types = super::origins::ReferentTypes {
@@ -1098,7 +1102,7 @@ impl Checker<'_> {
                     .to_string(),
             ));
         }
-        self.function_signature_type(callable, &[])
+        self.function_signature_type(callable, &TableParams::empty(self.ctx))
     }
 
     /// The parameter list of a parameterized associated type `name` reachable from
@@ -2430,7 +2434,7 @@ impl Checker<'_> {
         bracket: &StructBracket,
     ) -> Result<Vec<TyArg>, TypeError> {
         let origins = self.instance_origins_or(instance, &bracket.origins);
-        self.place_struct_origins(info.params.decls(), view, origins, &bracket.mutabilities)
+        self.place_struct_origins(&info.params, view, origins, &bracket.mutabilities)
     }
 
     /// Check that a type application of `name` binds its declared list
@@ -2861,9 +2865,9 @@ impl Checker<'_> {
         // struct: substitute the application's arguments into its template.
         if let Some(member) = info.parameterized_associated.get(name) {
             let member = member.clone();
-            let decls = info.decls().into_owned();
+            let params = self.argument_params(&info.params)?;
             let targs = info.view_arguments(targs).into_owned();
-            return self.resolve_parameterized_member(base, name, &member, &decls, &targs, args);
+            return self.resolve_parameterized_member(base, name, &member, &params, &targs, args);
         }
         // A type parameter of the struct is a member of its application
         // (`List[Int].T`).
@@ -2970,7 +2974,7 @@ impl Checker<'_> {
         let template = super::generics::expand_solved_packs(
             &self.seam,
             template.handle(),
-            alias.params.decls(),
+            &alias.params,
             &tyargs,
         );
         let bindings = AssocBindings { types, values, ids };
@@ -3005,7 +3009,7 @@ impl Checker<'_> {
     ) -> Option<(&'a str, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
         use mojito_ast::call::CompileTimeParam as _;
-        if !alias.params.decls().is_empty() || args.is_empty() {
+        if !alias.params.is_empty() || args.is_empty() {
             return None;
         }
         let (head, written) = alias.value.bracket_application()?;
@@ -3041,10 +3045,11 @@ impl Checker<'_> {
         base: AstType,
         name: &str,
         member: &ParameterizedMember,
-        struct_decls: &[ParamDecl],
+        struct_params: &TableParams,
         struct_targs: &[TyArg],
         args: &[TyArg],
     ) -> Result<AstType, TypeError> {
+        let struct_decls = struct_params.decls();
         let spelled = || format!("{}.{name}", self.spelled_type(base));
         let (decls, declared, template) = match &member.template {
             MemberTemplate::Type {
@@ -3086,7 +3091,7 @@ impl Checker<'_> {
         }
         let mut ids = mojito_types::param_expr::ParamBindings::new();
         if let Some((pack, elements)) =
-            super::generics::bound_pack_elements(struct_decls, struct_targs)
+            super::generics::bound_pack_elements(self.ctx, struct_params, struct_targs)
         {
             ids.bind(pack, self.param_context.type_list(elements));
         }
@@ -3160,20 +3165,16 @@ impl Checker<'_> {
         )?;
         // A spread of the member's own type pack (`Tuple[*Ts]`) expands to
         // its elements.
-        let (packs, elements): (Vec<ParamDecl>, Vec<TyArg>) = member
-            .params
-            .iter()
-            .zip(args)
-            .filter_map(|(parameter, argument)| {
-                decls
-                    .iter()
-                    .find(|decl| decl.name() == parameter.name)
-                    .map(|decl| ParamDecl::pack_list(decls, decl).unwrap_or(decl))
-                    .map(|decl| (decl.clone(), argument.clone()))
-            })
-            .unzip();
-        let template =
-            super::generics::expand_solved_packs(&self.seam, template.handle(), &packs, &elements);
+        let elements = (member.params.iter().zip(args)).filter_map(|(parameter, argument)| {
+            let decl = decls.iter().find(|decl| decl.name() == parameter.name)?;
+            match ParamDecl::pack_list(decls, decl).unwrap_or(decl) {
+                list @ ParamDecl::Type { variadic: true, .. } => {
+                    Some((list.id(), argument.type_list_elements()?))
+                }
+                _ => None,
+            }
+        });
+        let template = super::generics::bind_packs(&self.seam, template.handle(), elements);
         // Each of the member's origin `mut=` binders takes the mutability
         // its bound origin decides, as upstream infers it with the origin;
         // one nothing decides yet is deferred as the origin is.
@@ -4761,7 +4762,7 @@ impl Checker<'_> {
         self.struct_instance_type(name, &info.self_arguments()).ok()
     }
 
-    /// [`Self::self_instance_ty`] as an overload's key reads it.
+    /// [`Self::self_instance_ty`], whose arguments a refinement is compared by.
     pub(super) fn held_self_instance(&self, name: &str) -> Option<Ty> {
         self.self_instance_ty(name)
             .and_then(|instance| self.held_type(instance).ok())
@@ -4770,7 +4771,7 @@ impl Checker<'_> {
     /// The symbol of overload `sig` of the struct `name`'s `method`
     /// ([`method_lowered_name`]).
     pub(super) fn method_symbol(&self, name: &str, method: &str, sig: &MethodSig) -> String {
-        method_lowered_name(name, method, sig, self.held_self_instance(name).as_ref())
+        method_lowered_name(self.ctx, name, method, sig, self.self_instance_ty(name))
     }
 
     /// The generator a bare parameterized struct name denotes as the base
@@ -4787,7 +4788,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         (self.structs.get(name))
-            .filter(|info| !info.decls().is_empty())
+            .filter(|info| info.params.takes_arguments(self.ctx))
             .map(|info| held(self.seam.applied(name, &info.self_arguments())))
             .transpose()
     }

@@ -24,6 +24,7 @@ use mojito_ast::ast::FORWARDED_KWARGS_NAME;
 use mojito_ast::call::{ArgSlot, CallSlots};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::slot::VarId;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
 use mojito_dialect::kgen::param::list::known_types;
@@ -44,7 +45,6 @@ use mojito_dialect::variadic_list::{
 };
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::CallShape;
 
 /// The operands a call passes its callee's regular parameters and its
 /// positional collector, by the slots the call binds

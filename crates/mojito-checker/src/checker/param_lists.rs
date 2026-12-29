@@ -1,10 +1,14 @@
 //! A declaration's parameter list as the check builds it, and the scope it
 //! opens.
 
+use super::origins::MLIR_ORIGIN_BINDER;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::call::CompileTimeParam;
 use mojito_dialect::kgen::pog::{DeclExtra, PassingKind};
 use mojito_types::origin::Mutability;
+use mojito_types::param_expr::ParamBindings;
+use mojito_types::types::OriginKind;
 
 impl Checker<'_> {
     /// `list` as a declaration table holds it.
@@ -51,6 +55,38 @@ impl Checker<'_> {
         let mut list = ParamList::new(self.ctx);
         list.declare(parameter);
         self.listed(list)
+    }
+
+    /// What a value of the parameter `param` is.
+    pub(super) fn binder_meta(&self, param: &DeclaredParam<'_>) -> Result<MetaTy, TypeError> {
+        held(self.seam.param(param.own_read(self.ctx))).map(|read| read.meta().clone())
+    }
+
+    /// The argument that leaves `param` for a later one to decide
+    /// ([`DeclaredParam::unsolved`]).
+    pub(super) fn unsolved_argument(&self, param: &DeclaredParam<'_>) -> Result<TyArg, TypeError> {
+        (self.binder_meta(param)).map(|meta| TyArg::expr(self.param_context.unsolved(meta)))
+    }
+
+    /// The argument that leaves the type or value parameter `param` for a later
+    /// phase to bind ([`DeclaredParam::deferred`]).
+    pub(super) fn deferred_argument(&self, param: &DeclaredParam<'_>) -> Result<TyArg, TypeError> {
+        held(self.seam.param(param.own_read(self.ctx))).map(TyArg::expr)
+    }
+
+    /// `origin` as the argument for the origin parameter `param`, of the
+    /// attribute type it takes.
+    pub(super) fn origin_argument(
+        &self,
+        param: &DeclaredParam<'_>,
+        origin: OriginKey,
+    ) -> Result<TyArg, TypeError> {
+        let kind = if param.is_origin_set(self.ctx) {
+            OriginKind::Set
+        } else {
+            OriginKind::Origin
+        };
+        held(self.seam.origin(origin)).map(|origin| TyArg::Origin(origin, kind))
     }
 
     /// The mutability the `Bool` parameter `binder` decides.
@@ -133,6 +169,56 @@ pub(super) const fn passing(source: &mojito_ast::ast::TypeParam) -> PassingKind 
     } else {
         PassingKind::PosOrKw
     }
+}
+
+/// Each parameter of `params` a struct's bracket spells, beside its position:
+/// every one but the infer-only ones, a pack's implicit list among them.
+pub(super) fn explicit_params<'p, 'g>(
+    params: &'p DeclaredParams<'g>,
+) -> impl Iterator<Item = (usize, &'p DeclaredParam<'g>)> {
+    (params.params().iter().enumerate()).filter(|(_, param)| !param.infer_only())
+}
+
+/// Bind each value parameter of `params` to its argument among `arguments`. A
+/// type, an origin, and a deferred argument bind nothing.
+pub(super) fn bind_value_arguments(
+    bindings: &mut ParamBindings,
+    params: &DeclaredParams<'_>,
+    arguments: &[TyArg],
+) {
+    for (param, argument) in params.aligned(arguments) {
+        if param.is_value()
+            && let Some(value) = argument.value_expr()
+        {
+            bindings.bind(param.param_id(), value);
+        }
+    }
+}
+
+/// The parameter that holds the raw `_mlir_origin` of an `Origin`, whose list
+/// `params` is.
+pub(super) fn raw_origin_param<'p, 'g>(
+    params: &'p DeclaredParams<'g>,
+) -> Option<(usize, &'p DeclaredParam<'g>)> {
+    (params.params().iter().enumerate())
+        .find(|(_, param)| param.is_origin() && param.pog.name == MLIR_ORIGIN_BINDER)
+}
+
+/// Whether `params` declare a type pack `name` spells, with or without its `*`.
+pub(super) fn declares_type_pack(ctx: &Context, params: &TableParams, name: &str) -> bool {
+    let params = params.generator(ctx);
+    (DeclaredParams::new(ctx, &params).named(name.trim_start_matches('*')))
+        .is_some_and(|param| param.is_visible_type_pack(ctx) || param.is_type_pack())
+}
+
+/// The name of each value parameter of `params` a body calls: one declared of a
+/// callable type, or a pack of them, without its `*`.
+pub(super) fn callable_names<C: FromIterator<String>>(ctx: &Context, params: &TableParams) -> C {
+    let params = params.generator(ctx);
+    (DeclaredParams::new(ctx, &params).params().iter())
+        .filter(|param| param.is_value() && param.is_callable(ctx))
+        .map(spelled)
+        .collect()
 }
 
 /// The number a signature names the origin parameter `param` by.

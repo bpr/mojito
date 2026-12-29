@@ -294,7 +294,7 @@ impl<'c> InstalledInterfaces<'c> {
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.params.decls().is_empty() => Some(ty.ty()),
+            AliasBody::Type(ty) if alias.params.is_empty() => Some(ty.ty()),
             _ => None,
         }
     }

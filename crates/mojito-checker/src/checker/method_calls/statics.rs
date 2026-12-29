@@ -120,8 +120,7 @@ impl Checker<'_> {
             Some(instance)
         } else if struct_targs.is_empty() {
             // A bare parametric struct's arguments are the receiver's own.
-            info.decls()
-                .is_empty()
+            (!info.params.takes_arguments(self.ctx))
                 .then(|| self.struct_instance_type(sname, &[]))
                 .transpose()?
         } else {
@@ -408,8 +407,7 @@ impl Checker<'_> {
                 Err(error) if single_candidate => return Err(error),
                 Err(_) => continue,
             };
-            let references =
-                instantiated.references(self, sig, Some((info.params.decls(), &instance)))?;
+            let references = instantiated.references(self, sig, Some((&info.params, &instance)))?;
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
@@ -454,7 +452,7 @@ impl Checker<'_> {
                 let expanded = super::super::generics::expand_solved_packs(
                     &self.seam,
                     declared_ret,
-                    &sig.decls(),
+                    &sig.declared,
                     &method_arguments,
                 );
                 let return_type = self.close_method_values(
@@ -537,7 +535,7 @@ impl Checker<'_> {
             span,
             (sname, method),
             (matches.swap_remove(selected), candidate_sigs[selected]),
-            info.params.decls(),
+            &info.params,
             &bracket.bound,
             call,
         )
@@ -557,7 +555,7 @@ impl Checker<'_> {
         span: SourceSpan,
         (sname, method): (&str, &str),
         (selected, sig): (MethodCallResolution, &MethodSig),
-        struct_params: &[ParamDecl],
+        struct_params: &TableParams,
         explicit_origins: &[crate::checker::BoundOrigin],
         call: MethodCallArguments<'_>,
     ) -> Result<AstType, TypeError> {
@@ -572,7 +570,7 @@ impl Checker<'_> {
         self.type_runtime_param_args(param_args, &selected.bracket_attributes.source_order())?;
         if parameterized_syntax {
             self.record_at(span.clone()).parameterized_method_call =
-                Some(selected.param_decls.decls().to_vec());
+                Some(selected.param_decls.handle());
         }
         // A generic static records its instantiation, as an instance call
         // does: the elaborator instantiates its template per call.
@@ -585,7 +583,7 @@ impl Checker<'_> {
                 &span,
                 &crate::checker::call_inference::folded_parameter_attributes(
                     &self.seam,
-                    selected.param_decls.decls(),
+                    &selected.param_decls,
                     param_args,
                     &arguments,
                 )?,
@@ -627,7 +625,7 @@ impl Checker<'_> {
                 .collect();
             // An own binder is bound already, to an origin whose ids are the
             // caller's; a refinement whose binder stays open refines nothing.
-            if super::super::origins::declared_origin_binders(sig.declared.decls())
+            if super::super::origins::declared_origin_binders(self.ctx, &sig.declared)
                 .next()
                 .is_none()
             {
@@ -873,8 +871,11 @@ impl Checker<'_> {
                 || bracket
                     .origins
                     .iter()
-                    .zip(info.origin_decls())
-                    .any(|(origin, (slot, _))| slot == id && !self.is_unbound(*origin))
+                    .zip(crate::checker::origins::declared_origin_binders(
+                        self.ctx,
+                        &info.params,
+                    ))
+                    .any(|(origin, slot)| slot == id && !self.is_unbound(*origin))
                 || patterns.iter().any(|pattern| {
                     crate::checker::origins::names_origin_binder_in(self.ctx, *pattern, &|named| {
                         named == id
@@ -885,7 +886,8 @@ impl Checker<'_> {
                     .any(|(binder, _)| binder == id)
         };
         crate::checker::origins::uninferred_origin_parameter(
-            info.params.decls(),
+            self.ctx,
+            &info.params,
             &origin_bound,
             &|binder| bracket.mutabilities.iter().any(|(id, _)| id == binder),
         )

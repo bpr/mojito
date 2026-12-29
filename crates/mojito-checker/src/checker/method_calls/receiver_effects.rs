@@ -39,7 +39,7 @@ impl Checker<'_> {
             self.apply_transfer_effects(effect_key, Some(object), args, span, &bindings)?;
             self.apply_call_through_effects(
                 effect_key,
-                &ParamDecl::argument_view(resolved.param_decls.decls()),
+                Some(&resolved.param_decls.generator(self.ctx)),
                 Some(object),
                 param_args,
                 args,
@@ -57,7 +57,7 @@ impl Checker<'_> {
                 self.apply_transfer_effects(&key, Some(object), args, span, &bindings)?;
                 self.apply_call_through_effects(
                     &key,
-                    &ParamDecl::argument_view(resolved.param_decls.decls()),
+                    Some(&resolved.param_decls.generator(self.ctx)),
                     Some(object),
                     param_args,
                     args,
@@ -350,7 +350,8 @@ impl Checker<'_> {
             Some((applied, info)) => {
                 let targs = self.held_arguments(&applied.args)?;
                 let mut bindings = held(info.instance_substitution(&self.seam, &targs))?;
-                bindings.govern(info.params.decls());
+                let params = info.params.generator(self.ctx);
+                bindings.govern(self.ctx, &DeclaredParams::new(self.ctx, &params));
                 bindings.infer_mutabilities(self.ctx, &|_, origin| {
                     self.rooted_binder_mutability(origin)
                 });

@@ -713,12 +713,12 @@ impl Checker<'_> {
         let overloaded = self
             .overload_sets
             .method_is_overloaded(&source, wrapper.shape.arity);
-        let instance = self.held_self_instance(name);
+        let instance = self.self_instance_ty(name);
         let lowered = if overloaded {
             // An own member of its parameter shape that does not satisfy
             // the default stays beside the wrapper, its symbol the plain
             // one; the generated wrapper's spells that it is.
-            let plain = method_lowered_name(name, method, &sig, instance.as_ref());
+            let plain = method_lowered_name(self.ctx, name, method, &sig, instance);
             sig.generated = self
                 .structs
                 .get(name)
@@ -729,7 +729,7 @@ impl Checker<'_> {
                     })
                 });
             if sig.generated {
-                method_lowered_name(name, method, &sig, instance.as_ref())
+                method_lowered_name(self.ctx, name, method, &sig, instance)
             } else {
                 plain
             }
@@ -983,7 +983,7 @@ impl Checker<'_> {
         self.raising_context
             .push(signature.error.as_ref().map(TableType::handle));
         let result = (|| {
-            self.declare_value_parameters(&signature.decls())?;
+            self.declare_value_parameters(&self.argument_params(&signature.declared)?)?;
             let self_writable = parameter_is_writable(&signature.self_convention);
             self.bind_receiver(self_ty, self_writable)?;
             let mut regular = signature.value_types();
@@ -1044,7 +1044,7 @@ impl Checker<'_> {
                     .then(|| signature.references(&self.seam))
                     .transpose()?,
                 return_annotation: None,
-                generic: !signature.decls().is_empty(),
+                generic: signature.declared.takes_arguments(self.ctx),
                 ret_ty: signature.result_ty(),
                 body: &wrapper.body,
             })

@@ -105,7 +105,8 @@ upstream rewrites a generator's own type. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
-its callee's `!kgen.generator` or `!kgen.func`, and its loans by the origin
+its callee's `!kgen.generator` or `!kgen.func` (`call_contract::CallShape`, by
+which the check binds it too), and its loans by the origin
 attributes of its types. A type answers for its own native layout
 (`layout::DataLayoutInterface`, upstream's interface of that name), so whether an
 owned argument stays in memory (`TypeDeclInfo::owned_in_memory`), a layout query
@@ -260,7 +261,10 @@ is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
 stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
 declaration's parameter list is a `TableParams`, the same pair: its handle is
 the generator that declares the list over nothing, as a struct's op holds its
-own, with the `ParamDecl`s read back from it beside it.
+own, with the `ParamDecl`s read back from it beside it. The rules of a call read
+the generator (`TableParams::generator`,
+`kgen::declared_params::DeclaredParams`), and those of a bracket and a
+declaration still read the `ParamDecl`s.
 
 The check builds a parameter list in the generator's own arrays as it reads each
 parameter, as upstream's `TypeCheckedParamList` does
@@ -294,9 +298,10 @@ check, which rewrites each type naming a closure, does so on handles
 dialects' own section and reads them into its importer's context
 (`Package::unit`). A declaration's parameter list is its generator's handle
 (`CheckedSignature::parameters`, `CheckedProgram::generic_parameters_at`), which
-the emitter reads through `Seam::declared`. Three things a fact holds are still
-Rust values: the parameter list of a call's callee, a parameter expression, and
-a compile-time value.
+the emitter reads through `Seam::declared`. So is the list a call's fact holds
+of its callee, and a closure's of the parameters its body names. Two things a
+fact holds are still Rust values: a parameter expression and a compile-time
+value.
 
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
@@ -2491,7 +2496,7 @@ second expression tree.
   its `#kgen.param.index.ref<depth, index>`: a binder is the slot
   `ParamId::signature_slot(0, index)`, and a type nested in the contract names
   it a depth further out for each signature between. The list opens under an
-  owner of its own while it is read, and `GenericFuncTy::contract` closes it
+  owner of its own while it is read, and `ParamList::closed_over` closes it
   over the slots, so two contracts spelled alike are one type wherever they
   are written. A binder's name, default, and passing kind stay part of the
   type, and so does the location of a `where` clause, as at the pin;
@@ -2877,13 +2882,13 @@ it, its `OriginMutability` naming the sibling `Bool` binder its `mut=` binds, a
 fixed value, or a set. Every binder's `ParamId` slot is its declared position,
 origin parameters counted. A struct's list in the check (`StructInfo::params`,
 the struct's `GenericSite`), a function's or callable type's
-(`GenericFuncTy::decls`, the function's `GenericSite`), and a method's
+(its generator, the function's `GenericSite`), and a method's
 (`MethodSig::declared`, its `GenericSite`) hold the origin binders. A function
 with any binder, origins included, is typed by a generator over that list, as
 upstream's is, and so is a callable type with any binder
 (`lower_anonymous_callable_type`); a function value whose open binders are
 origins alone (a reference, or a partial binding leaving them `_`) is a runtime
-value of the generator over them (`FuncGeneratorTy::binds_only_origins`), so a
+value of the generator over them (`DeclaredParams::first_unbound`), so a
 runtime parameter may declare one and each call through it binds them in the
 one solve. Elaboration erases those origins, as it erases every origin: an
 instance holds the generator's signature as a `Func` (`mono::close_type`),
@@ -2905,72 +2910,74 @@ binders its body (or a body nested in it) reads beside the argument view's
 `mojito_dialect::parameter_reads`), so only a body that reads one has an
 instance per mutability. Code that aligns a declaration's binders with its
 arguments reads that view: in the check `StructInfo::decls`, `MethodSig::decls`,
-and `FuncGeneratorTy::argument_view`; below it
+and, for a rule of a call, `DeclaredParams::argument_view`; below it
 `FunctionDeclaration::argument_view` and `StructDeclaration::argument_view`
 (`declaration.rs`), which the verifiers, the passes, and the elaborator read. A
 lowered call's `param_decls` (a method call's, an indirect call's, a
 subscript's, and the selected contract's `CheckedCallContract::param_decls`) is
-the callee's whole declared list, and an explicit origin argument is an erased
+the generator of the callee's whole declared list, and an explicit origin
+argument is an erased
 `CallParamArg` named by its origin binder; the call's `instantiated_args` hold a
 value for every parameter of that list, as upstream's call holds an attribute
 for each: the check records each origin binder's solved origin and each `mut=`
 binder's mutability in place (`Checker::declared_call_arguments`; a raw binder a
 sibling's declared `_mlir_origin=` names, as every origin binder's implicit
-`$_mlir_origin_o`, takes that sibling's origin, `ParamDecl::raw_origin_source`,
-as upstream infers it from `o`'s type), a construction's struct origins from the
-instance it builds (a struct's raw binder at its sibling's origin there too, and
-in every placed instance and `Self`, `ParamDecl::place_raw_origins`), an
-implicit conversion's struct prefix from the instance its constructor builds
-(its refined `out self` under the own solution, a view source's place, a `mut=`
-slot the target leaves open at the mutability the source lends,
-`Checker::conversion_constructed`), a converted default's the application its
-conversion recorded (`CheckedConst::Construct::instantiated_args`), which each
-call substitutes its bindings into, a mutability the caller's binders decide as
-a read of that binder, an implicit one (its receiver's or a bare `ref`
-parameter's `x_is_mut`) included (`Mutability::mut_argument`), as upstream's
-call reads the caller's implicit `self_is_mut` (the instance type keeps the
-callee's own deferred binder), and a call the emitter synthesizes from an
-instance type takes that instance's arguments, one per struct parameter, before
-its constructor's own (`ParamDecl::constructor_call_arguments`). The verifier
-rejects a call whose solved arguments bind any other list
-(`kgen/call/verify.rs`, over `kgen.call`, `mojito.call_method`, a `def[...]`
-bound's call, a checker-instantiated `kgen.call_indirect`, and a subscript's):
-a call to a generic callee carries one argument per declared binder, an empty
-application included, and a call naming an instance, which declares none,
-carries none. Each top-level argument is closed or open only over the caller's
-own binders: the rule rejects an `origin_unbound` slot, since the elaborator
-substitutes none, a `__copyinit__` or `__moveinit__` call's application
-included. An unbound origin nested in an argument's own type
-(`type_facts::nests_unbound_origin`, `T = Span[False, Int, _]`) is rejected the same
-way, one finding per argument with its own message ("leaves a placeholder
-(kind) nested in its compile-time argument `T`"), since the substitution closes
-it no more than a top-level one. A binder the application leaves undecided is
-the callee's own declaration reference, which names no binder of the caller's,
-so `verify-parameters` (`transforms/verify_parameters.rs`) reports it,
-top-level or nested, and so it does a struct's or associated member's own
-`mut=` binder anywhere outside its declaration: every type the check emits
-decides each of its parameters, as upstream's does, so inside the declaration
-that reference is the binder's own read (`Self.mut`). An unsolved slot
-(`ParamKind::Unsolved`) is reported anywhere, as a hole is. An argument whose
-view conversion the solve's type binders decide (`List[Int]` at `elems: Span[T,
-_]`) and a compile-time argument a conversion builds (a list display at
-`Span[Scalar[dtype], _]`, over compile-time memory's origin, `Origin::Static`,
-upstream's `ComptimeOrigin`, R899) solve the origin binders their parameter's
-type names from the converted value's type, as upstream unifies the parameter
-with the converted value: `Checker::resolve_call_params` solves again over it,
-each argument's expression beside its pattern. A subscript is a call of its
-accessor: its contract's application comes from the checked contract, and a
-tuple destructuring's element read records the element's index as its
-accessor's argument (`Checker::tuple_unpack_plan`). A display spelled as its
-constructor's call (a tuple, list, or set display) records its application as
-that call, a pack struct's copy or move restates its pack as its construction
-binds it, and a checked method-call contract carries its application
+`$_mlir_origin_o`, takes that sibling's origin,
+`DeclaredParams::raw_origin_source`, as upstream infers it from `o`'s type), a
+construction's struct origins from the instance it builds (a struct's raw binder
+at its sibling's origin there too, and in every placed instance and `Self`,
+`ParamDecl::place_raw_origins`), an implicit conversion's struct prefix from the
+instance its constructor builds (its refined `out self` under the own solution,
+a view source's place, a `mut=` slot the target leaves open at the mutability
+the source lends, `Checker::conversion_constructed`), a converted default's the
+application its conversion recorded
+(`CheckedConst::Construct::instantiated_args`), which each call substitutes its
+bindings into, a mutability the caller's binders decide as a read of that
+binder, an implicit one (its receiver's or a bare `ref` parameter's `x_is_mut`)
+included (`Mutability::mut_argument`), as upstream's call reads the caller's
+implicit `self_is_mut` (the instance type keeps the callee's own deferred
+binder), and a call the emitter synthesizes from an instance type takes that
+instance's arguments, one per struct parameter, before its constructor's own
+(`ParamDecl::constructor_call_arguments`). The verifier rejects a call whose
+solved arguments bind any other list (`kgen/call/verify.rs`, over `kgen.call`,
+`mojito.call_method`, a `def[...]` bound's call, a checker-instantiated
+`kgen.call_indirect`, and a subscript's): a call to a generic callee carries one
+argument per declared binder, an empty application included, and a call naming
+an instance, which declares none, carries none. Each top-level argument is
+closed or open only over the caller's own binders: the rule rejects an
+`origin_unbound` slot, since the elaborator substitutes none, a `__copyinit__`
+or `__moveinit__` call's application included. An unbound origin nested in an
+argument's own type (`type_facts::nests_unbound_origin`, `T = Span[False, Int,
+_]`) is rejected the same way, one finding per argument with its own message
+("leaves a placeholder (kind) nested in its compile-time argument `T`"), since
+the substitution closes it no more than a top-level one. A binder the
+application leaves undecided is the callee's own declaration reference, which
+names no binder of the caller's, so `verify-parameters`
+(`transforms/verify_parameters.rs`) reports it, top-level or nested, and so it
+does a struct's or associated member's own `mut=` binder anywhere outside its
+declaration: every type the check emits decides each of its parameters, as
+upstream's does, so inside the declaration that reference is the binder's own
+read (`Self.mut`). An unsolved slot (`ParamKind::Unsolved`) is reported
+anywhere, as a hole is. An argument whose view conversion the solve's type
+binders decide (`List[Int]` at `elems: Span[T, _]`) and a compile-time argument
+a conversion builds (a list display at `Span[Scalar[dtype], _]`, over
+compile-time memory's origin, `Origin::Static`, upstream's `ComptimeOrigin`,
+R899) solve the origin binders their parameter's type names from the converted
+value's type, as upstream unifies the parameter with the converted value:
+`Checker::resolve_call_params` solves again over it, each argument's expression
+beside its pattern. A subscript is a call of its accessor: its contract's
+application comes from the checked contract, and a tuple destructuring's element
+read records the element's index as its accessor's argument
+(`Checker::tuple_unpack_plan`). A display spelled as its constructor's call (a
+tuple, list, or set display) records its application as that call, a pack
+struct's copy or move restates its pack as its construction binds it, and a
+checked method-call contract carries its application
 (`CheckedCallContract::instantiated_args`). Each reader indexes a declared slot
 directly; a reader keyed by the argument view (a nested body's generator scope)
 takes the view's solutions (`ParamDecl::argument_view_arguments`). The shared
 `CtValue` model carries integers, booleans, strings, tuples/lists, types,
-residual parameter expressions, and zero-sized reflection handles. The check
-and the elaborator fold through `param_expr::fold`.
+residual parameter expressions, and zero-sized reflection handles. The check and
+the elaborator fold through `param_expr::fold`.
 
 ### Exact Numeric Literals
 
@@ -4374,7 +4381,7 @@ caller's receiver stands in for it. A closure storage declares an origin binder
 per captured reference after the enclosing binders it is applied to
 (`CheckedClosureStorage::origin_parameters`), so its instance's captured
 origins sit at their binders as any struct's do. The checker builds an instance
-through `ParamDecl::place_origins_with` under `Checker::origin_mutability_slot`
+over the struct's generator under `Checker::origin_mutability_slot`
 (`Checker::place_struct_origins`); a phase below it, which knows no place's
 owner, through `ParamDecl::place_origins`
 (`ParamDecl::static_mutability_slot`). Every phase reads a `mut=` binder's
@@ -6541,7 +6548,9 @@ for its common variants; a compile-time assertion beside `Ty` pins that size. A
 generic function's type is a `TyKind::Generator` whose body is a `TyKind::Func`,
 as upstream's `FuncTypeGeneratorType` is a view of a `GeneratorType` whose body
 is a `FuncType`: `Ty::as_generic_func` gives that view (`FuncGeneratorTy`), and
-`Ty::callable` reads either form's signature. A generator that *yields* a
+`Ty::callable` reads either form's signature. The check reads a signature off
+the handle alone (`AstType::callable`), and a call off its callee's
+(`overload_support::CalleeType`). A generator that *yields* a
 function type is another type, `__generator_type[n: Int] def() thin -> Int`
 beside `def[n: Int]() thin -> Int`. Its body is a generator of no parameters
 over the function, as upstream types every function by a generator.
@@ -7500,17 +7509,17 @@ declarations' verifier refuses a `mut` or memory-only argument typed by its
 value. A caller still passes a consumed one's value until
 `lower-arg-conventions` (R3334).
 
-A function type is typed as a declaration is, in the check (`FuncTy`) and in
-`kgen.func`: `params` and `ret` hold each `!lit.ref`, `returns_reference` is
-upstream's `refresult`, and `implicit_origins` its `numImplicitOriginDecls`. The
+A function type is typed as a declaration is, one `!kgen.func` in the check and
+in a `kgen.func`: its values hold each `!lit.ref`, its results upstream's
+`refresult`, and its origins the `numImplicitOriginDecls`. The
 expression's (`function_signature_type`), a `def`'s, and a method value's
 (`method_contract`) all come from `Checker::reference_types`. A reader of the
-values goes through `FuncTy::{value_ty, value_types, result_ty}` or
+values goes through `CalleeType::parameters` or
 `call_contract::{value_types, reference_contracts}`. Two function types compare
 their value types, then their `ref` arguments' and results' `!lit.ref`s with
 each implicit origin named by the argument typed over it, since how many
 precede it differs with what else each takes by address
-(`FuncTy::reference_contracts`, `same_contracts`). A `ref` argument or result
+(`ast_type::conversions::same_contracts`). A `ref` argument or result
 typed by its value does not import, and the declarations' verifier refuses an
 implicit origin past the count its signature states.
 
@@ -7544,7 +7553,7 @@ reference (`Checker::{place_origin, argument_reference_actual}`) and what a
 construction binds (`ConstructorOriginBindings`), what a value was built from
 (`Checker::aggregate_origins`), what a loop, a clause, or a capture names, and
 the checked facts themselves (`RefType`, `PayloadCapture`). A function value's
-call solves the same way over its `FuncTy`.
+call solves the same way over its `!kgen.func`.
 
 A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that

@@ -64,6 +64,7 @@
 //! reaches capture ([`crate::closure_storage`]).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::call_contract::{CallShape, no_binders};
 use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::lit::origin::single_place;
 use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
@@ -89,11 +90,8 @@ use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
 };
-use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::{
-    NoneType, ParamType, StructType as LiteralStructType, VariantType,
-};
+use mojito_dialect::kgen::types::{ParamType, StructType as LiteralStructType, VariantType};
 use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
@@ -120,7 +118,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::types::{ScalarKind, struct_template};
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::{CallShape, ShapedCallee};
+use crate::call_shape::ShapedCallee;
 use crate::closure_analysis::NestedInfo;
 use crate::closure_storage::CapturedAccesses;
 use crate::collector_rules::pack_value_type;
@@ -802,8 +800,7 @@ impl<'a> Emitter<'a> {
             result_adapter: PayloadResultAdapter::Absent,
             recv_writes: false,
             receiver_convention: OptionalConvention::Absent,
-            param_decls: import_generator(ctx, &[], NoneType::get(ctx).into())
-                .map_err(|error| self.failed(&error))?,
+            param_decls: no_binders(ctx),
             instantiated_args: Vec::new(),
             spread: import_spread(None).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),

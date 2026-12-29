@@ -21,7 +21,9 @@ use crate::declaration::SlotParameter;
 use std::collections::HashMap;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::{CallLayout, LayoutSlot};
+use mojito_ast::call::{
+    CallLayout, CallSlots, CallVariadics, LayoutSlot, MatchError, match_call_slots,
+};
 use mojito_symbol::symbol::{
     is_callable_contract_dispatch, is_inflated_function_name, is_trait_dispatch_symbol,
 };
@@ -30,7 +32,9 @@ use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::kgen::pog::{ConstraintOwner, PassingKind, PogDefault, PogList, VariadicKind};
+use crate::kgen::pog::{
+    ArgDefaultKey, ConstraintOwner, PassingKind, PogDefault, PogList, PogMetadata, VariadicKind,
+};
 use crate::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
 };
@@ -315,6 +319,117 @@ impl CalleeSignature {
             read.keyword_collector.is_some(),
         );
         Some(read)
+    }
+}
+
+/// What a call binds its arguments by: its callee's declared parameters
+/// and collectors, or, for a call through a bound whose requirement has no
+/// body, the requirement's.
+///
+/// The parameters are the regular ones, a receiver aside, as the callee's
+/// `!kgen.func` lists them.
+#[derive(Debug, Clone)]
+pub struct CallShape {
+    pub names: Vec<String>,
+    /// The default of each parameter whose value its signature holds.
+    pub defaults: Vec<Option<ArgDefaultKey>>,
+    pub positional_only: Option<usize>,
+    pub keyword_only: Option<usize>,
+    /// The callee's own compile-time parameters; `None` for a function value,
+    /// whose type names none of them.
+    pub params: Option<GeneratorType>,
+    /// What the callee says of each parameter and collector, and the operand
+    /// layout the placed call passes.
+    pub operands: CalleeSignature,
+}
+
+impl CallShape {
+    /// The shape of a call through a value of the function type `func`, which
+    /// names its parameters and collectors but none of its callee's
+    /// compile-time parameters. `None` for a type of no argument list.
+    pub fn of_value(ctx: &Context, func: &FuncType) -> Option<Self> {
+        Some(Self::read(
+            func,
+            None,
+            CalleeSignature::of_value(ctx, func)?,
+        ))
+    }
+
+    /// The type of the elements the callee's `*args` collects.
+    pub fn variadic(&self) -> Option<TypeHandle> {
+        self.operands.collector.map(|input| input.ty)
+    }
+
+    /// The convention of the callee's `*args`.
+    pub fn variadic_convention(&self) -> Option<ArgConvention> {
+        self.operands.collector?.convention
+    }
+
+    /// The type of the elements the callee's `**kwargs` collects.
+    pub fn kw_variadic(&self) -> Option<TypeHandle> {
+        self.operands.keyword_collector.map(|input| input.ty)
+    }
+
+    /// The slots a call passing `positional` arguments and the keyword
+    /// arguments `keywords` names binds, its first `leading` parameters
+    /// bound already (a function value's captures).
+    ///
+    /// # Errors
+    ///
+    /// Why the arguments do not bind.
+    pub fn match_slots(
+        &self,
+        leading: usize,
+        positional: usize,
+        keywords: &[&str],
+    ) -> std::result::Result<CallSlots, MatchError> {
+        match_call_slots(
+            self.names.get(leading..).unwrap_or_default(),
+            self.operands.required.get(leading..).unwrap_or_default(),
+            self.positional_only
+                .and_then(|limit| limit.checked_sub(leading)),
+            self.keyword_only
+                .and_then(|limit| limit.checked_sub(leading)),
+            positional,
+            keywords,
+            CallVariadics {
+                positional: self.operands.collector.is_some(),
+                keyword: self.operands.keyword_collector.is_some(),
+            },
+        )
+    }
+
+    /// The shape `func` spells, `operands` what it says of a call's operands.
+    pub fn read(func: &FuncType, params: Option<GeneratorType>, operands: CalleeSignature) -> Self {
+        let regular: Vec<&PogMetadata> = func
+            .args
+            .pogs
+            .iter()
+            .filter(|pog| {
+                pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
+            })
+            .skip(usize::from(operands.receiver.is_some()))
+            .collect();
+        let positional_only = regular
+            .iter()
+            .filter(|pog| pog.passing == PassingKind::Pos)
+            .count();
+        Self {
+            names: regular.iter().map(|pog| pog.name.clone()).collect(),
+            defaults: regular
+                .iter()
+                .map(|pog| match pog.default {
+                    PogDefault::Argument(default) => Some(default),
+                    _ => None,
+                })
+                .collect(),
+            positional_only: (positional_only > 0).then_some(positional_only),
+            keyword_only: regular
+                .iter()
+                .position(|pog| pog.passing == PassingKind::Kw),
+            params,
+            operands,
+        }
     }
 }
 

@@ -193,7 +193,7 @@ pub(in crate::checker) fn resolve_values(
 /// `ty` with every pack in `packs` bound to the types beside it, a spread of
 /// one (`Tuple[*Ts]`) becoming them. It is `ty` itself where the evaluator
 /// refuses.
-pub(super) fn bind_packs<'p>(
+pub(in crate::checker) fn bind_packs<'p>(
     seam: &Seam<'_>,
     ty: AstType,
     packs: impl IntoIterator<Item = (&'p ParamId, Vec<Ty>)>,

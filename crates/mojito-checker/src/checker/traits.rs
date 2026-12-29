@@ -504,7 +504,7 @@ impl Checker<'_> {
                 }
                 let overloads = sigs.entry(m.name.clone()).or_default();
                 if overloads.iter().any(|existing| {
-                    same_method_shape(existing, &sig)
+                    same_method_shape(self.ctx, existing, &sig)
                         && (m.name != "__iter__" || existing.self_convention == sig.self_convention)
                 }) {
                     return Err(TypeError::Redeclaration(m.name.clone()));
@@ -563,7 +563,13 @@ impl Checker<'_> {
         if !self.requirement_overloaded(name, m) {
             return Ok((sig, owner, all_types));
         }
-        let symbol = method_lowered_name(&binder_owner(name), &binder_owner(&m.name), &sig, None);
+        let symbol = method_lowered_name(
+            self.ctx,
+            &binder_owner(name),
+            &binder_owner(&m.name),
+            &sig,
+            None,
+        );
         Ok((sig, symbol, all_types))
     }
 
@@ -614,7 +620,7 @@ impl Checker<'_> {
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_params = self.joined_params(&self.enclosing_params, &declared)?;
         let checked = self
-            .check_parameter_defaults(&m.params, &types, declared.decls())
+            .check_parameter_defaults(&m.params, &types, &declared)
             .and_then(|solves| {
                 for (param, solved) in solves.iter().enumerate() {
                     if let Some(solved) = solved {
@@ -717,7 +723,7 @@ impl Checker<'_> {
                         this.signature_default_solve(
                             (&param.name, default),
                             &all_types[*index],
-                            declared.decls(),
+                            &declared,
                         )
                     })
                 })
@@ -757,7 +763,7 @@ impl Checker<'_> {
                 receiver: m.self_origin.as_ref(),
                 params: &m.params,
                 result: m.ret_reference.as_ref(),
-                decls: this.enclosing_params.decls(),
+                declared: &this.enclosing_params,
                 struct_params: 0,
             };
             let view_return = this.view_return_origins(
@@ -1696,12 +1702,13 @@ impl Checker<'_> {
                 &sig,
             )
         })?;
+        let ctx = self.ctx;
         let overloads = self
             .declared_methods_mut(name)?
             .entry(method_name.to_string())
             .or_default();
         if let Some(existing) = overloads.iter().find(|existing| {
-            same_method_shape(existing, &sig)
+            same_method_shape(ctx, existing, &sig)
                 && existing.has_self == sig.has_self
                 && existing.custom_self == sig.custom_self
                 && (!mojito_symbol::symbol::receiver_overloaded_method(method_name)
@@ -2284,7 +2291,13 @@ impl Checker<'_> {
                     }
                 })?;
                 witnesses.push(Witness {
-                    requirement: method_lowered_name(TRAIT_DISPATCH, mname, req_sig, None),
+                    requirement: method_lowered_name(
+                        self.ctx,
+                        TRAIT_DISPATCH,
+                        mname,
+                        req_sig,
+                        None,
+                    ),
                     member: qualified_method_symbol(name, mname, got.overload.as_deref()),
                 });
             }
@@ -2927,7 +2940,6 @@ impl Checker<'_> {
                 .is_bare()
                 .then(|| self.function_symbol_signature(&function.symbol))
                 .flatten()
-                .and_then(|ty| self.seam.handle(&ty).ok())
                 .filter(|ty| ty.isa::<FuncType>(ctx))
                 .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
             CtValue::Simd { dtype, lanes } => of(mojito_types::types::canonical_simd_ty(
@@ -3148,7 +3160,13 @@ impl Checker<'_> {
                             Ok(mojito_dialect::declaration::TraitRequirement {
                                 name: name.clone(),
                                 arity: *arity,
-                                dispatch: method_lowered_name("__trait_dispatch", name, sig, None),
+                                dispatch: method_lowered_name(
+                                    self.ctx,
+                                    "__trait_dispatch",
+                                    name,
+                                    sig,
+                                    None,
+                                ),
                                 param_names: sig.names.clone(),
                                 param_types: sig
                                     .arguments
@@ -3368,7 +3386,7 @@ impl Checker<'_> {
     ) -> Option<Vec<GenericConstraint>> {
         let always = || vec![GenericConstraint::Bool(true)];
         let trivial = mojito_types::types::trivial_predicate_name(required);
-        if info.decls().is_empty() {
+        if !info.params.takes_arguments(self.ctx) {
             let self_ty = AstType(application(self.ctx, name, Vec::new()));
             let holds = trivial.map_or_else(
                 || self.conforms_to(self_ty, required),
@@ -3711,7 +3729,7 @@ impl Checker<'_> {
             {
                 return Some((
                     name.to_string(),
-                    method_lowered_name(TRAIT_DISPATCH, "__init__", init, None),
+                    method_lowered_name(self.ctx, TRAIT_DISPATCH, "__init__", init, None),
                 ));
             }
             pending.extend(info.refines.iter().map(String::as_str));
@@ -4929,7 +4947,13 @@ impl Checker<'_> {
         Ok(own.map(|got| WitnessTable {
             trait_name: "Copyable".to_string(),
             witnesses: vec![Witness {
-                requirement: method_lowered_name(TRAIT_DISPATCH, "copy", &requirement, None),
+                requirement: method_lowered_name(
+                    self.ctx,
+                    TRAIT_DISPATCH,
+                    "copy",
+                    &requirement,
+                    None,
+                ),
                 member: qualified_method_symbol(name, "copy", got.overload.as_deref()),
             }],
         }))

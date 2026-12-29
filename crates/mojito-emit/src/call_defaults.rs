@@ -22,6 +22,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::ArgSlot;
 use mojito_dialect::call_bindings::by_address_parameter;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, holds_place};
 use mojito_dialect::kgen::func::import_generator;
@@ -44,7 +45,7 @@ use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args};
 use mojito_dialect::value::Const;
 use mojito_types::types::ParamDecl;
 
-use crate::call_shape::{CallShape, ShapedCallee};
+use crate::call_shape::ShapedCallee;
 
 /// The arguments a call binds the callee's binders, and those in scope
 /// around it, to; at a call of a requirement, the receiver's value type
@@ -189,7 +190,9 @@ pub fn omitted_arguments(
     (positional, keywords): (usize, &[&str]),
     declared: Declared<'_>,
 ) -> Result<Vec<Omitted>, String> {
-    let matched = shape.match_slots(0, positional, keywords)?;
+    let matched = shape
+        .match_slots(0, positional, keywords)
+        .map_err(|error| format!("{error:?}"))?;
     matched
         .slots
         .iter()

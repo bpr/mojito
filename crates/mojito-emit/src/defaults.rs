@@ -16,6 +16,7 @@
 //! the body is built ([`Emitter::reserve_filled`], [`Emitter::filled_slot`]).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::lit::types::OriginMutSlot;
 use pliron::context::Context;
 use pliron::op::Op;
@@ -44,7 +45,7 @@ use crate::call_defaults::{
     Declared, DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments,
     literal_constant, literal_type, omitted_arguments, passes_positionally,
 };
-use crate::call_shape::{CallShape, ShapedCallee, Unplaced, place_operands};
+use crate::call_shape::{ShapedCallee, Unplaced, place_operands};
 use crate::collector_rules::{Bound, CollectedOperands, collected_keywords};
 use crate::emitter::{EmitError, Emitter, SlotName};
 

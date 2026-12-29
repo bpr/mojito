@@ -6,8 +6,10 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::KwArg;
+use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::pog::DeclExtra;
 
 impl Checker<'_> {
     /// Type an initializer list or a display against the type its context
@@ -254,7 +256,7 @@ impl Checker<'_> {
                 let index = pack_index_expression(&index, expression.span)
                     .or_else(|| self.comptime_alias_spelling(&index, expression.span))
                     .ok_or_else(unspellable)?;
-                let own = ParamDecl::type_pack_list(self.self_params.decls(), &pack).is_some();
+                let own = declares_type_pack(self.ctx, &self.self_params, &pack);
                 let callee = if own {
                     ExprKind::Member {
                         object: Box::new(Expr::new(
@@ -655,7 +657,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|scope| scope.contains_key(name))
             && self.comptime_aliases.get(name).is_some_and(|alias| {
-                !alias.params.decls().is_empty() && matches!(alias.body, AliasBody::Type(_))
+                !alias.params.is_empty() && matches!(alias.body, AliasBody::Type(_))
             })
     }
 
@@ -701,7 +703,7 @@ impl Checker<'_> {
             return self
                 .comptime_aliases
                 .get(name)
-                .filter(|alias| alias.params.decls().is_empty())
+                .filter(|alias| alias.params.is_empty())
                 .and_then(|alias| match &alias.body {
                     AliasBody::Type(ty) => Some((ty.handle(), &alias.value)),
                     AliasBody::Predicate(_)
@@ -774,15 +776,15 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
-        use mojito_ast::call::CompileTimeParam;
         let alias = self.comptime_aliases.get(name)?;
         let (callee, applied) = alias.value.bracket_application()?;
-        let unbound =
-            mojito_ast::call::bracket_unbound_slots(alias.params.decls(), param_args).ok()?;
+        let params = alias.params.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &params);
+        let params = declared.params();
+        let unbound = mojito_ast::call::bracket_unbound_slots(params, param_args).ok()?;
         let keywords = mojito_ast::call::bracket_keywords(&param_args[..unbound.listed]);
-        let slots =
-            mojito_ast::call::match_parameter_slots(alias.params.decls(), &keywords).ok()?;
-        let mut fills: Vec<Option<ParamArg>> = vec![None; alias.params.decls().len()];
+        let slots = mojito_ast::call::match_parameter_slots(params, &keywords).ok()?;
+        let mut fills: Vec<Option<ParamArg>> = vec![None; params.len()];
         for (position, (argument, slot)) in param_args.iter().zip(slots).enumerate() {
             if unbound.kept.contains(&position) {
                 fills[slot] = Some(match argument {
@@ -793,25 +795,15 @@ impl Checker<'_> {
         }
         let span = alias.value.span;
         let mut open = false;
-        for (fill, decl) in fills.iter_mut().zip(alias.params.decls()) {
-            if fill.is_some() || decl.infer_only() {
+        for (fill, param) in fills.iter_mut().zip(params) {
+            if fill.is_some() || param.infer_only() {
                 continue;
             }
-            let default = matches!(
-                decl,
-                ParamDecl::Value {
-                    default: Some(_),
-                    ..
-                } | ParamDecl::Type {
-                    default: Some(_),
-                    ..
-                }
-            )
-            .then(|| {
+            let default = (!matches!(param.pog.default, PogDefault::Absent)).then(|| {
                 alias
                     .source_defaults
                     .iter()
-                    .find(|(binder, _)| binder == decl.name())
+                    .find(|(binder, _)| *binder == param.pog.name)
                     .map(|(_, default)| default.clone())
             });
             let spelled = if let Some(default) = default {
@@ -829,11 +821,8 @@ impl Checker<'_> {
             ParamArg::Value(Expr {
                 kind: ExprKind::Identifier(binder),
                 ..
-            }) => alias
-                .params
-                .decls()
-                .iter()
-                .position(|decl| decl.name() == binder)
+            }) => (params.iter())
+                .position(|param| param.pog.name == *binder)
                 .and_then(|index| fills[index].clone()),
             _ => None,
         };
@@ -860,12 +849,7 @@ impl Checker<'_> {
                 ),
             })
             .collect();
-        let slotted = alias
-            .params
-            .decls()
-            .iter()
-            .filter(|decl| !decl.infer_only())
-            .count();
+        let slotted = params.iter().filter(|param| !param.infer_only()).count();
         (applied_binders == slotted).then(|| (callee.to_string(), param_args))
     }
 
@@ -987,17 +971,17 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(name) else {
             return spelling;
         };
+        let params = info.params.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &params);
+        let mut declared = declared.arguments_params();
         let arguments: Vec<_> = arguments
             .iter()
             .cloned()
-            .zip(info.decls().iter().map(Some).chain(std::iter::repeat(None)))
-            .map(|(argument, decl)| match decl {
-                Some(decl) if mojito_ast::call::CompileTimeParam::infer_only(decl) => {
-                    mojito_ast::ast::ParamArg::Named {
-                        name: decl.name().to_string(),
-                        value: Box::new(argument),
-                    }
-                }
+            .map(|argument| match declared.next() {
+                Some(param) if param.infer_only() => mojito_ast::ast::ParamArg::Named {
+                    name: param.pog.name.clone(),
+                    value: Box::new(argument),
+                },
                 _ => argument,
             })
             .collect();
@@ -1295,38 +1279,36 @@ impl Checker<'_> {
         use mojito_ast::ast::ParamArg;
         let instance = ty.non_pointer_struct(self.ctx)?;
         let info = self.structs.get(instance.symbol.as_str())?;
-        let decls = &info.decls();
+        let params = info.params.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &params).argument_view();
         let arguments = self.held_arguments(&instance.args).ok()?;
         let arguments = &*info.view_arguments(&arguments);
-        let raw = decls.iter().any(|decl| {
-            matches!(decl, ParamDecl::Value { ty, variadic: false, .. }
-                if self.asked(ty).param_list_element(self.ctx).is_some())
+        let raw = (declared.params().iter()).any(|param| {
+            param.is_value()
+                && !param.is_variadic()
+                && (AstType(param.input).param_list_element(self.ctx)).is_some()
         });
-        if !raw || decls.len() != arguments.len() {
+        if !raw || declared.params().len() != arguments.len() {
             return None;
         }
-        let spelled = ParamDecl::aligned_pairs(decls, arguments)
-            .map(|(decl, argument)| {
-                let value = match (decl, argument) {
-                    (_, TyArg::Origin(..))
-                    | (
-                        ParamDecl::Type { variadic: true, .. }
-                        | ParamDecl::Value { variadic: true, .. },
-                        _,
-                    ) => return None,
-                    (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
+        let spelled = (declared.aligned(arguments).into_iter())
+            .map(|(param, argument)| {
+                let value = match (param.decl, argument) {
+                    (_, TyArg::Origin(..)) => return None,
+                    _ if param.is_variadic() => return None,
+                    (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
                         ParamArg::Value(mojito_types::ct::source_operand(ty, applied.span)?)
                     }
                     _ => ParamArg::Value(Expr::new(
                         ExprKind::Member {
                             object: Box::new(applied.clone()),
-                            field: decl.name().to_string(),
+                            field: param.pog.name.clone(),
                         },
                         applied.span,
                     )),
                 };
                 Some(ParamArg::Named {
-                    name: decl.name().to_string(),
+                    name: param.pog.name.clone(),
                     value: Box::new(value),
                 })
             })
@@ -1363,12 +1345,10 @@ impl Checker<'_> {
     fn binder_spelling(&self, ty: AstType, at: mojito_common::token::Span) -> Option<Expr> {
         let binder = ty.type_binder(self.ctx)?;
         let name = binder.name.clone();
-        let binds = |declared: &ParamId| is_declared_by(&binder, declared);
-        if self
-            .self_params
-            .decls()
-            .iter()
-            .any(|declaration| matches!(declaration, ParamDecl::Type { id, .. } if binds(id)))
+        let own = self.self_params.generator(self.ctx);
+        let own = DeclaredParams::new(self.ctx, &own);
+        if (own.params().iter())
+            .any(|param| matches!(param.decl, DeclExtra::Type { .. }) && param.is(&binder))
         {
             return Some(Expr::new(
                 ExprKind::Member {

@@ -7,7 +7,7 @@
 //! body is emitted. The declaration pass declares what it finds
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
@@ -684,9 +684,14 @@ fn closure_storage<S: BuildHasher>(
     registry: &HashMap<OwnerId, NestedInfo, S>,
 ) -> Option<ClosureStorage> {
     let uses = declared.uses.as_ref()?;
+    let seam = Seam::new(ctx);
+    let recorded =
+        |list: Option<AstType>| list.map_or(Some(Vec::new()), |list| seam.declared(list).ok());
+    let binders = recorded(uses.binders)?;
+    let parameters = recorded(uses.parameters)?;
     // The origin parameters follow the binders among the struct's
     // parameters, which number them.
-    let origin_param = |origin: OriginParamId| OriginParamId(uses.binders.len() as u32 + origin.0);
+    let origin_param = |origin: OriginParamId| OriginParamId(binders.len() as u32 + origin.0);
     let fields: Vec<(String, AstType)> = declared
         .fields
         .iter()
@@ -704,10 +709,9 @@ fn closure_storage<S: BuildHasher>(
             Some((field.name.clone(), ty))
         })
         .collect::<Option<_>>()?;
-    let param_decls: Vec<ParamDecl> = uses
-        .binders
+    let param_decls: Vec<ParamDecl> = binders
         .iter()
-        .chain(&uses.parameters[uses.binders.len()..])
+        .chain(&parameters[binders.len()..])
         .cloned()
         .collect();
     let own = |decls: &[ParamDecl]| -> Option<Vec<PayloadTyArg>> {
@@ -715,7 +719,7 @@ fn closure_storage<S: BuildHasher>(
         import_ty_args(ctx, &arguments).ok()
     };
     let applied = |arguments| AstType(application(ctx, &declared.name, arguments));
-    let mut arguments = own(&uses.binders)?;
+    let mut arguments = own(&binders)?;
     arguments.extend(
         (declared.origin_arguments.iter()).map(|origin| PayloadTyArg::Origin {
             origin: *origin,
@@ -727,7 +731,7 @@ fn closure_storage<S: BuildHasher>(
         instance_ty: applied(arguments),
         fields,
         param_decls,
-        parameters: uses.parameters.clone(),
+        parameters,
         method: mojito_symbol::symbol::closure_method_name(&child.mangled, &child.source_name),
         declared: declared.clone(),
     })

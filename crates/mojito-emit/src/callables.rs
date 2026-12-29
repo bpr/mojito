@@ -33,12 +33,10 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::{
-    bound_callee, bound_requirement, callable_binders, callable_contract,
+    CallShape, bound_callee, bound_requirement, callable_binders, callable_contract, no_binders,
 };
 use mojito_dialect::callable_contract::applied_callable_contract;
-use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::var::{Access, RefLoadOp};
 use mojito_dialect::mojito::call::{
     CallIndirectAttr, MethodCallAttr, OptionalBound, OptionalConvention, PayloadParamArg,
@@ -51,7 +49,7 @@ use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
-use crate::call_shape::{CallShape, ShapedCallee};
+use crate::call_shape::ShapedCallee;
 use crate::calls::{
     CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written,
 };
@@ -537,10 +535,7 @@ impl Emitter<'_> {
         call: ValueCall<'_>,
     ) -> Result<CallTarget, EmitError> {
         let failed = |error| self.failed(&error);
-        let param_decls = match call.decls {
-            Some(decls) => decls,
-            None => import_generator(ctx, &[], NoneType::get(ctx).into()).map_err(failed)?,
-        };
+        let param_decls = call.decls.unwrap_or_else(|| no_binders(ctx));
         let spread = import_spread(call.spread).map_err(failed)?;
         if let Some(requirement) = Self::called_bound_requirement(ctx, callee_ty, call.resolved) {
             return Ok(CallTarget::Bound(MethodCallAttr {

@@ -198,7 +198,7 @@ impl Checker<'_> {
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
                 &self.seam,
-                resolved.param_decls.decls(),
+                &resolved.param_decls,
                 param_args,
                 arguments,
             )?,
@@ -316,23 +316,22 @@ impl Checker<'_> {
                 Err(TypeError::NotComptime(_) | TypeError::DynamicParameterValue)
                     if !overloaded
                         && matches!(method, "__getitem__" | "__getitem_param__")
-                        && matches!(&*sig.decls(),
-                            [decl @ ParamDecl::Value { .. }]
-                                if decl.value_element_ty().is_some_and(|ty| ty.is_int())) =>
+                        && takes_one_int(self.ctx, &sig.declared) =>
                 {
                     availability_failure
                         .get_or_insert_with(|| TypeError::DynamicParameterValue.to_string());
                     continue;
                 }
                 Err(failure) => {
-                    if !overloaded && let Some(reason) = sole_candidate_failure(sig, &failure) {
+                    if !overloaded
+                        && let Some(reason) = sole_candidate_failure(self.ctx, sig, &failure)
+                    {
                         availability_failure.get_or_insert(reason);
                     }
                     continue;
                 }
             };
-            let references =
-                instantiated.references(self, sig, Some((info.params.decls(), targs)))?;
+            let references = instantiated.references(self, sig, Some((&info.params, targs)))?;
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
@@ -385,7 +384,7 @@ impl Checker<'_> {
                 let expanded = super::super::generics::expand_solved_packs(
                     &self.seam,
                     declared_ret,
-                    &sig.decls(),
+                    &sig.declared,
                     &method_arguments,
                 );
                 let return_type = self.close_method_values(
@@ -527,7 +526,8 @@ impl Checker<'_> {
             ) {
                 Ok(instantiated) => instantiated,
                 Err(failure) => {
-                    if single_candidate && let Some(reason) = sole_candidate_failure(&sig, &failure)
+                    if single_candidate
+                        && let Some(reason) = sole_candidate_failure(self.ctx, &sig, &failure)
                     {
                         availability_failure.get_or_insert(reason);
                     }
@@ -631,7 +631,13 @@ impl Checker<'_> {
                 // Abstract dispatch keeps the abstract `Self` in `sig`, which
                 // already spells `Self`; the runtime retargets the receiver
                 // prefix once the concrete type is known.
-                lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
+                lowered_name: Some(method_lowered_name(
+                    self.ctx,
+                    "__trait_dispatch",
+                    method,
+                    &sig,
+                    None,
+                )),
                 references: references.map(&|reference| {
                     super::super::call_inference::close_address_space(
                         self.ctx,
@@ -663,7 +669,13 @@ impl Checker<'_> {
         if let Ok(selected) = &selected
             && let Some(requirement) = requirements.iter().find(|sig| {
                 selected.lowered_name.as_deref()
-                    == Some(&method_lowered_name("__trait_dispatch", method, sig, None))
+                    == Some(&method_lowered_name(
+                        self.ctx,
+                        "__trait_dispatch",
+                        method,
+                        sig,
+                        None,
+                    ))
             })
         {
             self.reject_renamed_bound_keywords(
@@ -807,18 +819,22 @@ fn value_read_resolution(return_type: AstType, no_params: TableParams) -> Method
 /// call: a bracket value its parameter's type does not take
 /// ([`TypeError::ParamListConversion`]), or a collector element's
 /// ([`collector_element_failure`]).
-fn sole_candidate_failure(sig: &MethodSig, failure: &TypeError) -> Option<String> {
+fn sole_candidate_failure(ctx: &Context, sig: &MethodSig, failure: &TypeError) -> Option<String> {
     match failure {
         TypeError::ParamListConversion { .. } => Some(failure.to_string()),
         // A custom receiver the receiver does not match.
         TypeError::BadCall { reason, .. } if sig.custom_self.is_some() => Some(reason.clone()),
-        _ => collector_element_failure(sig, failure),
+        _ => collector_element_failure(ctx, sig, failure),
     }
 }
 
 /// Upstream's reason for an argument a pack collector's element bound
 /// rejects (`*args: *Ts` over `*Ts: Writable`), when `failure` is one.
-fn collector_element_failure(sig: &MethodSig, failure: &TypeError) -> Option<String> {
+fn collector_element_failure(
+    ctx: &Context,
+    sig: &MethodSig,
+    failure: &TypeError,
+) -> Option<String> {
     let TypeError::TraitNotSatisfied {
         param,
         ty,
@@ -829,15 +845,26 @@ fn collector_element_failure(sig: &MethodSig, failure: &TypeError) -> Option<Str
         return None;
     };
     let collector = sig.variadic_name.as_ref()?;
-    ParamDecl::type_pack_list(&sig.decls(), param)
-        .is_some()
-        .then(|| {
-            format!(
-                "an element of '{collector}' with type '{ty}' does not conform to trait \
-                 '{trait_name}'; either prove the conformance with 'conforms_to', or add \
-                 conformance"
-            )
-        })
+    declares_type_pack(ctx, &sig.declared, param).then(|| {
+        format!(
+            "an element of '{collector}' with type '{ty}' does not conform to trait \
+             '{trait_name}'; either prove the conformance with 'conforms_to', or add \
+             conformance"
+        )
+    })
+}
+
+/// Whether the one parameter of `params` a call binds by position is an `Int`,
+/// or a pack of them.
+fn takes_one_int(ctx: &Context, params: &TableParams) -> bool {
+    let params = params.generator(ctx);
+    let declared = DeclaredParams::new(ctx, &params);
+    let mut arguments = declared.arguments_params();
+    arguments.next().is_some_and(|param| {
+        let declared = AstType(param.input);
+        let element = (declared.param_list_element(ctx)).filter(|_| param.is_variadic());
+        param.is_value() && element.unwrap_or(declared).is_int(ctx)
+    }) && arguments.next().is_none()
 }
 
 /// Trait member signature `member` of trait `trait_name` with the trait's

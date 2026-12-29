@@ -867,7 +867,7 @@ impl Checker<'_> {
                     .iter()
                     .find(|signature| signature.returns_reference)?;
                 let references = signature
-                    .references_at(&self.seam, info.params.decls(), arguments)
+                    .references_at(&self.seam, &info.params, arguments)
                     .ok()?;
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
@@ -909,20 +909,9 @@ impl Checker<'_> {
                     mapped
                 });
                 if unmapped.get() {
-                    let callee_binders = info
-                        .origin_decls()
-                        .filter(|(_, decl)| !is_origin_set(decl))
-                        .count();
-                    let mut enclosing =
-                        (self.enclosing_params.decls().iter()).filter_map(|decl| match decl {
-                            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => {
-                                Some(*origin)
-                            }
-                            _ => None,
-                        });
-                    if let (Some(id), None, 1) =
-                        (enclosing.next(), enclosing.next(), callee_binders)
-                    {
+                    let callee_binders = single_origins(self.ctx, &info.params).len();
+                    let enclosing = single_origins(self.ctx, &self.enclosing_params);
+                    if let ([id], 1) = (enclosing.as_slice(), callee_binders) {
                         origin =
                             super::origins::substitute_origin_params(self.ctx, origin, &|_| {
                                 Some(binder(id.0))
@@ -1089,15 +1078,8 @@ impl Checker<'_> {
                     }
                 }
             }
-            if retained.is_empty() {
-                let origin_params = info
-                    .origin_decls()
-                    .filter(|(_, decl)| !is_origin_set(decl))
-                    .map(|(id, _)| id)
-                    .collect::<Vec<_>>();
-                if origin_params.as_slice() == [id] {
-                    retained.extend(flat.clone());
-                }
+            if retained.is_empty() && single_origins(self.ctx, &info.params).as_slice() == [id] {
+                retained.extend(flat.clone());
             }
             if retained.is_empty() {
                 return Ok(None);
@@ -1252,7 +1234,7 @@ impl Checker<'_> {
         let applied = self.held_type(inferred).ok()?;
         let (_, arguments) = applied.kind().as_non_pointer_struct()?;
         let declared = signature
-            .references_at(&self.seam, info.params.decls(), arguments)
+            .references_at(&self.seam, &info.params, arguments)
             .ok()?;
         if !declared.result_is_self_rooted(self.ctx) {
             return None;
@@ -1283,16 +1265,17 @@ impl Checker<'_> {
             return ty;
         };
         let mut arguments = arguments.clone();
-        let whole = arguments.len() == info.params.decls().len();
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let whole = arguments.len() == params.params().len();
         if let Some((&step, rest)) = path.split_first() {
             let position = if whole {
                 Some(step)
             } else {
                 // An application that leaves out a binder spells its type
                 // arguments in declared order.
-                let nth = info.params.decls()[..step.min(info.params.decls().len())]
-                    .iter()
-                    .filter(|decl| matches!(decl, ParamDecl::Type { .. }))
+                let nth = (params.params().iter().take(step))
+                    .filter(|param| !param.is_value() && !param.is_origin())
                     .count();
                 arguments
                     .iter()
@@ -1308,7 +1291,7 @@ impl Checker<'_> {
             *inner = self.bind_result_origin_at(inner.clone(), rest, slot, origin, mutability);
             return self.instance_of(name, &arguments).unwrap_or(ty);
         }
-        let Some(position) = info.origin_decls().position(|(id, _)| id == slot) else {
+        let Some(position) = (params.origin_numbers()).position(|number| number == slot.0) else {
             return ty;
         };
         if let Some(argument) = arguments
@@ -1322,22 +1305,16 @@ impl Checker<'_> {
             *argument = argument.with_origin(origin);
         }
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
-        ParamDecl::place_raw_origins(info.params.decls(), &mut arguments);
-        if let Some(index) = ParamDecl::governing_mutability_binder(info.params.decls(), slot)
-            .and_then(|decl| {
-                info.params
-                    .decls()
-                    .iter()
-                    .position(|candidate| candidate.id() == decl.id())
-            })
-            .filter(|_| whole)
+        params.place_raw_origins(&mut arguments);
+        if whole
+            && let Some(governing) = (params.origin(slot.0))
+                .and_then(|origin| params.governing_mutability(self.ctx, origin))
+            && let Some(index) =
+                (params.params().iter()).position(|param| param.id() == governing.id())
             && arguments[index].is_unsolved()
+            && let Ok(meta) = self.binder_meta(governing)
         {
-            arguments[index] = TyArg::expr(self.origin_mutability_slot(
-                info.params.decls()[index].binder_meta(),
-                origin,
-                mutability,
-            ));
+            arguments[index] = TyArg::expr(self.origin_mutability_slot(meta, origin, mutability));
         }
         self.instance_of(name, &arguments).unwrap_or(ty)
     }

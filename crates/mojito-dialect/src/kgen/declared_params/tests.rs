@@ -163,6 +163,20 @@ fn an_application_is_aligned_as_the_check_aligns_it() {
             .map(|(param, argument)| (param.id().1, argument.clone()))
             .collect();
         assert_eq!(built, checked, "{kept:?}");
+        let unimported: Vec<_> = declared
+            .aligned(&arguments)
+            .into_iter()
+            .map(|(param, argument)| {
+                let argument = import_ty_args(&ctx, std::slice::from_ref(argument));
+                (param.id().1, argument.expect("imports").remove(0))
+            })
+            .collect();
+        assert_eq!(unimported, checked, "{kept:?}");
+        for index in 0..=decls.len() {
+            let source = declared.source_argument(&ctx, &arguments, index);
+            let checked = ParamDecl::source_argument(&decls, &arguments, index);
+            assert_eq!(source, checked, "{kept:?} {index}");
+        }
     }
 }
 
@@ -219,6 +233,54 @@ fn an_instance_binds_its_parameters() {
 
 /// A type pack beside its visible parameter, and a value pack after a type
 /// parameter.
+/// A bracket binds a parameter by what the check's own list says of it: an
+/// origin is no pack, and a keyword-only parameter is not told apart.
+#[test]
+fn a_bracket_binds_the_parameters_the_check_binds() {
+    let ctx = context();
+    let mut keyword_only = value_param(4, "k", Ty::int());
+    if let ParamDecl::Value { keyword_only, .. } = &mut keyword_only {
+        *keyword_only = true;
+    }
+    let mut keywords = origin_list();
+    keywords.push(keyword_only);
+    for decls in [keywords, vec![type_param(1, "Ts", true)]]
+        .into_iter()
+        .chain(pack_lists())
+    {
+        let generator = generator(&ctx, &decls);
+        let declared = DeclaredParams::new(&ctx, &generator);
+        let unbound = declared.first_unbound().map(DeclaredParam::param_id);
+        let checked = (decls.iter()).find(|decl| !decl.is_origin() && !decl.is_pack_list());
+        assert_eq!(unbound, checked.map(|decl| decl.id().clone()));
+        for (index, (param, decl)) in declared.params().iter().zip(&decls).enumerate() {
+            let name = decl.name();
+            assert_eq!(param.keyword(), decl.keyword(), "{name}");
+            assert_eq!(param.infer_only(), decl.infer_only(), "{name}");
+            assert_eq!(
+                CompileTimeParam::variadic(param),
+                CompileTimeParam::variadic(decl),
+                "{name}"
+            );
+            assert!(!param.keyword_only(), "{name}");
+            assert_eq!(
+                declared.argument_position(index),
+                ParamDecl::argument_position(&decls, index),
+                "{name}"
+            );
+            if let ParamDecl::Origin { origin, .. } = decl {
+                let governing = declared.governing_mutability(&ctx, param);
+                let checked = ParamDecl::governing_mutability_binder(&decls, *origin);
+                assert_eq!(
+                    governing.map(DeclaredParam::param_id),
+                    checked.map(|decl| decl.id().clone()),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
 fn pack_lists() -> [Vec<ParamDecl>; 2] {
     let mut types = Vec::new();
     let any = TyArg::pack_trait(vec!["AnyType".to_string()]);

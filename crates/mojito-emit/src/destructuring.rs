@@ -11,6 +11,8 @@
 //! accessor are refused by label.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::application::untracked_pointer;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -256,16 +258,18 @@ impl<'a> Emitter<'a> {
             (location, source.root),
         )?;
         let callee = self.applied_symbol(ctx, accessor, element.instantiated_args.clone())?;
-        let arguments: Vec<CallParamArg> = element
+        let list = element
             .param_decls
-            .iter()
-            .filter(|decl| decl.is_argument_binder(&element.param_decls))
-            .map(|decl| CallParamArg {
-                name: Some(CompileTimeParam::keyword(decl).to_string()),
-                value: None,
-                expr: None,
-            })
-            .collect();
+            .and_then(|list| list.dyn_cast::<GeneratorType>(ctx));
+        let arguments: Vec<CallParamArg> = list.map_or_default(|list| {
+            (DeclaredParams::new(ctx, &list).arguments_params())
+                .map(|param| CallParamArg {
+                    name: Some(param.keyword().to_string()),
+                    value: None,
+                    expr: None,
+                })
+                .collect()
+        });
         let (param_args, _) =
             import_param_args(ctx, &arguments).map_err(|error| self.failed(&error))?;
         let target = CallTarget::Function {

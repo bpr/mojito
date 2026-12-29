@@ -170,10 +170,9 @@ impl Checker<'_> {
     /// origin.
     pub(in crate::checker) fn is_implicit_ref_binder(&self, id: OriginParamId) -> bool {
         id.is_pack_binder()
-            || self.enclosing_params.decls().iter().any(|decl| {
-                matches!(decl, ParamDecl::Origin { origin, name, .. }
-                    if *origin == id && mojito_ast::ast::ref_binder_owner(name).is_some())
-            })
+            || DeclaredParams::new(self.ctx, &self.enclosing_params.generator(self.ctx))
+                .origin(id.0)
+                .is_some_and(|param| mojito_ast::ast::ref_binder_owner(&param.pog.name).is_some())
     }
 
     /// `ty` with each struct instance's receiver-rooted origin argument
@@ -196,13 +195,13 @@ impl Checker<'_> {
             let Some(info) = self.structs.get(name) else {
                 return arguments;
             };
-            if arguments.len() != info.params.decls().len() {
+            if arguments.len() != info.params.len() {
                 return arguments;
             }
-            for (index, decl) in info.params.decls().iter().enumerate() {
-                let (ParamDecl::Origin { origin: id, .. }, TyArg::Origin(origin, ..)) =
-                    (decl, &arguments[index])
-                else {
+            let params = info.params.generator(self.ctx);
+            let declared = DeclaredParams::new(self.ctx, &params);
+            for (index, param) in declared.params().iter().enumerate() {
+                let TyArg::Origin(origin, ..) = &arguments[index] else {
                     continue;
                 };
                 let Ok(origin) = self.seam.origin_key(origin) else {
@@ -213,17 +212,13 @@ impl Checker<'_> {
                     continue;
                 }
                 let bound = crate::checker::origins::rebase_self_origin(self.ctx, origin, receiver);
-                if let Some(binder) =
-                    ParamDecl::governing_mutability_binder(info.params.decls(), *id)
-                    && let Some(slot) = info
-                        .params
-                        .decls()
-                        .iter()
-                        .position(|candidate| candidate.id() == binder.id())
+                if let Some(mutability) = declared.governing_mutability(self.ctx, param)
+                    && let Some(slot) = (declared.params().iter())
+                        .position(|candidate| candidate.id() == mutability.id())
                     && arguments[slot].is_unsolved()
+                    && let Ok(meta) = self.binder_meta(mutability)
                 {
-                    arguments[slot] =
-                        TyArg::expr(self.origin_mutability_slot(binder.binder_meta(), bound, None));
+                    arguments[slot] = TyArg::expr(self.origin_mutability_slot(meta, bound, None));
                 }
                 if rebase_origins && let Ok(bound) = self.seam.origin(bound) {
                     arguments[index] = arguments[index].with_origin(bound);
@@ -703,12 +698,12 @@ impl Checker<'_> {
         // rhs: Self)` beside `__eq__(self, rhs: Pointer[Self.T, _])`. The
         // implicit pair of a bare `ref` argument is left out (R2518).
         let baked = baked_decl_count(&signature.decls())
-            + signature
-                .declared
-                .decls()
+            + DeclaredParams::new(self.ctx, &signature.declared.generator(self.ctx))
+                .params()
                 .iter()
-                .filter(|decl| {
-                    decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()
+                .filter(|param| {
+                    param.is_origin()
+                        && mojito_ast::ast::ref_binder_display(&param.pog.name).is_none()
                 })
                 .count()
             + inferred_origin_count(self.ctx, signature.param_handles(self.ctx));

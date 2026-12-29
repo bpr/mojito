@@ -24,6 +24,7 @@ mod transfer;
 
 pub(in crate::checker) use accesses::{AccessSignature, bind_access_contract};
 pub(in crate::checker) use actuals::mentions_origin_param;
+pub(in crate::checker) use binders::MLIR_ORIGIN_BINDER;
 pub(in crate::checker) use clause::{
     ClauseScope, ImplicitOrigins, ReferenceTypes, ReferentTypes, SignatureClauses,
     clause_infers_origin, is_regular_argument, unqualified_struct_binder,
@@ -31,7 +32,7 @@ pub(in crate::checker) use clause::{
 pub(in crate::checker) use construct::{
     CallValues, CalleeBinders, ConstructorOriginBindings, StructApplication,
     bracket_mutable_binders, declared_origin_binders, is_immutable_cast_of, names_origin_binder,
-    names_origin_binder_in, uninferred_origin_parameter,
+    names_origin_binder_in, single_origins, uninferred_origin_parameter,
 };
 pub(in crate::checker) use exclusivity::{
     CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver,

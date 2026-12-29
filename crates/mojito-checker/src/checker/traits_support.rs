@@ -147,7 +147,7 @@ pub(super) fn same_resolved_shape(ctx: &Context, a: &MethodSig, b: &MethodSig) -
         && same_signature(ctx, (a, &taken(a)), (b, &taken(b)))
 }
 
-pub(super) fn same_method_shape(a: &MethodSig, b: &MethodSig) -> bool {
+pub(super) fn same_method_shape(ctx: &Context, a: &MethodSig, b: &MethodSig) -> bool {
     // Keyword-only parameter NAMES are part of overload identity: two
     // signatures with identical types may still be distinct overloads when
     // their keyword-only selectors differ (`s[byte=i]` vs `s[codepoint=i]`).
@@ -163,15 +163,19 @@ pub(super) fn same_method_shape(a: &MethodSig, b: &MethodSig) -> bool {
         && (!a.arguments.is_empty()
             || a.variadic.is_some()
             || a.kw_variadic.is_some()
-            || explicit_parameter_names(&a.decls()).eq(explicit_parameter_names(&b.decls())))
-        && parameter_packs(a).eq(parameter_packs(b))
+            || explicit_parameter_names(ctx, &a.declared.generator(ctx))
+                == explicit_parameter_names(ctx, &b.declared.generator(ctx)))
+        && parameter_packs(ctx, a) == parameter_packs(ctx, b)
 }
 
 /// Which explicit compile-time parameters of `sig` are packs, part of its
 /// symbol (`SignatureKey`'s `packs`): `shuffle[*mask: SIMDLength]` overloads
 /// `shuffle[mask: Array[SIMDLength, Self.length]]`.
-fn parameter_packs(sig: &MethodSig) -> impl Iterator<Item = bool> + '_ {
-    explicit_parameter_names(sig.declared.decls()).map(|name| name.starts_with('*'))
+fn parameter_packs(ctx: &Context, sig: &MethodSig) -> Vec<bool> {
+    explicit_parameter_names(ctx, &sig.declared.generator(ctx))
+        .iter()
+        .map(|name| name.starts_with('*'))
+        .collect()
 }
 
 /// A conforming method may promise no error where its trait requirement raises,

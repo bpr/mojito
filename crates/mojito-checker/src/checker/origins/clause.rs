@@ -23,10 +23,10 @@ pub(in crate::checker) struct SignatureClauses<'s> {
     /// Each parameter but the receiver, with its own.
     pub params: &'s [FnParam],
     pub result: Option<&'s OriginSpec>,
-    /// The classified list the clauses read: any enclosing struct's binders,
-    /// then the signature's own.
-    pub decls: &'s [ParamDecl],
-    /// How many of `decls` are the enclosing struct's.
+    /// The parameters the clauses read: any enclosing struct's, then the
+    /// signature's own.
+    pub declared: &'s TableParams,
+    /// How many of `declared` are the enclosing struct's.
     pub struct_params: usize,
 }
 
@@ -43,7 +43,7 @@ pub(in crate::checker) struct ReferentTypes<'s> {
 /// What a clause can name: the signature's parameters, and each argument
 /// declared before it.
 pub(in crate::checker) struct ClauseScope<'s> {
-    decls: &'s [ParamDecl],
+    declared: &'s TableParams,
     struct_params: usize,
     arguments: Vec<ScopedArgument<'s>>,
     /// The `read` heterogeneous collector, whose pack origin a clause names
@@ -78,7 +78,7 @@ impl Checker<'_> {
         implicit: &ImplicitOrigins,
     ) -> Result<ReferenceTypes, TypeError> {
         let mut scope = ClauseScope {
-            decls: clauses.decls,
+            declared: clauses.declared,
             struct_params: clauses.struct_params,
             arguments: Vec::with_capacity(referents.regular.len() + 1),
             collector: None,
@@ -134,7 +134,7 @@ impl Checker<'_> {
         referent: AstType,
         scope: &ClauseScope<'_>,
     ) -> Result<RefType, TypeError> {
-        let (operands, address_space) = split_ref_clause(spec, scope.decls, self)?;
+        let (operands, address_space) = split_ref_clause(self.ctx, spec, scope.declared, self)?;
         let joined = operands
             .iter()
             .filter(|operand| !infers_origin(operand))
@@ -226,7 +226,7 @@ impl Checker<'_> {
             return Ok((origin, OriginMutSlot::Known(mutable)));
         }
         if let Some((cast, destination)) = origin_mut_cast_syntax(operand) {
-            let mutability = self.cast_mutability(destination, scope.decls)?;
+            let mutability = self.cast_mutability(destination, scope.declared)?;
             let (origin, _) = self.clause_operand(cast, scope)?;
             return Ok((origin, mutability));
         }
@@ -345,9 +345,12 @@ impl Checker<'_> {
         }
         let bound = || self.bound_origin_mutability(origin);
         match origin.get(self.ctx) {
-            OriginPayload::Binder(id) => self
-                .declared_mutability(scope.decls, OriginParamId(*id))
-                .or_else(bound),
+            OriginPayload::Binder(id) => {
+                let declared = scope.declared.generator(self.ctx);
+                (DeclaredParams::new(self.ctx, &declared).origin(*id))
+                    .and_then(|param| param.declared_mutability(self.ctx))
+                    .or_else(bound)
+            }
             OriginPayload::Implicit { .. } => (scope.arguments.iter())
                 .filter_map(|argument| argument.origin.as_ref())
                 .find(|(named, _)| same_origin(self.ctx, *named, origin))
@@ -385,12 +388,12 @@ impl Checker<'_> {
     }
 
     /// The capability `o.unsafe_mut_cast[destination]()` pins a `ref` clause
-    /// to: a `Bool` literal's, or the `Bool` binder of `decls` the destination
+    /// to: a `Bool` literal's, or the `Bool` binder of `declared` the destination
     /// names (`m`, `Self.mut`).
     fn cast_mutability(
         &self,
         destination: &mojito_ast::ast::ParamArg,
-        decls: &[ParamDecl],
+        declared: &TableParams,
     ) -> Result<OriginMutSlot, TypeError> {
         use mojito_ast::ast::ParamArg;
         let name = match destination {
@@ -410,13 +413,14 @@ impl Checker<'_> {
             }
             _ => None,
         };
+        let declared = declared.generator(self.ctx);
         name.and_then(|name| {
-            decls
-                .iter()
-                .find(|decl| matches!(decl, ParamDecl::Value { .. }) && decl.name() == name)
+            (DeclaredParams::new(self.ctx, &declared).params().iter())
+                .find(|param| param.is_value() && param.pog.name == name)
+                .map(mojito_dialect::kgen::declared_params::DeclaredParam::reference)
         })
-        .map(|decl| {
-            let read = decl.binder().mutability_read();
+        .map(|binder| {
+            let read = binder.mutability_read();
             held(self.seam.key(&read)).map(OriginMutSlot::Expr)
         })
         .ok_or_else(|| {
@@ -447,7 +451,7 @@ impl<'s> ClauseScope<'s> {
         };
         let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
         Self {
-            decls: clauses.decls,
+            declared: clauses.declared,
             struct_params: clauses.struct_params,
             arguments: std::iter::once(argument(0, "self", receiver))
                 .chain(
@@ -462,8 +466,8 @@ impl<'s> ClauseScope<'s> {
     }
 
     /// The parameters the clauses read.
-    pub(super) const fn decls(&self) -> &'s [ParamDecl] {
-        self.decls
+    pub(super) const fn declared(&self) -> &'s TableParams {
+        self.declared
     }
 
     /// The type and the origin of the argument `name`; `None` for a name
@@ -486,8 +490,8 @@ impl<'s> ClauseScope<'s> {
     /// The origin parameter `operand` names, bare (`o`) or, for the
     /// enclosing struct's, qualified (`Self.o`), as the pin requires there.
     fn binder(&self, ctx: &Context, operand: &Expr) -> Result<Option<OriginKey>, TypeError> {
-        let Some((_, id)) =
-            origin_binder_name(operand).and_then(|name| origin_decl(self.decls, name))
+        let Some(id) =
+            origin_binder_name(operand).and_then(|name| origin_named(ctx, self.declared, name))
         else {
             return Ok(None);
         };
@@ -518,9 +522,8 @@ impl<'s> ClauseScope<'s> {
             ProjectionKind::Interior(tag) => match &tag.kind {
                 ExprKind::Str(text) => Ok(PayloadTag::Known(text.clone())),
                 _ => self
-                    .value_parameter(tag, Ty::is_string_literal)?
-                    .map(|tag| held(seam.key(&tag)).map(PayloadTag::Expr))
-                    .transpose()?
+                    .value_parameter(seam.ctx(), tag, AstType::is_string_literal)?
+                    .map(PayloadTag::Expr)
                     .ok_or_else(|| {
                         TypeError::Unsupported(
                             "an interior origin's tag must be a string literal or a \
@@ -537,9 +540,8 @@ impl<'s> ClauseScope<'s> {
                     })
                 }
                 _ => self
-                    .value_parameter(index, |ty| ty.kind().is_int())?
-                    .map(|index| held(seam.key(&index)).map(PayloadIndex::Expr))
-                    .transpose()?
+                    .value_parameter(seam.ctx(), index, AstType::is_int)?
+                    .map(PayloadIndex::Expr)
                     .ok_or_else(|| {
                         TypeError::Unsupported(
                             "an element origin's index must be an integer literal or an 'Int' \
@@ -557,26 +559,27 @@ impl<'s> ClauseScope<'s> {
     /// `admits` accepts; `None` for an expression that names no parameter.
     fn value_parameter(
         &self,
+        ctx: &Context,
         operand: &Expr,
-        admits: impl Fn(&Ty) -> bool,
-    ) -> Result<Option<ParamExpr>, TypeError> {
+        admits: impl Fn(AstType, &Context) -> bool,
+    ) -> Result<Option<ParamKey>, TypeError> {
         let Some(name) = origin_binder_name(operand) else {
             return Ok(None);
         };
         // A pack's hidden list binder is no parameter the struct spells.
-        let (position, decl) = (self.decls.iter().filter(|decl| !decl.is_pack_list()))
+        let declared = self.declared.generator(ctx);
+        let declared = DeclaredParams::new(ctx, &declared);
+        let (position, param) = (declared.params().iter())
+            .filter(|param| !param.is_pack_list())
             .enumerate()
-            .find(|(_, decl)| {
-                matches!(decl, ParamDecl::Value { ty, .. } if decl.name() == name && admits(ty))
+            .find(|(_, param)| {
+                param.is_value()
+                    && param.pog.name == name
+                    && admits(AstType(param.value_type(ctx)), ctx)
             })
             .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))?;
         self.reject_unqualified(operand, position)?;
-        let reference = mojito_types::param_expr::ParamContext::shared().decl_ref(
-            decl.id().clone(),
-            decl.name(),
-            decl.binder_meta(),
-        );
-        Ok(Some(reference))
+        Ok(Some(param.own_read(ctx)))
     }
 }
 
@@ -592,10 +595,11 @@ impl ScopedArgument<'_> {
 /// Whether the clause `spec` leaves its origin to be inferred: it names none,
 /// or `_`.
 pub(in crate::checker) fn clause_infers_origin(
+    ctx: &Context,
     spec: Option<&OriginSpec>,
-    decls: &[ParamDecl],
+    declared: &TableParams,
 ) -> bool {
-    clause_origins(spec.map(Vec::as_slice), decls)
+    clause_origins(ctx, spec.map(Vec::as_slice), declared)
         .is_none_or(|operands| operands.iter().all(infers_origin))
 }
 
