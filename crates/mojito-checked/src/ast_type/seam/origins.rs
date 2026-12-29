@@ -32,13 +32,15 @@ impl Seam<'_> {
     pub(super) fn typed_origin(&self, typed: &TypedOrigin) -> Result<(Origin, Mutability)> {
         let mutability = match self.origin_type(typed.ty)? {
             LitOriginMut::Known(mutable) => Mutability::of(mutable),
-            LitOriginMut::Expr(read) => match Mutability::of_mut_argument(&read) {
-                Some(mutability @ Mutability::Param(_)) if mutability.mut_argument() == read => {
+            LitOriginMut::Expr(read) => match Mutability::of_bool(&read) {
+                Some(mutability)
+                    if mutability.known().is_none() && mutability.mut_argument() == read =>
+                {
                     mutability
                 }
                 _ => {
                     return input_err_noloc!(
-                        "a reference's origin type `!lit.origin<{read}>` reads no `Bool` binder"
+                        "a reference's origin type `!lit.origin<{read}>` holds no open `Bool`"
                     );
                 }
             },

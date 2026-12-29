@@ -67,6 +67,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/kgen/extern_generator_read_argument_by_value",
             "tests/dialect_verifier/kgen/extern_generator_receiver_by_keyword",
             "tests/dialect_verifier/kgen/extern_generator_receiver_missing",
+            "tests/dialect_verifier/kgen/extern_generator_ref_result_by_value",
             "tests/dialect_verifier/kgen/extern_generator_region_binders_of_a_function",
             "tests/dialect_verifier/kgen/extern_generator_result_extra",
             "tests/dialect_verifier/kgen/extern_generator_type_parameter_default",

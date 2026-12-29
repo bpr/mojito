@@ -1347,13 +1347,13 @@ impl RewriteTypes for DeclarationEffect {
         let Self {
             raises: _,
             error,
-            returns_reference: _,
+            ref_result,
             availability: _,
             ref_arguments,
         } = self;
         error.rewrite_types(rewrite);
-        for argument in ref_arguments.iter_mut().flatten() {
-            argument.referent.rewrite_types(rewrite);
+        for reference in ref_arguments.iter_mut().flatten().chain(ref_result) {
+            reference.referent.rewrite_types(rewrite);
         }
     }
 }

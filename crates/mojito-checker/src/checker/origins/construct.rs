@@ -339,7 +339,9 @@ impl ConstructorOriginBindings {
             ) => match self.bound_mutability(*id, owner_mutability) {
                 Some(Mutability::Mutable) => SigMutability::Mutable,
                 Some(Mutability::Immutable) => SigMutability::Immutable,
-                Some(Mutability::Param(_)) | None => signature.mutability.clone(),
+                Some(Mutability::Param(_) | Mutability::Expr(_)) | None => {
+                    signature.mutability.clone()
+                }
             },
             _ => signature.mutability.clone(),
         };
@@ -618,7 +620,7 @@ impl Checker<'_> {
                     context.scalar_from_storage(&read).ok()?
                 }
             }
-            Some(Mutability::Param(_)) | None => {
+            Some(Mutability::Param(_) | Mutability::Expr(_)) | None => {
                 context.argument_node(origin.symbolic_cast_mutability()?.clone())
             }
         })
@@ -991,7 +993,7 @@ impl Checker<'_> {
                     {
                         Some(Mutability::Immutable)
                     }
-                    Some(Mutability::Param(_)) | None => None,
+                    Some(Mutability::Param(_) | Mutability::Expr(_)) | None => None,
                     concrete => concrete,
                 };
                 if let Some(lent) = lent

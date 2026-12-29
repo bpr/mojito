@@ -872,11 +872,14 @@ pub struct FunctionDeclaration {
     /// Declared conventions of the explicit runtime parameters, aligned with
     /// `param_types`. Effective per-call `ref` access may narrow to `Read`.
     pub param_conventions: Vec<Option<ArgConvention>>,
-    /// Checked return type of the callable.
+    /// The declared result type, as upstream's function type types its
+    /// result: a `ref` result's is its `!lit.ref<T, o>`, its origin the
+    /// binder, argument, or origin its clause names and its mutability the
+    /// clause's. [`Self::result_ty`] reads `T`.
     pub ret_ty: Ty,
-    /// Whether the callable returns a reference handle to `ret_ty` rather than
-    /// an owned value. The selected call carries the instantiated origin and
-    /// mutability; this declaration fact verifies the ABI family.
+    /// Upstream's `refresult` effect: whether a `ref` clause makes `ret_ty` a
+    /// `!lit.ref`. A function may return a `!lit.ref` as its value, so the
+    /// type alone does not say it.
     pub returns_reference: bool,
     /// How the result is passed: [`ResultConvention::Slot`] when it is in
     /// memory, upstream's `hasMemoryOnlyResult`, a trailing `byref_result`
@@ -1007,6 +1010,15 @@ impl FunctionDeclaration {
         (0..self.param_types.len())
             .filter_map(|index| self.value_ty(index).cloned())
             .collect()
+    }
+
+    /// The type of the value the function returns: a `ref` result's
+    /// referent, every other one's declared type.
+    pub fn result_ty(&self) -> &Ty {
+        match self.ret_ty.kind() {
+            TyKind::Ref(reference) if self.returns_reference => &reference.referent,
+            _ => &self.ret_ty,
+        }
     }
 
     /// The `!lit.ref` type of the runtime parameter at `index` when it is

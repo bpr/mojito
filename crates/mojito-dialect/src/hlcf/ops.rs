@@ -971,6 +971,11 @@ impl Verify for ReturnOp {
         }
         for (value, result) in returned.iter().zip(results) {
             let found = value.get_type(ctx);
+            // The reference returned is over the place it is of, where the
+            // declared result names an argument's origin or a binder.
+            let result = referent(ctx, result)
+                .filter(|_| by_reference)
+                .unwrap_or(result);
             let returned = if by_reference {
                 referent(ctx, found)
             } else {

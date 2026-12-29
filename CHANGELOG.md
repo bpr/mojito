@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration types its `ref` result `!lit.ref<T, o>` over the origin its
+  clause names (R3169), as upstream does under the `refresult` effect. Before,
+  it kept the bare `T` beside a flag. The origin holds the field a clause names
+  (`ref[m.x]`), and a union of origins is as mutable as the `and` of its members,
+  as a `ref` argument's now are too. The verifier refuses a `ref` result typed by
+  its value. No program's output changes. `DeclarationEffect::ref_result`
+  replaces its `returns_reference`, `FunctionDeclaration::result_ty` is the type
+  of the value returned, the artifact version is 4.0, and the package format is
+  370.
+
 - A declaration types a `mut` argument, and a `read` one of a memory-only type,
   `!lit.ref<T, *[0,k]>` over an implicit origin of its signature (R3168), as
   upstream does, and whether a call passes it by address is read off that type.

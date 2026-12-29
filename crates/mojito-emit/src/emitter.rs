@@ -41,8 +41,8 @@ use mojito_dialect::call_bindings::lends_parameter_immutably;
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
-use mojito_dialect::kgen::decl::undeclared_signature;
-use mojito_dialect::kgen::ops::{GeneratorOp, Signature};
+use mojito_dialect::kgen::decl::{function_parts, undeclared_signature};
+use mojito_dialect::kgen::ops::{GeneratorOp, Signature, signature_func};
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::var::VarDeclOp;
@@ -1136,7 +1136,10 @@ impl Frame {
         // body, the module initializer's, returns it.
         let result = CalleeResults::of(ctx, signature.func_type_generator)
             .map_or_else(|| NoneType::get(ctx).into(), |results| results.returned);
-        let function_type = FunctionType::get(ctx, entry_types, vec![result]).into();
+        let (_, signed_results) = signature_func(ctx, signature.func_type_generator)
+            .and_then(|func| function_parts(ctx, func.values))
+            .map_err(failed)?;
+        let function_type = FunctionType::get(ctx, entry_types, signed_results).into();
         let symbol = Legaliser::default().legalise(&name);
         let generator = GeneratorOp::new(ctx, symbol, &signature, function_type);
         let op = generator.get_operation();
@@ -1543,7 +1546,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
             handle_binders,
             named_result,
             captures,
-            returns_reference: effect.returns_reference,
+            returns_reference: effect.ref_result.is_some(),
             source: BodySource::Statements,
         })
     }

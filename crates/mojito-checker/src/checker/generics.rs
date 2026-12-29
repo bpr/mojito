@@ -675,7 +675,7 @@ impl Checker<'_> {
                         match self.bound_origin_mutability(member)? {
                             Mutability::Mutable => Some(union),
                             Mutability::Immutable => Some(Mutability::Immutable),
-                            Mutability::Param(_) => None,
+                            Mutability::Param(_) | Mutability::Expr(_) => None,
                         }
                     })
             }

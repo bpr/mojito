@@ -165,7 +165,7 @@ impl Checker<'_> {
             let mutable = match reference.mutability {
                 Mutability::Mutable => true,
                 Mutability::Immutable => false,
-                Mutability::Param(_) => owned_mutably(&reference.origin),
+                Mutability::Param(_) | Mutability::Expr(_) => owned_mutably(&reference.origin),
             };
             self.record_at(iter.source_span()).reference_value_use = Some(mutable);
             return (Some(reference.origin), mutable);
@@ -371,7 +371,7 @@ impl Checker<'_> {
         let Some(reference) = next.reference_result.as_mut() else {
             return Ok(None);
         };
-        let mut resolved = matches!(reference.mutability, Mutability::Param(_));
+        let mut resolved = reference.mutability.known().is_none();
         if resolved {
             reference.mutability = if source_mutable {
                 Mutability::Mutable

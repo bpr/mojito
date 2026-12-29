@@ -31,8 +31,8 @@ use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OwnerId, Ref
 use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKind};
 
 use super::{
-    DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_argument_ty,
-    error_or_record, fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
+    DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_ty, error_or_record,
+    fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{
@@ -380,7 +380,7 @@ fn nested_declaration(
                 &format!("parameter '{}' of nested function '{name}'", parameter.name),
                 invariant_errors,
             );
-            declared_argument_ty(ty, reference)
+            declared_ty(ty, reference)
         })
         .collect();
     let mut collector = |kind: ParamKind| {
@@ -406,6 +406,7 @@ fn nested_declaration(
         let description = format!("return type of {description}");
         checked_or_record(seam, Some(result), &description, invariant_errors)
     });
+    let ret_ty = declared_ty(ret_ty, effect.ref_result.clone());
     FunctionDeclaration {
         lowered_name: symbol.to_string(),
         param_names: captures
@@ -450,7 +451,7 @@ fn nested_declaration(
             .chain(regular.iter().map(|(_, parameter)| parameter.convention))
             .collect(),
         ret_ty,
-        returns_reference: effect.returns_reference,
+        returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty,
@@ -618,7 +619,7 @@ fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Op
         environment: CallableEnvironment::Default,
         params: method.value_types(),
         names: method.param_names.clone(),
-        ret: method.ret_ty.clone(),
+        ret: method.result_ty().clone(),
         required: vec![true; arity],
         variadic: method.variadic.clone(),
         variadic_convention: method.variadic_convention,

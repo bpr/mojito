@@ -502,12 +502,11 @@ change that needs a new `MJRT_ABI_VERSION`.
     `bump[AddressSpace.shared](q[])` prints `4` at the pin. How the pin
     lowers that `mut` argument is not yet probed with `--emit llvm`.
   - Pinned by `pliron_backend_test::unsupported_constructs_produce_contextual_diagnostics`.
-  - Cause: a declaration's `ref` argument type holds its space, which
-    the native signature does not read, and `returns_reference` is `bool`.
-  - Lever: carry the result's `AddressSpaceSlot` from the checker into
-    `FunctionDeclaration`, with mono substitution.
-    `module_env.rs::declare_function`, the call operands, closure thunks,
-    and the `calls.rs` contract ABI then read it.
+  - Cause: a declaration's `ref` argument and `ref` result types hold
+    their space, which the native signature does not read.
+  - Lever: `module_env.rs::declare_function`, the call operands, closure
+    thunks, and the `calls.rs` contract ABI read the space off the declared
+    `!lit.ref`.
   - Depends on R2434 (a caller's register must carry the space it passes).
   - Model: Opus, Planned.
 
@@ -15791,22 +15790,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3169 A declaration's `ref` result is a flag beside a bare result
-  type, where upstream's is `refresult` over a `!lit.ref` result**
-
-  `FunctionDeclaration` keeps `returns_reference` and a bare `ret_ty`, so
-  the result's origin exists only at each call site: the destination's
-  `!lit.ref`, and `mojito.call_method`'s and `kgen.call_param`'s
-  `reference_result`. Upstream types the result
-  `!lit.ref<T, o>` under the `refresult` effect (`Signatures.cpp:2584-2600`).
-  - Lever: the check records the result's `!lit.ref` in
-    `DeclarationEffect` as it records the `ref` arguments' types
-    (`ref_arguments`), its origin over the binders and R3168's implicit
-    origins; `ret_ty` holds it and `returns_reference` derives from it.
-  - Probe: the readers are `.ret_ty` (51) and `.returns_reference` (38),
-    most through `Signature::ret_ty` and `returns_reference`.
-  - Depends on R3168.
-  - Model: Opus, Not Planned.
 - [ ] **R3170 A call keeps `refresult`, `reference_result`, and
   `recv_writes` facts its callee's signature types**
 
@@ -16140,6 +16123,10 @@ follow-ups the landed producer stages filed come last.
   - Probe: 6 raising requirements in 6 fixtures, such as
     `assets/ok/bound_operator_requirement_call.mojo` (a source scan of
     trait bodies).
+  - Probe: `def get(ref self) -> ref[self] Self: ...` in a trait is signed
+    as returning `Self` by value, with no `refresult`, where a declaration
+    types such a result `!lit.ref` under the effect
+    (`DeclarationEffect::ref_result`).
   - Probe: about 48 defaulted requirements in 23 fixtures, such as
     `assets/ok/trait_default_parameter_defaults.mojo`, whose default is a
     separate member function.

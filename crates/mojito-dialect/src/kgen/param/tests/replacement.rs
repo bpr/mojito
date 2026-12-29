@@ -1064,3 +1064,73 @@ fn a_references_mutability_is_a_binders_one_read() {
         );
     }
 }
+
+/// A reference to a union is as mutable as both its members, and a member's
+/// binder replaced leaves the other's.
+#[test]
+fn a_union_references_mutability_is_replaced_by_member() {
+    let ctx = context();
+    let binder = |slot| ParamRef {
+        id: ParamId::new("either", slot),
+        name: format!("m{slot}").into(),
+    };
+    let reference = |mutability| -> TypeHandle {
+        let ty = TyKind::Ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::union([1, 3].map(|id| Origin::Param(OriginParamId(id)))),
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        });
+        import_type(&ctx, &ty.into()).expect("imports")
+    };
+    let [first, second] = [0, 2].map(|slot| Mutability::param(binder(slot)));
+    let both = first.and(&second).expect("two `Bool`s");
+    assert!(matches!(both, Mutability::Expr(_)));
+    let held = reference(both);
+    let bound = |values: &[(usize, bool)]| {
+        let mut bound = ParameterEvaluator::new();
+        for (slot, value) in values {
+            let id = binder(*slot).id;
+            let value = import_key(&ctx, &Mutability::of(*value).mut_argument()).expect("imports");
+            bound.set_decl_binding(&id.owner, id.slot as u64, value);
+        }
+        bound.rebound_type(&ctx, held)
+    };
+    assert_eq!(bound(&[(0, true)]), Ok(reference(second)));
+    assert_eq!(bound(&[(2, false)]), Ok(reference(Mutability::Immutable)));
+    assert_eq!(
+        bound(&[(0, true), (2, true)]),
+        Ok(reference(Mutability::Mutable))
+    );
+}
+
+/// A reference to a field of an argument, or to a union of arguments, is over
+/// the origins the arguments' binders are replaced by.
+#[test]
+fn a_references_projected_origin_is_replaced() {
+    let ctx = context();
+    let binder = |id| Origin::Param(OriginParamId(id));
+    let field = |id| binder(id).reprojected(&[OriginSeg::Field("x".into())]);
+    let reference = |origin| -> TypeHandle {
+        let ty = TyKind::Ref(RefTy {
+            referent: Ty::int(),
+            origin,
+            mutability: Mutability::Mutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        });
+        import_type(&ctx, &ty.into()).expect("imports")
+    };
+    let mut bound = ParameterEvaluator::new();
+    for (slot, by) in [(1, 7), (3, 8)] {
+        let by = import_origin(&ctx, &binder(by)).expect("imports");
+        bound.set_origin_binding(slot, by);
+    }
+    assert_eq!(
+        bound.rebound_type(&ctx, reference(field(1))),
+        Ok(reference(field(7)))
+    );
+    assert_eq!(
+        bound.rebound_type(&ctx, reference(Origin::union([binder(1), binder(3)]))),
+        Ok(reference(Origin::union([binder(7), binder(8)])))
+    );
+}

@@ -282,7 +282,7 @@ def nested_signature() raises -> Int:
 
 # So does one returning a reference, a function since it captures nothing.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_reference$middle$inner"
-# CHECK-SAME: -> (lit.struct <"SIMD" {{.*}}, <[Ref], <false, true>
+# CHECK-SAME: -> (lit.ref <lit.struct <"SIMD" {{.*}}, <[Ref], <false, true>
 # CHECK-SAME: <[<"inner_item", PosOrKw, NotVararg, Absent>] {}>
 def nested_reference():
     var value = 40

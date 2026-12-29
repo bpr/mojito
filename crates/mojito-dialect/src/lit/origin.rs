@@ -29,11 +29,12 @@ use mojito_types::origin::{
     ElementIndex, InteriorTag, Mutability, Origin, OriginParamId, OriginSeg, OwnerId,
     ProjectionOperand,
 };
+use mojito_types::param_expr::ParamOp;
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
-use crate::kgen::param::boolean::{as_bool, mutability_read, read_binder, truth};
+use crate::kgen::param::boolean::{as_bool, mutability_read, nested, read_binder, truth};
 use crate::kgen::param::{ParamKey, import_key, order};
 use crate::types::dyn_cast;
 
@@ -237,6 +238,14 @@ pub fn reference_mutability(ctx: &Context, mutability: ParamKey) -> Option<Origi
         let binder = read_binder(ctx, read)?;
         Some(OriginMutSlot::Expr(mutability_read(ctx, binder)))
     })
+}
+
+/// The slot a reference to a union of origins holds when no single binder
+/// decides it: the `and` of its members' mutabilities, upstream's
+/// `OriginUnionAttr::get`. `None` for any other parameter.
+pub fn union_mutability(ctx: &Context, mutability: ParamKey) -> Option<OriginMutSlot> {
+    nested(ctx, ParamOp::BoolAnd, as_bool(ctx, mutability))
+        .map(|_| OriginMutSlot::Expr(as_bool(ctx, mutability)))
 }
 
 /// `origin_of` a place whose reference is at `origin`: [`OriginPayload::OriginOf`]

@@ -2914,7 +2914,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `kgen::param::ParamDeclAttr` is `#kgen.param.decl`.
   `kgen::decl::import_declaration` maps a
   `FunctionDeclaration` to its generator's signature
-  (`funcTypeGenerator`, `inlineLevel`) and the `mojito.fn_decl` gap;
+  (`funcTypeGenerator`, `inlineLevel`) and the `mojito.fn_decl` gap, a `ref`
+  result's `!lit.ref` (`ret_ty`) under `refresult`
+  (`FunctionDeclaration::result_ty` is the type of the value returned);
   `kgen::pog::{ArgDefaultPayload, import_arg_default}`
   holds an argument default and `ConstraintOwner` a function-level `where`
   clause. `lit::structs::{StructDeclOp, StructFieldOp, AliasDeclOp,
@@ -4858,7 +4860,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`origins/sig.rs`): `lower_ref_param_sigs`, `lower_ref_sig`,
   `view_return_origins`, `sig_origin_for_binder`, `lower_sig_origin_expression`
   and `ref_binding_is_writable` (`origins/subst.rs`), `lower_ref_sig_resolved`
-  and `delegated_call_ref_sig`, the free function `validate_origin_signature`
+  and `delegated_call_ref_sig`, `Checker::reference_types` (the `!lit.ref`
+  type of each argument passed by address and of a `ref` result, from a
+  `ReferenceContracts`), the free function `validate_origin_signature`
   (`origins/interior.rs`, run on the list once it is classified), and
   `function_signature_type` (`type_resolution.rs`), whose context
   `lower_anonymous_callable_type` builds. A contract over a callable's own

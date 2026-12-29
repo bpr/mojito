@@ -1226,7 +1226,8 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   reads whether the argument passes by address, whether it writes, and its
   handle's mutability, each
   default its pog's, each collector's convention
-  its input's, `returns_reference` the effects' `refresult`, and a
+  its input's, a `ref` result its `!lit.ref<T, o>` under the effects'
+  `refresult` (`returns_reference`), and a
   member's `where` clauses function-level body constraints
   (`ConstraintOwner::Function`). Export derives `required` (no default)
   and `variadic_index` (the

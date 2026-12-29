@@ -146,3 +146,7 @@ def main():
         _ = calls_raising()
     except:
         pass
+
+
+# `extern_generator_ref_result_by_value` is `reference` with the type of its
+# result edited.

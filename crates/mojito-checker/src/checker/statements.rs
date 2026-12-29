@@ -4377,14 +4377,15 @@ impl Checker<'_> {
                     .count()
             }),
         );
-        let ref_arguments = super::origins::ref_argument_types(
-            None,
-            &ref_params,
-            &[],
-            &referents,
-            &decls,
-            &implicit,
-        )?;
+        let references = self.reference_types(&super::origins::ReferenceContracts {
+            receiver: None,
+            regular: &ref_params,
+            binders: &[],
+            referents: &referents,
+            result: ref_return.as_ref().map(|result| (result, &ret_ty)),
+            decls: &decls,
+            implicit,
+        })?;
         let initial_environment = if self.function_bases.is_empty() {
             mojito_types::origin::CallableEnvironment::Thin
         } else {
@@ -4399,10 +4400,10 @@ impl Checker<'_> {
             mojito_checked::checked::DeclarationEffect {
                 raises: effect_raises,
                 error: self.optional_handle(declared_error.as_ref().filter(|_| effect_raises))?,
-                returns_reference: ref_return.is_some(),
+                ref_result: references.result,
                 availability: Vec::new(),
                 ref_arguments: mojito_checked::checked::DeclarationEffect::ref_arguments(
-                    ref_arguments,
+                    references.arguments,
                 ),
             },
         );

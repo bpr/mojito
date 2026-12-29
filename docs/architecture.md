@@ -7083,8 +7083,8 @@ A value's span and type go with it at every stage, as MLIR erases a value's
 location and type with the op defining it.
 
 A body's op carries its signature, as upstream's `funcTypeGenerator` does: its
-parameter types and conventions, its result, `returns_reference`, and its
-raising effect. A pass, the elaborator, and the VM's loader ask
+parameter types and conventions, its result (a `ref` one's `!lit.ref`, under the
+`refresult` effect `returns_reference` holds), and its raising effect. A pass, the elaborator, and the VM's loader ask
 `kgen::module::KgenModule::callee` for a `Callee`, read from the op the module
 or the package it links declares the function with. A receiver and a collector,
 whose types the signature does not spell per body, are typed by the body's
@@ -7471,7 +7471,7 @@ spelled the same way: the `mojito.ref_make` that the emitter
 (`place_handle_ty`) forms for an operand rooted at the function's own `ref`
 parameter carries the mutability its handle has: the mutability of the
 argument's declared `!lit.ref<T, o>` type, as upstream types a `ref` argument. The check
-lowers each `ref` clause to that type (`ref_argument_types`, recorded as
+lowers each `ref` clause to that type (`Checker::reference_types`, recorded as
 `DeclarationEffect::ref_arguments`, the receiver's first): its origin is the
 binder or origin the clause names (a bare `ref`'s implicit `x_is_origin`, a
 struct binder's `MethodSig::origin_binders` entry), and its mutability the
@@ -7493,6 +7493,17 @@ argument's implicit origin, which only the call binds, so an operand converts
 to it only from an untracked or any origin
 (`CalleeArguments::implicit_clause`), and the body returns such a reference at
 the origin its clause names (`with_arguments_within`).
+
+A `ref` result is typed the same way, as upstream's `typeCheckResult` types it:
+`!lit.ref<T, o>` over the origin its clause names
+(`DeclarationEffect::ref_result`, `FunctionDeclaration::ret_ty`), a field of an
+argument that argument's origin projected, and a union as mutable as the `and`
+of its members (`Mutability::and`, upstream's `OriginUnionAttr::get`). Upstream's
+`refresult` effect, `returns_reference`, stays beside the type, since a function
+may also return a `!lit.ref` by value, and the declarations' verifier refuses one
+set over any other result type. A reader of the value returned goes through
+`FunctionDeclaration::result_ty` or `CalleeResults`.
+
 `inline-parametric` and `always-inline` bind it to the argument's mutability
 where the body is spliced (`argument_mutabilities`), as the check's solve binds
 `o`'s `mut=` binder to the lent capability, under an immutable receiver too: a

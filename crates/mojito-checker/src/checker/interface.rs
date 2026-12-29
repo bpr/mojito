@@ -1637,7 +1637,7 @@ fn checked_result(method: &str, declaration: &FunctionDeclaration) -> Ty {
     if out_self_result(method, declaration) {
         Ty::none()
     } else {
-        declaration.ret_ty.clone()
+        declaration.result_ty().clone()
     }
 }
 
@@ -1832,7 +1832,7 @@ impl ProjectedBinding {
         let func = FuncTy {
             environment: self.environment,
             names: declaration.param_names.clone(),
-            ret: declaration.ret_ty.clone(),
+            ret: declaration.result_ty().clone(),
             required: declaration.required.clone(),
             variadic: declaration.variadic.clone(),
             variadic_convention: declaration.variadic_convention,

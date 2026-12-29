@@ -1312,6 +1312,9 @@ pub enum Mutability {
     Immutable,
     Mutable,
     Param(Box<crate::param_expr::ParamRef>),
+    /// A `Bool` expression over more than one binder: the `and` of a union's
+    /// members' ([`Mutability::and`]).
+    Expr(Box<crate::param_expr::ParamExpr>),
 }
 
 impl Mutability {
@@ -1338,8 +1341,25 @@ impl Mutability {
         match self {
             Self::Mutable => Some(true),
             Self::Immutable => Some(false),
-            Self::Param(_) => None,
+            Self::Param(_) | Self::Expr(_) => None,
         }
+    }
+
+    /// The mutability of a union of an origin as mutable as this one and one
+    /// as mutable as `other`: the `and` of the two, as upstream's
+    /// `OriginUnionAttr::get` computes it. `None` when either is no `Bool`.
+    #[must_use]
+    pub fn and(&self, other: &Self) -> Option<Self> {
+        if self == other {
+            return Some(self.clone());
+        }
+        crate::param_expr::ParamContext::shared()
+            .op(
+                crate::param_expr::ParamOp::BoolAnd,
+                &[self.mut_argument(), other.mut_argument()],
+            )
+            .ok()
+            .and_then(|both| Self::of_bool(&both))
     }
 
     /// This mutability as a `Pointer`'s `mut` argument: a `Bool`, or the
@@ -1352,49 +1372,59 @@ impl Mutability {
             Self::Mutable => context.value_argument(crate::ct::CtValue::Bool(true)),
             Self::Immutable => context.value_argument(crate::ct::CtValue::Bool(false)),
             Self::Param(binder) => binder.mutability_read(),
+            Self::Expr(expression) => (**expression).clone(),
         }
     }
 
-    /// The mutability a `mut` argument says ([`Mutability::mut_argument`]):
-    /// a closed `Bool`, or the read of the binder that decides it, a raw
-    /// `x_is_mut`'s storage read as the `Bool` it creates. `None` for any
-    /// other expression.
+    /// The mutability a `Pointer`'s `mut` argument says ([`Self::of_bool`]):
+    /// a closed `Bool`, or the read of the binder that decides it. `None`
+    /// for any other expression.
     #[must_use]
     pub fn of_mut_argument(argument: &crate::param_expr::ParamExpr) -> Option<Self> {
+        Self::of_bool(argument).filter(|mutability| !matches!(mutability, Self::Expr(_)))
+    }
+
+    /// The mutability a `Bool` expression decides
+    /// ([`Mutability::mut_argument`]), a raw `x_is_mut`'s storage read as
+    /// the `Bool` it creates. `None` for an expression that is no `Bool`.
+    #[must_use]
+    pub fn of_bool(argument: &crate::param_expr::ParamExpr) -> Option<Self> {
         let argument = &crate::param_expr::ParamContext::shared()
             .bool_at(argument, &crate::param_expr::MetaTy::bool())
             .ok()?;
         match argument.as_constant() {
             Some(crate::ct::CtValue::Bool(mutable)) => Some(Self::of(*mutable)),
             Some(_) => None,
-            None => argument
-                .as_decl_ref()
-                .map(|binder| Self::param(binder.clone())),
+            None => Some(argument.as_decl_ref().map_or_else(
+                || Self::Expr(Box::new(argument.clone())),
+                |binder| Self::param(binder.clone()),
+            )),
         }
     }
 
-    /// This mutability with its binder's read replaced through `replace`,
+    /// This mutability with its binders' reads replaced through `replace`,
     /// as a substitution binds any `mut=` argument: unchanged when closed,
-    /// or when `replace` yields neither a `Bool` nor a binder's read.
+    /// or when `replace` yields no `Bool`.
     #[must_use]
     pub fn replaced(
         &self,
         replace: impl FnOnce(&crate::param_expr::ParamExpr) -> Option<crate::param_expr::ParamExpr>,
     ) -> Self {
         match self {
-            Self::Param(_) => replace(&self.mut_argument())
-                .and_then(|argument| Self::of_mut_argument(&argument))
+            Self::Param(_) | Self::Expr(_) => replace(&self.mut_argument())
+                .and_then(|argument| Self::of_bool(&argument))
                 .unwrap_or_else(|| self.clone()),
             closed => closed.clone(),
         }
     }
 
-    /// The `Bool` binder this mutability reads, `None` when closed.
+    /// The `Bool` binder this mutability reads, `None` when closed or an
+    /// expression over more than one.
     #[must_use]
     pub fn binder(&self) -> Option<&crate::param_expr::ParamRef> {
         match self {
             Self::Param(binder) => Some(binder),
-            Self::Immutable | Self::Mutable => None,
+            Self::Immutable | Self::Mutable | Self::Expr(_) => None,
         }
     }
 }
@@ -1815,7 +1845,7 @@ fn concrete_union_member(origin: &Origin) -> bool {
 /// Whether a provenance whose parts are `origin` and `own` coerces to the
 /// union of concrete `members` at `mutability`: its storage lies within
 /// the union, and it holds at least the union's permission (exactly a
-/// binder's symbolic one).
+/// symbolic one).
 fn union_provenance_coerces(
     origin: &Origin,
     own: &Mutability,
@@ -1826,7 +1856,7 @@ fn union_provenance_coerces(
         && match mutability {
             Mutability::Immutable => true,
             Mutability::Mutable => own.known() == Some(true),
-            Mutability::Param(_) => own == mutability,
+            Mutability::Param(_) | Mutability::Expr(_) => own == mutability,
         }
 }
 
@@ -2479,5 +2509,24 @@ mod tests {
             place(1, &[OriginSeg::Element(ElementIndex::Known(3))]).to_string(),
             "origin_of(#1.[3])"
         );
+    }
+
+    #[test]
+    fn a_unions_mutability_is_the_and_of_its_members() {
+        let [first, second] = [0, 1].map(binder_mutability);
+        assert_eq!(first.and(&first), Some(first.clone()));
+        assert_eq!(first.and(&Mutability::Mutable), Some(first.clone()));
+        assert_eq!(
+            Mutability::Immutable.and(&second),
+            Some(Mutability::Immutable)
+        );
+        let both = first.and(&second).unwrap();
+        assert_eq!(both.known(), None);
+        assert_eq!(both.binder(), None);
+        assert_eq!(
+            Mutability::of_bool(&both.mut_argument()),
+            Some(both.clone())
+        );
+        assert_eq!(Mutability::of_mut_argument(&both.mut_argument()), None);
     }
 }

@@ -798,7 +798,7 @@ impl Checker<'_> {
             .borrow_mut()
             .insert(return_site.clone(), sig.ret.handle());
         let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        let ref_arguments = self.method_argument_types(&sig, &self_ty)?;
+        let references = self.method_reference_types(&sig, &self_ty)?;
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {
@@ -808,9 +808,9 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                returns_reference: sig.ref_return.is_some(),
+                ref_result: references.result,
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
+                ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
             },
         );
         let info = self.structs.get_mut(name).ok_or_else(|| {

@@ -1,0 +1,49 @@
+# RUN: mojito import-mojo %s | FileCheck %s
+
+# The type a signature gives a `ref` result: a `!lit.ref` to the value it
+# returns, at the origin its clause names, under the `refresult` effect.
+
+
+struct Mem:
+    var x: Int
+
+    def __init__(out self):
+        self.x = 0
+
+    # A `mut` receiver has an implicit origin.
+    # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Mem.whole"
+    # CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>)>, <[Mut], <false, true>,
+    def whole(mut self) -> ref[self] Mem:
+        return self
+
+
+# The origin is the argument's, a parameter of the function, where the clause
+# names a `ref` argument.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "lent"
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(1) : lit.origin <Expr({{.*}}DeclRef(<"lent", 0, "$m_is_mut">){{.*}})>, Known(0)>)>, <[Ref], <false, true>,
+def lent(ref m: Mem) -> ref[m] Mem:
+    return m
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "bound"
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(1) : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>,
+def bound[o: MutOrigin](ref[o] m: Mem) -> ref[o] Mem:
+    return m
+
+
+# A field is a projection of the argument's origin, as mutable as the argument.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "field"
+# CHECK-SAME: -> (lit.ref <lit.struct <"SIMD" {{.*}}, Field<Implicit<0, 0>, "x"> : lit.origin <Known(true)>, Known(0)>)>, <[Unspelled, Mut], <false, true>,
+def field(n: Int, mut m: Mem) -> ref[m.x] Int:
+    return m.x
+
+
+# A union is mutable where each of its members is.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "either"
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Union[Binder(1), Binder(3)] : lit.origin <Expr(<lit.struct <"Bool" []> | Op<bool_and [{{.*}}DeclRef(<"either", 0, "$a_is_mut">){{.*}}DeclRef(<"either", 2, "$b_is_mut">){{.*}}]>>)>, Known(0)>)>, <[Ref, Ref, Unspelled], <false, true>,
+def either(ref a: Mem, ref b: Mem, first: Bool) -> ref[a, b] Mem:
+    return a if first else b
+
+
+def main():
+    pass

@@ -203,7 +203,7 @@ impl TyForm {
             mutability: match reference.mutability {
                 Mutability::Mutable => Some(true),
                 Mutability::Immutable => Some(false),
-                Mutability::Param(_) => None,
+                Mutability::Param(_) | Mutability::Expr(_) => None,
             },
             referent: reference.referent.clone(),
             space: Self::space(&reference.address_space),

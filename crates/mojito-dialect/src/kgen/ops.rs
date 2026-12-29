@@ -497,8 +497,8 @@ pub fn body_function_type(ctx: &Context, op: Ptr<Operation>) -> Option<TypeHandl
         .map(|func| func.values)
 }
 
-/// Whether the function op `op` returns a reference to the result its body
-/// type names (the signature's `refresult` effect).
+/// Whether the function op `op` returns its `ref` result, the `!lit.ref` its
+/// body type names (the signature's `refresult` effect).
 pub fn returns_reference(ctx: &Context, op: Ptr<Operation>) -> bool {
     Signature::of(ctx, op)
         .and_then(|signature| signature_func(ctx, signature.func_type_generator))

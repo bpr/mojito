@@ -320,13 +320,16 @@ impl CalleeSignature {
 /// What a call of a function gives back, as its `!kgen.func` spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalleeResults {
-    /// The type of the value a call returns: `None` for a function passing
+    /// The type of the value a call returns, the referent of the `!lit.ref`
+    /// a declared `ref` result is typed by: `None` for a function passing
     /// its result in memory, as upstream's full result type is beside a
     /// `byref_result`.
     pub returned: TypeHandle,
     /// The error type of a typed `raises`.
     pub error: Option<TypeHandle>,
     pub raises: bool,
+    /// Whether a call returns a reference to that value, the `refresult`
+    /// effect.
     pub returns_reference: bool,
 }
 
@@ -346,11 +349,19 @@ impl CalleeResults {
             .iter()
             .position(|convention| *convention == PayloadConvention::ByrefError)
             .and_then(|at| values.arg_types().get(at).copied());
+        let returned = values.res_types().first().copied()?;
+        let returns_reference = func.metadata.effects.refresult;
+        // A function type spells its `ref` result by its value, the origin
+        // in the contract beside it.
+        let declared =
+            returns_reference && func.metadata.origins.ref_result == PayloadRefArg::Plain;
         Some(Self {
-            returned: values.res_types().first().copied()?,
+            returned: referent(ctx, returned)
+                .filter(|_| declared)
+                .unwrap_or(returned),
             error,
             raises: func.metadata.effects.throws,
-            returns_reference: func.metadata.effects.refresult,
+            returns_reference,
         })
     }
 

@@ -965,7 +965,9 @@ impl Checker<'_> {
                             Mutability::Immutable
                         }
                         (None | Some(Mutability::Mutable), other) => other,
-                        (Some(symbolic @ Mutability::Param(_)), _) => symbolic,
+                        (Some(symbolic @ (Mutability::Param(_) | Mutability::Expr(_))), _) => {
+                            symbolic
+                        }
                     });
                 }
                 union
@@ -1450,7 +1452,8 @@ impl Checker<'_> {
                             mojito_types::origin::Mutability::Immutable => {
                                 Some(LitOriginMut::Known(false))
                             }
-                            mojito_types::origin::Mutability::Param(_) => None,
+                            mojito_types::origin::Mutability::Param(_)
+                            | mojito_types::origin::Mutability::Expr(_) => None,
                         })
                         .or_else(|| bound.first().map(|(_, mutability)| mutability.clone()))
                         .unwrap_or(LitOriginMut::Known(false)),
@@ -1615,7 +1618,11 @@ impl Checker<'_> {
             match self.bound_origin_mutability(&origin) {
                 Some(mojito_types::origin::Mutability::Mutable) => LitOriginMut::Known(true),
                 Some(mojito_types::origin::Mutability::Immutable) => LitOriginMut::Known(false),
-                Some(mojito_types::origin::Mutability::Param(_)) | None => {
+                Some(
+                    mojito_types::origin::Mutability::Param(_)
+                    | mojito_types::origin::Mutability::Expr(_),
+                )
+                | None => {
                     return Err(TypeError::Unsupported(
                         "a raw origin attribute over an origin whose mutability is symbolic"
                             .to_string(),

@@ -10,9 +10,9 @@
 //!   default ([`PogDefault::Argument`]), and an optional argument whose value
 //!   the declaration keeps elsewhere (a defaulted trait requirement's) an
 //!   elided one ([`PogDefault::Elided`]); each collector's convention its
-//!   input's, and a `ref` result the effects' `refresult`. A struct member's
-//!   `where` clauses are the generator's function-level body constraints
-//!   ([`ConstraintOwner::Function`]). A declaration passing its result in
+//!   input's, and a `ref` result its `!lit.ref` under the effects'
+//!   `refresult`. A struct member's `where` clauses are the generator's
+//!   function-level body constraints ([`ConstraintOwner::Function`]). A declaration passing its result in
 //!   memory (`byref_result`) returns `None` and takes the result as its last
 //!   input, an implicit one named [`BYREF_RESULT`] of convention
 //!   `byref_result` after any `__error__`, as upstream's `out` argument is;
@@ -168,6 +168,12 @@ pub fn import_declaration(
     }) {
         return input_err_noloc!(
             "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
+            declaration.lowered_name
+        );
+    }
+    if declaration.returns_reference && !matches!(declaration.ret_ty.kind(), TyKind::Ref(_)) {
+        return input_err_noloc!(
+            "declaration `{}` types its `ref` result by its value",
             declaration.lowered_name
         );
     }

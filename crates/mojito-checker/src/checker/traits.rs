@@ -1800,7 +1800,7 @@ impl Checker<'_> {
             );
         }
         let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        let ref_arguments = self.method_argument_types(sig, &self_ty)?;
+        let references = self.method_reference_types(sig, &self_ty)?;
         self.declaration_effects.borrow_mut().insert(
             result,
             DeclarationEffect {
@@ -1810,22 +1810,22 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                returns_reference: sig.ref_return.is_some(),
+                ref_result: references.result,
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
+                ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
             },
         );
         Ok(())
     }
 
     /// The `!lit.ref` type of each argument a member of `sig`, declared where
-    /// `Self` is `self_ty`, takes by address, its receiver first
-    /// ([`super::origins::ref_argument_types`]).
-    pub(super) fn method_argument_types(
+    /// `Self` is `self_ty`, takes by address, its receiver first, and of its
+    /// `ref` result ([`Self::reference_types`]).
+    pub(super) fn method_reference_types(
         &self,
         sig: &MethodSig,
         self_ty: &Ty,
-    ) -> Result<Vec<Option<mojito_types::origin::RefTy>>, TypeError> {
+    ) -> Result<super::origins::ReferenceTypes, TypeError> {
         let own = self.type_handle(self_ty)?;
         let receiver_ty = sig.custom_self.as_ref().map_or(own, TableType::handle);
         let implicit = self.implicit_origins(
@@ -1838,14 +1838,15 @@ impl Checker<'_> {
             sig.variadic_index.filter(|_| sig.variadic.is_some()),
         );
         let self_ty = Ty::self_type();
-        super::origins::ref_argument_types(
-            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
-            &sig.ref_params,
-            &sig.origin_binders,
-            &sig.param_tys(),
-            sig.declared.decls(),
-            &implicit,
-        )
+        self.reference_types(&super::origins::ReferenceContracts {
+            receiver: sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
+            regular: &sig.ref_params,
+            binders: &sig.origin_binders,
+            referents: &sig.param_tys(),
+            result: sig.ref_return.as_ref().map(|result| (result, sig.ret.ty())),
+            decls: sig.declared.decls(),
+            implicit,
+        })
     }
 
     /// Method `m`'s parameter types and signature, the `method_index`-th of
@@ -3156,8 +3157,10 @@ impl Checker<'_> {
                         .iter()
                         .map(|(name, arity, overload)| {
                             let sig = &info.methods[name][*overload];
-                            let mut addresses =
-                                self.method_argument_types(sig, &self_ty)?.into_iter();
+                            let mut addresses = self
+                                .method_reference_types(sig, &self_ty)?
+                                .arguments
+                                .into_iter();
                             let receiver_ref =
                                 sig.has_self.then(|| addresses.next()).flatten().flatten();
                             Ok(mojito_dialect::declaration::TraitRequirement {

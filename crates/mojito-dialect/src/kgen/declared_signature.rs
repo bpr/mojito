@@ -89,6 +89,12 @@ pub fn verify_declared_signature(
     verify_arguments(loc, name, &func, regular)?;
     verify_addresses(ctx, loc, name, &func, &inputs[..regular])?;
     verify_implicit_arguments(ctx, loc, name, &func, regular, *returned)?;
+    if func.metadata.effects.refresult && !isa::<RefType>(ctx, *returned) {
+        return verify_err!(
+            loc.clone(),
+            "`{name}` types its `ref` result by its value, not as a `!lit.ref`"
+        );
+    }
     verify_contracts(loc, name, &func)
 }
 

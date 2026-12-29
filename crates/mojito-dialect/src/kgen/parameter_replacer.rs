@@ -57,6 +57,7 @@ use crate::lit::application::{address_space_slot, application, dtype_slot, width
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_symbolic_cast,
     mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability, union,
+    union_mutability,
 };
 use crate::lit::signature::{
     FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig, SigKey,
@@ -1308,8 +1309,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 
     /// A reference's origin and its mutability. A mutability that became
-    /// neither known nor a binder's read is kept, since a reference holds no
-    /// other, and so is a provenance no pointer holds. An origin that was
+    /// neither known, a binder's read, nor an `and` of them is kept, and so is
+    /// an origin replaced by an unbound slot. One a pointer holds is spelled
+    /// as the pointer spells it. An origin that was
     /// replaced decides a binder's mutability where it alone can.
     fn typed_origin(&mut self, held: &TypedOrigin) -> Result<TypedOrigin, ParamError> {
         let ctx = self.ctx;
@@ -1318,7 +1320,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         if let OriginMutSlot::Expr(read) = &slot {
             let replaced = self.param(*read)?;
             if replaced != *read {
-                slot = reference_mutability(ctx, replaced).unwrap_or(slot);
+                slot = reference_mutability(ctx, replaced)
+                    .or_else(|| union_mutability(ctx, replaced))
+                    .unwrap_or(slot);
             }
         }
         let typed = |origin, slot| TypedOrigin {
@@ -1335,10 +1339,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             }
         };
         let origin = recast(ctx, origin, &decided);
-        Ok(pointer_parts(ctx, origin, decided).map_or_else(
-            || typed(held.origin, slot),
-            |(origin, slot)| typed(origin, slot),
-        ))
+        Ok(match pointer_parts(ctx, origin, decided.clone()) {
+            Some((origin, slot)) => typed(origin, slot),
+            None if matches!(origin.get(ctx), OriginPayload::Unbound) => typed(held.origin, slot),
+            None => typed(origin, decided),
+        })
     }
 
     fn address_space(

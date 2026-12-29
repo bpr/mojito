@@ -8269,20 +8269,22 @@ fn rewrite_mut_argument(
 ) -> Result<ParamExpr, ParamError> {
     let argument = mutability.mut_argument();
     match mutability {
-        crate::origin::Mutability::Param(_) => rewrite.expr(&argument),
+        crate::origin::Mutability::Param(_) | crate::origin::Mutability::Expr(_) => {
+            rewrite.expr(&argument)
+        }
         _ => Ok(argument),
     }
 }
 
 /// A reference's mutability through `rewrite`
 /// ([`rewrite_mut_argument`]), as it is when the rewritten `mut` is no
-/// `Bool` or binder read.
+/// `Bool`.
 fn rewrite_mutability(
     mutability: &crate::origin::Mutability,
     rewrite: &mut dyn TyRewrite,
 ) -> Result<crate::origin::Mutability, ParamError> {
     Ok(
-        crate::origin::Mutability::of_mut_argument(&rewrite_mut_argument(mutability, rewrite)?)
+        crate::origin::Mutability::of_bool(&rewrite_mut_argument(mutability, rewrite)?)
             .unwrap_or_else(|| mutability.clone()),
     )
 }

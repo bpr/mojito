@@ -6039,13 +6039,17 @@ pub enum CheckedTransferDest {
     Owner(mojito_types::origin::OwnerId),
 }
 
-/// the declaration returns a reference. Recorded per callable so lowering
-/// never re-reads source `raises`/return annotations.
+/// What a callable's signature says beyond its declared types. Recorded per
+/// callable so lowering never re-reads source `raises`/return annotations.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeclarationEffect {
     pub raises: bool,
     pub error: Option<AstType>,
-    pub returns_reference: bool,
+    /// The `!lit.ref<T, o>` type a `ref` result is declared at, as upstream
+    /// types it under its `refresult` effect: its origin the binder,
+    /// argument, or origin its clause names, at the clause's mutability.
+    /// `None` for a result returned as its value.
+    pub ref_result: Option<mojito_types::origin::RefTy>,
     /// A struct member's trailing `where` clauses, one entry per clause,
     /// over the owner's and the member's binders. A clause that does not
     /// hold under an instance's arguments leaves the member out of that

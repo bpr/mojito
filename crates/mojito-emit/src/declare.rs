@@ -773,10 +773,11 @@ pub fn synthesized_declaration(
     }
 }
 
-/// The type a declaration declares a runtime argument of checked type `ty`
-/// at: a by-address argument's `!lit.ref` type `reference` over it, as
-/// upstream types the argument, every other one's `ty`.
-pub fn declared_argument_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
+/// The type a declaration declares a runtime argument or its result, of
+/// checked type `ty`, at: a by-address argument's or a `ref` result's
+/// `!lit.ref` type `reference` over it, as upstream types it, every other
+/// one's `ty`.
+pub fn declared_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
     match reference {
         Some(reference) => Ty::lit_ref(RefTy {
             referent: ty,
@@ -926,7 +927,8 @@ fn addressed_closure_receiver(
     if !declarations.register_passable(&storage) {
         addressed.receiver_ref = Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable));
     }
-    for ty in &mut addressed.param_types {
+    let result = std::iter::once(&mut addressed.ret_ty);
+    for ty in addressed.param_types.iter_mut().chain(result) {
         *ty = map_origins(ty, &|origin| origin.behind_implicit(1));
     }
     Some(addressed)
@@ -1059,6 +1061,7 @@ fn declare_function(
         &format!("function '{name}'"),
         invariant_errors,
     );
+    let ret_ty = declared_ty(ret_ty, effect.ref_result.clone());
     let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let defaults = regular
         .iter()
@@ -1082,7 +1085,7 @@ fn declare_function(
         .iter()
         .enumerate()
         .map(|(index, p)| {
-            declared_argument_ty(
+            declared_ty(
                 checked_or_record(
                     seam,
                     signature.param(position(p)).copied(),
@@ -1121,7 +1124,7 @@ fn declare_function(
         receiver_convention: None,
         param_conventions: regular.iter().map(|p| p.convention).collect(),
         ret_ty,
-        returns_reference: effect.returns_reference,
+        returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty,
@@ -1255,14 +1258,14 @@ fn declare_member<P: DeclaredParam>(
     let ret_ty = if out_self {
         receiver.clone().unwrap_or_else(|| self_type.clone())
     } else {
-        ret_ty
+        declared_ty(ret_ty, effect.ref_result.clone())
     };
     let has_receiver = m.has_self && !out_self;
     let param_types = regular
         .iter()
         .enumerate()
         .map(|(index, param)| {
-            declared_argument_ty(
+            declared_ty(
                 checked_or_record(
                     seam,
                     signature.param(position(param)).copied(),
@@ -1304,7 +1307,7 @@ fn declare_member<P: DeclaredParam>(
         receiver_convention: m.self_convention.filter(|_| has_receiver),
         param_conventions: regular.iter().map(|param| P::convention(param)).collect(),
         ret_ty,
-        returns_reference: effect.returns_reference,
+        returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::slot_if(byref_result),
         raises: effect.raises,
         error_ty,
