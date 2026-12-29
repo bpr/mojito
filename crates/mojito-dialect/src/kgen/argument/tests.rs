@@ -282,3 +282,24 @@ fn a_built_argument_is_the_imported_one() {
     assert_eq!(placed, imported(ctx, &TyArg::value(symbol)));
     assert_eq!(placed.bound_value(ctx), None);
 }
+
+/// A type held at a trait it conforms to is one argument with the type itself.
+#[test]
+fn a_value_argument_holds_a_type_at_the_type_of_types() {
+    let ctx = &context();
+    let bound = TraitType::get(ctx, vec!["Copyable".to_string()]).into();
+    for ty in [Ty::int(), parameter("T")] {
+        let ty = import_type(ctx, &ty).expect("imports");
+        let held = type_value::type_shape(ctx, ty, bound);
+        assert_ne!(PayloadTyArg::Val(held), PayloadTyArg::type_value(ctx, ty));
+        assert_eq!(
+            PayloadTyArg::Val(argument_key(ctx, held)),
+            PayloadTyArg::type_value(ctx, ty),
+        );
+    }
+
+    let key = import_param(ctx, &read("n", MetaTy::int()))
+        .expect("imports")
+        .0;
+    assert_eq!(argument_key(ctx, key), key);
+}

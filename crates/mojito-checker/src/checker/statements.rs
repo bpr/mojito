@@ -1226,7 +1226,7 @@ impl Checker<'_> {
                     &[self.constant_argument(CtValue::Int(index))?],
                     &HashMap::new(),
                     receiver.as_ref(),
-                )?;
+                );
                 // A reference-valued element forwards its own handle. Any
                 // other is at the element the accessor's result names
                 // (`origin_of(self)._get_element[idx]`); an untracked origin

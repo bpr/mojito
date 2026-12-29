@@ -1320,8 +1320,11 @@ package's checked syntax.
 | W7.15 | R3580 (landed 2026-12-28) | A call's origins are solved over Rust `Origin`s. Landed with the types a call reads, their substitutions, and the solve over the dialects' attribute, in `origins/references.rs` as well. What was found is below. | `origins/{subst,solve,sig,references}.rs` name a Rust origin only where they read a `RefTy` a later entry owns, or read or write a `SigOrigin` (R3766). | W7.14a |
 | W7.16 | R3581 (landed 2026-12-28) | A construction's and an argument's origins are Rust values. Landed with the mutability rules, brackets, and scopes those files read. What was found is below. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
-| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14e |
-| W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
+| W7.18 | R3583 (landed 2026-12-29) | The checker builds and folds `ParamExpr`s. Landed with what a use binds a value parameter to a `ParamKey`, and with one `ParameterEvaluator` for the types and values of a use. The rest is W7.18b to W7.18d. What was found is below. | `generics/`, `generics.rs`, `origins/subst.rs`, and `origins/references.rs` name no `ParamExpr`. | W7.14e |
+| W7.18b | R3776 | A `where` clause is a `GenericConstraint` the checker proves. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
+| W7.18c | R3777 | The checker compiles a parameter expression to a `ParamExpr`. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
+| W7.18d | R3778 | The checker applies, reflects, and records `ParamExpr`s. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
+| W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20 |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
@@ -2629,7 +2632,7 @@ package's checked syntax.
     type section.
   - A `//` after a `*` marker was accepted, and is refused as at the pin.
   - What still holds a Rust form, and the entry that ends each: a default and a
-    `where` clause as they are read (R3583), a generator argument's value
+    `where` clause as they are read (R3776, R3777), a generator argument's value
     (R3584), and a package's lowered declaration (R3761, R3762).
 - What R3773 (W7.14f) found, on 2026-12-29:
   - The check and the emitter need one reading of a callee's function type, so
@@ -2690,6 +2693,30 @@ package's checked syntax.
   - The package format stays 378: a fact held `PayloadTyArg`s already.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over all
     2,234 programs that compile.
+- What R3583 (W7.18) found, on 2026-12-29:
+  - The entry was four slices. It moved what a use solves a value parameter to,
+    and the solve's own files. The clauses (R3776), the compiler of an
+    expression (R3777), and what applies or records one (R3778) are the rest,
+    and each converts at its edge until it lands.
+  - A use's types and values are one binding (`Solutions`), put in by one
+    `ParameterEvaluator`, as upstream's `InferenceState` puts them. The origins
+    are still put in first (R3779).
+  - A value parameter was bound by name in a constructor and in a member read
+    through an alias, so a method's own `mut` could take its struct's. Every
+    binding is now by declaration and slot.
+  - A default is typed by its parameter's declared type (`constant_as`). An
+    omitted trait argument was typed by its own trait, so it named another
+    instance than the same argument spelled.
+  - `Origin`'s own number stayed in the spelling of an origin member's value
+    (`origin._get_owned_interior[name]`), where it could name the applying
+    member's binder. The origins and the values now go in together.
+  - A parameterized member's own default reads the struct's arguments (`comptime
+    sum[c: Int = Self.b]`), which stayed open. The outer binding goes into the
+    member's list before its brackets bind, as upstream's `bind_params` does.
+  - Many functions of a construction gave a `Result` only for a conversion
+    between the two forms, and do not now.
+  - `check` prints what it did over the 3,811 fixtures. `emit-mir` over the 397
+    programs sampled changes in the two ways above alone.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

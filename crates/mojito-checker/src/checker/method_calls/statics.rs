@@ -138,10 +138,9 @@ impl Checker<'_> {
                 if let Some(application) = application {
                     self.record_declared_attributes(application, &bound.attributes);
                 }
-                self.place_struct_bracket(info, bound.arguments, None, &bracket)
-                    .map(|arguments| self.struct_instance_type(sname, arguments))
+                let arguments = self.place_struct_bracket(info, bound.arguments, None, &bracket);
+                self.struct_instance_type(sname, arguments)
             })
-            .transpose()?
         };
         let compatible = match expected {
             None => actual
@@ -369,7 +368,7 @@ impl Checker<'_> {
             // type does (`View[origin_of(x)].same(p)` over `p: Pointer[T,
             // Self.o]`).
             let instance: Vec<PayloadTyArg> =
-                self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket)?;
+                self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket);
             let at_instance = |ty: AstType| {
                 self.resolve_assoc_ty(self.substitute_at_instance(ty, info, &instance))
             };
@@ -386,7 +385,7 @@ impl Checker<'_> {
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
-            let at_receiver = self.method_decls_at_receiver(sig, info, tyargs)?;
+            let at_receiver = self.method_decls_at_receiver(sig, info, tyargs);
             // The sole candidate's failed instantiation is the call's
             // diagnostic, as at the pin.
             let instantiated = match self.instantiate_method_generics(
@@ -526,7 +525,7 @@ impl Checker<'_> {
         // receiver's one binding, which every record below reads.
         let bound = candidate_struct_args.swap_remove(selected);
         let receiver_binding = StaticReceiver {
-            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket)?,
+            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket),
             attributes: bound.attributes,
         };
         self.finish_static_call(

@@ -863,8 +863,8 @@ impl Checker<'_> {
         // A receiver's value parameter is not a type substitution, so a lane
         // it keys (`Scalar[Self.dtype]` on a range) closes only under its
         // value environment, exactly as an ordinary call's result does.
-        let values = DependentValues::own(
-            &self.seam,
+        let values = SolvedValues::of_application(
+            self.ctx,
             &struct_params.argument_view(),
             &struct_params.view(receiver_arguments),
         );

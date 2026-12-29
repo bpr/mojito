@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3776**.
+Next free ID: **R3780**.
 
 ## Ordered Work
 
@@ -1474,17 +1474,98 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3583 The checker builds and folds `ParamExpr`s**
+- [ ] **R3776 A `where` clause is a `GenericConstraint` the checker proves**
 
-  Slice W7.18 of `docs/pliron-backend-pivot-plan.md`.
-  - Its 431 mentions of `ParamExpr` and 156 of `ParamKind` become the
-    attributes that R3542 and R3706 to R3708 (W6.5 to W6.5c) build, folded as
-    they are built. Upstream's parser folds through
-    `ParserEvaluationContext::getAndFold`.
-  - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
-    `type_resolution.rs`.
-  - Done when no file of `mojito-checker` names either type.
-  - Depends on R3763 (W7.14e).
+  Slice W7.18b of `docs/pliron-backend-pivot-plan.md`.
+  - `GenericConstraint` and `ConstraintOperand` become `ConstraintKey`,
+    `ConstraintPayload`, and `PayloadOperand` (`kgen/pog.rs`).
+    `Checker::assumptions` holds `ParamKey`s, deduplicated by `order::same`.
+  - The `Checker` becomes a `ParameterEvaluationContext`: `closed_proposition`
+    and `answer_member_reads` are a `QueryEvaluationContext`'s answers. The
+    model is `InstanceContext` (`native/mono/evaluator.rs`).
+  - Sites in `constraints.rs`: the clause compiler (`compile_condition` to
+    `method_propositions`), the proof (`assumed_conjuncts` to
+    `reject_generator_dependence`, `closed_proposition`, `conjuncts`,
+    `entailed_by`, `negated_operand`, `disjuncts`), `type_list_receiver`,
+    `derived_list_query`, and `validate_predicate_params`.
+  - Sites in `traits.rs`: `verify_conformance`, `ct_member_satisfies`,
+    `conforms_to_under_assumption`, `binder_fact`,
+    `trivial_lifecycle_conditions`, `conformance_condition`,
+    `constraint_implies`, and `generator_witnesses`.
+  - Sites in `comptime_validation.rs`: `check_comptime_assert`, `check_ct_bool`,
+    `evaluated_condition`, `fold_closed_constraint`, `collect_arm_assumptions`,
+    `member_list_traits`, and `constraint_is_closed`.
+  - Other sites: `overload_support.rs` (`constraint_implies_by`,
+    `fold_constraint_conjunction`, `same_proposition`), `declarations.rs`
+    (`trait_param_default`, `compile_callable_default`,
+    `method_where_assumptions`), `operators.rs` (`record_instance_constraint`),
+    `traits_support.rs` (`rebind_slots`, `canonical_availability`),
+    `param_lists.rs` (`clauses`, `bound_expr`), and `origins/exclusivity.rs`
+    (`any_proven_unequal`).
+  - `constraint_bindings` binds an erased parameter by name
+    (`UNBOUND_BINDER_PREFIX`), and needs an identity to bind.
+  - `mojito-dialect` still needs a public form of `short_circuit` and of a
+    `SIMD` comparison by predicate.
+  - Not part of it: upstream's clause is one boolean attribute (R3072), and a
+    lowered declaration keeps its Rust clause (R3762).
+  - Done when no file of `mojito-checker` but `interface.rs` names
+    `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3777 The checker compiles a parameter expression to a `ParamExpr`**
+
+  Slice W7.18c of `docs/pliron-backend-pivot-plan.md`.
+  - A query (a member of a parameter's type, a conformance, a struct's fields)
+    is built and then asked of the checker's context at once, as upstream's
+    `getAndFold` does. Give the `Checker` one function for that.
+  - Sites in `constraints.rs`: the scopes and value aliases
+    (`closed_module_constant` to `self_origin_value`), the compiler (`fold_ct`
+    to `ct_param`), the `__mlir_attr` bracket (`mlir_bracket_attribute` to
+    `display_element`), and the members (`struct_member_generator`,
+    `struct_member_at`, `struct_parameter_at`). `apply_parametric_value`,
+    `bind_generator`, and `pack_list_reference` convert at both ends until then.
+  - Sites in `checker.rs`: `ParamScopes`, `StructInfo::associated`,
+    `ComptimeAlias`, `AliasBody`, `MemberTemplate`, and `comptime_applied`.
+  - Other sites: `param_lists.rs` (`param_read`, `value_scope`, `pack_scope`,
+    `self_pack`), `annotations.rs`, `origins/binders.rs` (`origin_projection`,
+    `origin_generator`), and `origins/construct.rs` (`mutability_binder_named`,
+    `mutability_binder_read`, which convert what a scope holds).
+  - `interface.rs` writes a struct's members and an alias's body as package
+    rows. They become `ParamKey`s of the package's type section, and
+    `PACKAGE_FORMAT` goes up by one.
+  - `mojito-dialect` still needs public forms of the infix constructors,
+    `bool_of_i1` and its inverse, `scalar_from_storage`, and `typed_constant`.
+  - Done when no scope or declaration table holds a `ParamExpr`, and
+    `constraints.rs` and `annotations.rs` do not name it.
+  - Depends on R3776 (W7.18b).
+  - Model: Opus, Planned.
+
+- [ ] **R3778 The checker applies, reflects, and records `ParamExpr`s**
+
+  Slice W7.18d of `docs/pliron-backend-pivot-plan.md`.
+  - Sites in `comptime_validation.rs`: its 107 mentions, most of them the
+    compile-time call (`own_parameter_arguments`, `folded_builtin_call`,
+    `implicit_parameter_application`) and what a body records.
+  - Sites in `type_resolution.rs`: the literal and `SIMD` slots, and
+    `simd_length_of_lanes` in `converted_member_argument`.
+  - `reflection.rs` answers through `QueryEvaluationContext::reflection`.
+  - Sites in `builtin_fold.rs`: `folded_statements`, `bind_struct_slots`,
+    `builtin_value`, and `builtin_operand`.
+  - Sites in `method_calls/`: `atomic_ops.rs`, `llvm_intrinsic.rs`, `mlir_op.rs`,
+    `pointer_ops.rs`, `pop_array_ops.rs`, and `pop_ops.rs`.
+  - Smaller sites: `indexing.rs`, `inference.rs`, `initializer_list.rs`,
+    `member_object_memo.rs`, `operators.rs`, `patterns.rs`, `statements.rs`,
+    `comptime_iteration.rs`, `body_carry.rs`, `origins/actuals.rs`
+    (`record_param_read`), and `origins/clause.rs` (`cast_mutability`).
+  - Sites in `checker.rs`: `shape`, `value_argument`, `constant_argument`,
+    `value_type`, `is_value_of`, and `param_context`, which goes.
+  - A fact that still holds a `ParamExpr` (R3585) is converted where it is
+    recorded.
+  - Done when no file of `mojito-checker` names `ParamExpr`, `ParamContext`, or
+    `MetaTy`, or `param_expr`'s `ParamKind`, but to convert a fact or a lowered
+    declaration.
+  - Depends on R3777 (W7.18c).
   - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
@@ -1493,7 +1574,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Sites: the checker's 268 mentions and those of `mojito-comptime`, which
     gains the checker's edge to the dialects.
   - Done when neither crate names `CtValue`.
-  - Depends on R3583 (W7.18).
+  - Depends on R3778 (W7.18d).
   - Model: Opus, Not Planned.
 
 - [ ] **R3585 The emitter imports the parameters, values, and origins the
@@ -1526,6 +1607,8 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     table, since a handle's printer reads the struct's row
     (`Checker::printer`).
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
+    `ParamId` and `ParamRef` are left too: they name a parameter, and the
+    checker and the dialects both read them.
   - Done when a type, a parameter, a value, and an origin each have one form.
   - Depends on R3585 (W7.20), R3761 (W7.14c), R3766.
   - Model: Opus, Not Planned.
@@ -12614,6 +12697,22 @@ below is a candidate port toward Mojo's shape, and a port is preferred over any
 new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
+
+- [ ] **R3779 A use's origins are put into a type apart from its types and
+  values, where upstream binds all three in one evaluator**
+
+  Upstream's `InferenceState` holds what a use solved for each kind of parameter.
+  Mojito's `Solutions` (`checker/generics/replace.rs`) holds the types and the
+  values.
+  - The origins go in first, by `bind_struct_origins` (`checker/generics.rs`) and
+    `replace_struct_origins` (`checker/origins/subst.rs`). They stay apart because
+    `OriginBindings` also infers how mutable each origin is.
+  - Lever: `DeclaredParams::bind_origins` puts an application's origins in the
+    evaluator, as `struct_member_at` does. Do the same where a solve ends.
+  - No program's output should change.
+  - Found while landing R3583 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3737 A function type keeps its argument list past `lower-lit`, where
   upstream's `LowerLIT` drops it**

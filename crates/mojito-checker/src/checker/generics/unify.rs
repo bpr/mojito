@@ -2,27 +2,28 @@
 //! upstream unifies the type an argument is declared with against the one it
 //! has.
 //!
-//! Both walks read the dialects' types. A type parameter binds one of them,
-//! and a value parameter the `ParamExpr` the callers hold, through the check's
-//! [`Seam`].
+//! Both walks read the dialects' types, and bind a parameter by its identity: a
+//! type one to a type, and a value one to an attribute.
 
-use super::{SolvedTypes, solve_applied_args};
+use super::{SolvedTypes, SolvedValues, solve_applied_args};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
 use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::argument::argument_key;
+use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::LiteralKind;
-use mojito_dialect::kgen::param::list::type_list;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
+use mojito_dialect::kgen::param::list::{known_types, type_list};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, operator};
 use mojito_dialect::kgen::types::{
     FuncType, NeverType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
     SimdType, SimdWidthSlot, VariantType,
 };
+use mojito_dialect::lit::application::{address_space_key, dtype_key, width_key};
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::type_facts::environment_coerces;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
-use mojito_types::types::{address_space_value, dtype_value, simd_length_value};
 use pliron::printable::Printable;
 
 /// What a type parameter binds when an argument of the type it is given
@@ -252,11 +253,10 @@ impl TypeSolver<'_, '_> {
     }
 }
 
-/// The walk that solves value parameters, by name. The first solution of each
-/// stands.
+/// The walk that solves value parameters. The first solution of each stands.
 pub(in crate::checker) struct ValueSolver<'a, 'c> {
-    pub seam: &'a Seam<'c>,
-    pub out: &'a mut HashMap<String, ParamExpr>,
+    pub ctx: &'c Context,
+    pub out: &'a mut SolvedValues,
 }
 
 impl ValueSolver<'_, '_> {
@@ -265,8 +265,8 @@ impl ValueSolver<'_, '_> {
     /// `Array[Int, 3]` solves `length = 3`).
     ///
     /// Two types of different shapes solve nothing, as for [`TypeSolver`].
-    pub fn solve(&mut self, pattern: AstType, actual: AstType) -> Result<(), String> {
-        let ctx = self.seam.ctx();
+    pub fn solve(&mut self, pattern: AstType, actual: AstType) {
+        let ctx = self.ctx;
         // `!kgen.simd` storage solves its slots as the vector it stores, but
         // only from a slot a binder spells (`!kgen.simd<width._mlir_value,
         // dtype._mlir_value>` in a body generic over them), as the pin's
@@ -278,7 +278,7 @@ impl ValueSolver<'_, '_> {
         if let Some((pattern, actual)) = pair::<SimdType>(ctx, pattern, actual) {
             let holds_addresses = |vector: &SimdType| vector.dtype == SimdDtypeSlot::Address;
             if holds_addresses(&pattern) != holds_addresses(&actual) {
-                return Ok(());
+                return;
             }
             let reads = |key: ParamKey| read_binder(ctx, key).is_some();
             let dtype = matches!(actual.dtype, SimdDtypeSlot::Expr(key) if reads(key));
@@ -300,15 +300,14 @@ impl ValueSolver<'_, '_> {
             }
         }
         if let Some(slot) = pattern.literal_slot(ctx, LiteralKind::Float)
-            && actual.is_int_literal(ctx)
+            && let Some(literal) = actual.literal_slot(ctx, LiteralKind::Int)
         {
             if let Some(binder) = read_binder(ctx, slot)
-                && let Some(value) =
-                    mojito_types::types::int_literal_as_float(&self.seam.ty(actual)?)
+                && let Ok(value) = operator::get(ctx, ParamOp::IntToFloatLiteral, &[literal])
             {
-                self.bind(binder, ParamContext::shared().argument_node(value));
+                self.bind(binder, value);
             }
-            return Ok(());
+            return;
         }
         if let Some(pattern) = pattern.simd(ctx) {
             // A `Bool` is no SIMD but converts into `Scalar[DType.bool]`, so it
@@ -321,9 +320,10 @@ impl ValueSolver<'_, '_> {
                 );
                 return self.vectors(&pattern, Some(&dtype), Some(&width));
             }
-            return actual.simd_slots(ctx).map_or(Ok(()), |actual| {
-                self.vectors(&pattern, Some(&actual.dtype), Some(&actual.width))
-            });
+            if let Some(actual) = actual.simd_slots(ctx) {
+                self.vectors(&pattern, Some(&actual.dtype), Some(&actual.width));
+            }
+            return;
         }
         // An address space is an argument of its own (`Pointer[T, _,
         // address_space=a]`), and the pointees solve as types do.
@@ -335,8 +335,8 @@ impl ValueSolver<'_, '_> {
         {
             if let PayloadAddressSpace::Expr(key) = space
                 && let Some(binder) = read_binder(ctx, key)
+                && let Some(space) = address_space_key(ctx, &actual_space)
             {
-                let space = self.address_space(&actual_space)?;
                 self.bind(binder, space);
             }
             return self.solve(element, actual_element);
@@ -345,18 +345,12 @@ impl ValueSolver<'_, '_> {
             return self.applications(&pattern, &applied, actual);
         }
         if let Some(reference) = pattern.dyn_cast::<RefType>(ctx) {
-            return self.solve(AstType(reference.referent), actual);
+            self.solve(AstType(reference.referent), actual);
         }
-        Ok(())
     }
 
-    fn applications(
-        &mut self,
-        pattern: &StructType,
-        applied: &StructType,
-        actual: AstType,
-    ) -> Result<(), String> {
-        let ctx = self.seam.ctx();
+    fn applications(&mut self, pattern: &StructType, applied: &StructType, actual: AstType) {
+        let ctx = self.ctx;
         // A spread of a pack that is still a parameter (`Tuple[*Self.Ts]`
         // against `Tuple[Int, Bool]`, the fieldwise constructor of a variadic
         // struct) binds the pack to the actual's whole element list, whether
@@ -368,15 +362,13 @@ impl ValueSolver<'_, '_> {
             && (pattern.symbol == applied.symbol
                 || (is_tuple && actual.tuple_elements(ctx).is_some()))
         {
-            if let Some(elements) = self.element_list(applied, actual, is_tuple)? {
-                self.out
-                    .entry(pack.trim_start_matches('*').to_string())
-                    .or_insert(elements);
+            if let Some(elements) = self.element_list(applied, actual, is_tuple) {
+                self.bind(&pack, elements);
             }
-            return Ok(());
+            return;
         }
         if pattern.symbol != applied.symbol || pattern.args.len() != applied.args.len() {
-            return Ok(());
+            return;
         }
         for arguments in pattern.args.iter().zip(&applied.args) {
             match arguments {
@@ -385,19 +377,17 @@ impl ValueSolver<'_, '_> {
                 // substituted signature compares canonically later.
                 (PayloadTyArg::Val(pattern), PayloadTyArg::Val(actual)) => {
                     if let Some(binder) = read_binder(ctx, *pattern) {
-                        let value = self.seam.param(*actual)?;
-                        self.bind(binder, value);
+                        self.bind(binder, *actual);
                     } else {
-                        self.applied(*pattern, *actual)?;
+                        self.applied(*pattern, *actual);
                     }
                 }
                 (PayloadTyArg::Ty(pattern), PayloadTyArg::Ty(actual)) => {
-                    self.solve(AstType(*pattern), AstType(*actual))?;
+                    self.solve(AstType(*pattern), AstType(*actual));
                 }
                 _ => {}
             }
         }
-        Ok(())
     }
 
     /// The element list `applied`, the application `actual` is, binds a pack
@@ -408,27 +398,22 @@ impl ValueSolver<'_, '_> {
         applied: &StructType,
         actual: AstType,
         is_tuple: bool,
-    ) -> Result<Option<ParamExpr>, String> {
-        let ctx = self.seam.ctx();
-        if let [PayloadTyArg::Val(list)] = applied.args.as_slice() {
-            let list = self.seam.param(*list)?;
-            if list.type_list_elements().is_some() {
-                return Ok(Some(list));
-            }
+    ) -> Option<ParamKey> {
+        let ctx = self.ctx;
+        if let [PayloadTyArg::Val(list)] = applied.args.as_slice()
+            && known_types(ctx, *list, None).is_some()
+        {
+            return Some(*list);
         }
         let elements = if is_tuple {
             actual.tuple_elements(ctx)
         } else {
             applied.args.iter().map(type_argument).collect()
         };
-        elements
-            .map(|elements| {
-                let elements: Vec<TypeHandle> = elements.into_iter().map(|ty| ty.0).collect();
-                self.seam
-                    .param(type_list(ctx, &elements))
-                    .map(|list| ParamContext::shared().argument_node(list))
-            })
-            .transpose()
+        elements.map(|elements| {
+            let elements: Vec<TypeHandle> = elements.into_iter().map(|ty| ty.0).collect();
+            type_list(ctx, &elements)
+        })
     }
 
     /// Solve the `dtype` and `length` binders of a vector's slots from an
@@ -443,73 +428,47 @@ impl ValueSolver<'_, '_> {
         pattern: &SimdType,
         dtype: Option<&SimdDtypeSlot>,
         width: Option<&SimdWidthSlot>,
-    ) -> Result<(), String> {
-        let ctx = self.seam.ctx();
-        let context = ParamContext::shared();
+    ) {
+        let ctx = self.ctx;
         if let SimdDtypeSlot::Expr(key) = pattern.dtype
             && let Some(binder) = read_binder(ctx, key)
+            && let Some(value) = dtype.and_then(|dtype| dtype_key(ctx, dtype))
         {
-            let value = match dtype {
-                Some(SimdDtypeSlot::Known(dtype)) => {
-                    Some(context.value_argument(dtype_value(dtype.0)))
-                }
-                Some(SimdDtypeSlot::Expr(key)) => {
-                    Some(context.argument_node(self.seam.param(*key)?))
-                }
-                Some(SimdDtypeSlot::Address) | None => None,
-            };
-            if let Some(value) = value {
-                self.bind(binder, value);
-            }
+            self.bind(binder, value);
         }
         let (SimdWidthSlot::Expr(length), Some(width)) = (&pattern.width, width) else {
-            return Ok(());
+            return;
         };
         if let Some(binder) = read_binder(ctx, *length) {
-            let value = match width {
-                SimdWidthSlot::Known(count) => context.value_argument(simd_length_value(*count)),
-                SimdWidthSlot::Expr(key) => context.argument_node(self.seam.param(*key)?),
-            };
-            self.bind(binder, value);
+            if let Some(value) = width_key(ctx, width) {
+                self.bind(binder, value);
+            }
         } else if let SimdWidthSlot::Expr(actual) = width {
-            self.applied(*length, *actual)?;
+            self.applied(*length, *actual);
         }
-        Ok(())
     }
 
-    fn literals(&mut self, pattern: ParamKey, actual: ParamKey) -> Result<(), String> {
-        let Some(binder) = read_binder(self.seam.ctx(), pattern) else {
+    fn literals(&mut self, pattern: ParamKey, actual: ParamKey) {
+        let Some(binder) = read_binder(self.ctx, pattern) else {
             return self.applied(pattern, actual);
         };
-        if let Some(value) = self.seam.bound_value(&PayloadTyArg::Val(actual)) {
-            self.bind(binder, value);
+        if !holds_place(self.ctx, actual) {
+            self.bind(binder, actual);
         }
-        Ok(())
     }
 
     /// Solve the arguments of one function's application from another's
     /// ([`solve_applied_args`]), when neither is a constant.
-    fn applied(&mut self, pattern: ParamKey, actual: ParamKey) -> Result<(), String> {
-        let constant = |key: ParamKey| key.get(self.seam.ctx()).node.as_constant().is_some();
-        if constant(pattern) || constant(actual) {
-            return Ok(());
+    fn applied(&mut self, pattern: ParamKey, actual: ParamKey) {
+        let constant = |key: ParamKey| key.get(self.ctx).node.as_constant().is_some();
+        if !constant(pattern) && !constant(actual) {
+            solve_applied_args(self.ctx, pattern, actual, self.out);
         }
-        let (pattern, actual) = (self.seam.param(pattern)?, self.seam.param(actual)?);
-        solve_applied_args(self.seam, &pattern, &actual, self.out)
     }
 
-    fn address_space(&self, space: &PayloadAddressSpace) -> Result<ParamExpr, String> {
-        let context = ParamContext::shared();
-        Ok(match space {
-            PayloadAddressSpace::Known(space) => {
-                context.value_argument(address_space_value(*space))
-            }
-            PayloadAddressSpace::Expr(key) => context.argument_node(self.seam.param(*key)?),
-        })
-    }
-
-    fn bind(&mut self, binder: &PayloadBinder, value: ParamExpr) {
-        self.out.entry(binder.name.clone()).or_insert(value);
+    fn bind(&mut self, binder: &PayloadBinder, value: ParamKey) {
+        self.out
+            .bind_open(binder.param_id(), argument_key(self.ctx, value));
     }
 }
 
@@ -532,16 +491,15 @@ impl Checker<'_> {
     }
 }
 
-/// Solve the value parameters `pattern` names from `actual`, by name
+/// Solve the value parameters `pattern` names from `actual`
 /// ([`ValueSolver::solve`]).
 pub(in crate::checker) fn solve_value_args(
-    seam: &Seam<'_>,
+    ctx: &Context,
     pattern: AstType,
     actual: AstType,
-    out: &mut HashMap<String, ParamExpr>,
+    out: &mut SolvedValues,
 ) {
-    // Every part of a type the dialects have has its `Ty`.
-    let _ = ValueSolver { seam, out }.solve(pattern, actual);
+    ValueSolver { ctx, out }.solve(pattern, actual);
 }
 
 /// `result`, with what [`Seam`] refused reported as the check's own fault: a
@@ -573,10 +531,10 @@ const fn type_argument(argument: &PayloadTyArg) -> Option<AstType> {
     }
 }
 
-/// The name of the pack `args` spreads as its one argument (`*Ts`).
-fn spread_argument(ctx: &Context, args: &[PayloadTyArg]) -> Option<String> {
+/// The pack `args` spreads as its one argument (`*Ts`), by its list's identity.
+fn spread_argument(ctx: &Context, args: &[PayloadTyArg]) -> Option<PayloadBinder> {
     let [PayloadTyArg::Ty(pack)] = args else {
         return None;
     };
-    AstType(*pack).pack_binder(ctx).map(|binder| binder.name)
+    AstType(*pack).pack_binder(ctx)
 }

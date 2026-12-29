@@ -282,7 +282,7 @@ impl Checker<'_> {
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
-            let at_receiver = self.method_decls_at_receiver(sig, info, targs)?;
+            let at_receiver = self.method_decls_at_receiver(sig, info, targs);
             let instantiate = move || {
                 self.instantiate_method_generics(
                     &format!("{sname}.{method}"),

@@ -405,12 +405,12 @@ pub(in crate::checker) fn bind_sig_origin(
 /// name.value>` and `index` in `#lit.origin.element<o, index>`. An operand
 /// bound to a value of another type keeps its parameter.
 pub(in crate::checker) fn bind_origin_operands(
-    seam: &Seam<'_>,
+    ctx: &Context,
     origin: OriginKey,
-    bound: &mojito_types::param_expr::ParamBindings,
+    bound: &SolvedValues,
 ) -> OriginKey {
-    Replacing::new(seam.ctx(), &BoundOperands { seam, bound })
-        .origin(origin)
+    (bound.evaluator(ctx))
+        .rebound_origin(ctx, origin)
         .unwrap_or(origin)
 }
 
@@ -932,26 +932,6 @@ fn inferred_mut_argument(
     bound: Option<OriginMutSlot>,
 ) -> Option<ParamKey> {
     symbolic_cast(ctx, origin).or_else(|| bound.map(|bound| bound.argument(ctx)))
-}
-
-/// [`bind_origin_operands`]'s replacement.
-struct BoundOperands<'a, 'c> {
-    seam: &'a Seam<'c>,
-    bound: &'a mojito_types::param_expr::ParamBindings,
-}
-
-impl ParameterReplacer for BoundOperands<'_, '_> {
-    fn try_replace_param(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        let operand = self.seam.param(key).map_err(ParamError::Unsupported)?;
-        let replaced = ParamContext::shared().replace(&operand, self.bound)?;
-        (self.seam.key(&replaced))
-            .map(Some)
-            .map_err(ParamError::Unsupported)
-    }
 }
 
 /// [`replace_struct_origins`]'s replacement.

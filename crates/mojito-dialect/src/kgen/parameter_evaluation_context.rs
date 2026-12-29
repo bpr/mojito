@@ -13,7 +13,7 @@
 //!   (`4 // 2`) its value.
 //! - [`QueryEvaluationContext`] answers the queries only a phase that knows
 //!   the program's declarations can. The elaborator answers from the
-//!   ops, and the checker is to ask it from R3583.
+//!   ops, and the checker is to ask it from R3776.
 //!
 //! `mojito_types::param_expr::ParamContext::{answer_reflections,
 //! answer_conformances, answer_propositions, answer_type_conformances,

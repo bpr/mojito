@@ -92,8 +92,8 @@ use mojito_types::param_expr::{
     ParamOp, ParamRef, UNBOUND_BINDER_PREFIX,
 };
 use mojito_types::types::{
-    CallableDefault, ConstraintOperand, GenericConstraint, SimdDtype, SimdWidth, Ty, array_element,
-    array_type, contains_infer, dict_elements, list_element, simd_slots, tuple_elements,
+    ConstraintOperand, GenericConstraint, SimdDtype, SimdWidth, Ty, array_element, array_type,
+    contains_infer, dict_elements, list_element, simd_slots, tuple_elements,
     tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
@@ -1739,7 +1739,7 @@ impl<'c> Checker<'c> {
             return Ok(None);
         };
         Ok(Some(mojito_checked::checked::ConversionMaterialization {
-            instantiated_args: self.conversion_instantiation(&selected, None)?,
+            instantiated_args: self.conversion_instantiation(&selected, None),
             constructor: selected.target,
             ty: to,
             reads: !selected.consumes_source,
@@ -2199,7 +2199,10 @@ impl<'c> Checker<'c> {
         params: &DeclaredParams<'_>,
         arguments: &[PayloadTyArg],
     ) -> Result<(), TypeError> {
-        let subst = SolvedTypes::of_instance(self.ctx, params, arguments);
+        // A contract naming the call's value arguments (`def[w:
+        // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
+        // binders stay its own.
+        let solved = Solutions::of_instance(self.ctx, params, arguments);
         for (param, argument) in params.aligned(arguments) {
             let DeclExtra::Type {
                 callable_bound: OptionalType::Some(bound),
@@ -2215,13 +2218,7 @@ impl<'c> Checker<'c> {
                     name.trim_start_matches('*')
                 )));
             };
-            let contract = subst.rebound_type(self.ctx, AstType(*bound));
-            // A contract naming the call's value arguments (`def[w:
-            // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
-            // binders stay its own.
-            let mut bindings = mojito_types::param_expr::ParamBindings::new();
-            bind_value_arguments(&self.seam, &mut bindings, params, arguments);
-            let contract = resolve_values(&self.seam, contract, &bindings).unwrap_or(contract);
+            let contract = solved.rebound_type(self.ctx, AstType(*bound));
             // A member read the substitution closed (`InnerIteratorType.
             // Element` at `_ListIter[Int, o]`) is the type it reads.
             let contract = self.resolve_assoc_ty(contract);
@@ -2414,7 +2411,7 @@ impl<'c> Checker<'c> {
         else {
             return Ok(None);
         };
-        let instantiated_args = self.conversion_instantiation(&materialize, None)?;
+        let instantiated_args = self.conversion_instantiation(&materialize, None);
         Ok(Some(SelectedConversion {
             materialization: Some(mojito_checked::checked::ConversionMaterialization {
                 constructor: materialize.target,
@@ -2441,18 +2438,18 @@ impl<'c> Checker<'c> {
         &self,
         selected: &SelectedConversion,
         source: Option<&Expr>,
-    ) -> Result<Vec<PayloadTyArg>, TypeError> {
+    ) -> Vec<PayloadTyArg> {
         let constructed = selected.constructed;
         let Some(applied) = (constructed.dyn_cast::<StructType>(self.ctx))
             .filter(|_| !constructed.is_pointer(self.ctx))
         else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let Some(info) = self.structs.get(applied.symbol.as_str()).filter(|_| {
             mojito_symbol::symbol::lifecycle_constructor(&selected.target)
                 .is_some_and(|(_, method)| method == "__init__")
         }) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let constructed = match (selected.borrowed_origin, source) {
             (Some(id), Some(source)) => match self.reference_argument(source) {
@@ -2461,13 +2458,13 @@ impl<'c> Checker<'c> {
                     constructed,
                     (id, origin),
                     lent.as_ref(),
-                )?,
+                ),
                 None => constructed,
             },
             _ => constructed,
         };
         let Some(applied) = constructed.dyn_cast::<StructType>(self.ctx) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let params = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &params);
@@ -2484,7 +2481,7 @@ impl<'c> Checker<'c> {
             constructed,
             (&selected.own_params, &selected.own_origins),
             &solved,
-        )?;
+        );
         let own = selected.own_params.generator(self.ctx);
         let own = DeclaredParams::new(self.ctx, &own);
         for (param, argument) in (declared.params().iter())
@@ -2497,10 +2494,10 @@ impl<'c> Checker<'c> {
                     .iter()
                     .find(|(id, _)| *id == param.param_id())
             {
-                *argument = self.value_argument(value)?;
+                *argument = PayloadTyArg::value(self.ctx, *value);
             }
         }
-        Ok(instantiated)
+        instantiated
     }
 
     /// `instance`, an instance of the struct declaring `params`, with the
@@ -2513,12 +2510,12 @@ impl<'c> Checker<'c> {
         instance: AstType,
         (id, origin): (OriginParamId, OriginKey),
         lent: Option<&OriginMutSlot>,
-    ) -> Result<AstType, TypeError> {
+    ) -> AstType {
         let ctx = self.ctx;
         let Some(applied) = (instance.dyn_cast::<StructType>(ctx))
             .filter(|applied| applied.args.len() == params.len(ctx))
         else {
-            return Ok(instance);
+            return instance;
         };
         let params = params.generator(ctx);
         let params = DeclaredParams::new(ctx, &params);
@@ -2531,18 +2528,18 @@ impl<'c> Checker<'c> {
                     if param_lists::origin_number(param) == Some(id)
                         && *held.get(ctx) == OriginPayload::Unbound =>
                 {
-                    Ok(param.origin_argument(ctx, origin))
+                    param.origin_argument(ctx, origin)
                 }
                 argument if is_open(ctx, argument) && governing == Some(param.id()) => {
-                    let meta = self.binder_meta(param)?;
-                    self.value_argument(&self.origin_mutability_slot(meta, origin, lent))
+                    let slot = self.origin_mutability_slot(param.value_type(ctx), origin, lent);
+                    PayloadTyArg::value(ctx, slot)
                 }
-                argument => Ok(argument.clone()),
+                argument => argument.clone(),
             })
-            .collect::<Result<Vec<_>, TypeError>>()?;
+            .collect::<Vec<_>>();
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         params.place_raw_origins(&mut arguments);
-        Ok(AstType(application(ctx, &applied.symbol, arguments)))
+        AstType(application(ctx, &applied.symbol, arguments))
     }
 
     /// The instance the converting constructor `sig` of `name` builds
@@ -2558,11 +2555,11 @@ impl<'c> Checker<'c> {
         sig: &MethodSig,
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: AstType,
-    ) -> Result<AstType, TypeError> {
+    ) -> AstType {
         let ctx = self.ctx;
         let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
         else {
-            return Ok(to);
+            return to;
         };
         let arguments = |ty: AstType| Some(ty.dyn_cast::<StructType>(ctx)?.args.clone());
         let (Some(refinement), Some(binders), Some(target)) = (
@@ -2570,10 +2567,10 @@ impl<'c> Checker<'c> {
             arguments(instance),
             arguments(to),
         ) else {
-            return Ok(to);
+            return to;
         };
         if refinement.len() != target.len() || binders.len() != target.len() {
-            return Ok(to);
+            return to;
         }
         let mut arguments: Vec<PayloadTyArg> = refinement
             .iter()
@@ -2602,13 +2599,13 @@ impl<'c> Checker<'c> {
                 .zip(&mut arguments)
             {
                 if is_open(ctx, argument) && param.is_mutability {
-                    let meta = self.binder_meta(param)?;
-                    let value = self.origin_mutability_slot(meta, origin, Some(&lent));
-                    *argument = self.value_argument(&value)?;
+                    let ty = param.value_type(ctx);
+                    let value = self.origin_mutability_slot(ty, origin, Some(&lent));
+                    *argument = PayloadTyArg::value(ctx, value);
                 }
             }
         }
-        Ok(self.applied(name, arguments))
+        self.applied(name, arguments)
     }
 
     /// `origin` with each origin binder `origins` binds bound to what a
@@ -2704,10 +2701,9 @@ impl<'c> Checker<'c> {
         if args.len() < params.arguments_params().count() {
             return Ok(None);
         }
-        let subst = SolvedTypes::of_instance(self.ctx, &params, args);
         // The value binders (`SIMD`'s `dtype` and `length`) bind too, so a
         // parameter spelled over them (`Scalar[Self.dtype]`) is the target's.
-        let bindings = held(application_bindings(&self.seam, &params, args))?;
+        let solved = Solutions::of_instance(self.ctx, &params, args);
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(None);
         };
@@ -2738,13 +2734,8 @@ impl<'c> Checker<'c> {
                     })
             })
             .filter_map(|sig| {
-                let (parameter, own_arguments, own_origins) = self
-                    .conversion_constructor_parameter(
-                        name,
-                        sig,
-                        (&subst, &bindings),
-                        (from, source),
-                    )?;
+                let (parameter, own_arguments, own_origins) =
+                    self.conversion_constructor_parameter(name, sig, &solved, (from, source))?;
                 // The constructor's own origin binders are solved from the
                 // source (`other: V[T, src]`), and a refined `out self`
                 // naming them (`V[T, ImmOrigin(src)]`) must then be `to`.
@@ -2770,12 +2761,11 @@ impl<'c> Checker<'c> {
                 if judged && !self.solved_refinement_is(name, sig, &origins, to) {
                     return None;
                 }
-                let own_mutabilities =
-                    self.own_origin_mutabilities(&sig.declared, &origins).ok()?;
+                let own_mutabilities = self.own_origin_mutabilities(&sig.declared, &origins);
                 let own_origins = origins::declared_origin_binders(self.ctx, &sig.declared)
                     .filter_map(|id| Some((id, origins.tail(self.ctx, id)?)))
                     .collect::<HashMap<_, _>>();
-                let constructed = self.conversion_constructed(name, sig, &origins, to).ok()?;
+                let constructed = self.conversion_constructed(name, sig, &origins, to);
                 // The capability a source place lends a `ref[o]` parameter
                 // over an own binder, which the borrow takes.
                 let lent_mutable = source
@@ -2956,7 +2946,7 @@ impl<'c> Checker<'c> {
         // A constructor restates its struct's parameters, so the conversion
         // passes the constructed instance's binder prefix, then the
         // constructor's own arguments, as any construction does.
-        let instantiation = self.conversion_instantiation(&selected, Some(expression))?;
+        let instantiation = self.conversion_instantiation(&selected, Some(expression));
         let SelectedConversion {
             target,
             source_borrow,
@@ -3719,9 +3709,8 @@ impl MethodSig {
     ) -> Result<origins::CallReferences, TypeError> {
         let params = params.generator(seam.ctx());
         let params = DeclaredParams::new(seam.ctx(), &params);
-        let mut operands = mojito_types::param_expr::ParamBindings::new();
-        param_lists::bind_value_arguments(seam, &mut operands, &params, arguments);
-        Ok(self.references(seam)?.with_operands(seam, &operands))
+        let operands = SolvedValues::of_instance(seam.ctx(), &params, arguments);
+        Ok(self.references(seam)?.with_operands(seam.ctx(), &operands))
     }
 
     /// The type of the regular argument at `index` when it is a `ref` one.
@@ -4647,7 +4636,7 @@ struct SelectedConversion {
     own_params: TableParams,
     /// The value each of the constructor's own origin `mut=` binders takes
     /// from the origin the source binds it to.
-    own_mutabilities: Vec<(ParamId, ParamExpr)>,
+    own_mutabilities: Vec<(ParamId, ParamKey)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
     own_origins: HashMap<OriginParamId, OriginKey>,
@@ -5333,14 +5322,14 @@ impl MethodInstantiation {
         sig: &MethodSig,
         receiver: Option<(&TableParams, &[PayloadTyArg])>,
     ) -> Result<origins::CallReferences, TypeError> {
-        let mut operands = mojito_types::param_expr::ParamBindings::new();
+        let mut operands = SolvedValues::default();
         for (params, arguments) in receiver
             .into_iter()
             .chain([(&sig.declared, &*self.declared)])
         {
             let params = params.generator(checker.ctx);
             let declared = DeclaredParams::new(checker.ctx, &params);
-            param_lists::bind_value_arguments(&checker.seam, &mut operands, &declared, arguments);
+            operands.extend(SolvedValues::of_instance(checker.ctx, &declared, arguments));
         }
         let bracket = |id| {
             let bound = self.bracket_origins.get(&id);
@@ -5360,7 +5349,7 @@ impl MethodInstantiation {
                     None => Ok(references),
                 }
             });
-        Ok(held(references)?.with_operands(seam, &operands))
+        Ok(held(references)?.with_operands(checker.ctx, &operands))
     }
 
     /// `contract`, the accesses the method declares, with the binders of
@@ -5491,7 +5480,7 @@ mod iteration;
 mod type_resolution;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
-    DependentValues, ExplicitTypes, T_PARAMS, bracket_attribute,
+    ExplicitTypes, T_PARAMS, bracket_attribute,
 };
 
 mod constraints;

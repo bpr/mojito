@@ -353,3 +353,17 @@ def of_tuple[p: Tuple[Int, Closed]]():
 # CHECK-NEXT: hlcf.return
 def closed_aggregate():
     of_tuple[(1, Closed(8))]()
+
+
+def of_trait[Tr: type_of(AnyType) = Movable]() -> Int:
+    return 3
+
+
+# A trait argument is of its parameter's type, whether the call spells it or
+# the default gives it, so the two calls name one instance.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "trait_default"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(<lit.meta <lit.trait <"AnyType">> | Constant(Trait["Movable"])>)] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(<lit.meta <lit.trait <"AnyType">> | Constant(Trait["Movable"])>)] : kgen.generator
+def trait_default():
+    print(of_trait())
+    print(of_trait[Movable]())

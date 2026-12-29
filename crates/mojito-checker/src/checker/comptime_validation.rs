@@ -14,6 +14,7 @@ use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, SimdDtypeSlot, SimdWidthSlot, StringType,
@@ -2606,22 +2607,12 @@ impl Checker<'_> {
         let own_params = conversion.own_params.generator(self.ctx);
         let own_params = DeclaredParams::new(self.ctx, &own_params);
         let Some((params, own_arguments)) =
-            conversion_own_arguments(&self.seam, &conversion, &own_params)
+            conversion_own_arguments(self.ctx, &conversion, &own_params)
         else {
             return Ok(None);
         };
-        let own = (!own_arguments.is_empty()).then(|| {
-            (
-                SolvedTypes::of_instance(self.ctx, &params, &own_arguments),
-                DependentValues::own(&self.seam, &params, &own_arguments),
-            )
-        });
-        let resolve = |declared: AstType| match &own {
-            Some((subst, values)) => self
-                .resolve_dependent_ty(subst.rebound_type(self.ctx, declared), values)
-                .ok(),
-            None => Some(declared),
-        };
+        let own = Solutions::of_application(self.ctx, &params, &own_arguments);
+        let resolve = |declared: AstType| own.resolved_type(self.ctx, declared).ok();
         let Some(argument) = resolve(conversion.parameter).and_then(argument) else {
             return Ok(None);
         };
@@ -2647,21 +2638,19 @@ impl Checker<'_> {
                         conversion.constructed,
                         (id, origin),
                         Some(&OriginMutSlot::Known(false)),
-                    )?
+                    )
                 }
                 None => slot,
             },
             None => slot,
         };
-        let mut arguments = match &own {
-            Some(_) => {
-                let Some(own) = self.own_parameter_arguments(&params, &own_arguments, resolve)
-                else {
-                    return Ok(None);
-                };
-                own
-            }
-            None => Vec::new(),
+        let own = if own_arguments.is_empty() {
+            Some(Vec::new())
+        } else {
+            self.own_parameter_arguments(&params, &own_arguments, resolve)
+        };
+        let Some(mut arguments) = own else {
+            return Ok(None);
         };
         arguments.push(argument);
         Ok(self.selected_call(Selected {
@@ -3194,12 +3183,8 @@ impl Checker<'_> {
                 self.substitute_at(ty, info, instance_args)
             })
         };
-        let subst = SolvedTypes::of_instance(self.ctx, &params, &own);
-        let values = DependentValues::own(&self.seam, &params, &own);
-        let resolve = |ty: AstType| {
-            self.resolve_dependent_ty(subst.rebound_type(self.ctx, at_owner(ty)), &values)
-                .ok()
-        };
+        let solved = Solutions::of_application(self.ctx, &params, &own);
+        let resolve = |ty: AstType| solved.resolved_type(self.ctx, at_owner(ty)).ok();
         let mut arguments = self.own_parameter_arguments(&params, &own, resolve)?;
         if let Some(receiver) = receiver {
             arguments.push(if contract.receiver_requires_place {
@@ -3550,11 +3535,11 @@ impl Checker<'_> {
         let Some(bound) = self.refined_self_binding(name, &params, refined, ty) else {
             return Some(Err(()));
         };
-        let values = DependentValues::own(&self.seam, &params, &bound.arguments);
-        let resolve = |ty: AstType| {
-            self.resolve_dependent_ty(bound.subst.rebound_type(self.ctx, ty), &values)
-                .ok()
+        let solved = Solutions {
+            types: bound.subst.clone(),
+            values: SolvedValues::of_application(self.ctx, &params, &bound.arguments),
         };
+        let resolve = |ty: AstType| solved.resolved_type(self.ctx, ty).ok();
         Some(
             self.own_parameter_arguments(&params, &bound.arguments, resolve)
                 .ok_or(()),
@@ -3761,21 +3746,16 @@ impl Checker<'_> {
             self.builtin_folds.record(function);
             return BuiltinFold::Applied;
         };
-        let mut bindings = mojito_types::param_expr::ParamBindings::new();
+        let mut bindings = ParameterEvaluator::new();
         for (slot, argument) in arguments.iter().enumerate() {
             let id = super::annotations::builtin_body_binder(&function.owner, slot, "").id;
             // A `ref` slot's body reads the referent its reference holds.
-            let Ok(argument) = self.param_context.referent(argument) else {
+            let argument = (self.param_context.referent(argument).ok())
+                .and_then(|referent| self.seam.key(&referent).ok());
+            let Some(argument) = argument else {
                 return BuiltinFold::Unbound;
             };
-            // A type slot binds the type its argument's shape names, so
-            // the folded body is typed at the instance (`Int`, not `T`).
-            if let ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) =
-                argument.kind()
-            {
-                bindings.bind_type(id.clone(), ty.clone());
-            }
-            bindings.bind(id, argument);
+            bindings.set_decl_binding(&id.owner, id.slot as u64, argument);
         }
         let applied = instance
             .and_then(|instance| self.type_handle(instance).ok())
@@ -3808,14 +3788,13 @@ impl Checker<'_> {
             return BuiltinFold::Unbound;
         };
         let replaced = |expr: &ParamExpr| {
-            self.param_context
-                .replace(expr, &bindings)
-                .ok()
-                .filter(|folded| {
-                    declared.as_ref().is_none_or(|(params, instance_args)| {
-                        !self.reads_rebound_binder(folded, params, instance_args)
-                    })
-                })
+            let body = self.seam.key(expr).ok()?;
+            let folded = bindings.rebound_param(self.ctx, body).ok()?;
+            let folded = self.seam.param(folded).ok()?;
+            let rebound = declared.as_ref().is_some_and(|(params, instance_args)| {
+                self.reads_rebound_binder(&folded, params, instance_args)
+            });
+            (!rebound).then_some(folded)
         };
         let folded = match body {
             FoldedBody::Value(value) => replaced(value).and_then(|folded| match application {
@@ -7933,7 +7912,7 @@ fn nested_def_spellings(body: &[Stmt]) -> HashMap<String, usize> {
 /// declares no `mut=` parameter. `None` when a `mut=` parameter's origin is
 /// not bound.
 fn conversion_own_arguments<'g>(
-    seam: &Seam<'_>,
+    ctx: &Context,
     conversion: &super::SelectedConversion,
     own: &DeclaredParams<'g>,
 ) -> Option<(DeclaredParams<'g>, Vec<PayloadTyArg>)> {
@@ -7949,7 +7928,7 @@ fn conversion_own_arguments<'g>(
                     .own_mutabilities
                     .iter()
                     .find(|(id, _)| param.has_id(id))
-                    .and_then(|(_, value)| seam.value_argument(value).ok())
+                    .map(|(_, value)| PayloadTyArg::value(ctx, *value))
             } else {
                 solved.next().cloned()
             }

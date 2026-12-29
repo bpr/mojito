@@ -139,17 +139,39 @@ pub fn pointer_over(ctx: &Context, held: &RefType) -> Option<TypeHandle> {
 /// `SIMD[dtype, length]` of the slots `dtype` and `width`. `None` for a lane
 /// that is no `DType` value, KGEN's `address`.
 pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Option<TypeHandle> {
-    let dtype = match dtype {
-        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, *known)?,
-        SimdDtypeSlot::Expr(dtype) => *dtype,
-        SimdDtypeSlot::Address => return None,
-    };
-    let length = match width {
-        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(*lanes))?,
-        SimdWidthSlot::Expr(length) => *length,
-    };
-    let args = vec![PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)];
+    let args = vec![
+        PayloadTyArg::Val(dtype_key(ctx, dtype)?),
+        PayloadTyArg::Val(width_key(ctx, width)?),
+    ];
     Some(application(ctx, LangItem::Simd.linked(), args))
+}
+
+/// The `DType` value the slot `dtype` holds, the inverse of [`dtype_slot`].
+/// `None` for KGEN's `address`, which no `DType` is.
+pub fn dtype_key(ctx: &Context, dtype: &SimdDtypeSlot) -> Option<ParamKey> {
+    match dtype {
+        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, *known),
+        SimdDtypeSlot::Expr(dtype) => Some(*dtype),
+        SimdDtypeSlot::Address => None,
+    }
+}
+
+/// The `SIMDLength` value the slot `width` holds, the inverse of
+/// [`width_slot`].
+pub fn width_key(ctx: &Context, width: &SimdWidthSlot) -> Option<ParamKey> {
+    match width {
+        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(*lanes)),
+        SimdWidthSlot::Expr(length) => Some(*length),
+    }
+}
+
+/// The `AddressSpace` value the slot `space` holds, the inverse of
+/// [`address_space_slot`].
+pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> Option<ParamKey> {
+    match space {
+        PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(*known)),
+        PayloadAddressSpace::Expr(space) => Some(*space),
+    }
 }
 
 /// The slot holding the `DType` value `dtype`, known once it is constant.
@@ -229,10 +251,7 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
         SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, known)?,
         _ => *dtype,
     };
-    let length = match width_slot(ctx, *length).ok()? {
-        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(lanes))?,
-        SimdWidthSlot::Expr(length) => length,
-    };
+    let length = width_key(ctx, &width_slot(ctx, *length).ok()?)?;
     Some(vec![PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)])
 }
 
@@ -246,10 +265,7 @@ fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<Payload
 
 /// The arguments of the `Pointer` over the reference `held`.
 fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg>> {
-    let space = match held.address_space {
-        PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(known))?,
-        PayloadAddressSpace::Expr(space) => space,
-    };
+    let space = address_space_key(ctx, &held.address_space)?;
     let mutability = match dyn_cast::<OriginType>(ctx, held.origin.ty)?.0 {
         OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
         OriginMutSlot::Expr(read) => read,
@@ -300,3 +316,6 @@ fn dtype_constant(ctx: &Context, dtype: Dtype) -> Option<ParamKey> {
 fn closed(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
     constant_of(ctx, import_value(ctx, value).ok()?).ok()
 }
+
+#[cfg(test)]
+mod tests;

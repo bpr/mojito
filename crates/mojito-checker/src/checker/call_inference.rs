@@ -498,7 +498,7 @@ impl Checker<'_> {
         // The constructor's own parameters solved from the value (`String`'s
         // `__init__(data: StringLiteral)` binds the literal's `value`) are
         // its call's arguments, as any conversion passes them.
-        let instantiation = self.conversion_instantiation(&selected, None)?;
+        let instantiation = self.conversion_instantiation(&selected, None);
         // A view conversion already recorded at this span supersedes the
         // materialization; re-inferring the expression must not revert it.
         let mut facts = self.record_at(span);
@@ -1947,7 +1947,7 @@ impl Checker<'_> {
         let (use_params, params, variadic, ret) =
             self.bound_generic_callee(&callee, origins.as_ref(), &use_params, &list);
         let bracket = super::generics::bracket_origin_keys(explicit.origins());
-        let declared = self.declared_call_arguments(&list, &tyargs, &bracket, origins.as_ref())?;
+        let declared = self.declared_call_arguments(&list, &tyargs, &bracket, origins.as_ref());
         let CallValues { values, open } = self.call_values((&list, &declared), &tyargs);
         let resolve_type = |ty: AstType| {
             let expanded = super::generics::expand_solved_packs(self.ctx, ty, &list, &tyargs);
@@ -2001,14 +2001,13 @@ impl Checker<'_> {
             Some(origins) => Ok(origins.operand(id, self)),
             None => Ok(None),
         };
-        let mut operands = mojito_types::param_expr::ParamBindings::new();
-        {
-            let params = list.generator(self.ctx);
-            let params = DeclaredParams::new(self.ctx, &params);
-            super::param_lists::bind_value_arguments(&self.seam, &mut operands, &params, &declared);
-        }
+        let operands = SolvedValues::of_instance(
+            self.ctx,
+            &DeclaredParams::new(self.ctx, &list.generator(self.ctx)),
+            &declared,
+        );
         let references = held(CallReferences::of(self.ctx, &callee, &list, &open, &solved))?
-            .with_operands(&self.seam, &operands)
+            .with_operands(self.ctx, &operands)
             .map(&|reference| {
                 close_address_space(self.ctx, reference, &|ty| resolve_type(ty).unwrap_or(ty))
             });
@@ -2765,8 +2764,7 @@ impl Checker<'_> {
         let pattern =
             (origins.as_ref()).map_or(pattern, |origins| origins.bind(&self.seam, pattern));
         let declared =
-            (self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref()))
-                .ok()?;
+            self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
         let CallValues { values, .. } = self.call_values((&binders, &declared), &arguments);
         let expanded =
             super::generics::expand_solved_packs(self.ctx, pattern, &binders, &arguments);
@@ -3319,12 +3317,11 @@ impl Checker<'_> {
             .is_some_and(|slot| truth(self.ctx, slot) == Some(true))
             && self
                 .slot_mutability(origin, lent.as_ref())
-                .is_some_and(|lends| lends.as_bool() != Some(true))
+                .is_some_and(|lends| truth(self.ctx, lends) != Some(true))
         {
             return None;
         }
-        self.instance_with_origin(params, constructed, (id, origin), lent.as_ref())
-            .ok()
+        Some(self.instance_with_origin(params, constructed, (id, origin), lent.as_ref()))
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,

@@ -183,6 +183,11 @@ impl PayloadBinder {
         self.owner.starts_with(UNBOUND_BINDER_PREFIX)
     }
 
+    /// The declaration that owns the binder, and its slot there.
+    pub fn param_id(&self) -> ParamId {
+        ParamId::new(&self.owner, self.slot as usize)
+    }
+
     /// The binder by identity and name.
     pub fn reference(&self) -> Result<ParamRef> {
         let Ok(slot) = usize::try_from(self.slot) else {

@@ -780,8 +780,14 @@ pub fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
 }
 
 /// The constant `value` of the type `ty`.
-pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     let node = PayloadNode::Constant(value);
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The slot of the type `ty` a later argument decides, upstream's `?`.
+pub fn unsolved(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    let node = PayloadNode::Unsolved;
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 

@@ -3,28 +3,27 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
 use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, ParamType, ParamTypeBody, StructType as LiteralStructType, VariantType,
+    ParamType, ParamTypeBody, StructType as LiteralStructType, VariantType,
 };
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::OriginKey;
-use mojito_dialect::lit::types::{MetaType, RefType, StructType};
+use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::param_expr::ParamBindings;
-use mojito_types::types::TyArg;
 
 /// What inference solved each type parameter to, by its declaration.
 ///
-/// These are the bindings of upstream's `InferenceState`, which holds them in
-/// its `ParameterEvaluator`. Values and origins are solved apart, so each use
-/// puts these into an evaluator of its own.
+/// These are bindings of upstream's `InferenceState`, which holds them in its
+/// `ParameterEvaluator`. The values' are [`SolvedValues`], and [`Solutions`] is
+/// both.
 #[derive(Clone, Default)]
 pub(in crate::checker) struct SolvedTypes(HashMap<ParamId, AstType>);
 
@@ -110,10 +109,16 @@ impl SolvedTypes {
         rewritten(seam, ty, |ty| Ok(self.rebound_type(seam.ctx(), ty)))
     }
 
-    /// The evaluator that binds each solution: a pack's to the list it
-    /// spreads, any other to its type.
+    /// The evaluator that binds each solution.
     fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
         let mut evaluator = ParameterEvaluator::new();
+        self.bind_in(ctx, &mut evaluator);
+        evaluator
+    }
+
+    /// Bind each solution in `evaluator`: a pack's to the list it spreads, any
+    /// other to its type.
+    fn bind_in(&self, ctx: &Context, evaluator: &mut ParameterEvaluator<'_>) {
         for (id, ty) in self.iter() {
             let slot = id.slot as u64;
             let elements = ty.runtime_pack_elements(ctx).map(|elements| {
@@ -128,13 +133,185 @@ impl SolvedTypes {
                 None => evaluator.set_type_binding(ctx, (&*id.owner, slot), ty.0),
             }
         }
-        evaluator
     }
 }
 
 impl FromIterator<(ParamId, AstType)> for SolvedTypes {
     fn from_iter<I: IntoIterator<Item = (ParamId, AstType)>>(solutions: I) -> Self {
         Self(solutions.into_iter().collect())
+    }
+}
+
+/// What inference solved each value parameter to, by its declaration, and each
+/// type pack to its list.
+///
+/// They are the other bindings of upstream's `InferenceState`.
+#[derive(Clone, Debug, Default)]
+pub(in crate::checker) struct SolvedValues(HashMap<ParamId, ParamKey>);
+
+impl SolvedValues {
+    /// The value arguments among `arguments`, an application's of the
+    /// declaration `params` are of.
+    ///
+    /// Each is bound by its parameter's identity, so a parameter of the caller
+    /// that an argument mentions is never rebound, whatever it is called. An
+    /// argument the application leaves unsolved binds nothing, since
+    /// [`Checker::defer_mutability_reads`] answers its reads.
+    pub fn of_application(
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        (params.aligned(arguments).into_iter())
+            .filter(|(param, argument)| !param.is_visible_type_pack(ctx) && !is_open(ctx, argument))
+            .filter_map(|(param, argument)| Some((param.param_id(), argument.bound_value(ctx)?)))
+            .collect()
+    }
+
+    /// [`Self::of_application`] of a struct's instance, whose types may hold
+    /// an unsolved argument as it is.
+    pub fn of_instance(
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        (params.aligned(arguments).into_iter())
+            .filter(|(param, _)| !param.is_visible_type_pack(ctx))
+            .filter_map(|(param, argument)| Some((param.param_id(), argument.bound_value(ctx)?)))
+            .collect()
+    }
+
+    /// Bind each parameter `other` binds as it does.
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
+    /// Bind `id` to `value`, whatever it was bound to.
+    pub fn bind(&mut self, id: ParamId, value: ParamKey) {
+        self.0.insert(id, value);
+    }
+
+    /// Bind `id` to `value` unless it is already bound.
+    pub fn bind_open(&mut self, id: ParamId, value: ParamKey) {
+        self.0.entry(id).or_insert(value);
+    }
+
+    pub fn get(&self, id: &ParamId) -> Option<ParamKey> {
+        self.0.get(id).copied()
+    }
+
+    /// The value `id` is bound to, unless that only holds a value's place.
+    pub fn bound(&self, ctx: &Context, id: &ParamId) -> Option<ParamKey> {
+        self.get(id).filter(|value| !holds_place(ctx, *value))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `ty` with each reference to a solved parameter replaced by its
+    /// solution, and `ty` itself where the evaluator refuses.
+    pub fn rebound_type(&self, ctx: &Context, ty: AstType) -> AstType {
+        self.resolved_type(ctx, ty).unwrap_or(ty)
+    }
+
+    /// [`Self::rebound_type`], with what the evaluator refuses.
+    ///
+    /// # Errors
+    ///
+    /// A part the solution of a parameter in it does not fit.
+    pub fn resolved_type(&self, ctx: &Context, ty: AstType) -> Result<AstType, ParamError> {
+        if self.is_empty() {
+            return Ok(ty);
+        }
+        self.evaluator(ctx).rebound_type(ctx, ty.0).map(AstType)
+    }
+
+    /// The evaluator that binds each solution.
+    pub fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
+        let mut evaluator = ParameterEvaluator::new();
+        self.bind_in(ctx, &mut evaluator);
+        evaluator
+    }
+
+    /// Bind each solution in `evaluator`. One that only holds a value's place
+    /// binds nothing.
+    fn bind_in(&self, ctx: &Context, evaluator: &mut ParameterEvaluator<'_>) {
+        for (id, value) in &self.0 {
+            if !holds_place(ctx, *value) {
+                evaluator.set_decl_binding(&id.owner, id.slot as u64, *value);
+            }
+        }
+    }
+}
+
+impl FromIterator<(ParamId, ParamKey)> for SolvedValues {
+    fn from_iter<I: IntoIterator<Item = (ParamId, ParamKey)>>(solutions: I) -> Self {
+        Self(solutions.into_iter().collect())
+    }
+}
+
+/// What a use solved the type and the value parameters of a declaration to,
+/// upstream's `InferenceState` but for the origins, which are put in first
+/// ([`super::bind_struct_origins`]).
+#[derive(Clone, Default)]
+pub(in crate::checker) struct Solutions {
+    pub types: SolvedTypes,
+    pub values: SolvedValues,
+}
+
+impl Solutions {
+    /// The parameters `params`, a struct's, at an instance's `arguments`.
+    pub fn of_instance(
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        Self {
+            types: SolvedTypes::of_instance(ctx, params, arguments),
+            values: SolvedValues::of_instance(ctx, params, arguments),
+        }
+    }
+
+    /// The parameters `params` at the `arguments` of an application of their
+    /// declaration ([`SolvedValues::of_application`]).
+    pub fn of_application(
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> Self {
+        Self {
+            types: SolvedTypes::of_instance(ctx, params, arguments),
+            values: SolvedValues::of_application(ctx, params, arguments),
+        }
+    }
+
+    /// `ty` with each reference to a solved parameter replaced by its
+    /// solution, every one at once: a type argument may hold another
+    /// application of the declaration, whose parameters stay.
+    ///
+    /// It is `ty` itself where the evaluator refuses.
+    pub fn rebound_type(&self, ctx: &Context, ty: AstType) -> AstType {
+        self.resolved_type(ctx, ty).unwrap_or(ty)
+    }
+
+    /// [`Self::rebound_type`], with what the evaluator refuses.
+    ///
+    /// # Errors
+    ///
+    /// A part the solution of a parameter in it does not fit.
+    pub fn resolved_type(&self, ctx: &Context, ty: AstType) -> Result<AstType, ParamError> {
+        if self.types.is_empty() && self.values.is_empty() {
+            return Ok(ty);
+        }
+        self.evaluator(ctx).rebound_type(ctx, ty.0).map(AstType)
+    }
+
+    /// The evaluator that binds each solution.
+    pub fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
+        let mut evaluator = self.types.evaluator(ctx);
+        self.values.bind_in(ctx, &mut evaluator);
+        evaluator
     }
 }
 
@@ -146,43 +323,6 @@ impl Checker<'_> {
     pub(in crate::checker) fn substitute_self(&self, ty: AstType, replacement: AstType) -> AstType {
         replaced(self.ctx, ty, &AbstractSelf(replacement.0))
     }
-}
-
-/// `ty` with each value parameter and pack `bindings` binds replaced in its
-/// arguments and its slots. An origin argument stays as `ty` names it, and so
-/// does a type parameter.
-pub(super) fn substitute_values(seam: &Seam<'_>, ty: AstType, bindings: &ParamBindings) -> AstType {
-    if bindings.is_empty() {
-        return ty;
-    }
-    let rule = BoundValues {
-        seam,
-        bindings,
-        whole: false,
-    };
-    replaced(seam.ctx(), ty, &rule)
-}
-
-/// `ty` with each value parameter and pack `bindings` binds replaced, in its
-/// origins too.
-///
-/// # Errors
-///
-/// A part the binding of a parameter in it does not fit.
-pub(in crate::checker) fn resolve_values(
-    seam: &Seam<'_>,
-    ty: AstType,
-    bindings: &ParamBindings,
-) -> Result<AstType, ParamError> {
-    if bindings.is_empty() {
-        return Ok(ty);
-    }
-    let rule = BoundValues {
-        seam,
-        bindings,
-        whole: true,
-    };
-    Replacing::new(seam.ctx(), &rule).ty(ty.0).map(AstType)
 }
 
 /// `ty` with every pack in `packs` bound to the types beside it, a spread of
@@ -361,90 +501,5 @@ impl ParameterReplacer for AbstractSelf {
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
         Ok(Some(origin))
-    }
-}
-
-/// The replacement of the value parameters `bindings` binds.
-struct BoundValues<'a, 'c> {
-    seam: &'a Seam<'c>,
-    bindings: &'a ParamBindings,
-    /// Whether an origin's parameters are replaced too, and a part a binding
-    /// does not fit (an operator over a value of another type) is an error.
-    /// Otherwise both stay as they are.
-    whole: bool,
-}
-
-impl BoundValues<'_, '_> {
-    /// A type whose own signature declares parameters, or one a trait-valued
-    /// parameter bounds, with every parameter in it replaced.
-    fn signature(&self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
-        let held = self.seam.ty(AstType(ty)).map_err(ParamError::Unsupported)?;
-        let replaced = mojito_types::types::replace_parameters(
-            &ParamContext::shared(),
-            &held,
-            self.bindings,
-            0,
-        );
-        match replaced {
-            Ok(replaced) => (self.seam.handle(&replaced))
-                .map(|replaced| replaced.0)
-                .map_err(ParamError::Unsupported),
-            Err(error) if self.whole => Err(error),
-            Err(_) => Ok(ty),
-        }
-    }
-
-    fn argument(&self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        let argument = TyArg::Val(self.seam.param(key).map_err(ParamError::Unsupported)?);
-        let replaced = mojito_types::types::replace_argument_parameters(
-            &ParamContext::shared(),
-            &argument,
-            self.bindings,
-        );
-        match replaced.map(|replaced| self.seam.argument(&replaced)) {
-            Ok(Ok(PayloadTyArg::Val(replaced))) => Ok(replaced),
-            Ok(Err(error)) => Err(ParamError::Unsupported(error)),
-            Err(error) if self.whole => Err(error),
-            Ok(Ok(_)) | Err(_) => Ok(key),
-        }
-    }
-}
-
-impl ParameterReplacer for BoundValues<'_, '_> {
-    fn try_replace_param(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        self.argument(key).map(Some)
-    }
-
-    fn try_replace_type(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
-        let (ctx, held) = (walk.context(), AstType(ty));
-        let signature = match held.dyn_cast::<ParamType>(ctx).as_deref() {
-            Some(ParamType(ParamTypeBody::Binder { trait_param, .. })) if trait_param.is_none() => {
-                return Ok(Some(ty));
-            }
-            Some(ParamType(ParamTypeBody::SelfType)) => return Ok(Some(ty)),
-            Some(ParamType(ParamTypeBody::Assoc { .. })) => false,
-            Some(_) => true,
-            None => held.isa::<FuncType>(ctx) || held.isa::<GeneratorType>(ctx),
-        };
-        if signature {
-            return self.signature(ty).map(Some);
-        }
-        Ok(held.isa::<MetaType>(ctx).then_some(ty))
-    }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok((!self.whole).then_some(origin))
     }
 }

@@ -1615,6 +1615,7 @@ impl Checker<'_> {
             [pack] => self.pack_list_reference(*pack),
             _ => None,
         };
+        let pack = held(pack.map(|pack| self.seam.param(pack)).transpose())?;
         Ok(match pack {
             Some(pack) => Some(VariantIndex::Expr(self.param_context.pack_query(
                 &pack,
@@ -2119,11 +2120,11 @@ impl Checker<'_> {
         let bound = self
             .resolve_use_params(name, own, &[], &[refined], &[target])
             .ok()?;
-        let values =
-            super::type_resolution::DependentValues::own(&self.seam, own, &bound.arguments);
-        let constructed = self
-            .resolve_dependent_ty(bound.subst.rebound_type(self.ctx, refined), &values)
-            .ok()?;
+        let solved = Solutions {
+            types: bound.subst.clone(),
+            values: SolvedValues::of_application(self.ctx, own, &bound.arguments),
+        };
+        let constructed = solved.resolved_type(self.ctx, refined).ok()?;
         constructed
             .is_equal_canon(self.ctx, target)
             .then_some(bound)

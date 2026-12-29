@@ -86,7 +86,7 @@ impl Checker<'_> {
                         });
                     let name = self.static_string_of(name.map_err(param_error)?)?;
                     self.record_reflection_value(expr, &self.param_context.argument_node(name));
-                    self.static_string_ty().map(Some)
+                    Ok(Some(self.static_string_ty()))
                 }
                 Some(_) => Err(TypeError::NotComptime(
                     "a reflected field type is not a runtime value; construct it, or use it in \
@@ -404,7 +404,7 @@ impl Checker<'_> {
                     "reflect[T].name() needs StringSpan's '_kgen' initializer".to_string(),
                 )
             })?;
-        let static_string = self.held_type(self.static_string_ty()?)?;
+        let static_string = self.held_type(self.static_string_ty())?;
         Ok(self.param_context.apply(
             &mojito_symbol::symbol::qualified_method_symbol(
                 owner,
@@ -419,14 +419,14 @@ impl Checker<'_> {
     /// `StaticString`, `StringSpan[ImmStaticOrigin]`: every origin binder of
     /// `StringSpan`'s declared list at the static origin, its implicit
     /// `_mlir_origin` included, and its `mut` the immutable one.
-    fn static_string_ty(&self) -> Result<AstType, TypeError> {
+    fn static_string_ty(&self) -> AstType {
         let params = (self.structs.get(LangItem::StringSpan.linked()))
             .map_or_else(|| TableParams::empty(self.ctx), |info| info.params.clone());
         let storage = static_at(self.ctx, false).origin;
         let origins = super::origins::declared_origin_binders(self.ctx, &params);
         let origins = origins.map(|_| storage);
-        let arguments = self.place_struct_origins(&params, Vec::new(), origins, &[])?;
-        Ok(self.applied(LangItem::StringSpan.linked(), arguments))
+        let arguments = self.place_struct_origins(&params, Vec::new(), origins, &[]);
+        self.applied(LangItem::StringSpan.linked(), arguments)
     }
 
     /// The defining expression of a function-local `comptime` binding kept

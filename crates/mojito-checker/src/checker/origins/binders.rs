@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute,
     binder_origin, cast_parts, ends_in_subtree, mut_cast, of_attribute, place_owner, projected,
@@ -410,9 +411,8 @@ impl Checker<'_> {
             .into_iter()
             .map(|segment| match segment {
                 PayloadSeg::Interior(PayloadTag::Expr(tag)) => {
-                    let tag = self.seam.param(tag).ok()?;
-                    let binder = tag.as_decl_ref()?;
-                    let operand = operand_at(position_of(&binder.id)?)?;
+                    let binder = read_binder(self.ctx, tag)?;
+                    let operand = operand_at(position_of(&binder.param_id())?)?;
                     self.interior_step(operand).ok()
                 }
                 segment => Some(segment),
@@ -1701,8 +1701,7 @@ fn instantiate_origin_method(
     if let Some((operand, mutability)) = cast_parts(ctx, template) {
         let mutability = match mutability {
             OriginMutSlot::Expr(read) => {
-                let read = seam.param(read).ok()?;
-                let read = read.as_decl_ref()?;
+                let read = read_binder(ctx, read)?;
                 (bound.iter().find(|(name, _)| **name == *read.name))
                     .map(|(_, value)| value.clone())?
             }

@@ -217,10 +217,10 @@ impl Checker<'_> {
                     && let Some(slot) = (declared.params().iter())
                         .position(|candidate| candidate.id() == mutability.id())
                     && is_open(self.ctx, &arguments[slot])
-                    && let Ok(meta) = self.binder_meta(mutability)
                 {
-                    let value = self.origin_mutability_slot(meta, bound, None);
-                    arguments[slot] = self.seam.value_argument(&value)?;
+                    let ty = mutability.value_type(self.ctx);
+                    let value = self.origin_mutability_slot(ty, bound, None);
+                    arguments[slot] = PayloadTyArg::value(self.ctx, value);
                 }
                 if rebase_origins {
                     arguments[index] = arguments[index].with_origin(bound);

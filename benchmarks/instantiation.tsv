@@ -1168,7 +1168,7 @@ assets/ok/parameterized_assoc_self_origin_return.mojo	elaborated	13	792	7	10	472
 assets/ok/parameterized_assoc_value.mojo	elaborated	12	693	6	9	425	662	53	47	50
 assets/ok/parameterized_member_generator_read.mojo	elaborated	36	2340	16	29	810	1428	215	110	116
 assets/ok/parameterized_method_receiver_lifetimes.mojo	elaborated	45	3948	17	29	943	1761	412	122	161
-assets/ok/parameterized_value_member.mojo	elaborated	12	952	6	9	425	662	53	47	50
+assets/ok/parameterized_value_member.mojo	elaborated	13	1071	6	10	425	715	54	47	51
 assets/ok/parameterized_value_member_dependent_type.mojo	elaborated	14	898	6	11	425	809	62	47	59
 assets/ok/parameterized_value_member_substituted_signature.mojo	elaborated	12	809	6	9	425	662	53	47	50
 assets/ok/parametric_function_bracket_defaults.mojo	elaborated	12	780	6	9	425	662	53	47	50
@@ -2173,4 +2173,4 @@ benchmarks/compile/stdlib_heavy.mojo	elaborated	59	6610	28	51	1458	4832	657	173	
 benchmarks/compile/trait_defaults.mojo	elaborated	54	11620	17	47	1595	9590	1533	219	1280
 benchmarks/compile/tstring.mojo	elaborated	14	1018	8	11	450	918	87	57	84
 benchmarks/compile/tuple.mojo	elaborated	17	1343	8	14	456	983	104	55	85
-total	2174	52981	4958948	22575	41724	1499562	3146853	456176	189331	268662
+total	2174	52982	4959067	22575	41725	1499562	3146906	456177	189331	268663

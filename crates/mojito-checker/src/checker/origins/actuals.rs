@@ -1308,11 +1308,10 @@ impl Checker<'_> {
             && let Some(index) =
                 (params.params().iter()).position(|param| param.id() == governing.id())
             && is_open(self.ctx, &arguments[index])
-            && let Ok(meta) = self.binder_meta(governing)
-            && let Ok(value) =
-                self.value_argument(&self.origin_mutability_slot(meta, origin, mutability))
         {
-            arguments[index] = value;
+            let ty = governing.value_type(self.ctx);
+            let value = self.origin_mutability_slot(ty, origin, mutability);
+            arguments[index] = PayloadTyArg::value(self.ctx, value);
         }
         self.applied(name, arguments)
     }

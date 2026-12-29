@@ -1136,3 +1136,34 @@ fn a_references_projected_origin_is_replaced() {
         Ok(reference(Origin::union([binder(7), binder(8)])))
     );
 }
+
+/// An origin's step reads the value a parameter is bound to
+/// (`o._get_element[index]`), beside the origin its own binder is.
+#[test]
+fn an_origins_step_is_rebound() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let id = ParamId::new("S", 0);
+    let element = |root: Origin, index: ElementIndex| {
+        let step = root.project_path(&[OriginSeg::Element(index)]);
+        import_origin(&ctx, &step.expect("projects")).expect("imports")
+    };
+    let index = params.decl_ref(id.clone(), "index", MetaTy::int());
+    let read = element(Origin::Param(OriginParamId(1)), ElementIndex::Expr(index));
+
+    let mut built = ParameterEvaluator::new();
+    let two = import_key(&ctx, &params.constant(CtValue::Int(2)).expect("a constant"));
+    built.set_decl_binding(&id.owner, id.slot as u64, two.expect("imports"));
+    assert_eq!(
+        built.rebound_origin(&ctx, read).expect("rebinds"),
+        element(Origin::Param(OriginParamId(1)), ElementIndex::Known(2)),
+    );
+    built.set_origin_binding(
+        1,
+        import_origin(&ctx, &Origin::Param(OriginParamId(7))).expect("imports"),
+    );
+    assert_eq!(
+        built.rebound_origin(&ctx, read).expect("rebinds"),
+        element(Origin::Param(OriginParamId(7)), ElementIndex::Known(2)),
+    );
+}

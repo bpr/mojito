@@ -13,6 +13,7 @@ use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
 use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, ParamListType, ParamType, ParamTypeBody, StringType,
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
@@ -989,24 +990,27 @@ impl Checker<'_> {
         params: &TableParams,
         body: &ParamExpr,
         args: &[mojito_ast::ast::ParamArg],
-        mut bindings: mojito_types::param_expr::ParamBindings,
+        mut bindings: ParameterEvaluator<'_>,
     ) -> Result<(ParamExpr, Vec<Option<PayloadTyArg>>), TypeError> {
-        let list = params.generator(self.ctx);
+        // Its own parameters' types and defaults may read the binders `bindings`
+        // binds (`c: Int = Self.b`).
+        let list = (bindings.rebound_signature(self.ctx, &params.generator(self.ctx)))
+            .map_err(param_error)?;
         let declared = DeclaredParams::new(self.ctx, &list);
         let (arguments, unbound) = self.resolve_partial_use_params(label, &declared, args)?;
-        let context = &self.param_context;
+        let body = held(self.seam.key(body))?;
         if let Some(closed) = arguments.iter().cloned().collect::<Option<Vec<_>>>() {
             self.bind_declared(&mut bindings, &declared, &closed)?;
             // An origin binder binds in the value's type too, so an
             // `Origin`-valued body names its argument's origin.
-            let value = context
-                .replace(body, &bindings)
-                .and_then(|replaced| context.fold(&replaced))
+            declared.bind_origins(&closed, &mut bindings);
+            let value = (bindings.rebound_param(self.ctx, body))
+                .and_then(|rebound| folded(self.ctx, rebound))
                 .map_err(param_error)?;
-            let value = self.bind_declared_origins(value, &declared, &closed)?;
-            return Ok((value, arguments));
+            return Ok((held(self.seam.param(value))?, arguments));
         }
-        let body = context.replace(body, &bindings).map_err(param_error)?;
+        let body = (bindings.rebound_param(self.ctx, body)).map_err(param_error)?;
+        let body = held(self.seam.param(body))?;
         let open = unbound_generator_params(self.ctx, &list, &unbound);
         let generator = self.generator_constant(open, body)?;
         let value = self.bind_generator(&generator, &arguments)?;
@@ -1143,7 +1147,7 @@ impl Checker<'_> {
                 &alias.params,
                 &body,
                 args,
-                mojito_types::param_expr::ParamBindings::new(),
+                ParameterEvaluator::new(),
             )
             .map(|(value, _)| value),
         )
@@ -1231,12 +1235,11 @@ impl Checker<'_> {
         };
         let label = format!("{}.{field}", self.spelled_type(subject));
         Some((|| {
-            let mut outer = mojito_types::param_expr::ParamBindings::new();
             let params = info.params.generator(self.ctx);
             let params = DeclaredParams::new(self.ctx, &params);
+            let mut outer = params.origin_bindings(&arguments);
             self.bind_declared(&mut outer, &params, &arguments)?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
-            let value = self.bind_declared_origins(value, &params, &arguments)?;
             // A partial binding's `where` clauses wait for its application.
             if let Some(bound) = bound.into_iter().collect::<Option<Vec<_>>>() {
                 let own = decls.generator(self.ctx);
@@ -1312,7 +1315,8 @@ impl Checker<'_> {
                 argument
                     .as_ref()
                     .map(|argument| match params.get(index) {
-                        Some(param) => self.argument_expr(param, argument),
+                        Some(param) => (self.argument_expr(param, argument))
+                            .and_then(|bound| held(self.seam.param(bound))),
                         None => Err(param_error(ParamError::TypeMismatch {
                             operation: "parameter binding".to_string(),
                             expected: format!("{} argument(s)", params.len()),
@@ -2044,23 +2048,14 @@ impl Checker<'_> {
         &self,
         param: &DeclaredParam<'_>,
         argument: &PayloadTyArg,
-    ) -> Option<ParamExpr> {
-        let PayloadTyArg::Ty(ty) = argument else {
-            return None;
-        };
-        if !param.is_type_pack() {
-            return None;
-        }
-        let ty = AstType(*ty);
-        if let Some(list) = ty.list_spread(self.ctx) {
-            return self.seam.param(list).ok();
-        }
-        self.pack_list_reference(ty)
+    ) -> Option<ParamKey> {
+        let ty = AstType(argument.as_type().filter(|_| param.is_type_pack())?);
+        (ty.list_spread(self.ctx)).or_else(|| self.pack_list_reference(ty))
     }
 
     /// The list a type pack still a parameter (`*Ts`) binds, the reference
     /// to its list binder (`Ts.values`). `None` for any other type.
-    pub(super) fn pack_list_reference(&self, pack: AstType) -> Option<ParamExpr> {
+    pub(super) fn pack_list_reference(&self, pack: AstType) -> Option<ParamKey> {
         let binder = pack.pack_binder(self.ctx)?.reference().ok()?;
         let held = pack.dyn_cast::<ParamType>(self.ctx)?;
         let ParamTypeBody::Binder {
@@ -2076,7 +2071,8 @@ impl Checker<'_> {
             .map(PayloadBinder::reference)
             .transpose()
             .ok()?;
-        Some(self.type_pack_reference(&binder, bounds, trait_param.as_ref()))
+        let list = self.type_pack_reference(&binder, bounds, trait_param.as_ref());
+        self.seam.key(&list).ok()
     }
 
     /// The list reference of the type pack binder `binder`, bounded by
@@ -5210,18 +5206,17 @@ impl Checker<'_> {
     ) -> Option<Result<mojito_types::ct::GeneratorValue, TypeError>> {
         let (list, body) = info.parameterized_associated.get(field)?.generator_view();
         Some((|| {
-            let mut outer = mojito_types::param_expr::ParamBindings::new();
             let params = info.params.generator(self.ctx);
             let params = DeclaredParams::new(self.ctx, &params);
+            let mut outer = params.origin_bindings(arguments);
             self.bind_declared(&mut outer, &params.argument_view(), &params.view(arguments))?;
-            let context = &self.param_context;
-            let body = context
-                .replace(&body, &outer)
-                .and_then(|replaced| context.fold(&replaced))
+            let body = held(self.seam.key(&body))?;
+            let body = (outer.rebound_param(self.ctx, body))
+                .and_then(|rebound| folded(self.ctx, rebound))
                 .map_err(param_error)?;
             Ok(mojito_types::ct::GeneratorValue {
                 params: held(self.seam.declared(list.handle()))?,
-                body: self.bind_declared_origins(body, &params, arguments)?,
+                body: held(self.seam.param(body))?,
             })
         })())
     }
@@ -7512,10 +7507,9 @@ impl Checker<'_> {
         arguments: &[PayloadTyArg],
         value: &ParamExpr,
     ) -> Result<ParamExpr, TypeError> {
-        let context = &self.param_context;
-        let mut bindings = mojito_types::param_expr::ParamBindings::new();
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
+        let mut bindings = params.origin_bindings(arguments);
         let view = params.argument_view();
         let mut held_arguments = params.view(arguments);
         if view.is_sole_type_pack(self.ctx) {
@@ -7525,14 +7519,15 @@ impl Checker<'_> {
             }
         }
         self.bind_declared(&mut bindings, &view, &held_arguments)?;
-        context
-            .replace(value, &bindings)
-            .and_then(|replaced| context.fold(&replaced))
-            .and_then(|folded| {
-                context.answer_propositions(&folded, &mut |node| self.closed_proposition(node))
+        let value = held(self.seam.key(value))?;
+        let value = (bindings.rebound_param(self.ctx, value))
+            .and_then(|rebound| folded(self.ctx, rebound))
+            .map_err(param_error)?;
+        self.param_context
+            .answer_propositions(&held(self.seam.param(value))?, &mut |node| {
+                self.closed_proposition(node)
             })
             .map_err(param_error)
-            .and_then(|folded| self.bind_declared_origins(folded, &params, arguments))
     }
 
     /// The answer to a `conforms_to`, `IsTrivially*`, or pack proposition
@@ -7613,7 +7608,8 @@ impl Checker<'_> {
         }
         let deferred = is_open(self.ctx, argument)
             .then(|| self.deferred_mutability_value(&params, arguments, param))
-            .flatten();
+            .flatten()
+            .and_then(|value| self.seam.param(value).ok());
         let context = &self.param_context;
         // A function symbol holds no signature: it is a value of the
         // parameter's declared callable type.
@@ -7647,28 +7643,29 @@ impl Checker<'_> {
             .find_map(|(_, argument)| argument.as_origin())
     }
 
-    /// Bind each of `params` to its argument in `arguments` by binder id: a
-    /// type binder to its type, a value binder or a type pack to its value.
+    /// Bind each of `params` to its argument in `arguments`: a type parameter
+    /// to its type, a type pack to its list, and a value or an origin parameter
+    /// to its value. An origin a part names by its number is not among them
+    /// ([`DeclaredParams::bind_origins`]).
     pub(super) fn bind_declared(
         &self,
-        bindings: &mut mojito_types::param_expr::ParamBindings,
+        bindings: &mut ParameterEvaluator<'_>,
         params: &DeclaredParams<'_>,
         arguments: &[PayloadTyArg],
     ) -> Result<(), TypeError> {
         for (param, argument) in params.aligned(arguments) {
-            let id = param.param_id();
-            if let Some(list) = self.forwarded_type_pack(param, argument) {
-                bindings.bind(id.clone(), list);
-            }
+            let (owner, slot) = param.id();
             match (param.decl, argument) {
                 (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                    bindings.bind_type(id, self.held_type(*ty)?);
+                    match self.forwarded_type_pack(param, argument) {
+                        Some(list) => bindings.set_decl_binding(owner, slot, list),
+                        None => bindings.set_type_binding(self.ctx, (owner, slot), *ty),
+                    }
                 }
-                (DeclExtra::Value { .. } | DeclExtra::Type { .. }, PayloadTyArg::Val(_)) => {
-                    bindings.bind(id, self.bound_expr(argument).map_err(param_error)?);
-                }
-                (DeclExtra::Origin { .. }, PayloadTyArg::Origin { .. }) => {
-                    bindings.bind(id, self.argument_expr(param, argument)?);
+                (DeclExtra::Value { .. } | DeclExtra::Type { .. }, PayloadTyArg::Val(_))
+                | (DeclExtra::Origin { .. }, PayloadTyArg::Origin { .. }) => {
+                    let value = self.argument_expr(param, argument)?;
+                    bindings.set_decl_binding(owner, slot, value);
                 }
                 _ => {}
             }

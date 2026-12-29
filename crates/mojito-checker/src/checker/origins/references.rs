@@ -20,12 +20,11 @@ use mojito_dialect::lit::origin::{
     root_and_path, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
-use mojito_types::param_expr::ParamBindings;
 use pliron::context::Context;
 use pliron::uniqued_any::Uniqued;
 
 use super::{
-    ArgConvention, CalleeType, HashMap, MethodSig, TableParams, bind_origin_operands,
+    ArgConvention, CalleeType, HashMap, MethodSig, SolvedValues, TableParams, bind_origin_operands,
     rebase_self_origin, substitute_origin_params, try_substitute_origin_params,
 };
 
@@ -339,12 +338,12 @@ impl CallReferences {
 
     /// These with each value parameter their origins read replaced by what
     /// `bound` binds it to ([`bind_origin_operands`]).
-    pub(in crate::checker) fn with_operands(self, seam: &Seam<'_>, bound: &ParamBindings) -> Self {
+    pub(in crate::checker) fn with_operands(self, ctx: &Context, bound: &SolvedValues) -> Self {
         if bound.is_empty() {
             return self;
         }
         self.map(&|reference| {
-            let origin = bind_origin_operands(seam, reference.origin.origin, bound);
+            let origin = bind_origin_operands(ctx, reference.origin.origin, bound);
             at_origin(reference, origin)
         })
     }

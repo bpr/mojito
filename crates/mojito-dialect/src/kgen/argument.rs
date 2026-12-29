@@ -23,6 +23,16 @@ use crate::lit::types::{MetaType, TraitType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
+/// The attribute a value argument holds for `key` ([`PayloadTyArg::value`]).
+pub fn argument_key(ctx: &Context, key: ParamKey) -> ParamKey {
+    match &key.get(ctx).node {
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+            type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())
+        }
+        _ => key,
+    }
+}
+
 /// The constructors of an argument.
 impl PayloadTyArg {
     /// The value argument `key` is.
@@ -30,12 +40,7 @@ impl PayloadTyArg {
     /// A type is one of `!kgen.type`, whichever trait typed it where it was
     /// read: an element of a list of a trait's types is bound as a plain type.
     pub fn value(ctx: &Context, key: ParamKey) -> Self {
-        Self::Val(match &key.get(ctx).node {
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
-                type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())
-            }
-            _ => key,
-        })
+        Self::Val(argument_key(ctx, key))
     }
 
     /// The value argument holding `value`, typed by the value alone. A

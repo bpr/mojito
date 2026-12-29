@@ -2,7 +2,9 @@
 # binds the member's arguments beside the struct's own, read as a runtime
 # value, through `Self` in a method, by keyword, over a symbolic struct
 # argument, by a later member, as a struct's parameter argument, and in a
-# local constant. An unparameterized member may read the struct's pack.
+# local constant. An unparameterized member may read the struct's pack. A
+# member's own default reads the struct's argument, not the caller's
+# parameter of the same name.
 struct S[*values: Int]:
     comptime get[idx: Int]: Int = Self.values[idx]
     comptime first = Self.values[0]
@@ -17,6 +19,11 @@ struct S[*values: Int]:
 struct P[n: Int]:
     comptime plus[k: Int] = Self.n + k
     comptime both = Self.plus[1] * 10
+
+
+struct Pair[a: Int, b: Int = a]:
+    comptime sum[c: Int = Self.b] = Self.a + Self.b + c
+    comptime other[c: Int = Self.b] = Pair[1, 9].sum[Self.b]
 
 
 @fieldwise_init
@@ -43,3 +50,5 @@ def main():
     comptime d = P[4].plus[k=6]
     print(d)
     print(S[4, 5].first)
+    print(Pair[2].sum[], Pair[2, 5].sum[1], Pair[2, 5].sum[])
+    print(Pair[2, 5].other[])

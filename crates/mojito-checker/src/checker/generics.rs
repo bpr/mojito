@@ -4,14 +4,16 @@ mod replace;
 mod unify;
 
 use super::constraints::LACKING_EVIDENCE;
-use super::param_lists::{bind_value_arguments, origin_number};
+use super::param_lists::origin_number;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SpelledArgument};
-use mojito_dialect::kgen::param::PayloadBinder;
-use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder};
+use mojito_dialect::kgen::argument::argument_key;
+use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder, truth};
+use mojito_dialect::kgen::param::domain::{bool_domain, holds_value};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
@@ -26,12 +28,13 @@ use mojito_dialect::type_facts::same_space;
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::ct::FuncSymbolRef;
+use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::symbol_ref::SymbolRef;
+use replace::spread_bounded_by;
 pub(super) use replace::{
-    SolvedTypes, StructArguments, bind_packs, holds_instances, replaced, replaced_types,
-    resolve_values, rewritten,
+    Solutions, SolvedTypes, SolvedValues, StructArguments, bind_packs, holds_instances, replaced,
+    replaced_types, rewritten,
 };
-use replace::{spread_bounded_by, substitute_values};
 use unify::ValueSolver;
 pub(super) use unify::{TypeSolver, held, is_declared_by, solve_value_args};
 
@@ -115,31 +118,6 @@ pub(super) fn bound_pack_elements(
         })
 }
 
-/// The value-parameter bindings a resolved application implies: each
-/// value parameter paired with its solved value argument, and each type pack
-/// with its element list, which a dependent `Ts[i]` reads.
-pub(super) fn solved_value_bindings(
-    seam: &Seam<'_>,
-    params: &TableParams,
-    tyargs: &[PayloadTyArg],
-) -> HashMap<String, ParamExpr> {
-    // A type pack's list binder is keyed as the pack, `*Ts`, whose
-    // visible binder's `TypeList` binds nothing a type reads.
-    let ctx = seam.ctx();
-    let params = params.generator(ctx);
-    (DeclaredParams::new(ctx, &params).aligned(tyargs).iter())
-        .filter(|(param, _)| {
-            param.is_type_pack() || param.is_value() && !param.is_visible_type_pack(ctx)
-        })
-        .filter_map(|(param, argument)| {
-            Some((
-                param.reference().name.to_string(),
-                seam.param(argument.as_key()?).ok()?,
-            ))
-        })
-        .collect()
-}
-
 /// What a function value reads: a binding in scope (`twice`), or a static
 /// method reached through its struct (`S.st`, `P[Int].st`), upstream's
 /// overload set for that attribute of the struct type, read at the
@@ -154,38 +132,11 @@ pub(super) enum CallableValueSource<'n> {
     },
 }
 
-/// The bindings concrete resolution of a parameterized associated type
-/// substitutes into its symbolic template: type parameters by name (the
-/// enclosing struct's and the member's), value parameters by binder identity
-/// (`ids`) or else by name. The origin parameters bind before these
-/// ([`bind_struct_origins`]).
-pub(super) struct AssocBindings {
-    pub types: SolvedTypes,
-    pub values: HashMap<String, ParamExpr>,
-    pub ids: mojito_types::param_expr::ParamBindings,
-}
-
 /// The origin each of `origins` binds its binder to, by binder.
 pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<OriginParamId, OriginKey> {
     (origins.iter())
         .map(|bound| (bound.id, bound.origin))
         .collect()
-}
-
-/// Substitute a parameterized associated type's template with concrete
-/// arguments, every binder at once.
-///
-/// Residual value arguments go first, while the template names only its own
-/// binders: they bind by name, and a type argument may hold another application
-/// of the same struct (`Pointer[Pointer[T, o, address_space=a], …]`), whose
-/// binders share those names. Types are substituted last, with the ordinary
-/// type substitution.
-pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: AstType, bindings: &AssocBindings) -> AstType {
-    let mut values = bindings.ids.clone();
-    values.bind_named_values(&bindings.values);
-    bindings
-        .types
-        .rebound_type(seam.ctx(), substitute_values(seam, ty, &values))
 }
 
 /// `ty` with every origin argument naming an explicitly bound origin
@@ -214,57 +165,44 @@ pub(super) fn bind_struct_origins(
 /// `w = n`); the solver never inverts an operation, so `w * 2` against `4`
 /// solves nothing. First solution wins; any other pair of expressions
 /// contributes nothing.
-fn solve_applied_args(
-    seam: &Seam<'_>,
-    pattern: &ParamExpr,
-    actual: &ParamExpr,
-    out: &mut HashMap<String, ParamExpr>,
-) -> Result<(), String> {
-    let construction = |expr: &ParamExpr| match expr.kind() {
-        ParamKind::StructValue { spelling, .. } => spelling.0.clone(),
-        _ => expr.clone(),
+fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &mut SolvedValues) {
+    let construction = |key: ParamKey| match &key.get(ctx).node {
+        PayloadNode::StructValue { spelling, .. } => *spelling,
+        _ => key,
     };
     let (pattern, actual) = (construction(pattern), construction(actual));
-    if matches!(
-        (pattern.kind(), actual.kind()),
-        (ParamKind::Op { .. }, ParamKind::Op { .. })
-    ) {
-        let mut solved = HashMap::new();
-        if unify_operator_pattern(&pattern, &actual, &mut solved) {
-            for (name, value) in solved {
-                out.entry(name).or_insert(value);
+    match (&pattern.get(ctx).node, &actual.get(ctx).node) {
+        (PayloadNode::Op { .. }, PayloadNode::Op { .. }) => {
+            let mut solved = Vec::new();
+            if unify_operator_pattern(ctx, pattern, actual, &mut solved) {
+                for (id, value) in solved {
+                    out.bind_open(id, value);
+                }
             }
         }
-        return Ok(());
-    }
-    let (
-        ParamKind::Apply { function, args, .. },
-        ParamKind::Apply {
-            function: applied,
-            args: actuals,
-            ..
-        },
-    ) = (pattern.kind(), actual.kind())
-    else {
-        return Ok(());
-    };
-    if function != applied || args.len() != actuals.len() {
-        return Ok(());
-    }
-    for (arg, actual) in args.iter().zip(actuals) {
-        match (arg.kind(), actual.kind()) {
-            (ParamKind::DeclRef(reference), _) => {
-                out.entry(reference.name.to_string())
-                    .or_insert_with(|| ParamContext::shared().argument_node(actual.clone()));
+        (
+            PayloadNode::Apply { function, args },
+            PayloadNode::Apply {
+                function: applied,
+                args: actuals,
+            },
+        ) if function == applied && args.len() == actuals.len() => {
+            for (arg, actual) in args.iter().zip(actuals) {
+                match (&arg.get(ctx).node, &actual.get(ctx).node) {
+                    (PayloadNode::DeclRef(binder), _) => {
+                        out.bind_open(binder.param_id(), argument_key(ctx, *actual));
+                    }
+                    (
+                        PayloadNode::TypeShape(pattern),
+                        PayloadNode::TypeShape(actual)
+                        | PayloadNode::Constant(PayloadValue::Type(actual)),
+                    ) => ValueSolver { ctx, out }.solve(AstType(*pattern), AstType(*actual)),
+                    _ => solve_applied_args(ctx, *arg, *actual, out),
+                }
             }
-            (
-                ParamKind::TypeShape(pattern),
-                ParamKind::TypeShape(actual) | ParamKind::Constant(CtValue::Type(actual)),
-            ) => ValueSolver { seam, out }.solve(seam.handle(pattern)?, seam.handle(actual)?)?,
-            _ => solve_applied_args(seam, arg, actual, out)?,
         }
+        _ => {}
     }
-    Ok(())
 }
 
 /// Reject receiver `actual` of `func` unless it is its custom receiver type
@@ -313,25 +251,23 @@ fn check_custom_receiver(
 /// other operand equal to its actual. A mismatch anywhere fails the whole
 /// pattern, which then binds nothing.
 fn unify_operator_pattern(
-    pattern: &ParamExpr,
-    actual: &ParamExpr,
-    solved: &mut HashMap<String, ParamExpr>,
+    ctx: &Context,
+    pattern: ParamKey,
+    actual: ParamKey,
+    solved: &mut Vec<(ParamId, ParamKey)>,
 ) -> bool {
-    if let Some(reference) = pattern.as_decl_ref() {
-        return match solved.entry(reference.name.to_string()) {
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(ParamContext::shared().argument_node(actual.clone()));
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(slot) => {
-                *slot.get() == ParamContext::shared().argument_node(actual.clone())
-            }
-        };
+    if let Some(binder) = read_binder(ctx, pattern) {
+        let (id, actual) = (binder.param_id(), argument_key(ctx, actual));
+        if let Some((_, bound)) = solved.iter().find(|(bound, _)| *bound == id) {
+            return order::same(ctx, *bound, actual);
+        }
+        solved.push((id, actual));
+        return true;
     }
-    match (pattern.kind(), actual.kind()) {
+    match (&pattern.get(ctx).node, &actual.get(ctx).node) {
         (
-            ParamKind::Op { op, operands },
-            ParamKind::Op {
+            PayloadNode::Op { op, operands },
+            PayloadNode::Op {
                 op: actual_op,
                 operands: actuals,
             },
@@ -341,9 +277,9 @@ fn unify_operator_pattern(
                 && operands
                     .iter()
                     .zip(actuals)
-                    .all(|(operand, actual)| unify_operator_pattern(operand, actual, solved))
+                    .all(|(operand, actual)| unify_operator_pattern(ctx, *operand, *actual, solved))
         }
-        _ => pattern == actual,
+        _ => order::same(ctx, pattern, actual),
     }
 }
 
@@ -596,15 +532,11 @@ impl Checker<'_> {
         let bound = self.bind_instance_mutabilities(bound, info, targs);
         let declared = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
-        substitute_assoc(
-            &self.seam,
-            bound,
-            &AssocBindings {
-                types: SolvedTypes::of_instance(self.ctx, &declared, &view),
-                values: solved_value_bindings(&self.seam, &info.params, targs),
-                ids: mojito_types::param_expr::ParamBindings::new(),
-            },
-        )
+        let solved = Solutions {
+            types: SolvedTypes::of_instance(self.ctx, &declared, &view),
+            values: SolvedValues::of_instance(self.ctx, &declared, targs),
+        };
+        solved.rebound_type(self.ctx, bound)
     }
 
     /// `ty`, a member or field type of the struct `info`, with each origin
@@ -620,9 +552,9 @@ impl Checker<'_> {
         info: &StructInfo,
         targs: &[PayloadTyArg],
     ) -> AstType {
-        let mut bindings = mojito_types::param_expr::ParamBindings::new();
+        let mut bindings = SolvedValues::default();
         let open = self.instance_mutability_bindings(info, targs, &mut bindings);
-        self.defer_mutability_reads(substitute_values(&self.seam, ty, &bindings), &open)
+        self.defer_mutability_reads(bindings.rebound_type(self.ctx, ty), &open)
     }
 
     /// Bind into `bindings` each origin `mut=` binder the struct `info`
@@ -637,8 +569,8 @@ impl Checker<'_> {
         &self,
         info: &StructInfo,
         targs: &[PayloadTyArg],
-        bindings: &mut mojito_types::param_expr::ParamBindings,
-    ) -> Vec<mojito_types::param_expr::ParamId> {
+        bindings: &mut SolvedValues,
+    ) -> Vec<ParamId> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let whole = targs.len() == params.params().len();
@@ -654,7 +586,7 @@ impl Checker<'_> {
                 .filter(|argument| {
                     !is_open(self.ctx, argument) && !param.leaves_open(self.ctx, argument)
                 })
-                .and_then(|argument| self.seam.bound_value(argument));
+                .and_then(|argument| argument.bound_value(self.ctx));
             let value = own.or_else(|| {
                 let governed =
                     &params.params()[params.governed_origin_position(self.ctx, param)?];
@@ -945,7 +877,7 @@ impl Checker<'_> {
             })
             .map(DeclaredParam::param_id)
             .collect();
-        let declared = self.declared_symbol_arguments(&params, &tyargs, &origins)?;
+        let declared = self.declared_symbol_arguments(&params, &tyargs, &origins);
         let values = self.call_values((&params, &declared), &tyargs);
         let resolve = |ty: AstType| {
             let expanded = expand_solved_packs(self.ctx, ty, &params, &tyargs);
@@ -976,7 +908,7 @@ impl Checker<'_> {
         params: &TableParams,
         view: &[PayloadTyArg],
         origins: &[BoundOrigin],
-    ) -> Result<Vec<PayloadTyArg>, TypeError> {
+    ) -> Vec<PayloadTyArg> {
         let placed: Vec<_> = super::origins::declared_origin_binders(self.ctx, params)
             .map(|id| {
                 (origins.iter().find(|bound| bound.id == id))
@@ -984,7 +916,7 @@ impl Checker<'_> {
             })
             .collect();
         if placed.is_empty() {
-            return Ok(view.to_vec());
+            return view.to_vec();
         }
         self.place_struct_origins(params, view.iter().cloned(), placed, &[])
     }
@@ -1701,7 +1633,7 @@ impl Checker<'_> {
             &tyargs,
             &bracket_origins,
             origin_bindings.as_ref(),
-        )?;
+        );
         let values = self.call_values((&signature.declared, &declared), &tyargs);
         let resolve = |ty: AstType| self.instantiated_ty(signature, (&tyargs, &subst, &values), ty);
         // The receiver binds argument 0 exactly: upstream ties each of
@@ -1779,23 +1711,19 @@ impl Checker<'_> {
         signature: &MethodSig,
         info: &StructInfo,
         targs: &[PayloadTyArg],
-    ) -> Result<Option<MethodSig>, TypeError> {
+    ) -> Option<MethodSig> {
         if targs.is_empty() {
-            return Ok(None);
+            return None;
         }
         let list = signature.declared.list(self.ctx);
         let mut retyped = list.clone();
         for (at, param) in list.params(self.ctx).params().iter().enumerate() {
-            retyped.redeclare(at, self.param_at_receiver(param, info, targs)?);
+            retyped.redeclare(at, self.param_at_receiver(param, info, targs));
         }
-        (retyped != list)
-            .then(|| {
-                Ok(MethodSig {
-                    declared: TableParams::of(self.ctx, retyped),
-                    ..signature.clone()
-                })
-            })
-            .transpose()
+        (retyped != list).then(|| MethodSig {
+            declared: TableParams::of(self.ctx, retyped),
+            ..signature.clone()
+        })
     }
 
     /// A member's own parameter `param` at the receiver's `targs`.
@@ -1804,7 +1732,7 @@ impl Checker<'_> {
         param: &DeclaredParam<'_>,
         info: &StructInfo,
         targs: &[PayloadTyArg],
-    ) -> Result<Parameter, TypeError> {
+    ) -> Parameter {
         let mut at_receiver = Parameter::of(param);
         let receiver_argument = |binder: &PayloadBinder| {
             let declared = info.params.generator(self.ctx);
@@ -1812,23 +1740,12 @@ impl Checker<'_> {
                 .position(|decl| decl.id() == (binder.owner.as_str(), binder.slot))
                 .and_then(|slot| targs.get(slot))
         };
-        let owner = info.params.generator(self.ctx);
-        let mut values = mojito_types::param_expr::ParamBindings::new();
-        bind_value_arguments(
-            &self.seam,
-            &mut values,
-            &DeclaredParams::new(self.ctx, &owner),
-            &info.view_arguments(self.ctx, targs),
-        );
-        let resolved = |ty: TypeHandle| {
-            let ty = self.substitute_at(AstType(ty), info, targs);
-            resolve_values(&self.seam, ty, &values).unwrap_or(ty).0
-        };
+        let resolved = |ty: TypeHandle| self.substitute_at(AstType(ty), info, targs).0;
         match &mut at_receiver.decl {
             // A value parameter typed by the struct's own type binder
             // (`[v: Self.T]`) takes the receiver's argument for it.
             DeclExtra::Value { .. } => {
-                at_receiver.input = self.substitute_at(AstType(param.input), info, targs).0;
+                at_receiver.input = resolved(param.input);
             }
             DeclExtra::Type {
                 trait_param,
@@ -1876,17 +1793,22 @@ impl Checker<'_> {
             // A default reading the struct's own binder (`[n: Int = Self.k]`)
             // reads the receiver's argument.
             PogDefault::Value(default) => {
-                let value = held(self.seam.param(*default))?;
-                if let Ok(replaced) = ParamContext::shared().replace(&value, &values)
-                    && replaced != value
+                let owner = info.params.generator(self.ctx);
+                let values = SolvedValues::of_instance(
+                    self.ctx,
+                    &DeclaredParams::new(self.ctx, &owner),
+                    &info.view_arguments(self.ctx, targs),
+                );
+                if let Ok(rebound) = values.evaluator(self.ctx).rebound_param(self.ctx, *default)
+                    && !order::same(self.ctx, rebound, *default)
                 {
-                    *default = held(self.seam.key(&replaced))?;
+                    *default = rebound;
                 }
             }
             PogDefault::Type(default) => *default = resolved(*default),
             _ => {}
         }
-        Ok(at_receiver)
+        at_receiver
     }
 
     /// `ty` with its member reads on concrete subjects
@@ -2150,9 +2072,7 @@ impl Checker<'_> {
                 self.bound_origin_mutability(origin) == Some(OriginMutSlot::Known(true))
             }
             OriginMutSlot::Expr(read) => {
-                let (OriginPayload::Binder(id), Ok(read)) =
-                    (origin.get(self.ctx), self.seam.param(*read))
-                else {
+                let OriginPayload::Binder(id) = origin.get(self.ctx) else {
                     return false;
                 };
                 let declared = |params: &[mojito_ast::ast::TypeParam]| {
@@ -2160,10 +2080,10 @@ impl Checker<'_> {
                         .and_then(|origin| self.origin_mutability_binder(&origin.declared()))
                 };
                 let own = self.callable_type_params.borrow().last().cloned();
-                read.as_decl_ref().is_some_and(|read| {
+                read_binder(self.ctx, *read).is_some_and(|read| {
                     own.and_then(|own| declared(&own))
                         .or_else(|| declared(&self.enclosing_type_params))
-                        .is_some_and(|binder| binder.name == read.name)
+                        .is_some_and(|binder| *binder.name == *read.name)
                 })
             }
         }
@@ -2324,18 +2244,20 @@ impl Checker<'_> {
     ) -> Result<BoundMutability, TypeError> {
         check_origin_mutability_argument(self.ctx, name, params, binder, argument, origins)?;
         let value = self.origin_mutability_argument_value(argument);
-        if let Some(read) = &value
-            && read.as_constant().is_none()
-            && let Some(found) = read.meta().as_value()
-            && !found.kind().is_bool()
+        if let Some(read) = value
+            && read.get(self.ctx).node.as_constant().is_none()
+            && let found = read.get(self.ctx).ty
+            && holds_value(self.ctx, found)
+            && bool_domain(self.ctx, found) != Some(BoolDomain::Bool)
         {
             return Err(TypeError::TypeMismatch {
                 expected: ScalarKind::Bool.name().to_string(),
-                found: found.to_string(),
+                found: self.spelled_type(AstType(found)),
                 context: format!("parameter '{}' of '{name}'", binder.pog.name),
             });
         }
-        if use_ == BracketUse::Call && value.as_ref().and_then(ParamExpr::as_bool) == Some(false) {
+        if use_ == BracketUse::Call && value.and_then(|value| truth(self.ctx, value)) == Some(false)
+        {
             for bound in origins
                 .iter_mut()
                 .filter(|bound| governs_origin(self.ctx, params, binder, bound.slot))
@@ -2354,9 +2276,9 @@ impl Checker<'_> {
             id: binder.param_id(),
             position,
             value: value.map_or_else(
-                || Ok(self.unsolved_argument(binder)),
-                |value| self.value_argument(&value),
-            )?,
+                || self.unsolved_argument(binder),
+                |value| PayloadTyArg::value(self.ctx, value),
+            ),
         })
     }
 
@@ -2368,7 +2290,7 @@ impl Checker<'_> {
     fn origin_mutability_argument_value(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Option<ParamExpr> {
+    ) -> Option<ParamKey> {
         use mojito_ast::ast::ParamArg;
         let mut value = argument;
         while let ParamArg::Named { value: inner, .. } = value {
@@ -2376,7 +2298,8 @@ impl Checker<'_> {
         }
         match value {
             ParamArg::Value(expression) if expression.identifier() != Some("_") => {
-                self.compile_dependent_ct_expr(expression).ok()
+                let value = self.compile_dependent_ct_expr(expression).ok()?;
+                self.seam.key(&value).ok()
             }
             _ => None,
         }
@@ -2404,12 +2327,12 @@ impl Checker<'_> {
         // A cast to a `mut` expression over binders (`o.unsafe_mut_cast[not
         // m]()`) has that expression's `mut`: a binder's when it reads one,
         // else one no `Bool` or binder decides.
-        let cast = symbolic_cast(self.ctx, origin)
-            .map(|cast| held(self.seam.param(cast)))
-            .transpose()?;
+        let cast = symbolic_cast(self.ctx, origin);
         let read = match (&own, &cast) {
             (Some(own), _) => self.mutability_binder(own),
-            (None, Some(cast)) => cast.as_decl_ref().cloned(),
+            (None, Some(cast)) => {
+                read_binder(self.ctx, *cast).and_then(|read| read.reference().ok())
+            }
             (None, None) => return Ok(()),
         };
         let governed = param.mutability_binder(self.ctx);
@@ -2425,7 +2348,10 @@ impl Checker<'_> {
         }
         let found = match (&read, &own, &cast) {
             (Some(read), ..) => spelled_origin_type(read, *lit),
-            (None, None, Some(cast)) => format!("{}[mut={cast}]", LangItem::Origin.name()),
+            (None, None, Some(cast)) => {
+                let cast = self.printer().source(*cast);
+                format!("{}[mut={cast}]", LangItem::Origin.name())
+            }
             (None, own, _) => {
                 super::origin_value_type(own.as_ref().and_then(OriginMutSlot::known), *lit)
             }

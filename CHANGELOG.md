@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- What a use solves for a value parameter is the attribute the dialects hold
+  (R3583), as in upstream's parser, where it was a Rust `ParamExpr`, and one
+  evaluator puts a use's types and values into a type, by the parameter's
+  identity and never its name. A parameterized member's own default may now read
+  its struct's parameters (`comptime sum[c: Int = Self.b]`), which failed, and an
+  omitted trait argument names the instance the spelled one does.
+
 - The check binds a parameter to the attribute the dialects hold (R3763), as
   upstream's parser does, where it bound a `TyArg` and converted each one as it
   entered an application. This covers the arguments of a bracket, a call, a

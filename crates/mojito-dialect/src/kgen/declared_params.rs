@@ -24,7 +24,7 @@ use mojito_types::types::{Ty, binds_pack_elementwise};
 use super::param::boolean::read_binder;
 use super::param::domain::{closed_type, is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic};
+use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, unsolved};
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
@@ -228,10 +228,15 @@ impl<'g> DeclaredParams<'g> {
     /// may have the number of one of its own.
     pub fn origin_bindings<'c>(&self, arguments: &[PayloadTyArg]) -> ParameterEvaluator<'c> {
         let mut evaluator = ParameterEvaluator::new();
+        self.bind_origins(arguments, &mut evaluator);
+        evaluator
+    }
+
+    /// Make the bindings of [`Self::origin_bindings`] in `evaluator`.
+    pub fn bind_origins(&self, arguments: &[PayloadTyArg], evaluator: &mut ParameterEvaluator<'_>) {
         for (id, origin) in self.origins(arguments) {
             evaluator.set_origin_binding(id, origin);
         }
-        evaluator
     }
 
     /// The bindings an application of the struct `name` to `arguments` makes for
@@ -972,8 +977,7 @@ impl DeclaredParam<'_> {
     /// The argument that leaves the parameter for a later argument to decide
     /// ([`is_open`]).
     pub fn unsolved(&self, ctx: &Context) -> PayloadTyArg {
-        let (ty, node) = (self.input, PayloadNode::Unsolved);
-        PayloadTyArg::Val(Uniqued::new(ctx, ParamPayload { ty, node }))
+        PayloadTyArg::Val(unsolved(ctx, self.input))
     }
 
     /// Whether the parameter is a value one, an origin's `mut=` included.

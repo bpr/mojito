@@ -100,6 +100,15 @@ impl<'c> ParameterEvaluator<'c> {
         Replacing::new(ctx, self).param(key)
     }
 
+    /// The origin `origin` at the bound values.
+    pub fn rebound_origin(
+        &self,
+        ctx: &Context,
+        origin: OriginKey,
+    ) -> Result<OriginKey, ParamError> {
+        Replacing::new(ctx, self).origin(origin)
+    }
+
     /// The parameter `key` at the bound values where its value is needed: each
     /// operator over constants takes its value, and so does the length of a
     /// constant list. [`Self::rebound_param`] keeps a call (`4 // 2`), which a

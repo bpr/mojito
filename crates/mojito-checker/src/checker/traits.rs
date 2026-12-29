@@ -2332,12 +2332,11 @@ impl Checker<'_> {
                 .map(|premises| fold_constraint_conjunction(premises))
                 .map(|premise| match &witness {
                     Some(witness) => (self.requirement_binder_owners(tr, member).iter())
-                        .try_fold(premise, |premise, owner| {
+                        .fold(premise, |premise, owner| {
                             rebind_slots(&self.seam, &premise, owner, witness)
                         }),
-                    None => Ok(premise),
-                })
-                .transpose()?;
+                    None => premise,
+                });
             for constraint in witness_constraints {
                 if matches!(constraint, GenericConstraint::Bool(true)) {
                     continue;
@@ -2487,8 +2486,8 @@ impl Checker<'_> {
     ) -> Result<bool, TypeError> {
         // A witness may spell its own binders as it likes, so a clause names
         // them by position on both sides.
-        let required_availability = canonical_availability(&self.seam, required)?;
-        let availability_is_covered = canonical_availability(&self.seam, got)?
+        let required_availability = canonical_availability(&self.seam, required);
+        let availability_is_covered = canonical_availability(&self.seam, got)
             .iter()
             .zip(&got.availability)
             .all(|(canonical, constraint)| {
