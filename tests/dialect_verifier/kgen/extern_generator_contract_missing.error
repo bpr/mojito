@@ -1,2 +1,0 @@
-Compilation error: verification failed.
-`Box.get`'s signature holds one `ref` contract per regular argument

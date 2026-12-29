@@ -158,8 +158,8 @@ pub fn import_declaration(
         raises: declaration.raises,
         error: declaration.error_ty.clone(),
         conventions: Vec::new(),
-        ref_params: vec![None; count + receiver],
-        ref_return: None,
+        returns_reference: declaration.returns_reference,
+        implicit_origins: declaration.implicit_origins,
         defaults: None,
     };
     if declaration.receiver_ref.as_ref().is_some_and(|reference| {
@@ -168,12 +168,6 @@ pub fn import_declaration(
     }) {
         return input_err_noloc!(
             "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
-            declaration.lowered_name
-        );
-    }
-    if declaration.returns_reference && !matches!(declaration.ret_ty.kind(), TyKind::Ref(_)) {
-        return input_err_noloc!(
-            "declaration `{}` types its `ref` result by its value",
             declaration.lowered_name
         );
     }
@@ -231,7 +225,6 @@ pub fn import_declaration(
             VariadicKind::NotVararg | VariadicKind::PosVararg | VariadicKind::PackVararg => {}
         }
     }
-    body.metadata.effects.refresult = declaration.returns_reference;
     if declaration.byref_result() {
         let (mut inputs, results) = function_parts(ctx, body.values)?;
         inputs.extend(results);
@@ -320,19 +313,6 @@ pub fn without_arguments(
         mut args,
         ..
     } = func;
-    // A `ref` contract stands for each regular argument alone.
-    let mut contracts = args
-        .pogs
-        .iter()
-        .enumerate()
-        .filter(|(_, pog)| {
-            pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
-        })
-        .map(|(slot, _)| kept(slot));
-    metadata
-        .origins
-        .ref_args
-        .retain(|_| contracts.next().unwrap_or(true));
     let inputs = without_slots(inputs, kept);
     metadata.conventions = without_slots(metadata.conventions, kept);
     args.pogs = without_slots(args.pogs, kept);
@@ -373,8 +353,8 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
         raises: false,
         error: None,
         conventions: Vec::new(),
-        ref_params: Vec::new(),
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     };
     Ok(Signature {

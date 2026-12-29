@@ -8,13 +8,12 @@ use super::*;
 use crate::kgen_to_llvm::type_converter::TypeConverter;
 use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::call_contract::owned_convention;
+use mojito_dialect::call_contract::{owned_convention, reference_contracts};
 use mojito_dialect::display::known_space;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
 use mojito_dialect::kgen::types::{
     FuncType as KgenFuncType, GeneratorType, NeverType, NoneType, PointerType as KgenPointerType,
 };
-use mojito_dialect::lit::signature::PayloadRefArg;
 use mojito_dialect::lit::types::StructType as LitStructType;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::types::PayloadTyArg;
@@ -274,10 +273,10 @@ pub fn contract_abi(
         Some((
             CalleeSignature::of_value(ctx, func)?,
             CalleeResults::of_value(ctx, func)?,
-            &func.metadata.origins,
+            reference_contracts(ctx, func),
         ))
     });
-    let Some((operands, results, origins)) = signature else {
+    let Some((operands, results, references)) = signature else {
         let generic = dyn_cast::<GeneratorType>(ctx, contract)
             .is_some_and(|generator| isa::<KgenFuncType>(ctx, generator.body));
         return Err(refuse(if generic {
@@ -286,14 +285,10 @@ pub fn contract_abi(
             format!("indirect call through `{}`", source(ctx, contract))
         }));
     };
-    if let Some(space) = origins
-        .ref_args
+    if let Some(space) = references
         .iter()
-        .chain([&origins.ref_result])
-        .filter_map(|contract| match contract {
-            PayloadRefArg::Ref(contract) => Some(&contract.address_space),
-            PayloadRefArg::Plain => None,
-        })
+        .flatten()
+        .map(|reference| &reference.address_space)
         .find(|space| known_space(ctx, space) != Some(0))
     {
         return Err(refuse(format!(

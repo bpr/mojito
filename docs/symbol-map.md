@@ -2570,8 +2570,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   maps a callable type to `kgen.func` and `kgen.generator`, over
   `kgen::pog` (`#kgen.pog_list`, its pogs, the uniqued constraint and
   callable-default payloads, and a declaration's `DeclExtra`) and
-  `lit::signature` (`#lit.fn_origin_metadata`, with the uniqued contract origin
-  `SigKey`). A program crosses as a `builtin.module`:
+  `lit::signature` (`#lit.fn_origin_metadata`, a signature's implicit-origin
+  count and its captures), whose `ref` types `call_contract::{value_types,
+  reference_contracts}` reads. A program crosses as a `builtin.module`:
   `import::{GeneratorModule, MODULE_NAME, STD_PACKAGE, register_name}`
   (`register_name` interns each register's spelling) builds one and
   `kgen::module::KgenModule` reads its declarations, each trait declaration a
@@ -4872,8 +4873,10 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`bind_ref_binders_with_receiver` also from a method's receiver clause,
   `MethodSig::self_ref`), for `solve_call_origins_with_bool_bindings`
   (`origins/solve.rs`), `MethodSig::call_ref_return` (`checker.rs`), and a
-  body's return check, and `bind_sig_origin` rebinds the ones a bracket binds
-  (`Checker::bind_bracket_origins`, `generics.rs`). A checker site holding a
+  body's return check. A function type holds each contract as a `!lit.ref`
+  type, which `Checker::bind_bracket_origins` (`generics.rs`) binds as any
+  other and `CallableContracts` (`origins/contracts.rs`) reads back as the
+  `RefSig`s a call solves. A checker site holding a
   declared AST list (`enclosing_type_params`, a parameterized member's or
   generic alias's `params`) looks an origin binder up through
   `Checker::origin_binder`/`origin_binder_at` (`generics.rs`), which classify

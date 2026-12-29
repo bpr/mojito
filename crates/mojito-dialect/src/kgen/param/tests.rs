@@ -1487,8 +1487,8 @@ fn function(argument: Ty, ret: Ty) -> FuncTy {
         raises: false,
         error: None,
         conventions: vec![None],
-        ref_params: vec![None],
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     }
 }

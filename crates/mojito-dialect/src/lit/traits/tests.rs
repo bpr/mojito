@@ -38,6 +38,7 @@ fn written() -> [TraitDeclaration; 2] {
         variadic_convention: None,
         receiver_convention: None,
         receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable)),
+        implicit_origins: 1,
         param_decls: Vec::new(),
         return_type: Ty::self_type(),
     };

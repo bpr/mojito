@@ -15,8 +15,11 @@ use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
 use crate::declaration::SlotParameter;
+use std::collections::HashMap;
+
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_symbol::symbol::{
@@ -26,15 +29,15 @@ use mojito_symbol::symbol::{
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{ConstraintOwner, PassingKind, PogDefault, PogList, VariadicKind};
 use crate::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
 };
-use crate::kgen::utils::function;
-use crate::lit::origin::{OriginPayload, static_at};
-use crate::lit::signature::{PayloadRefArg, PayloadRefSig, PayloadSigMutability, SigPayload};
+use crate::kgen::utils::{function, signature_types};
+use crate::lit::origin::{OriginKey, OriginPayload, root_and_path};
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
-use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
+use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
 use crate::mangling::requirement_target;
 use crate::mojito::slot::{peeled, referent};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -273,7 +276,6 @@ impl CalleeSignature {
     /// out.
     fn read(ctx: &Context, func: &FuncType, method: bool, bare: InputAddress) -> Option<Self> {
         let inputs = dyn_cast::<FunctionType>(ctx, func.values)?.arg_types();
-        let mut contracts = func.metadata.origins.ref_args.iter();
         let mut read = Self::default();
         let mut variadic = None;
         for ((ty, pog), convention) in inputs
@@ -282,7 +284,7 @@ impl CalleeSignature {
             .zip(&func.metadata.conventions)
         {
             let convention = convention.export().ok().flatten();
-            let mut input = Input::new(ctx, ty, convention, bare);
+            let input = Input::new(ctx, ty, convention, bare);
             match pog.variadic {
                 VariadicKind::NotVararg if pog.passing == PassingKind::Implicit => {
                     if convention == Some(ArgConvention::Out) {
@@ -290,7 +292,6 @@ impl CalleeSignature {
                     }
                 }
                 VariadicKind::NotVararg => {
-                    input.reference |= matches!(contracts.next(), Some(PayloadRefArg::Ref(_)));
                     if method && read.receiver.is_none() {
                         read.receiver = Some(input);
                     } else {
@@ -303,8 +304,8 @@ impl CalleeSignature {
                     read.collector = Some(input);
                 }
                 VariadicKind::KwVararg => {
-                    input = Input::new(ctx, ty, Some(ArgConvention::Var), bare);
-                    read.keyword_collector = Some(input);
+                    read.keyword_collector =
+                        Some(Input::new(ctx, ty, Some(ArgConvention::Var), bare));
                 }
             }
         }
@@ -351,13 +352,9 @@ impl CalleeResults {
             .and_then(|at| values.arg_types().get(at).copied());
         let returned = values.res_types().first().copied()?;
         let returns_reference = func.metadata.effects.refresult;
-        // A function type spells its `ref` result by its value, the origin
-        // in the contract beside it.
-        let declared =
-            returns_reference && func.metadata.origins.ref_result == PayloadRefArg::Plain;
         Some(Self {
             returned: referent(ctx, returned)
-                .filter(|_| declared)
+                .filter(|_| returns_reference)
                 .unwrap_or(returned),
             error,
             raises: func.metadata.effects.throws,
@@ -383,11 +380,10 @@ impl CalleeResults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
     /// The type of the value the input takes: the referent of the `!lit.ref`
-    /// a declared by-address parameter is typed by.
+    /// a by-address parameter is typed by.
     pub ty: TypeHandle,
     pub convention: Option<ArgConvention>,
-    /// Whether it binds its operand as a reference: a `mut` or `ref` one, or
-    /// one whose function type spells a `ref` contract.
+    /// Whether it binds its operand as a reference: a `mut` or `ref` one.
     pub reference: bool,
     /// Whether the callee writes through the caller's place it retains: a
     /// `mut`, `var`, or `deinit` one, or a `ref` one whose type is statically
@@ -407,9 +403,10 @@ pub enum InputAddress {
     Typed,
     /// A declaration types the input by its value, which is what it takes.
     Value,
-    /// A function type, or a requirement a call names by its bound, types
-    /// the input by its value whatever it takes, so its convention and
-    /// whether the type is register-passable decide.
+    /// A function type types the input by its value, which a function it
+    /// stands for may take by address: a generic one's instance types an
+    /// argument of its parameter's type as an address whatever the instance
+    /// is. The convention and whether the type is register-passable decide.
     Unstated,
 }
 
@@ -439,7 +436,56 @@ impl Input {
     }
 }
 
-/// The `!lit.ref` a declaration types its by-address input by.
+/// The type of the value each input of `func` takes, collectors and error
+/// included, then of the value it returns: the referent of the `!lit.ref` a
+/// by-address argument or a `ref` result is typed by.
+pub fn value_types(ctx: &Context, func: &FuncType) -> Vec<TypeHandle> {
+    passed_types(ctx, func)
+        .map(|(ty, reference)| reference.map_or(ty, |reference| reference.referent))
+        .collect()
+}
+
+/// The `!lit.ref` of each `ref` argument of `func`, by the position of its
+/// input, then of its `ref` result, as two function types compare them.
+///
+/// The error a raising one returns by address is no argument, and is left
+/// out. An implicit origin `*[0,k]` is named by the position of the input typed over
+/// it, since how many precede it differs with what else the two take by
+/// address. A `mut` or `read` argument's origin is its own, and says no more
+/// than its convention.
+pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType>> {
+    let conventions = func.metadata.conventions.iter().map(Some);
+    let typed: Vec<_> = passed_types(ctx, func)
+        .zip(conventions.chain(std::iter::once(None)))
+        .filter(|(_, convention)| *convention != Some(&PayloadConvention::ByrefError))
+        .collect();
+    let owners = Owners {
+        inputs: typed.len() as u32,
+        positions: (typed.iter().enumerate())
+            .filter(|(_, (_, convention))| convention.is_some())
+            .filter_map(|(at, ((_, reference), _))| {
+                match *reference.as_ref()?.origin.origin.get(ctx) {
+                    OriginPayload::Implicit { depth: 0, index } => Some((index, at as u32)),
+                    _ => None,
+                }
+            })
+            .collect(),
+    };
+    typed
+        .into_iter()
+        .map(|((_, reference), convention)| {
+            let mut reference = reference
+                .filter(|_| convention.is_none_or(|held| *held == PayloadConvention::Ref))?;
+            let origin = reference.origin.origin;
+            reference.origin.origin = Replacing::new(ctx, &owners)
+                .origin(origin)
+                .unwrap_or(origin);
+            Some(reference)
+        })
+        .collect()
+}
+
+/// The `!lit.ref` a signature types its by-address input by.
 ///
 /// It is a `ref` argument's, or a `mut` or `read` one's over the implicit
 /// origin its signature gives it ([`OriginPayload::Implicit`]). `None` for an
@@ -572,52 +618,37 @@ pub fn callable_bound_requirement(
 }
 
 /// Whether the reference `returned` by a call through a function type has the
-/// permission its `ref` result `signature` spells.
-pub fn contract_permits_mutability(
-    ctx: &Context,
-    signature: &PayloadRefSig,
-    returned: &RefType,
-) -> bool {
-    let known = || {
-        returned
+/// permission its `ref` result `contract` has; a symbolic one is the call's
+/// to bind.
+pub fn contract_permits_mutability(ctx: &Context, contract: &RefType, returned: &RefType) -> bool {
+    let known = |reference: &RefType| {
+        reference
             .origin
             .mutability(ctx)
             .and_then(|slot| slot.known())
     };
-    match signature.mutability {
-        PayloadSigMutability::Immutable => known() == Some(false),
-        PayloadSigMutability::Mutable => known() == Some(true),
-        PayloadSigMutability::BoolParam(_) | PayloadSigMutability::Infer => true,
-    }
+    known(contract).is_none_or(|mutable| known(returned) == Some(mutable))
 }
 
 /// Whether the reference `returned` by a call through a function type has the
-/// origin its `ref` result `signature` spells.
+/// origin of its `ref` result `contract`.
 ///
-/// An origin binder of the function type itself is the call's to bind, so
-/// any origin meets it.
-pub fn contract_permits_origin(
-    ctx: &Context,
-    signature: &PayloadRefSig,
-    returned: &RefType,
-) -> bool {
-    let found = returned.origin.origin;
-    match signature.origin.get(ctx) {
-        SigPayload::Bound(origin) => {
-            matches!(origin.get(ctx), OriginPayload::Binder(_)) || found == *origin
+/// An origin over the function type's own binders or implicit origins is the
+/// call's to bind, so any origin meets it, as any meets `UnsafeAnyOrigin`.
+pub fn contract_permits_origin(ctx: &Context, contract: &RefType, returned: &RefType) -> bool {
+    fn binds(ctx: &Context, origin: OriginKey) -> bool {
+        match root_and_path(ctx, origin).0.get(ctx) {
+            OriginPayload::Binder(_)
+            | OriginPayload::Implicit { .. }
+            | OriginPayload::Unbound
+            | OriginPayload::Any(_) => true,
+            OriginPayload::MutCast { operand, .. } => binds(ctx, *operand),
+            OriginPayload::Union(members) => members.iter().any(|member| binds(ctx, *member)),
+            _ => false,
         }
-        SigPayload::Static => found == static_at(ctx, false).origin,
-        SigPayload::Untracked(mutable) => {
-            let ty = OriginType::get(ctx, OriginMutSlot::Known(*mutable)).into();
-            *found.get(ctx) == OriginPayload::Untracked(ty)
-        }
-        SigPayload::Any(_)
-        | SigPayload::SelfArg
-        | SigPayload::ArgSlot(_)
-        | SigPayload::Projected { .. }
-        | SigPayload::Union(_)
-        | SigPayload::Infer => true,
     }
+    let origin = contract.origin.origin;
+    binds(ctx, origin) || returned.origin.origin == origin
 }
 
 /// The function an inflated function type `ty` calls, through any references
@@ -680,6 +711,52 @@ pub fn method_witness(
     Ok(declaring(bounds, dispatch)?.map(|trait_name| (ty, trait_name)))
 }
 
+/// The declared type of each input of `func`, then of its result, beside the
+/// `!lit.ref` it is as an address or a `ref` result.
+fn passed_types<'a>(
+    ctx: &'a Context,
+    func: &'a FuncType,
+) -> impl Iterator<Item = (TypeHandle, Option<RefType>)> + 'a {
+    let conventions = func.metadata.conventions.iter().map(Some);
+    signature_types(ctx, func)
+        .into_iter()
+        .zip(conventions.chain(std::iter::once(None)))
+        .map(move |(ty, convention)| {
+            let reference = match convention {
+                Some(convention) => convention
+                    .export()
+                    .ok()
+                    .and_then(|convention| declared_reference(ctx, ty, convention)),
+                None => dyn_cast::<RefType>(ctx, ty)
+                    .filter(|_| func.metadata.effects.refresult)
+                    .map(|reference| reference.clone()),
+            };
+            (ty, reference)
+        })
+}
+
+/// The input each implicit origin of a signature is, by its index.
+struct Owners {
+    inputs: u32,
+    positions: HashMap<u32, u32>,
+}
+
+impl ParameterReplacer for Owners {
+    /// An origin no input is typed over keeps its index past every position.
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let OriginPayload::Implicit { depth: 0, index } = *origin.get(walk.context()) else {
+            return Ok(None);
+        };
+        let index = (self.positions.get(&index).copied()).unwrap_or(self.inputs + index);
+        let named = OriginPayload::Implicit { depth: 0, index };
+        Ok(Some(Uniqued::new(walk.context(), named)))
+    }
+}
+
 /// The `def(...)` bound of the type parameter `ty`.
 fn callable_bound(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     match &dyn_cast::<ParamType>(ctx, ty)?.0 {
@@ -715,8 +792,8 @@ mod tests {
             raises: false,
             error: None,
             conventions: vec![convention],
-            ref_params: vec![None],
-            ref_return: None,
+            returns_reference: false,
+            implicit_origins: 0,
             defaults: None,
         }))
         .into()

@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A function type types a `ref` argument and a `ref` result `!lit.ref<T, o>`
+  over the origin its clause names, and a `mut` or memory-only `read` argument
+  over an implicit origin (R3171), as a declaration does and as upstream does,
+  and states how many implicit origins its signature declares. Before, it kept
+  bare types beside contracts naming argument slots. The verifier refuses a
+  signature that names an implicit origin past its count. No program's output
+  changes. `FuncTy::{returns_reference, implicit_origins}` replace its
+  `ref_params` and `ref_return`, `FuncTy::{value_types, result_ty}` are the
+  types of the values, the artifact version is 5.0, and the package format is
+  371.
+
 - A declaration types its `ref` result `!lit.ref<T, o>` over the origin its
   clause names (R3169), as upstream does under the `refresult` effect. Before,
   it kept the bare `T` beside a flag. The origin holds the field a clause names

@@ -24,6 +24,7 @@ mod accesses;
 mod actuals;
 mod binders;
 mod construct;
+mod contracts;
 mod exclusivity;
 mod interior;
 mod ref_params;
@@ -40,6 +41,9 @@ pub(in crate::checker) use construct::{
     CallValues, CalleeBinders, ConstructorOriginBindings, StructApplication,
     bracket_mutable_binders, declared_origin_binders, is_immutable_cast_of, names_origin_binder,
     names_origin_binder_in, uninferred_origin_parameter,
+};
+pub(in crate::checker) use contracts::{
+    CallableContracts, bind_reference_operands, infer_bare_references,
 };
 pub(in crate::checker) use exclusivity::{
     CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver, RefContracts,

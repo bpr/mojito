@@ -1413,7 +1413,7 @@ where
 /// The [`contract_symbol`] of the monomorphic callable contract `ty` carries.
 pub fn callable_contract_target(ty: &Ty) -> Option<String> {
     let contract = mojito_types::types::callable_contract_ty(ty)?.as_func()?;
-    let parameters = contract.params.iter().chain(&contract.variadic);
+    let parameters = contract.value_types().chain(&contract.variadic);
     Some(contract_symbol(
         &TyForm,
         parameters,

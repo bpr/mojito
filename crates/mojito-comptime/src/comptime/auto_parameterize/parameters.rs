@@ -520,15 +520,14 @@ fn function_type_spelling(func: &mojito_types::types::FuncTy, span: Span) -> Opt
         && func.kw_variadic.is_none()
         && func.positional_only.is_none()
         && func.keyword_only.is_none()
-        && func.ref_params.iter().all(Option::is_none)
-        && func.ref_return.is_none()
+        && !func.conventions.contains(&Some(ArgConvention::Ref))
+        && !func.returns_reference
         && func.environment.captures().is_none();
     if !plain {
         return None;
     }
     let params = func
-        .params
-        .iter()
+        .value_types()
         .zip(&func.names)
         .zip(&func.conventions)
         .enumerate()

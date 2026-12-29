@@ -451,6 +451,7 @@ fn nested_declaration(
             .chain(regular.iter().map(|(_, parameter)| parameter.convention))
             .collect(),
         ret_ty,
+        implicit_origins: effect.implicit_origins,
         returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
@@ -617,9 +618,11 @@ fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Op
     let arity = method.param_types.len();
     let closure_trait = Ty::new(TyKind::Func(Box::new(FuncTy {
         environment: CallableEnvironment::Default,
-        params: method.value_types(),
+        params: method.param_types.clone(),
         names: method.param_names.clone(),
-        ret: method.result_ty().clone(),
+        ret: method.ret_ty.clone(),
+        returns_reference: method.returns_reference,
+        implicit_origins: method.implicit_origins,
         required: vec![true; arity],
         variadic: method.variadic.clone(),
         variadic_convention: method.variadic_convention,
@@ -629,8 +632,6 @@ fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Op
         raises: method.raises,
         error: method.error_ty.clone(),
         conventions: method.param_conventions.clone(),
-        ref_params: vec![None; arity],
-        ref_return: None,
         defaults: None,
     })));
     let requirement = mojito_symbol::symbol::callable_contract_target(&closure_trait)?;

@@ -11,8 +11,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use pliron::builtin::type_interfaces::FunctionTypeInterface;
-use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
@@ -30,6 +29,7 @@ use mojito_types::types::{
     TYPE_OF_ALL_TYPES, trivial_predicate_spelling,
 };
 
+use crate::call_contract::value_types;
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::read_binder;
@@ -1043,10 +1043,8 @@ fn write_callable(
     closure: bool,
 ) -> fmt::Result {
     let ctx = printer.ctx;
-    let (inputs, results) = dyn_cast::<FunctionType>(ctx, func.values)
-        .map_or_else(Default::default, |values| {
-            (values.arg_types(), values.res_types())
-        });
+    let values = value_types(ctx, func);
+    let (inputs, results) = values.split_at(func.args.pogs.len().min(values.len()));
     f.write_str("def")?;
     if let Some(generator) = generator.filter(|generator| !generator.decls.is_empty()) {
         write_declarations(f, printer, generator)?;
@@ -1099,7 +1097,7 @@ fn write_callable(
         f.write_str(" raises")?;
     }
     f.write_str(" -> ")?;
-    write_types(f, printer, &results)?;
+    write_types(f, printer, results)?;
     for constraint in generator
         .iter()
         .flat_map(|generator| &generator.params.body_constraints)

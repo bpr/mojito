@@ -1442,6 +1442,8 @@ pub(in crate::checker) struct ImplicitOrigin {
 pub(in crate::checker) struct ImplicitOrigins {
     receiver: Option<ImplicitOrigin>,
     regular: Vec<Option<ImplicitOrigin>>,
+    /// How many the signature declares, its collectors' among them.
+    count: u32,
 }
 
 impl Checker<'_> {
@@ -1487,8 +1489,45 @@ impl Checker<'_> {
                 declare(argument)
             })
             .collect();
-        ImplicitOrigins { receiver, regular }
+        ImplicitOrigins {
+            receiver,
+            regular,
+            count: next,
+        }
     }
+}
+
+impl ImplicitOrigins {
+    /// These, with one more for each bare `ref` argument of `contracts`,
+    /// after every other: a function type's names no binder, so its origin
+    /// and its mutability are what each call lends.
+    pub(in crate::checker) fn with_bare_references(
+        mut self,
+        contracts: &[Option<mojito_types::origin::RefSig>],
+    ) -> Self {
+        for (origin, contract) in self.regular.iter_mut().zip(contracts) {
+            if contract
+                .as_ref()
+                .is_some_and(|contract| contract.origin == mojito_types::origin::SigOrigin::Infer)
+            {
+                *origin = Some(ImplicitOrigin {
+                    index: self.count,
+                    mutability: unsolved_mutability(),
+                    typed: true,
+                });
+                self.count += 1;
+            }
+        }
+        self
+    }
+}
+
+/// The mutability a call's argument decides, `!lit.origin<?>`.
+pub(in crate::checker) fn unsolved_mutability() -> mojito_types::origin::Mutability {
+    mojito_types::origin::Mutability::Expr(Box::new(
+        mojito_types::param_expr::ParamContext::shared()
+            .unsolved(mojito_types::param_expr::MetaTy::bool()),
+    ))
 }
 
 /// The arguments and the result of a signature its `!lit.ref` types are read
@@ -1522,6 +1561,38 @@ pub(in crate::checker) struct ReferenceTypes {
     pub arguments: Vec<Option<mojito_types::origin::RefTy>>,
     /// The `ref` result's; `None` for a result returned as its value.
     pub result: Option<mojito_types::origin::RefTy>,
+    /// How many implicit origins the signature declares.
+    pub implicit_origins: u32,
+}
+
+impl ReferenceTypes {
+    /// The declared type of each argument of the value types `referents`, a
+    /// receiver's first when the signature takes one.
+    pub(in crate::checker) fn declared_arguments(
+        &self,
+        referents: impl IntoIterator<Item = Ty>,
+    ) -> Vec<Ty> {
+        referents
+            .into_iter()
+            .zip(&self.arguments)
+            .map(|(ty, reference)| reference.clone().map_or(ty, Ty::lit_ref))
+            .collect()
+    }
+
+    /// The declared type of the receiver of a method of `sig` on `owner`,
+    /// `None` for a static method's.
+    pub(in crate::checker) fn receiver(&self, sig: &MethodSig, owner: &Ty) -> Option<Ty> {
+        let reference = self.arguments.first().filter(|_| sig.has_self)?;
+        Some(reference.as_ref().map_or_else(
+            || owner.clone(),
+            |reference| {
+                Ty::lit_ref(mojito_types::origin::RefTy {
+                    referent: owner.clone(),
+                    ..reference.clone()
+                })
+            },
+        ))
+    }
 }
 
 impl Checker<'_> {
@@ -1568,6 +1639,7 @@ impl Checker<'_> {
                 .result
                 .map(|(signature, ty)| scope.reference(signature, ty))
                 .transpose()?,
+            implicit_origins: implicit.count,
         })
     }
 }
@@ -1614,8 +1686,9 @@ impl ReferenceScope<'_, '_> {
         )>,
         implicit: Option<&ImplicitOrigin>,
     ) -> Result<Option<mojito_types::origin::RefTy>, TypeError> {
-        use mojito_types::origin::{Origin, RefTy};
-        let Some(signature) = signature else {
+        use mojito_types::origin::{Origin, RefTy, SigOrigin};
+        let bare = signature.is_some_and(|signature| signature.origin == SigOrigin::Infer);
+        let Some(signature) = signature.filter(|_| !bare || implicit.is_none()) else {
             return Ok(implicit.filter(|origin| origin.typed).map(|origin| {
                 RefTy::implicit(referent.clone(), origin.index, origin.mutability.clone())
             }));
@@ -1667,6 +1740,9 @@ impl ReferenceScope<'_, '_> {
                      implicit: Option<&ImplicitOrigin>,
                      referent: Option<&Ty>| {
             match (signature, implicit, referent) {
+                (Some(signature), Some(implicit), _) if signature.origin == SigOrigin::Infer => {
+                    Ok(implicit.origin())
+                }
                 (Some(signature), ..) if depth <= regular.len() => {
                     self.origin(&signature.origin, depth + 1)
                 }
@@ -1700,6 +1776,10 @@ impl ReferenceScope<'_, '_> {
                     referents.get(*index),
                 )?,
             },
+            // A function type takes no receiver, so a clause's `self` is
+            // the enclosing method's.
+            SigOrigin::Self_ if receiver.is_none() => Origin::SelfParam,
+            SigOrigin::Infer if depth == 0 => Origin::Unbound,
             SigOrigin::Self_ => named(
                 receiver.and_then(|(signature, _)| signature),
                 implicit.receiver.as_ref(),
@@ -1764,6 +1844,7 @@ impl ReferenceScope<'_, '_> {
             Origin::Param(id) => ParamDecl::origin_mutability(self.contracts.decls, *id)
                 .or_else(|| self.checker.bound_origin_mutability(origin)),
             Origin::Implicit { index, .. } => self.contracts.implicit.mutability(*index),
+            Origin::Unbound => Some(unsolved_mutability()),
             Origin::Projected(base, _) => self.origin_mutability(base),
             Origin::Union(members) => {
                 let mut members = members.iter().map(|member| self.origin_mutability(member));

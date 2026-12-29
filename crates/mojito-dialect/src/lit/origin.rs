@@ -678,6 +678,20 @@ pub fn places(ctx: &Context, origin: OriginKey) -> Vec<OriginKey> {
     }
 }
 
+/// The index of each implicit origin of its own signature `origin` names,
+/// `*[0,k]`, below unions, casts, and projections.
+pub fn implicit_origins(ctx: &Context, origin: OriginKey) -> Vec<u32> {
+    match root_and_path(ctx, origin).0.get(ctx) {
+        OriginPayload::Implicit { depth: 0, index } => vec![*index],
+        OriginPayload::MutCast { operand, .. } => implicit_origins(ctx, *operand),
+        OriginPayload::Union(members) => members
+            .iter()
+            .flat_map(|member| implicit_origins(ctx, *member))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The owner of the storage place `origin` is, and its steps below it.
 ///
 /// `None` for an origin that is no place: a union, a cast, a binder's, or one

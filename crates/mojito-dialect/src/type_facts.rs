@@ -25,6 +25,7 @@ use mojito_types::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::{is_nominal_instance, struct_template};
 
+use crate::call_contract::{reference_contracts, value_types};
 use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
@@ -50,7 +51,7 @@ use crate::lit::application::application;
 use crate::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts, static_at,
 };
-use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
+use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
@@ -1278,18 +1279,20 @@ fn binds_only_origins(ctx: &Context, ty: TypeHandle) -> bool {
 fn signatures_agree(ctx: &Context, found: &FuncType, expected: &FuncType) -> bool {
     let (found_args, found_error) = passed(ctx, found);
     let (expected_args, expected_error) = passed(ctx, expected);
-    let (found_origins, expected_origins) = (&found.metadata.origins, &expected.metadata.origins);
+    let (found_references, expected_references) = (
+        reference_contracts(ctx, found),
+        reference_contracts(ctx, expected),
+    );
     every_pair(&found_args, &expected_args, |found, expected| {
         found.convention == expected.convention
             && found.variadic == expected.variadic
             && same_lowered(ctx, found.ty, expected.ty)
     }) && errors_agree(ctx, found_error, expected_error)
         && every_pair(
-            &found_origins.ref_args,
-            &expected_origins.ref_args,
-            |found, expected| contracts_agree(ctx, found, expected),
+            &found_references,
+            &expected_references,
+            |found, expected| references_agree(ctx, found.as_ref(), expected.as_ref()),
         )
-        && contracts_agree(ctx, &found_origins.ref_result, &expected_origins.ref_result)
 }
 
 /// An argument of a function type, or its result.
@@ -1299,8 +1302,8 @@ struct Passed {
     variadic: VariadicKind,
 }
 
-/// The arguments of `func`, then its result, beside the type of the error it
-/// declares.
+/// The arguments of `func`, then its result, each by its value, beside the
+/// type of the error it declares.
 fn passed(ctx: &Context, func: &FuncType) -> (Vec<Passed>, Option<TypeHandle>) {
     let mut error = None;
     let conventions = func.metadata.conventions.iter().copied().map(Some);
@@ -1310,7 +1313,7 @@ fn passed(ctx: &Context, func: &FuncType) -> (Vec<Passed>, Option<TypeHandle>) {
         VariadicKind::NotVararg,
     );
     let kinds = conventions.zip(variadics).chain(std::iter::once(result));
-    let args = signature_types(ctx, func)
+    let args = value_types(ctx, func)
         .into_iter()
         .zip(kinds)
         .filter_map(|(ty, (convention, variadic))| match convention {
@@ -1345,11 +1348,12 @@ fn errors_agree(ctx: &Context, found: Option<TypeHandle>, expected: Option<TypeH
 
 /// Whether two arguments or results are both values, or both references of one
 /// mutability in one address space.
-fn contracts_agree(ctx: &Context, found: &PayloadRefArg, expected: &PayloadRefArg) -> bool {
+fn references_agree(ctx: &Context, found: Option<&RefType>, expected: Option<&RefType>) -> bool {
+    let known = |held: &RefType| held.origin.mutability(ctx).and_then(|slot| slot.known());
     match (found, expected) {
-        (PayloadRefArg::Plain, PayloadRefArg::Plain) => true,
-        (PayloadRefArg::Ref(found), PayloadRefArg::Ref(expected)) => {
-            found.mutability == expected.mutability
+        (None, None) => true,
+        (Some(found), Some(expected)) => {
+            known(found) == known(expected)
                 && same_space(ctx, &found.address_space, &expected.address_space)
         }
         _ => false,

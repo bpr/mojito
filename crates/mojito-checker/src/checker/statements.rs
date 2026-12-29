@@ -4400,11 +4400,12 @@ impl Checker<'_> {
             mojito_checked::checked::DeclarationEffect {
                 raises: effect_raises,
                 error: self.optional_handle(declared_error.as_ref().filter(|_| effect_raises))?,
-                ref_result: references.result,
+                ref_result: references.result.clone(),
                 availability: Vec::new(),
                 ref_arguments: mojito_checked::checked::DeclarationEffect::ref_arguments(
-                    references.arguments,
+                    references.arguments.iter().cloned(),
                 ),
+                implicit_origins: references.implicit_origins,
             },
         );
         // The body judges a returned reference against its own parameters,
@@ -4416,17 +4417,13 @@ impl Checker<'_> {
             .map(|signature| self.body_interior_tags(signature, &decls));
         let func = FuncTy {
             environment: initial_environment,
-            params: params
-                .iter()
-                .zip(&param_tys)
-                .filter(|(p, _)| {
-                    p.kind == mojito_ast::ast::ParamKind::Regular
-                        && !matches!(p.convention, Some(mojito_ast::ast::ArgConvention::Out))
-                })
-                .map(|(_, ty)| ty.clone())
-                .collect(),
+            params: references.declared_arguments(referents),
             names: caller_regular.iter().map(|p| p.name.clone()).collect(),
-            ret: ret_ty.clone(),
+            returns_reference: references.result.is_some(),
+            implicit_origins: references.implicit_origins,
+            ret: references
+                .result
+                .map_or_else(|| ret_ty.clone(), Ty::lit_ref),
             required,
             variadic: variadic_idx.map(|vi| param_tys[vi].clone()),
             variadic_convention: variadic_idx.and_then(|vi| params[vi].convention),
@@ -4436,8 +4433,6 @@ impl Checker<'_> {
             raises: effect_raises,
             error: declared_error.clone(),
             conventions: caller_regular.iter().map(|p| p.convention).collect(),
-            ref_params,
-            ref_return: ref_return.map(Box::new),
             defaults: None,
         };
         let view_return = self.view_return_origins(
@@ -5406,6 +5401,11 @@ fn closure_call_method(
     let Some(func) = contract.kind().callable() else {
         return Ok(None);
     };
+    let decls = contract
+        .kind()
+        .as_generic_func()
+        .map_or_default(|generic| generic.decls.to_vec());
+    let contracts = super::origins::CallableContracts::of(func, &decls);
     let ty = |ty: &Ty| super::table_type(ctx, ty.clone());
     // A `*args` collector closes the positional parameters: the regular
     // ones after it are keyword-only.
@@ -5414,13 +5414,7 @@ fn closure_call_method(
         .as_ref()
         .map(|_| func.keyword_only.unwrap_or(func.params.len()));
     Ok(Some(MethodSig {
-        declared: super::table_params(
-            ctx,
-            contract
-                .kind()
-                .as_generic_func()
-                .map_or_default(|generic| generic.decls.to_vec()),
-        )?,
+        declared: super::table_params(ctx, decls)?,
         names: func.names.clone(),
         required: func.required.clone(),
         defaults: func
@@ -5433,13 +5427,17 @@ fn closure_call_method(
         conventions: func.conventions.clone(),
         raises: func.raises,
         error: func.error.as_ref().map(ty).transpose()?,
-        ref_params: func.ref_params.clone(),
-        ref_return: func.ref_return.as_deref().cloned(),
+        ref_params: contracts.params,
+        ref_return: contracts.result,
         variadic: func.variadic.as_ref().map(ty).transpose()?,
         variadic_index,
         variadic_convention: func.variadic_convention,
         variadic_name: collector.map(|collector| collector.name.clone()),
         kw_variadic: func.kw_variadic.as_ref().map(ty).transpose()?,
-        ..MethodSig::intrinsic(ctx, func.params.clone(), func.ret.clone())?
+        ..MethodSig::intrinsic(
+            ctx,
+            func.value_types().cloned().collect(),
+            func.result_ty().clone(),
+        )?
     }))
 }

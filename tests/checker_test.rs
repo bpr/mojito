@@ -12217,19 +12217,13 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
         || panic!("'pick' has type {pick:?}"),
         |generic| generic.func,
     );
-    let binder = mojito::origin::SigOrigin::Bound(mojito::origin::Origin::Param(
-        mojito::origin::OriginParamId(2),
-    ));
+    let binder = mojito::origin::Origin::Param(mojito::origin::OriginParamId(2));
     assert!(
-        func.ref_params
-            .iter()
-            .chain(std::iter::once(&func.ref_return.as_deref().cloned()))
-            .all(|signature| signature
-                .as_ref()
-                .is_some_and(|signature| signature.origin == binder)),
-        "'pick' has contracts {:?} -> {:?}",
-        func.ref_params,
-        func.ref_return
+        (0..func.params.len())
+            .map(|at| func.ref_argument(at))
+            .chain(std::iter::once(func.ref_result()))
+            .all(|reference| reference.is_some_and(|reference| reference.origin == binder)),
+        "'pick' has type {pick:?}"
     );
     let both = declared("both");
     assert!(

@@ -617,6 +617,7 @@ impl LiftedThunk {
                 &format!("the result of '{}'", self.name),
                 invariant_errors,
             ),
+            implicit_origins: 0,
             returns_reference: false,
             result_convention: ResultConvention::Direct,
             raises: false,
@@ -706,6 +707,7 @@ pub fn fieldwise_declaration(
         receiver_convention: None,
         param_conventions: fields.iter().map(|field| field.convention).collect(),
         ret_ty: StructDeclaration::self_type(name, parameters),
+        implicit_origins: 0,
         returns_reference: false,
         result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
@@ -759,6 +761,7 @@ pub fn synthesized_declaration(
         receiver_convention: (!initializer).then_some(ArgConvention::Deinit),
         param_conventions: param_convention.into_iter().collect(),
         ret_ty: if initializer { receiver } else { Ty::none() },
+        implicit_origins: 0,
         returns_reference: false,
         result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
@@ -931,6 +934,7 @@ fn addressed_closure_receiver(
     for ty in addressed.param_types.iter_mut().chain(result) {
         *ty = map_origins(ty, &|origin| origin.behind_implicit(1));
     }
+    addressed.implicit_origins += 1;
     Some(addressed)
 }
 
@@ -960,6 +964,7 @@ fn addressed_reads(
         }
         implicit += u32::from(declares);
     }
+    addressed.implicit_origins = implicit;
     addressed
 }
 
@@ -1124,6 +1129,7 @@ fn declare_function(
         receiver_convention: None,
         param_conventions: regular.iter().map(|p| p.convention).collect(),
         ret_ty,
+        implicit_origins: effect.implicit_origins,
         returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
@@ -1307,6 +1313,7 @@ fn declare_member<P: DeclaredParam>(
         receiver_convention: m.self_convention.filter(|_| has_receiver),
         param_conventions: regular.iter().map(|param| P::convention(param)).collect(),
         ret_ty,
+        implicit_origins: effect.implicit_origins,
         returns_reference: effect.ref_result.is_some(),
         result_convention: ResultConvention::slot_if(byref_result),
         raises: effect.raises,

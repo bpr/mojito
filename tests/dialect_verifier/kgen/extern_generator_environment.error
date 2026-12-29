@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-declaration `Box.get`'s signature holds no environment or `ref` contract
+declaration `Box.get`'s signature holds no environment

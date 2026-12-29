@@ -654,22 +654,32 @@ impl Origin {
     /// signature it names is `leading` later.
     #[must_use]
     pub fn behind_implicit(&self, leading: u32) -> Self {
+        self.map_implicit(&|index| index + leading)
+    }
+
+    /// This origin with each implicit origin of its own signature it names,
+    /// `*[0,k]`, the one `index` gives for `k`.
+    #[must_use]
+    pub fn map_implicit(&self, index: &dyn Fn(u32) -> u32) -> Self {
         match self {
-            Self::Implicit { depth: 0, index } => Self::Implicit {
+            Self::Implicit {
                 depth: 0,
-                index: index + leading,
+                index: at,
+            } => Self::Implicit {
+                depth: 0,
+                index: index(*at),
             },
             Self::Union(members) => Self::Union(
                 members
                     .iter()
-                    .map(|member| member.behind_implicit(leading))
+                    .map(|member| member.map_implicit(index))
                     .collect(),
             ),
             Self::Projected(base, path) => {
-                Self::Projected(Box::new(base.behind_implicit(leading)), path.clone())
+                Self::Projected(Box::new(base.map_implicit(index)), path.clone())
             }
             Self::MutCast(base, mutability) => {
-                Self::MutCast(Box::new(base.behind_implicit(leading)), mutability.clone())
+                Self::MutCast(Box::new(base.map_implicit(index)), mutability.clone())
             }
             other => other.clone(),
         }
@@ -1681,7 +1691,7 @@ impl SigOrigin {
 
 /// `path` with the operand of each interior and element segment rewritten by
 /// `rewrite`.
-pub(crate) fn try_map_path_exprs(
+fn try_map_path_exprs(
     path: &[OriginSeg],
     rewrite: &mut dyn FnMut(
         &crate::param_expr::ParamExpr,

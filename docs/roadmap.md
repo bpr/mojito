@@ -4290,12 +4290,21 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `pick(ref a: Pair, b: Int) -> Int` passed to
   `use[F: def(ref p: Pair, q: Int) -> Int](f: F, ref p: Pair)` is refused
   with "declared callable contract ... is incompatible". The pin runs it.
-  - Cause: the function keeps the mutability and origin binders its `ref`
-    declares, and the bound has none.
+  - Cause: the function declares the `x_is_mut` and `x_is_origin` binders of
+    its `ref`, and the function type declares none. Upstream's function type
+    declares them too, so the two are generators of one shape.
+  - Here a function type types a bare `ref x` over an implicit origin of its
+    own at an unsolved mutability instead
+    (`ImplicitOrigins::with_bare_references`,
+    `crates/mojito-checker/src/checker/origins/sig.rs`).
   - A struct whose `__call__` takes the same parameters does conform:
-    `call_method_matches_contract` in
-    `crates/mojito-checker/src/checker/traits_support.rs` reads such binders
-    as inferred. Function values need the same rule.
+    `infer_bare_references` (`checker/origins/contracts.rs`) retypes the
+    method the same way.
+  - Lever: declare the two binders on the function type, as
+    `ast::ref_binder_names` spells them for a `def`, then delete both
+    functions.
+  - Probe: `struct Good(def(ref first: Pair) -> ref[first.left] Int)`, which
+    runs today and at the pin, must keep running.
   - Found while fixing the gate (2026-12-24), and failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13594,9 +13603,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2504 The checked callable display drops a `ref` result, so a
   `ref`-result contract spells and keys as a value-result one**
 
-  `write_callable` (`mojito-types/types.rs`) prints `-> {ret}` and ignores
-  `FuncTy::ref_return`, where upstream's function type carries its result
-  convention.
+  `write_callable` (`mojito-types/types.rs`) prints the value's type
+  (`FuncTy::result_ty`) and ignores `FuncTy::returns_reference`, where
+  upstream's function type prints its result convention.
   - `mojito_dialect::display` prints it alike from its handle.
   - `type_key` (`mojito-symbol`) keys a callable bound through that display,
     so `def(ref a: Int) -> ref[a] Int` and `def(ref a: Int) -> Int` bounds
@@ -13966,6 +13975,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   each `ref` argument `!lit.ref<T, o>` (R3069).
   - The package keeps both: the residue's `RefSig`s and the declaration's
     types.
+  - Probe: a function type holds only the types, so a call through one reads
+    its contracts back as `RefSig`s
+    (`CallableContracts`, `checker/origins/contracts.rs`), which this
+    deletes.
+  - Probe: a clause's `self` in a function type, and a bound receiver's
+    pointer, are `Origin::SelfParam`, where upstream names the enclosing
+    method's receiver origin, an implicit one or `self_is_origin`.
   - Upstream's parameter type holds the reference contract, and nothing
     restates it.
   - The lever: replace `SigOrigin`, `SigMutability`, and `RefSig`
@@ -15807,34 +15823,6 @@ follow-ups the landed producer stages filed come last.
     receiver convention (`Declarations::witness_requirement`).
   - Depends on R3169, R3085.
   - Model: Opus, Not Planned.
-- [ ] **R3171 MIR's function type keeps `ref` contracts beside bare
-  argument types, and no implicit-origin count**
-
-  Upstream's function type types a `ref` argument `!lit.ref<T, o>` and a
-  `ref` result under `refresult`, with `numImplicitOriginDecls` in its
-  `#lit.fn_origin_metadata`. MIR's `FuncTy` keeps bare types beside
-  `ref_params` and `ref_return` contracts (`RefSig`) naming argument
-  slots.
-  - Probe: `kgen.func` holds the contracts in `#lit.fn_origin_metadata` as
-    `PayloadRefArg` and `ref_result`
-    (`crates/mojito-dialect/src/lit/signature.rs`), Mojito halves with no
-    upstream slot.
-  - Probe: `numImplicitOriginDecls` has no MIR field, since `SigOrigin`
-    names argument slots rather than origin declarations.
-  - Probe: `assets/ok/instance_method_value.mojo` and
-    `assets/ok/origin_bracket_function_value.mojo` hold the only corpus
-    function types with a contract after elaboration.
-  - Probe: an outer parameter that a generic function type names only in a
-    contract (`ref[self.xs[n]]`), a captured origin, or a transfer effect
-    leaves the type open to the dialects and closed to the check. The check
-    replaces those apart from the type (`checker/origins/subst.rs`). No
-    program is known to reach it (R3726).
-  - Lever: `FuncTy` gains `implicit_origins` and loses `ref_params` and
-    `ref_return`, each checker `FuncTy` construction converting
-    (`rg -n "FuncTy \{" crates`); a nested function type's origins use
-    `depth > 0`; `Origin::SelfParam` folds into R3168's `Origin::Implicit`.
-  - Depends on R3168, R3169.
-  - Model: Opus, Not Planned.
 - [ ] **R3174 MIR keeps an argument's convention as its source spelling,
   where upstream's function type holds the convention its signature
   resolves**
@@ -15863,6 +15851,12 @@ follow-ups the landed producer stages filed come last.
     `Declarations::copy_is_identity` does.
   - Lever: `kgen.func` carries it as it is, and its text spells it
     (`imm`, `imm_mem`, …).
+  - Probe: `def f[T: AnyType](x: T)` applied as `f[Int]` takes its argument
+    `!lit.ref<Int, *[0,0]>` (`imm_mem`), where a `def(Int)` type takes it
+    `imm`. Upstream converts one to the other through a thunk
+    (`generateConversionThunk`, `ExprConversions.cpp`). Mojito compares the
+    value types alone (`call_contract::value_types`) and calls through the
+    contract's convention.
   - Keep `by_address`'s verdicts in this slice: R3175 makes it read the
     resolved convention.
   - Depends on nothing.
@@ -15955,6 +15949,10 @@ follow-ups the landed producer stages filed come last.
   - Probe: `kgen.func` carries the kind and each capture's access as
     Mojito halves of `captureOrigins` (`PayloadEnvironment`,
     `crates/mojito-dialect/src/lit/signature.rs`).
+  - Probe: an outer parameter that a generic function type names only in a
+    captured origin leaves the type open to the dialects and closed to the
+    check, which replaces a captured origin apart from the type
+    (`checker/origins/subst.rs`). No program is known to reach it (R3726).
   - Probe: `Default`, the unqualified `def(...)`, is the pin's closure
     trait rather than a function type (R1772's parameter case), and
     upstream's parser reads a `def(...)` bound as that trait
@@ -17033,7 +17031,9 @@ follow-ups the landed producer stages filed come last.
     which this replaces with the argument.
   - Probe: the `__error__` input is typed by the error itself
     (`lit.struct<"Error">`), where upstream's is `!lit.ref<E, mut *[0,k]>`
-    over an implicit origin (R3168).
+    over an implicit origin (R3168), so a signature's count of its implicit
+    origins (`FnOriginMetadata::implicit_origins`) leaves it out. A keyword
+    collector and a `byref_result` have none here either.
   - Probe: a concrete `kgen.func`'s signature drops its declaration's
     `byref_error` convention, since the body keeps its own slot
     (`kgen::ops::concrete_signature`).

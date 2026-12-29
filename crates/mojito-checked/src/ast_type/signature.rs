@@ -3,13 +3,13 @@
 //! spell, whatever declares and names the parameters.
 
 use mojito_ast::ast::ArgConvention;
+use mojito_dialect::call_contract::value_types;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::func::{ERROR_ARG, FnEffects, FnMetadata, PayloadConvention};
 use mojito_dialect::kgen::param::generator::{contract_identity, declared_type, retaining};
 use mojito_dialect::kgen::pog::{PassingKind, PogDefault, PogList, PogMetadata, VariadicKind};
 use mojito_dialect::kgen::types::{FuncType, GeneratorType};
-use mojito_dialect::kgen::utils::signature_types;
-use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment, PayloadRefArg};
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -30,11 +30,12 @@ pub struct SignatureTypes {
 }
 
 impl SignatureTypes {
-    /// The types the function type `func` spells.
+    /// The types the function type `func` spells: the value's of an argument
+    /// or a result it types as an address.
     #[must_use]
     pub fn of(ctx: &Context, func: &FuncType) -> Self {
         let mut spelled = Self::default();
-        let mut types = signature_types(ctx, func).into_iter().map(AstType);
+        let mut types = value_types(ctx, func).into_iter().map(AstType);
         let conventions = &func.metadata.conventions;
         for ((pog, convention), ty) in (func.args.pogs.iter().zip(conventions)).zip(&mut types) {
             match pog.variadic {
@@ -128,9 +129,8 @@ impl SignatureTypes {
                 refresult: false,
             },
             origins: FnOriginMetadata {
+                implicit_origins: 0,
                 environment: PayloadEnvironment::Default,
-                ref_args: vec![PayloadRefArg::Plain; self.arguments.len()],
-                ref_result: PayloadRefArg::Plain,
             },
         };
         let results = self.result.iter().map(|ty| ty.0).collect();
@@ -154,6 +154,8 @@ pub struct SpelledContract {
     pub arguments: Vec<(String, Option<ArgConvention>)>,
     /// The positional collector's convention.
     pub collector: Option<ArgConvention>,
+    /// Whether its result is a `ref` one, typed `!lit.ref`.
+    pub returns_reference: bool,
     pub origins: FnOriginMetadata,
 }
 
@@ -163,8 +165,9 @@ fn declared(ctx: &Context, func: FuncType) -> TypeHandle {
 }
 
 impl AstType {
-    /// The function type a function-type expression spells, of the types
-    /// `spelled` under `contract`.
+    /// The function type a function-type expression spells, of the declared
+    /// types `spelled` under `contract`: a by-address argument's and a `ref`
+    /// result's is its `!lit.ref`.
     #[must_use]
     pub fn function(ctx: &Context, spelled: &SignatureTypes, contract: SpelledContract) -> Self {
         let mut func = spelled.signature(ctx);
@@ -188,8 +191,7 @@ impl AstType {
                 (_, VariadicKind::KwVararg | VariadicKind::PackVararg) => {}
             }
         }
-        func.metadata.effects.refresult =
-            matches!(contract.origins.ref_result, PayloadRefArg::Ref(_));
+        func.metadata.effects.refresult = contract.returns_reference;
         func.metadata.origins = contract.origins;
         Self(declared(ctx, func))
     }

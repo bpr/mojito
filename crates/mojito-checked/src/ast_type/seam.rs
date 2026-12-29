@@ -31,7 +31,7 @@ use mojito_dialect::types::{
     isa,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefSig, RefTy};
+use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -263,8 +263,8 @@ impl<'c> Seam<'c> {
         import_meta(self.ctx, meta).map_err(|error| error.disp(self.ctx).to_string())
     }
 
-    /// What a signature's type says of the origins of its captures, its
-    /// reference arguments, and its reference result.
+    /// What a signature's type says of its captures and of how many implicit
+    /// origins it declares.
     ///
     /// # Errors
     ///
@@ -272,10 +272,9 @@ impl<'c> Seam<'c> {
     pub fn signature_origins(
         &self,
         environment: &CallableEnvironment,
-        ref_params: &[Option<RefSig>],
-        ref_return: Option<&RefSig>,
+        implicit_origins: u32,
     ) -> Result<FnOriginMetadata, String> {
-        FnOriginMetadata::import(self.ctx, environment, ref_params, ref_return)
+        FnOriginMetadata::import(self.ctx, environment, implicit_origins)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 

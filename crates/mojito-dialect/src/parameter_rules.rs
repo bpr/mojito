@@ -11,8 +11,6 @@
 
 use std::collections::BTreeSet;
 
-use pliron::builtin::type_interfaces::FunctionTypeInterface;
-use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -27,7 +25,7 @@ use mojito_symbol::symbol::{
 use mojito_types::param_expr::ParamId;
 
 use crate::call_bindings::signature_passes_receiver;
-use crate::call_contract::CalleeSignature;
+use crate::call_contract::{CalleeSignature, value_types};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::{Callee, KgenModule};
@@ -455,13 +453,11 @@ fn ties_a_place(ctx: &Context, callee: &Callee) -> bool {
     let Some(func) = function(ctx, callee.signature) else {
         return false;
     };
-    let Some(values) = dyn_cast::<FunctionType>(ctx, func.values) else {
-        return false;
-    };
+    let values = value_types(ctx, &func);
+    let (inputs, results) = values.split_at(func.args.pogs.len().min(values.len()));
     let receiver = usize::from(callee.operands.receiver.is_some());
-    values
-        .arg_types()
-        .into_iter()
+    inputs
+        .iter()
         .zip(&func.args.pogs)
         .zip(&func.metadata.conventions)
         .skip(receiver)
@@ -471,8 +467,8 @@ fn ties_a_place(ctx: &Context, callee: &Callee) -> bool {
                     || **convention == PayloadConvention::ByrefResult)
         })
         .map(|((ty, _), _)| ty)
-        .chain(values.res_types())
-        .any(|ty| names_a_place(ctx, ty))
+        .chain(results)
+        .any(|ty| names_a_place(ctx, *ty))
 }
 
 /// Whether `ty` is a callable's: a function type, or a type parameter bound

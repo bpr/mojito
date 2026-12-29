@@ -7444,7 +7444,9 @@ by the storage (`mono::unify::declared_argument`, `bound_argument`). Only the
 implicit binder is read as storage (`ast::is_ref_mutability_binder`):
 `Mutability::Param` names a binder without its type, so a raw binder declared
 in source as an origin's mutability is rejected (`docs/non-goals.md`). A
-function type's `def(ref x: T)` keeps an inferred clause. The overload rank
+function type's `def(ref x: T)` declares no such pair: `x` is typed over an
+implicit origin of the signature, at a mutability each call decides
+(`ImplicitOrigins::with_bare_references`). The overload rank
 leaves the pair out: a fixed-arity candidate's `ref` argument ranks through
 `ArgumentBinding`'s `ref` term instead (`REF_RANK`), below a copy and above the
 signature length. A heterogeneous `read` collector's `VariadicPack[origin=args,
@@ -7486,8 +7488,25 @@ not proven register-passable, a receiver included, is typed
 memory-only argument and a collector counted, and a `ref` one not. So whether
 an argument passes by address is read off its declared type
 (`call_bindings::by_address`), and the declarations' verifier refuses a `mut`
-or memory-only `read` argument typed by its value. A function type (`FuncTy`)
-states no address, and its inputs stay the value types (R3171). A clause naming
+or memory-only `read` argument typed by its value.
+
+A function type is typed as a declaration is, in the check (`FuncTy`) and in
+`kgen.func`: `params` and `ret` hold each `!lit.ref`, `returns_reference` is
+upstream's `refresult`, and `implicit_origins` its `numImplicitOriginDecls`. The
+expression's (`function_signature_type`), a `def`'s, and a method value's
+(`method_func_ty`) all come from `Checker::reference_types`. A reader of the
+values goes through `FuncTy::{value_ty, value_types, result_ty}` or
+`call_contract::{value_types, reference_contracts}`. Two function types compare
+their value types, then their `ref` arguments' and results' `!lit.ref`s with
+each implicit origin named by the argument typed over it, since how many
+precede it differs with what else each takes by address
+(`FuncTy::reference_contracts`, `same_contracts`). A `ref` argument or result
+typed by its value does not import, and the declarations' verifier refuses an
+implicit origin past the count its signature states. The call solver still works
+on contracts naming argument slots, which `CallableContracts` reads back from
+the types (R589).
+
+A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that
 argument's implicit origin, which only the call binds, so an operand converts
 to it only from an untracked or any origin

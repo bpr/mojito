@@ -20,7 +20,7 @@ use super::{MetaTy, PackQuery, ParamExpr, ParamKind, ParamRef, ReflectQuery, Typ
 use crate::ct::{CtLane, CtValue, FuncSymbolRef};
 use crate::origin::{
     CallableEnvironment, CaptureAccess, ElementIndex, Mutability, Origin, OriginSeg,
-    ProjectionOperand, RefSig, RefTy, SigMutability, SigOrigin,
+    ProjectionOperand, RefTy,
 };
 use crate::types::{
     AddressSpaceSlot, ArraySize, CallableDefault, ConstraintOperand, DependentType, FuncTy,
@@ -617,34 +617,6 @@ fn segment_term(segment: &OriginSeg) -> Part {
     }
 }
 
-fn contract_term(contract: &RefSig) -> Part {
-    Term::Parts(vec![
-        signature_term(&contract.origin),
-        match &contract.mutability {
-            SigMutability::Immutable => form(0, []),
-            SigMutability::Mutable => form(1, []),
-            SigMutability::BoolParam(slot) => form(2, [index(*slot)]),
-            SigMutability::Infer => form(3, []),
-        },
-        space_term(&contract.address_space),
-    ])
-}
-
-fn signature_term(origin: &SigOrigin) -> Part {
-    match origin {
-        SigOrigin::Self_ => form(0, []),
-        SigOrigin::Param(slot) => form(1, [index(*slot)]),
-        SigOrigin::Bound(origin) => form(2, [origin_term(origin)]),
-        SigOrigin::Static => form(3, []),
-        SigOrigin::Untracked { mutable } => form(4, [number(*mutable)]),
-        SigOrigin::UnsafeAny { mutable } => form(5, [number(*mutable)]),
-        SigOrigin::Projected(base, path) => form(6, [signature_term(base), path_term(path)]),
-        SigOrigin::Union(members) => form(7, [list(members, signature_term)]),
-        SigOrigin::Infer => form(8, []),
-        SigOrigin::Carried(carried) => form(9, [ty(carried)]),
-    }
-}
-
 /// How an argument is passed, and which collector it is, in the order of
 /// the dialect's `PassingKind` and `VariadicKind`.
 const POS_OR_KW: u8 = 0;
@@ -762,10 +734,8 @@ fn func_term(func: &FuncTy) -> Part {
                     })],
                 ),
             },
-            list(&func.ref_params, |contract| {
-                optional(contract.as_ref().map(contract_term))
-            }),
-            optional(func.ref_return.as_deref().map(contract_term)),
+            number(func.returns_reference),
+            number(func.implicit_origins),
         ],
     )
 }

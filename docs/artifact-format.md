@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 4.0
+# Mojito Artifact Format, Version 5.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,23 +15,25 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <4, 0>]
+  [mojito_artifact_version: mojito.artifact_version <5, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
 ```
 
-`mojito.artifact_version<major, minor>` (`ArtifactVersionAttr`, under the
-key `mojito_artifact_version`) is the format's version. Major 1 is MIR
-text, major 2 typed a declaration's `mut` and memory-only `read` arguments
-by their values, where 3 types them `!lit.ref<T, *[0,k]>` over the signature's
-implicit origins, and major 3 typed a declaration's `ref` result by its value,
-where 4 types it `!lit.ref<T, o>`. A reader refuses a module without the
-attribute ("not an artifact"), another major, or a newer minor. A module
-without the attribute is plain dialect text, the form `mojito emit-dialect` and
-`mojito import-mojo` print and the pass goldens under `tests/dialect_passes`
-hold. `import-mojo` prints what the emitter built, linking `std`, its drops not elaborated and
-its ownership not checked, so its module is no artifact.
+`mojito.artifact_version<major, minor>` (`ArtifactVersionAttr`, under the key
+`mojito_artifact_version`) is the format's version. Major 1 is MIR text, major
+2 typed a declaration's `mut` and memory-only `read` arguments by their values,
+where 3 types them `!lit.ref<T, *[0,k]>` over the signature's implicit origins,
+major 3 typed a declaration's `ref` result by its value, where 4 types it
+`!lit.ref<T, o>`, and major 4 typed a function type's by-address arguments and
+`ref` result by their values, beside contracts naming argument slots, where 5
+types them as a declaration's. A reader refuses a module without the attribute
+("not an artifact"), another major, or a newer minor. A module without the
+attribute is plain dialect text, the form `mojito emit-dialect` and `mojito
+import-mojo` print and the pass goldens under `tests/dialect_passes` hold.
+`import-mojo` prints what the emitter built, linking `std`, its drops not
+elaborated and its ownership not checked, so its module is no artifact.
 
 ## Content
 

@@ -348,8 +348,8 @@ fn func(params: Vec<Ty>, error: Option<Ty>) -> FuncTy {
         raises: error.is_some(),
         error,
         conventions: vec![None; count],
-        ref_params: vec![None; count],
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     }
 }
@@ -1086,6 +1086,7 @@ fn a_type_built_from_its_slots_is_its_application() {
 fn a_spelled_function_type_is_the_node_of_its_ty() {
     let ctx = registered_context();
     let seam = Seam::new(&ctx);
+    let reference = || Ty::lit_ref(RefTy::implicit(Ty::int(), 0, Mutability::Mutable));
     let regular = func(vec![Ty::int(), Ty::bool()], Some(Ty::error()));
     let collected = FuncTy {
         variadic: Some(Ty::bool()),
@@ -1094,7 +1095,14 @@ fn a_spelled_function_type_is_the_node_of_its_ty() {
         conventions: vec![Some(ArgConvention::Mut)],
         ..func(vec![Ty::int()], None)
     };
-    for func in [regular, collected] {
+    let referring = FuncTy {
+        conventions: vec![Some(ArgConvention::Ref)],
+        ret: reference(),
+        returns_reference: true,
+        implicit_origins: 1,
+        ..func(vec![reference()], None)
+    };
+    for func in [regular, collected, referring] {
         let types = |ty: &Option<Ty>| ty.as_ref().map(|ty| handle(&ctx, ty));
         let spelled = SignatureTypes {
             arguments: func.params.iter().map(|ty| handle(&ctx, ty)).collect(),
@@ -1104,17 +1112,14 @@ fn a_spelled_function_type_is_the_node_of_its_ty() {
             result: Some(handle(&ctx, &func.ret)),
         };
         let origins = seam
-            .signature_origins(
-                &func.environment,
-                &func.ref_params,
-                func.ref_return.as_deref(),
-            )
+            .signature_origins(&func.environment, func.implicit_origins)
             .expect("the origins import");
         let contract = SpelledContract {
             arguments: (func.names.iter().cloned())
                 .zip(func.conventions.iter().copied())
                 .collect(),
             collector: func.variadic_convention,
+            returns_reference: func.returns_reference,
             origins,
         };
         let built = AstType::function(&ctx, &spelled, contract);

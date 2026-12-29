@@ -623,7 +623,7 @@ impl Checker<'_> {
         let arguments = regular
             .iter()
             .map(|parameter| self.ty_from_anno(&parameter.ty))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let collector = of_kind(ArgumentKind::Variadic);
         let collected = spelled(collector)?;
         let keywords = spelled(of_kind(ArgumentKind::KwVariadic))?;
@@ -638,11 +638,43 @@ impl Checker<'_> {
             })
             .transpose()?;
         let ref_params = self.lower_callable_ref_param_sigs(decls, &regular)?;
-        let origins = held(self.seam.signature_origins(
-            &environment,
-            &ref_params,
-            ref_return.as_ref(),
-        ))?;
+        let referents = arguments
+            .iter()
+            .map(|ty| self.held_type(*ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let returned = self.held_type(result)?;
+        let before = function_params
+            .iter()
+            .take_while(|parameter| parameter.kind == ArgumentKind::Regular)
+            .count();
+        let implicit = self
+            .implicit_origins(
+                None,
+                regular
+                    .iter()
+                    .map(|parameter| parameter.convention)
+                    .zip(arguments),
+                collector.map(|_| before),
+            )
+            .with_bare_references(&ref_params);
+        let references = self.reference_types(&super::origins::ReferenceContracts {
+            receiver: None,
+            regular: &ref_params,
+            binders: &[],
+            referents: &referents,
+            result: ref_return.as_ref().map(|contract| (contract, &returned)),
+            decls,
+            implicit,
+        })?;
+        let origins = held(
+            self.seam
+                .signature_origins(&environment, references.implicit_origins),
+        )?;
+        let returns_reference = references.result.is_some();
+        let arguments = self.type_handles(&references.declared_arguments(referents))?;
+        let result = references.result.map_or(Ok(result), |reference| {
+            self.type_handle(&Ty::lit_ref(reference))
+        })?;
         let types = SignatureTypes {
             arguments,
             collector: collected,
@@ -656,6 +688,7 @@ impl Checker<'_> {
                 .map(|parameter| (parameter.name.clone(), parameter.convention))
                 .collect(),
             collector: collector.and_then(|parameter| parameter.convention),
+            returns_reference,
             origins,
         };
         Ok(AstType::function(self.ctx, &types, contract))

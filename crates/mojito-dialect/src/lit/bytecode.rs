@@ -3,10 +3,7 @@
 //! fields, in the order they are written.
 
 use super::origin::{OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
-use super::signature::{
-    FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig,
-    PayloadSigMutability, SigPayload,
-};
+use super::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use super::structs::{ConformanceForm, MemberForm, StructForm};
 use super::traits::{RequirementForm, TraitForm};
 use super::types::{
@@ -28,7 +25,6 @@ types! {
 attributes! {
     crate::LIT;
     0x80 OriginPayload,
-    0x81 SigPayload,
 }
 
 bytecode! {
@@ -55,26 +51,12 @@ bytecode! {
     enum PayloadTag { 0 Known(name), 1 Expr(tag), 2 Binder(slot) }
     enum PayloadSeg { 0 Field(name), 1 AnyIndex, 2 Element(index), 3 Interior(tag), 4 Subtree }
     enum PayloadEnvironment { 0 Default, 1 Thin, 2 Capturing(captures) }
-    enum PayloadRefArg { 0 Plain, 1 Ref(signature) }
-    enum PayloadSigMutability { 0 Immutable, 1 Mutable, 2 BoolParam(slot), 3 Infer }
-    enum SigPayload {
-        0 SelfArg,
-        1 ArgSlot(slot),
-        2 Bound(origin),
-        3 Static,
-        4 Untracked(mutable),
-        5 Any(mutable),
-        6 Projected { base, path },
-        7 Union(origins),
-        8 Infer,
-    }
 }
 
 bytecode! {
     struct TypedOrigin { origin, ty }
-    struct FnOriginMetadata { environment, ref_args, ref_result }
+    struct FnOriginMetadata { implicit_origins, environment }
     struct PayloadCapture { origin, write }
-    struct PayloadRefSig { origin, mutability, address_space }
     struct StructForm {
         name,
         params,

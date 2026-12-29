@@ -811,6 +811,7 @@ impl Checker<'_> {
                 ref_result: references.result,
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
+                implicit_origins: references.implicit_origins,
             },
         );
         let info = self.structs.get_mut(name).ok_or_else(|| {

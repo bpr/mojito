@@ -2255,20 +2255,14 @@ impl<'c> Checker<'c> {
         if from.generic_func(ctx).is_some() && to.generic_func(ctx).is_some() {
             return from.callable_bound_accepts(ctx, to);
         }
-        let (
-            Some(FuncGeneratorTy { decls, func }),
-            Some(FuncTy {
-                params: expected_params,
-                ret: expected_ret,
-                ..
-            }),
-        ) = (from_ty.as_generic_func(), to_ty.as_func())
+        let (Some(FuncGeneratorTy { decls, func }), Some(expected)) =
+            (from_ty.as_generic_func(), to_ty.as_func())
         else {
             return false;
         };
         let (Ok(patterns), Ok(actuals)) = (
-            self.type_handles(func.params.iter().chain([&func.ret])),
-            self.type_handles(expected_params.iter().chain([expected_ret])),
+            self.type_handles(func.value_types().chain([func.result_ty()])),
+            self.type_handles(expected.value_types().chain([expected.result_ty()])),
         ) else {
             return false;
         };
@@ -5571,8 +5565,8 @@ mod dependent_callable_signature_tests {
                 raises: false,
                 error: None,
                 conventions: vec![Some(ArgConvention::Var)],
-                ref_params: vec![None],
-                ref_return: None,
+                returns_reference: false,
+                implicit_origins: 0,
                 defaults: None,
             },
         })
@@ -5597,14 +5591,12 @@ mod dependent_callable_signature_tests {
                 variadic,
                 kw_variadic,
                 conventions,
-                ref_params,
                 ..
             } = func;
             let parameter = params.pop().expect("one regular parameter");
             names.clear();
             required.clear();
             conventions.clear();
-            ref_params.clear();
             if role == mojito_ast::ast::ParamKind::Variadic {
                 *variadic = Some(parameter);
             } else {

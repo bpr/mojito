@@ -1277,7 +1277,8 @@ impl Checker<'_> {
         }
         self.record_view_result_borrow(&span, ret);
         if let Some(generic) = callee.as_generic_func() {
-            self.record_at(span.clone()).declared_result = Some(self.type_handle(&generic.ret)?);
+            self.record_at(span.clone()).declared_result =
+                Some(self.type_handle(generic.func.result_ty())?);
         }
         self.record_free_call_result_origins(
             &span,
@@ -1397,7 +1398,7 @@ impl Checker<'_> {
             .filter(|function| function.symbol != name && !function.is_bare())?;
         self.function_symbol_signature(&function.symbol)?
             .as_generic_func()
-            .map(|generic| generic.func.params.clone())
+            .map(|generic| generic.func.value_types().cloned().collect())
     }
 
     /// A non-method call whose result is a ref-field struct (a borrowing
@@ -1616,10 +1617,14 @@ impl Checker<'_> {
                 got: param_args.len(),
             });
         }
+        let super::origins::CallableContracts {
+            params: ref_params,
+            result: ref_return,
+        } = super::origins::CallableContracts::of(func, &[]);
+        let params: Vec<Ty> = func.value_types().cloned().collect();
+        let ret = func.result_ty().clone();
         let FuncTy {
-            params,
             names,
-            ret,
             required,
             variadic,
             variadic_convention,
@@ -1628,8 +1633,6 @@ impl Checker<'_> {
             keyword_only,
             error,
             conventions,
-            ref_params,
-            ref_return,
             ..
         } = func.clone();
 
@@ -1761,7 +1764,7 @@ impl Checker<'_> {
                 &conventions,
                 (
                     &ref_params,
-                    self.bind_ref_sig_pack_origin(ref_return.as_deref(), &overflow, args)?
+                    self.bind_ref_sig_pack_origin(ref_return.as_ref(), &overflow, args)?
                         .as_ref(),
                     &|_| false,
                 ),
@@ -1887,7 +1890,6 @@ impl Checker<'_> {
                     raises: _,
                     error,
                     conventions,
-                    ref_params,
                     ..
                 },
         }) = callee.as_generic_func()
@@ -1896,6 +1898,9 @@ impl Checker<'_> {
                 "generic call inference received non-generic callee '{name}'"
             )));
         };
+        let contracts = super::origins::CallableContracts::of(func, binders);
+        let ref_params = &contracts.params;
+        let patterns: Vec<Ty> = func.value_types().cloned().collect();
         let default_solves = signature.map_or(&[][..], |signature| &signature.default_solves);
         let decls = &*ParamDecl::argument_view(binders);
         let forwarded_element = self.forwarded_kwargs_element(name, kwargs)?;
@@ -1948,7 +1953,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(k) => &kwargs[*k].value,
                 ArgSlot::Default => continue,
             };
-            let parameter = &func.params[i];
+            let parameter = &patterns[i];
             use_params.push(parameter.clone());
             use_names.push(names[i].clone());
             let pattern = self.type_handle(parameter)?;
@@ -2019,13 +2024,18 @@ impl Checker<'_> {
                 (&solve_params, &use_params),
                 (&solve_actuals, &arg_tys, &arg_exprs),
             ),
-            (&slots, names, &func.params, default_solves),
+            (&slots, names, &patterns, default_solves),
         )?;
         if spread_binding == Some(SpreadBinding::Concatenated) {
             Self::reject_concatenation_into_bracket(name, decls, &tyargs)?;
         }
-        let (use_params, params, variadic, ret, ref_return) =
-            self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
+        let (use_params, params, variadic, ret, ref_return) = self.bound_generic_callee(
+            func,
+            contracts.result,
+            origins.as_ref(),
+            &use_params,
+            binders,
+        );
         let bracket = explicit
             .origins()
             .iter()
@@ -2084,7 +2094,7 @@ impl Checker<'_> {
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
         let (ref_params, ref_return) = closed_call_ref_sigs(
-            (ref_params, ref_return.as_deref()),
+            (ref_params, ref_return.as_ref()),
             &|ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone()),
             &|index| super::origins::declared_projection_operand(binders, &declared, index),
         );
@@ -3436,7 +3446,8 @@ impl Checker<'_> {
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,
-    /// `*args` element, result, and `ref` result contract with the origin
+    /// `*args` element, result, and `ref` result contract `ref_return`, each
+    /// a value's type, with the origin
     /// binders its call's solve bound (`origins`) substituted, its type
     /// parameters still abstract. The result reads each bare-`ref` binder
     /// of `binders`, the callee's declared list, as `origin_of` of what it
@@ -3444,6 +3455,7 @@ impl Checker<'_> {
     fn bound_generic_callee(
         &self,
         func: &FuncTy,
+        ref_return: Option<mojito_types::origin::RefSig>,
         origins: Option<&super::origins::ConstructorOriginBindings>,
         use_params: &[Ty],
         binders: &[ParamDecl],
@@ -3461,15 +3473,15 @@ impl Checker<'_> {
             )
         };
         let implicit = super::origins::implicit_ref_origins(binders);
-        let ret = rewritten(&self.seam, &func.ret, |ret| {
+        let ret = rewritten(&self.seam, func.result_ty(), |ret| {
             Ok(super::origins::mark_implicit_origin_of(
                 &self.seam, ret, &implicit,
             ))
         });
-        let (ret, ref_return) = self.bound_callee_result(origins, &ret, func.ref_return.as_deref());
+        let (ret, ref_return) = self.bound_callee_result(origins, &ret, ref_return);
         (
             use_params.iter().map(bind).collect(),
-            func.params.iter().map(bind).collect(),
+            func.value_types().map(bind).collect(),
             func.variadic.as_ref().map(bind),
             ret,
             ref_return,
@@ -3483,10 +3495,10 @@ impl Checker<'_> {
         &self,
         bindings: Option<&super::origins::ConstructorOriginBindings>,
         ret: &Ty,
-        ref_return: Option<&mojito_types::origin::RefSig>,
-    ) -> (Ty, Option<Box<mojito_types::origin::RefSig>>) {
+        ref_return: Option<mojito_types::origin::RefSig>,
+    ) -> (Ty, Option<mojito_types::origin::RefSig>) {
         let Some(bindings) = bindings else {
-            return (ret.clone(), ref_return.cloned().map(Box::new));
+            return (ret.clone(), ref_return);
         };
         (
             rewritten(&self.seam, ret, |ret| {
@@ -3495,11 +3507,8 @@ impl Checker<'_> {
                 }))
             }),
             ref_return.map(|reference| {
-                Box::new(
-                    bindings.substitute_ref_sig(reference, &|owner| {
-                        self.owner_reference_mutability(owner)
-                    }),
-                )
+                bindings
+                    .substitute_ref_sig(&reference, &|owner| self.owner_reference_mutability(owner))
             }),
         )
     }
@@ -3734,7 +3743,7 @@ type GenericCalleeOrigins = (
     Vec<Ty>,
     Option<Ty>,
     Ty,
-    Option<Box<mojito_types::origin::RefSig>>,
+    Option<mojito_types::origin::RefSig>,
 );
 
 /// A free call whose callee is an overload set, as each candidate is

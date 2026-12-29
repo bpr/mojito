@@ -1813,6 +1813,7 @@ impl Checker<'_> {
                 ref_result: references.result,
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
+                implicit_origins: references.implicit_origins,
             },
         );
         Ok(())
@@ -2086,7 +2087,7 @@ impl Checker<'_> {
                 );
                 if method.has_self
                     && reads_receiver
-                    && call_method_matches_contract(self.ctx, method, expected.handle())?
+                    && self.call_method_matches_contract(method, expected.handle())?
                 {
                     matching.push(method);
                 }
@@ -3157,10 +3158,8 @@ impl Checker<'_> {
                         .iter()
                         .map(|(name, arity, overload)| {
                             let sig = &info.methods[name][*overload];
-                            let mut addresses = self
-                                .method_reference_types(sig, &self_ty)?
-                                .arguments
-                                .into_iter();
+                            let references = self.method_reference_types(sig, &self_ty)?;
+                            let mut addresses = references.arguments.into_iter();
                             let receiver_ref =
                                 sig.has_self.then(|| addresses.next()).flatten().flatten();
                             Ok(mojito_dialect::declaration::TraitRequirement {
@@ -3187,6 +3186,7 @@ impl Checker<'_> {
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
                                 receiver_ref,
+                                implicit_origins: references.implicit_origins,
                                 param_decls: sig.declared.decls().to_vec(),
                                 return_type: sig.ret.ty().clone(),
                             })

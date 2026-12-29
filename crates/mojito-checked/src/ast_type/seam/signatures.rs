@@ -10,15 +10,12 @@ use mojito_dialect::kgen::pog::{
     PogDefault, PogMetadata, VariadicKind,
 };
 use mojito_dialect::kgen::types::{FuncType, GeneratorType};
-use mojito_dialect::lit::signature::{
-    PayloadEnvironment, PayloadRefArg, PayloadSigMutability, SigKey, SigPayload,
-};
+use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginSetType, OriginType, TraitType};
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{
     CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, Mutability, OriginParamId,
-    RefSig, SigMutability, SigOrigin,
 };
 use mojito_types::param_expr::ParamId;
 use mojito_types::symbol_ref::SymbolRef;
@@ -65,10 +62,8 @@ impl Seam<'_> {
             raises: effects.throws,
             error: None,
             conventions: Vec::new(),
-            ref_params: (origins.ref_args.iter())
-                .map(|contract| self.contract(contract))
-                .collect::<Result<_>>()?,
-            ref_return: self.contract(&origins.ref_result)?.map(Box::new),
+            returns_reference: effects.refresult,
+            implicit_origins: origins.implicit_origins,
             defaults: None,
         };
         for ((ty, pog), convention) in inputs.iter().zip(&func.args.pogs).zip(conventions) {
@@ -156,22 +151,6 @@ impl Seam<'_> {
                 CallableEnvironment::Capturing(CaptureOriginSet(captures.collect::<Result<_>>()?))
             }
         })
-    }
-
-    fn contract(&self, contract: &PayloadRefArg) -> Result<Option<RefSig>> {
-        let PayloadRefArg::Ref(sig) = contract else {
-            return Ok(None);
-        };
-        Ok(Some(RefSig {
-            origin: self.sig(sig.origin)?,
-            mutability: match sig.mutability {
-                PayloadSigMutability::Immutable => SigMutability::Immutable,
-                PayloadSigMutability::Mutable => SigMutability::Mutable,
-                PayloadSigMutability::BoolParam(at) => SigMutability::BoolParam(slot(at)?),
-                PayloadSigMutability::Infer => SigMutability::Infer,
-            },
-            address_space: self.exported_space(&sig.address_space)?,
-        }))
     }
 
     fn declaration(
@@ -420,30 +399,6 @@ impl Seam<'_> {
             PayloadOperand::PackLength(operands) => ConstraintOperand::PackLength(inner(operands)?),
             PayloadOperand::Values(operands) => ConstraintOperand::Values(inner(operands)?),
             PayloadOperand::Expr(key) => ConstraintOperand::Expr(self.exported_param(*key)?),
-        })
-    }
-
-    fn sig(&self, key: SigKey) -> Result<SigOrigin> {
-        Ok(match key.get(self.ctx).clone() {
-            SigPayload::SelfArg => SigOrigin::Self_,
-            SigPayload::ArgSlot(index) => SigOrigin::Param(slot(index)?),
-            SigPayload::Bound(origin) => SigOrigin::Bound(self.exported_origin(origin)?),
-            SigPayload::Static => SigOrigin::Static,
-            SigPayload::Untracked(mutable) => SigOrigin::Untracked { mutable },
-            SigPayload::Any(mutable) => SigOrigin::UnsafeAny { mutable },
-            SigPayload::Projected { base, path } => SigOrigin::Projected(
-                Box::new(self.sig(base)?),
-                path.iter()
-                    .map(|segment| self.segment(segment))
-                    .collect::<Result<_>>()?,
-            ),
-            SigPayload::Union(members) => SigOrigin::Union(
-                members
-                    .iter()
-                    .map(|member| self.sig(*member))
-                    .collect::<Result<_>>()?,
-            ),
-            SigPayload::Infer => SigOrigin::Infer,
         })
     }
 }

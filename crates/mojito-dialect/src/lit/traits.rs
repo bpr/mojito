@@ -426,6 +426,7 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
         receiver_convention: requirement.receiver_convention,
         param_conventions: requirement.param_conventions.clone(),
         ret_ty: requirement.return_type.clone(),
+        implicit_origins: requirement.implicit_origins,
         returns_reference: false,
         result_convention: crate::declaration::ResultConvention::Direct,
         raises: false,

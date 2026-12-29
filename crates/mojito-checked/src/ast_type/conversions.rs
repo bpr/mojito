@@ -9,12 +9,13 @@
 //! goes in both.
 
 use mojito_ast::ast::Dtype;
+use mojito_dialect::call_contract::{reference_contracts, value_types};
 use mojito_dialect::kgen::func::PayloadConvention;
 use mojito_dialect::kgen::param::generator::{
     contract_identity, declared_type, same_signature, yielded,
 };
 use mojito_dialect::kgen::param::order::{
-    same, same_argument, same_constraint, same_contract, same_origin,
+    same, same_argument, same_constraint, same_origin, same_type,
 };
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::pog::{PogDefault, PogMetadata, VariadicKind};
@@ -22,7 +23,6 @@ use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody, PointerType,
     SimdDtypeSlot, SimdType, SimdWidthSlot, StructType as LiteralStructType, VariantType,
 };
-use mojito_dialect::kgen::utils::signature_types;
 use mojito_dialect::lit::origin::{self, OriginKey, OriginPayload};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
@@ -309,7 +309,7 @@ struct Argument {
 
 impl Signature {
     fn of(ctx: &Context, func: &FuncType) -> Self {
-        let mut types = signature_types(ctx, func).into_iter().map(AstType);
+        let mut types = value_types(ctx, func).into_iter().map(AstType);
         let mut signature = Self {
             arguments: Vec::new(),
             collector: None,
@@ -523,18 +523,24 @@ fn function_fulfills(ctx: &Context, actual: &FuncType, contract: &FuncType) -> b
         && (never_raises || held.raises_as(ctx, &expected))
 }
 
-/// Whether two function types hold one `ref` contract for each argument and
-/// for the result. Each names storage and a permission no type of an argument
-/// holds, so a conversion that dropped it could rebase a result.
+/// Whether two function types have one `!lit.ref` for each `ref` argument and
+/// for the result. Each names storage and a permission, so a conversion that
+/// dropped it could rebase a result.
 fn same_contracts(ctx: &Context, left: &FuncType, right: &FuncType) -> bool {
-    let (left, right) = (&left.metadata.origins, &right.metadata.origins);
-    left.ref_args.len() == right.ref_args.len()
-        && left
-            .ref_args
-            .iter()
-            .zip(&right.ref_args)
-            .all(|(left, right)| same_contract(ctx, left, right))
-        && same_contract(ctx, &left.ref_result, &right.ref_result)
+    let (left, right) = (
+        reference_contracts(ctx, left),
+        reference_contracts(ctx, right),
+    );
+    left.len() == right.len()
+        && left.iter().zip(&right).all(|pair| match pair {
+            (Some(left), Some(right)) => {
+                same_origin(ctx, left.origin.origin, right.origin.origin)
+                    && same_type(ctx, left.origin.ty, right.origin.ty)
+                    && left.address_space == right.address_space
+            }
+            (None, None) => true,
+            _ => false,
+        })
 }
 
 /// Whether an argument a function takes by `actual` may be passed as

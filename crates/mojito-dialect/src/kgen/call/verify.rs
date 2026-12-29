@@ -47,7 +47,7 @@ use crate::call_bindings::{
 use crate::call_contract::{
     CalleeResults, CalleeSignature, bound_requirement, callable_binders,
     callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
-    declared_binders, owned_convention,
+    declared_binders, owned_convention, reference_contracts,
 };
 use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
 use crate::declaration::TraitDeclaration;
@@ -64,10 +64,9 @@ use crate::kgen::pog::{
     ArgDefaultPayload, DeclExtra, OptionalNumber, OptionalType, PassingKind, PogDefault,
     VariadicKind,
 };
-use crate::kgen::types::{GeneratorType, PointerType, StructType};
+use crate::kgen::types::{FuncType, GeneratorType, PointerType, StructType};
 use crate::kgen::utils::function;
 use crate::lit::origin::OriginPayload;
-use crate::lit::signature::PayloadRefArg;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::{self as lit, RefType};
@@ -550,16 +549,17 @@ impl<'a> Call<'a> {
         };
         let SignedTypes { inputs, result, .. } = SignedTypes::of(&binds, &gives);
         self.verify_operand_types(operands, &bound, &inputs, &binds)?;
-        self.verify_contract_reference(&func.metadata.origins.ref_result, result)?;
+        self.verify_contract_reference(&func, result)?;
         self.verify_result(gives.returns_reference, result)
     }
 
     /// The reference to a `value` a call returns has the permission and the
-    /// origin `contract`, the `ref` result of the function type it calls
-    /// through, spells.
-    fn verify_contract_reference(&self, contract: &PayloadRefArg, value: TypeHandle) -> Result<()> {
+    /// origin of the `ref` result of `contract`, the function type it calls
+    /// through.
+    fn verify_contract_reference(&self, contract: &FuncType, value: TypeHandle) -> Result<()> {
         let ctx = self.ctx;
-        let (PayloadRefArg::Ref(expected), Some(result)) = (contract, self.result) else {
+        let declared = reference_contracts(ctx, contract).pop().flatten();
+        let (Some(expected), Some(result)) = (declared, self.result) else {
             return Ok(());
         };
         let result = result.get_type(ctx);
@@ -568,13 +568,13 @@ impl<'a> Call<'a> {
         else {
             return Ok(());
         };
-        if !contract_permits_mutability(ctx, expected, &reference) {
+        if !contract_permits_mutability(ctx, &expected, &reference) {
             return self.refuse(&format!(
                 "returns {}, whose mutability is not its callable contract's",
                 spelled_type(ctx, result)
             ));
         }
-        if contract_permits_origin(ctx, expected, &reference) {
+        if contract_permits_origin(ctx, &expected, &reference) {
             Ok(())
         } else {
             self.refuse(&format!(

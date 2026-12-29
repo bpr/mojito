@@ -2,7 +2,7 @@
 //! the way back of `import_origin`.
 
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
+    OriginKey, OriginPayload, PayloadIndex, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
 use mojito_dialect::types::dyn_cast;
@@ -17,17 +17,6 @@ use pliron::{input_err_noloc, input_error_noloc};
 use super::Seam;
 
 impl Seam<'_> {
-    /// One projection step.
-    pub(super) fn segment(&self, segment: &PayloadSeg) -> Result<OriginSeg> {
-        Ok(match segment {
-            PayloadSeg::Field(name) => OriginSeg::Field(name.clone()),
-            PayloadSeg::AnyIndex => OriginSeg::AnyIndex,
-            PayloadSeg::Element(index) => OriginSeg::Element(self.index(index)?),
-            PayloadSeg::Interior(tag) => OriginSeg::Interior(self.tag(tag)?),
-            PayloadSeg::Subtree => OriginSeg::Subtree,
-        })
-    }
-
     /// A reference's origin, and the permission its type holds.
     pub(super) fn typed_origin(&self, typed: &TypedOrigin) -> Result<(Origin, Mutability)> {
         let mutability = match self.origin_type(typed.ty)? {

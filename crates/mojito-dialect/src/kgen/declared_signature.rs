@@ -19,8 +19,9 @@ use super::ops::{Signature, signature_func};
 use super::param::boolean::read_binder;
 use super::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogMetadata, VariadicKind};
 use super::types::{FuncType, GeneratorType, NoneType};
-use crate::lit::origin::OriginPayload;
-use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
+use super::utils::signature_types;
+use crate::lit::origin::{OriginPayload, implicit_origins};
+use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType, TraitType};
 use crate::mojito::FnDeclAttr;
 use crate::types::{dyn_cast, isa};
@@ -95,7 +96,7 @@ pub fn verify_declared_signature(
             "`{name}` types its `ref` result by its value, not as a `!lit.ref`"
         );
     }
-    verify_contracts(loc, name, &func)
+    verify_contracts(ctx, loc, name, &func)
 }
 
 /// Check that `generator` is the parameters of the struct, trait, or
@@ -431,30 +432,27 @@ fn verify_implicit_arguments(
     })
 }
 
-/// Check that `func` holds nothing a function *type* alone does: an
-/// environment or a `ref` contract.
-fn verify_contracts(loc: &Location, name: &str, func: &FuncType) -> Result<()> {
+/// Check that `func` holds nothing a function *type* alone does, an
+/// environment, and that every implicit origin its `!lit.ref` types name is
+/// one it declares.
+fn verify_contracts(ctx: &Context, loc: &Location, name: &str, func: &FuncType) -> Result<()> {
     let origins = &func.metadata.origins;
-    if origins.environment != PayloadEnvironment::Default
-        || origins.ref_result != PayloadRefArg::Plain
-        || origins
-            .ref_args
-            .iter()
-            .any(|sig| *sig != PayloadRefArg::Plain)
-    {
+    if origins.environment != PayloadEnvironment::Default {
         return verify_err!(
             loc.clone(),
-            "declaration `{name}`'s signature holds no environment or `ref` contract"
+            "declaration `{name}`'s signature holds no environment"
         );
     }
-    let regular = func.args.pogs.iter().filter(|pog| {
-        pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
-    });
-    if origins.ref_args.len() != regular.count() {
-        return verify_err!(
+    let named = signature_types(ctx, func)
+        .into_iter()
+        .filter_map(|ty| Some(dyn_cast::<RefType>(ctx, ty)?.origin.origin))
+        .flat_map(|origin| implicit_origins(ctx, origin));
+    match named.max() {
+        Some(index) if index >= origins.implicit_origins => verify_err!(
             loc.clone(),
-            "`{name}`'s signature holds one `ref` contract per regular argument"
-        );
+            "`{name}` names the implicit origin `*[0,{index}]`, of the {} it declares",
+            origins.implicit_origins
+        ),
+        _ => Ok(()),
     }
-    Ok(())
 }

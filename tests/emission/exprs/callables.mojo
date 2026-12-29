@@ -74,7 +74,7 @@ def selected_overload():
 # the constant.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contextual_overload"
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
-# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<Local({{.*}} -> (kgen.func <builtin.function <(lit.struct <"SIMD" {{.*}}Dtype(int){{.*}}, <[Ref], <false, true>
+# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<Local({{.*}} -> (kgen.func <builtin.function <(lit.ref <lit.struct <"SIMD" {{.*}}Dtype(int){{.*}}, <[Ref], <false, true>
 # CHECK-NEXT: lit.ref_store ([[INSTANCE]], [[FUNCTION]])
 # CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[FUNCTION]])
 # CHECK: kgen.call_indirect ([[CALLEE]], {{[a-z0-9_]+}})
@@ -96,7 +96,7 @@ def contextual_overload():
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
 # CHECK-NOT: mojito.var <"lend"
 # CHECK-NOT: FuncSymbol<
-# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend", [Origin<Local({{[0-9]+}}), Origin>, Origin<Local({{[0-9]+}}), Origin>]{{.*}} -> (kgen.func <{{.*}}, <[Ref], <false, true>, <Thin, [Ref(<Bound(Local({{[0-9]+}})), Mutable,
+# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend", [Origin<Local({{[0-9]+}}), Origin>, Origin<Local({{[0-9]+}}), Origin>]{{.*}} -> (kgen.func <builtin.function <(lit.ref <{{.*}}, Local({{[0-9]+}}) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <{{.*}}, Local({{[0-9]+}}) : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>, <{{[0-9]+}}, Thin>>
 # CHECK-NEXT: lit.ref_store ([[CLOSURE]], [[FUNCTION]])
 # CHECK-NOT: FuncSymbol<
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_function_value$lend"

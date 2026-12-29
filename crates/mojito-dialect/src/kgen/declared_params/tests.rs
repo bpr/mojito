@@ -65,8 +65,8 @@ fn thin_function() -> Ty {
         raises: false,
         error: None,
         conventions: Vec::new(),
-        ref_params: Vec::new(),
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     }))
     .into()

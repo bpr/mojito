@@ -2,8 +2,8 @@ use mojito_ast::ast::ArgConvention;
 use mojito_common::token::SourceSpan;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::{
-    CallableEnvironment, CaptureOrigin, CaptureOriginSet, ElementIndex, InteriorTag, Origin,
-    OriginParamId, OriginPlace, OriginSeg, OwnerId, RefSig, SigMutability, SigOrigin,
+    CallableEnvironment, CaptureOrigin, CaptureOriginSet, ElementIndex, InteriorTag, Mutability,
+    Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefTy,
 };
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
@@ -119,8 +119,8 @@ fn func(params: usize) -> FuncTy {
         raises: false,
         error: None,
         conventions: vec![None; params],
-        ref_params: vec![None; params],
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     }
 }
@@ -132,18 +132,20 @@ fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
     })
 }
 
-/// Every contract origin form, one over the `n` that [`decls`] declares.
-fn sig_origins(params: &ParamContext) -> Vec<SigOrigin> {
+/// Every origin form a reference type names, one over the `n` that [`decls`]
+/// declares.
+fn named_origins(params: &ParamContext) -> Vec<Origin> {
     let i = params.decl_ref(ParamId::new("g", 1), "n", MetaTy::int());
+    let implicit = |index| Origin::Implicit { depth: 0, index };
     vec![
-        SigOrigin::Self_,
-        SigOrigin::Param(1),
-        SigOrigin::Bound(Origin::Param(OriginParamId(0))),
-        SigOrigin::Static,
-        SigOrigin::Untracked { mutable: true },
-        SigOrigin::UnsafeAny { mutable: false },
-        SigOrigin::Projected(
-            Box::new(SigOrigin::Param(0)),
+        implicit(0),
+        implicit(1),
+        Origin::Param(OriginParamId(0)),
+        Origin::Static,
+        Origin::Untracked { mutable: true },
+        Origin::UnsafeAny { mutable: false },
+        Origin::Projected(
+            Box::new(implicit(0)),
             vec![
                 OriginSeg::Field("x".to_string()),
                 OriginSeg::AnyIndex,
@@ -155,16 +157,14 @@ fn sig_origins(params: &ParamContext) -> Vec<SigOrigin> {
                 OriginSeg::Subtree,
             ],
         ),
-        SigOrigin::Union(vec![SigOrigin::Param(0), SigOrigin::Self_]),
-        SigOrigin::Infer,
+        Origin::SelfParam,
     ]
 }
 
 /// A signature setting every field: each convention, both markers with
-/// both collectors, a typed `raises`, and `ref` contracts, the result's over
-/// every contract origin form.
+/// both collectors, a typed `raises`, two implicit origins, and `ref`
+/// types, the result's over every origin form.
 fn full_func(params: &ParamContext) -> FuncTy {
-    let origins = sig_origins(params);
     let conventions = [
         None,
         Some(ArgConvention::Imm),
@@ -175,22 +175,24 @@ fn full_func(params: &ParamContext) -> FuncTy {
         Some(ArgConvention::Out),
     ];
     let count = conventions.len();
-    let mut ref_params = vec![None; count];
-    ref_params[3] = Some(RefSig {
-        origin: SigOrigin::Bound(Origin::Param(OriginParamId(0))),
-        mutability: SigMutability::BoolParam(1),
-        address_space: AddressSpaceSlot::GENERIC,
-    });
-    ref_params[2] = Some(RefSig {
-        origin: origins[6].clone(),
-        mutability: SigMutability::Infer,
+    let mut types = vec![Ty::int(); count];
+    types[1] = Ty::lit_ref(RefTy::implicit(Ty::int(), 0, Mutability::Immutable));
+    types[2] = Ty::lit_ref(RefTy {
         address_space: AddressSpaceSlot::Known(3),
+        ..RefTy::implicit(Ty::int(), 1, Mutability::Mutable)
+    });
+    types[3] = Ty::lit_ref(RefTy {
+        referent: Ty::int(),
+        origin: Origin::Param(OriginParamId(0)),
+        mutability: Mutability::param(binder("g", 9, "m")),
+        address_space: AddressSpaceSlot::GENERIC,
     });
     FuncTy {
         environment: CallableEnvironment::Capturing(CaptureOriginSet(vec![
             CaptureOrigin::read(Origin::Static),
             CaptureOrigin::write(place(2, vec![OriginSeg::Field("f".to_string())])),
         ])),
+        params: types,
         required: (0..count).map(|index| index % 2 == 0).collect(),
         variadic: Some(Ty::bool()),
         kw_variadic: Some(Ty::int()),
@@ -199,12 +201,14 @@ fn full_func(params: &ParamContext) -> FuncTy {
         raises: true,
         error: Some(Ty::error()),
         conventions: conventions.to_vec(),
-        ref_params,
-        ref_return: Some(Box::new(RefSig {
-            origin: SigOrigin::Union(origins),
-            mutability: SigMutability::Mutable,
+        ret: Ty::lit_ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::union(named_origins(params)),
+            mutability: Mutability::Mutable,
             address_space: AddressSpaceSlot::GENERIC,
-        })),
+        }),
+        returns_reference: true,
+        implicit_origins: 2,
         ..func(count)
     }
 }
@@ -421,13 +425,8 @@ fn shapes_the_type_does_not_keep_are_refused() {
         func.names.pop();
     }));
     refused(with(|func| func.positional_only = Some(0)));
-    refused(with(|func| {
-        func.ref_return = Some(Box::new(RefSig {
-            origin: SigOrigin::Carried(Ty::int()),
-            mutability: SigMutability::Mutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        }));
-    }));
+    refused(with(|func| func.returns_reference = true));
+    refused(with(|func| func.conventions[0] = Some(ArgConvention::Ref)));
     refused(with(|func| func.positional_only = Some(3)));
     refused(with(|func| func.keyword_only = Some(2)));
     refused(with(|func| {

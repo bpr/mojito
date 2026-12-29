@@ -230,7 +230,7 @@ pub(super) fn same_callable_signature(ctx: &Context, a: &TableType, b: &TableTyp
                 .callable()
                 .zip(right.callable())
                 .is_some_and(|(left, right)| {
-                    symbol_equivalent_params(&left.params, &right.params)
+                    left.value_types().eq(right.value_types())
                         && left.variadic == right.variadic
                         && left.kw_variadic == right.kw_variadic
                 }),
@@ -281,14 +281,15 @@ pub(super) fn argument_is_owned(argument: &Expr) -> bool {
 /// overloaded free-function call — formatted by the canonical symbol module so
 /// it names exactly the function emitted for that definition.
 pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
+    let func = ty.callable()?;
     let FuncTy {
-        params,
         names,
         variadic,
         kw_variadic,
         conventions,
         ..
-    } = ty.callable()?;
+    } = func;
+    let params: Vec<&Ty> = func.value_types().collect();
     // Declaration order, as the definition side spells it: every regular
     // parameter after the collector is keyword-only.
     let collector_position = mojito_symbol::symbol::VariadicKey::from_callable(ty)
@@ -296,8 +297,9 @@ pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
         .min(params.len());
     let signature_types: Vec<_> = params[..collector_position]
         .iter()
+        .copied()
         .chain(variadic.iter())
-        .chain(&params[collector_position..])
+        .chain(params[collector_position..].iter().copied())
         .collect();
     Some(function_parts_symbol(
         name,

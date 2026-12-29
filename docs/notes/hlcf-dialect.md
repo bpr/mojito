@@ -492,7 +492,7 @@ MIR form.
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
-| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | a function type's `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3174, R3176, R3177, R3071, R3072 |
+| Function and generator type metadata (unspelled conventions, `DeclExtra`, `ConstraintPayload`) | resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3174, R3176, R3177, R3071, R3072 |
 
 Two forms differ from upstream's only as a subset and own no entry:
 `#pop.bin_op` holds MIR's five combinations of upstream's nine, and
@@ -521,7 +521,7 @@ Pliron, not in MIR, and so is `mojito.unrealized_conversion_cast`'s,
 MLIR's builtin cast, which step 3's lowering passes need (R3186).
 
 The callable types hold Mojito halves where MIR keeps more than
-upstream's slots (§Callable types, R3071, R3072, R3171, R3174, R3176, R3177). The module and its
+upstream's slots (§Callable types, R3071, R3072, R3174, R3176, R3177). The module and its
 generators hold more (§Module and functions):
 
 - **Symbol names.** Pliron's are identifiers and MLIR's strings, so
@@ -1088,8 +1088,8 @@ keeps more than upstream's slots.
 |---|---|---|
 | `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, or after every regular argument when none is keyword-only, the keyword collector), then the implicit `__error__` input for a typed `raises`, then a declaration's implicit `byref_result` input; one result, `ret`, `None` for a `byref_result` declaration |
 | `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a keyword collector's as `Unspelled` too, a positional collector's its `variadic_convention`, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
-| `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
-| `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args` and `ref_result` (R3171) |
+| `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; `returns_reference` |
+| `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `implicit_origins` as `numImplicitOriginDecls`; `environment` as the captures (R3177) |
 | `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Declared` where `required` is false and `defaults` names the function that declares it, with what that function is applied to, `Elided` where it names none, and an unnamed collector (R3176) |
 
 **A `Generator` is

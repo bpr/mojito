@@ -726,6 +726,7 @@ impl TraitDeclaration {
                                     variadic_convention: None,
                                     receiver_convention: None,
                                     receiver_ref: Some(read_self()),
+                                    implicit_origins: 1,
                                     param_decls: Vec::new(),
                                     return_type: Ty::self_type(),
                                 },
@@ -791,6 +792,9 @@ pub struct TraitRequirement {
     /// The `!lit.ref<Self, o>` type of its receiver, when it takes it by
     /// address ([`FunctionDeclaration::receiver_ref`]).
     pub receiver_ref: Option<RefTy>,
+    /// How many implicit origins its signature declares
+    /// ([`FunctionDeclaration::implicit_origins`]).
+    pub implicit_origins: u32,
     /// Its own compile-time parameters, the whole declared list.
     pub param_decls: Vec<ParamDecl>,
     /// Its result type, `Self` spelled `TyKind::SelfType`.
@@ -877,6 +881,10 @@ pub struct FunctionDeclaration {
     /// binder, argument, or origin its clause names and its mutability the
     /// clause's. [`Self::result_ty`] reads `T`.
     pub ret_ty: Ty,
+    /// How many implicit origins the signature declares, its receiver's
+    /// first and its collectors' among them, upstream's
+    /// `numImplicitOriginDecls`: `*[0,k]` names the `k`-th.
+    pub implicit_origins: u32,
     /// Upstream's `refresult` effect: whether a `ref` clause makes `ret_ty` a
     /// `!lit.ref`. A function may return a `!lit.ref` as its value, so the
     /// type alone does not say it.
@@ -956,6 +964,7 @@ impl FunctionDeclaration {
             receiver_convention: None,
             param_conventions: vec![None; count],
             ret_ty,
+            implicit_origins: 0,
             returns_reference: false,
             result_convention: ResultConvention::Direct,
             raises: false,
@@ -1027,14 +1036,7 @@ impl FunctionDeclaration {
     /// by its value.
     pub fn ref_argument(&self, index: usize) -> Option<&RefTy> {
         let convention = self.param_conventions.get(index).copied().flatten();
-        match self.param_types.get(index).map(Ty::kind) {
-            Some(TyKind::Ref(reference))
-                if convention == Some(ArgConvention::Ref) || reference.over_implicit_origin() =>
-            {
-                Some(reference)
-            }
-            _ => None,
-        }
+        self.param_types.get(index)?.argument_reference(convention)
     }
 
     /// Whether the runtime parameter at `index` writes through its retained
@@ -1399,6 +1401,7 @@ fn copy_initializer_requirement() -> TraitRequirement {
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Out),
         receiver_ref: None,
+        implicit_origins: 1,
         param_decls: Vec::new(),
         return_type: Ty::none(),
     }
@@ -1430,6 +1433,7 @@ fn deinitializer_requirement() -> TraitRequirement {
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Deinit),
         receiver_ref: None,
+        implicit_origins: 1,
         param_decls: Vec::new(),
         return_type: Ty::none(),
     }

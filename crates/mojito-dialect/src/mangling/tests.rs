@@ -39,8 +39,8 @@ fn takes(tys: Vec<Ty>, variadic: Option<Ty>, keywords: Option<Ty>) -> FuncTy {
         raises: false,
         error: None,
         conventions: vec![None; count],
-        ref_params: vec![None; count],
-        ref_return: None,
+        returns_reference: false,
+        implicit_origins: 0,
         defaults: None,
     }
 }

@@ -705,8 +705,6 @@ struct ProjectedBinding {
     /// Whether the type is a generic function's.
     generic: bool,
     environment: mojito_types::origin::CallableEnvironment,
-    ref_params: Vec<Option<mojito_types::origin::RefSig>>,
-    ref_return: Option<Box<mojito_types::origin::RefSig>>,
 }
 
 /// A struct whose row leaves its declared facts to its lowered declaration.
@@ -1810,41 +1808,34 @@ impl ProjectedBinding {
     /// What the `def` type `ty` of the binding `name` says beyond its
     /// lowered declaration; `None` for any other type.
     fn of(name: &str, ty: &Ty) -> Option<Self> {
-        let FuncTy {
-            environment,
-            ref_params,
-            ref_return,
-            ..
-        } = ty.callable()?;
-        let generic = ty.is_generic_function();
         Some(Self {
             name: name.to_string(),
-            generic,
-            environment: environment.clone(),
-            ref_params: ref_params.clone(),
-            ref_return: ref_return.clone(),
+            environment: ty.callable()?.environment.clone(),
+            generic: ty.is_generic_function(),
         })
     }
 
     /// The binding's type, whose lowered declaration is `declaration`.
     fn ty(self, declaration: &FunctionDeclaration) -> Ty {
-        let params = declaration.value_types();
         let func = FuncTy {
             environment: self.environment,
+            params: declaration.param_types.clone(),
             names: declaration.param_names.clone(),
-            ret: declaration.result_ty().clone(),
+            ret: declaration.ret_ty.clone(),
+            returns_reference: declaration.returns_reference,
+            implicit_origins: declaration.implicit_origins,
             required: declaration.required.clone(),
             variadic: declaration.variadic.clone(),
             variadic_convention: declaration.variadic_convention,
             kw_variadic: declaration.kw_variadic.clone(),
             positional_only: declaration.positional_only,
-            keyword_only: FuncTy::keyword_only_start(declaration.keyword_only, params.len()),
-            params,
+            keyword_only: FuncTy::keyword_only_start(
+                declaration.keyword_only,
+                declaration.param_types.len(),
+            ),
             raises: declaration.raises,
             error: declaration.error_ty.clone(),
             conventions: declaration.param_conventions.clone(),
-            ref_params: self.ref_params,
-            ref_return: self.ref_return,
             defaults: None,
         };
         if self.generic {
@@ -2095,6 +2086,7 @@ mod tests {
             param_conventions: Vec::new(),
             ret_ty: Ty::none(),
             returns_reference: false,
+            implicit_origins: 0,
             result_convention: mojito_dialect::declaration::ResultConvention::Direct,
             raises: false,
             error_ty: None,

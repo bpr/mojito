@@ -1350,6 +1350,7 @@ impl RewriteTypes for DeclarationEffect {
             ref_result,
             availability: _,
             ref_arguments,
+            implicit_origins: _,
         } = self;
         error.rewrite_types(rewrite);
         for reference in ref_arguments.iter_mut().flatten().chain(ref_result) {
@@ -1413,6 +1414,7 @@ impl RewriteTypes for TraitRequirement {
             variadic_convention: _,
             receiver_convention: _,
             receiver_ref,
+            implicit_origins: _,
             param_decls,
             return_type,
         } = self;

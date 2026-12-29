@@ -59,10 +59,7 @@ use crate::lit::origin::{
     mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability, union,
     union_mutability,
 };
-use crate::lit::signature::{
-    FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig, SigKey,
-    SigPayload,
-};
+use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
 use crate::mojito::{
     ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
@@ -1031,9 +1028,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             conventions: func.metadata.conventions.clone(),
             effects: func.metadata.effects.clone(),
             origins: FnOriginMetadata {
+                implicit_origins: origins.implicit_origins,
                 environment: self.environment(&origins.environment)?,
-                ref_args: self.each_of(&origins.ref_args, Self::contract)?,
-                ref_result: self.contract(&origins.ref_result)?,
             },
         };
         let args = self.pog_list(&func.args)?;
@@ -1237,38 +1233,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             }
             closed @ (PayloadEnvironment::Default | PayloadEnvironment::Thin) => closed.clone(),
         })
-    }
-
-    fn contract(&mut self, contract: &PayloadRefArg) -> Result<PayloadRefArg, ParamError> {
-        let PayloadRefArg::Ref(held) = contract else {
-            return Ok(PayloadRefArg::Plain);
-        };
-        Ok(PayloadRefArg::Ref(PayloadRefSig {
-            origin: self.contract_origin(held.origin)?,
-            mutability: held.mutability.clone(),
-            address_space: self.address_space(&held.address_space)?,
-        }))
-    }
-
-    fn contract_origin(&mut self, origin: SigKey) -> Result<SigKey, ParamError> {
-        let ctx = self.ctx;
-        let node = match origin.get(ctx) {
-            SigPayload::SelfArg
-            | SigPayload::ArgSlot(_)
-            | SigPayload::Static
-            | SigPayload::Untracked(_)
-            | SigPayload::Any(_)
-            | SigPayload::Infer => return Ok(origin),
-            SigPayload::Bound(bound) => SigPayload::Bound(self.origin(*bound)?),
-            SigPayload::Projected { base, path } => SigPayload::Projected {
-                base: self.contract_origin(*base)?,
-                path: self.each_of(path, Self::segment)?,
-            },
-            SigPayload::Union(members) => {
-                SigPayload::Union(self.each(members, Self::contract_origin)?)
-            }
-        };
-        Ok(Uniqued::new(ctx, node))
     }
 
     /// A projection step: an index or a tag that became constant is known.

@@ -6,7 +6,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_common::token::SourceSpan;
 use mojito_types::origin::{
     CaptureAccess, CaptureOrigin, CaptureOriginSet, ElementIndex, OriginParamId, OriginPlace,
-    OriginSeg, OwnerId, RefSig, SigMutability, SigOrigin,
+    OriginSeg, OwnerId,
 };
 use mojito_types::types::{ConstraintOperand, GenericConstraint, LitOriginMut};
 
@@ -112,11 +112,7 @@ fn functions() -> Vec<FuncTy> {
         access,
     };
     let capturing = |captures| CallableEnvironment::Capturing(CaptureOriginSet(captures));
-    let reference = |origin, mutability| RefSig {
-        origin,
-        mutability,
-        address_space: AddressSpaceSlot::GENERIC,
-    };
+    let over = |index, mutability| Ty::lit_ref(RefTy::implicit(Ty::int(), index, mutability));
     let source = |symbol: &str| {
         Some(Box::new(FuncSymbolRef {
             symbol: SymbolRef::new(symbol),
@@ -199,24 +195,38 @@ fn functions() -> Vec<FuncTy> {
         raising(Some(TyKind::Never.into())),
         FuncTy {
             conventions: vec![Some(ArgConvention::Ref)],
-            ref_params: vec![Some(reference(SigOrigin::Param(0), SigMutability::Mutable))],
-            ..one()
+            implicit_origins: 1,
+            ..func(vec![over(0, Mutability::Mutable)], None)
         },
         FuncTy {
             conventions: vec![Some(ArgConvention::Ref)],
-            ref_params: vec![Some(reference(
-                SigOrigin::Param(0),
-                SigMutability::Immutable,
-            ))],
-            ..one()
+            implicit_origins: 1,
+            ..func(vec![over(0, Mutability::Immutable)], None)
         },
         FuncTy {
-            ret: Ty::int(),
-            ref_return: Some(Box::new(reference(
-                SigOrigin::Param(0),
-                SigMutability::Mutable,
-            ))),
-            ..one()
+            conventions: vec![Some(ArgConvention::Ref)],
+            ret: over(0, Mutability::Mutable),
+            returns_reference: true,
+            implicit_origins: 1,
+            ..func(vec![over(0, Mutability::Mutable)], None)
+        },
+        // One contract at two counts of the implicit origins before it.
+        FuncTy {
+            conventions: vec![None, Some(ArgConvention::Ref)],
+            ret: over(0, Mutability::Mutable),
+            returns_reference: true,
+            implicit_origins: 1,
+            ..func(vec![Ty::int(), over(0, Mutability::Mutable)], None)
+        },
+        FuncTy {
+            conventions: vec![None, Some(ArgConvention::Ref)],
+            ret: over(1, Mutability::Mutable),
+            returns_reference: true,
+            implicit_origins: 2,
+            ..func(
+                vec![over(0, Mutability::Immutable), over(1, Mutability::Mutable)],
+                None,
+            )
         },
     ];
     functions.extend(

@@ -416,51 +416,67 @@ pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstrain
         .collect()
 }
 
-/// Whether `method`, a read-receiver `__call__`, answers a struct's
-/// `def(...)` conformance `contract`: a generic contract's binders must be
-/// its own, up to spelling, over a mutually coercible signature. A bare `ref`
-/// argument's implicit binders are no part of either: the contract's `ref`
-/// declares none.
-///
-/// # Errors
-///
-/// A call surface a table cannot hold the type of ([`super::table_type`]).
-pub(super) fn call_method_matches_contract(
-    ctx: &Context,
-    method: &MethodSig,
-    contract: AstType,
-) -> Result<bool, TypeError> {
-    if contract.generic_func(ctx).is_some() {
-        let actual = method_callable_ty(ctx, method, method.declared.decls())?;
-        return Ok(actual.is_same_contract(ctx, contract));
+impl Checker<'_> {
+    /// Whether `method`, a read-receiver `__call__`, answers a struct's
+    /// `def(...)` conformance `contract`: a generic contract's binders must be
+    /// its own, up to spelling, over a mutually coercible signature. A bare
+    /// `ref` argument's implicit binders are no part of either: the
+    /// contract's `ref` declares none.
+    ///
+    /// # Errors
+    ///
+    /// A call surface a table cannot hold the type of ([`super::table_type`]).
+    pub(super) fn call_method_matches_contract(
+        &self,
+        method: &MethodSig,
+        contract: AstType,
+    ) -> Result<bool, TypeError> {
+        let owner = self.self_type().cloned().unwrap_or_else(Ty::self_type);
+        let mut func = method_func_ty(
+            method,
+            &self.method_reference_types(method, &owner)?,
+            mojito_types::origin::CallableEnvironment::Default,
+        );
+        let decls = method.declared.decls();
+        let callable = if contract.generic_func(self.ctx).is_none() {
+            super::origins::infer_bare_references(&mut func, decls);
+            Ty::func(func)
+        } else if decls.is_empty() {
+            Ty::func(func)
+        } else {
+            Ty::func_generator(GenericFuncTy {
+                decls: decls.to_vec(),
+                func,
+            })
+        };
+        let actual = super::table_type(self.ctx, callable)?.handle();
+        Ok(actual.is_same_contract(self.ctx, contract))
     }
-    let mut method = method.clone();
-    let implicit = super::origins::implicit_ref_origins(method.declared.decls());
-    for sig in method.ref_params.iter_mut().flatten() {
-        if matches!(
-            &sig.origin,
-            mojito_types::origin::SigOrigin::Bound(mojito_types::origin::Origin::Param(id))
-                if implicit.contains(id)
-        ) {
-            sig.origin = mojito_types::origin::SigOrigin::Infer;
-            sig.mutability = mojito_types::origin::SigMutability::Infer;
-        }
-    }
-    let actual = method_callable_ty(ctx, &method, &[])?;
-    Ok(actual.is_same_contract(ctx, contract))
 }
 
 /// The function type of `method`'s call surface, its receiver excluded,
-/// in `environment`.
+/// in `environment`, its `!lit.ref` types `references`
+/// ([`Checker::method_reference_types`]).
 pub(super) fn method_func_ty(
     method: &MethodSig,
+    references: &super::origins::ReferenceTypes,
     environment: mojito_types::origin::CallableEnvironment,
 ) -> FuncTy {
     FuncTy {
         environment,
-        params: method.param_tys(),
+        params: method
+            .param_tys()
+            .into_iter()
+            .zip(&references.arguments[usize::from(method.has_self)..])
+            .map(|(ty, reference)| reference.clone().map_or(ty, Ty::lit_ref))
+            .collect(),
         names: method.names.clone(),
-        ret: method.ret.ty().clone(),
+        ret: references
+            .result
+            .clone()
+            .map_or_else(|| method.ret.ty().clone(), Ty::lit_ref),
+        returns_reference: references.result.is_some(),
+        implicit_origins: references.implicit_origins,
         required: method.required.clone(),
         variadic: method.variadic.clone().map(TableType::into_ty),
         variadic_convention: method.variadic_convention,
@@ -470,8 +486,6 @@ pub(super) fn method_func_ty(
         raises: method.raises,
         error: method.error.clone().map(TableType::into_ty),
         conventions: method.conventions.clone(),
-        ref_params: method.ref_params.clone(),
-        ref_return: method.ref_return.clone().map(Box::new),
         defaults: None,
     }
 }
@@ -729,26 +743,6 @@ fn requirement_type(checker: &Checker<'_>, requirement: &CtMemberReq) -> String 
             format!("__generator_type[{params}] {bounds}")
         }
     }
-}
-
-/// `method`'s call surface as a callable contract over the parameters `decls`:
-/// the function type a `def(...)` or `def[...]` contract's `__call__` must
-/// match.
-fn method_callable_ty(
-    ctx: &Context,
-    method: &MethodSig,
-    decls: &[ParamDecl],
-) -> Result<AstType, TypeError> {
-    let func = method_func_ty(method, mojito_types::origin::CallableEnvironment::Default);
-    let callable = if decls.is_empty() {
-        Ty::func(func)
-    } else {
-        Ty::func_generator(GenericFuncTy {
-            decls: decls.to_vec(),
-            func,
-        })
-    };
-    super::table_type(ctx, callable).map(|ty| ty.handle())
 }
 
 /// Whether two declarations of one value requirement state the same type.

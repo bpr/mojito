@@ -1629,6 +1629,24 @@ impl Ty {
         TyKind::Ref(reference).into()
     }
 
+    /// The `!lit.ref` this is as the type of a signature's argument passed by
+    /// `convention`, when it types the argument's address: a `ref` one's, or
+    /// a `mut` or `read` one's over its implicit origin. A `read` argument
+    /// of a reference type is typed by its value.
+    pub fn argument_reference(
+        &self,
+        convention: Option<ArgConvention>,
+    ) -> Option<&crate::origin::RefTy> {
+        match self.kind() {
+            TyKind::Ref(reference)
+                if convention == Some(ArgConvention::Ref) || reference.over_implicit_origin() =>
+            {
+                Some(reference)
+            }
+            _ => None,
+        }
+    }
+
     /// The `Pointer` built from the `!lit.ref` `reference`, its `origin` and
     /// `mut` arguments the reference's, in the canonical form [`Ty::new`]
     /// folds every pointer application to.
@@ -2061,9 +2079,24 @@ pub struct FuncTy {
     /// Checked callable-environment contract. This is semantic type
     /// information even though the VM erases it at execution.
     pub environment: crate::origin::CallableEnvironment,
+    /// Each regular parameter's type, as upstream's function type types its
+    /// input. A `ref` one's is the `!lit.ref<T, o>` over the origin its
+    /// clause names; a `mut` one's and a memory-only `read` one's is a
+    /// `!lit.ref<T, *[0,k]>` over its implicit origin
+    /// ([`Origin::Implicit`](crate::origin::Origin::Implicit)).
+    /// [`Self::value_ty`] reads `T`.
     pub params: Vec<Ty>,
     pub names: Vec<String>,
+    /// The result's type: a `ref` result's is its `!lit.ref<T, o>`.
+    /// [`Self::result_ty`] reads `T`.
     pub ret: Ty,
+    /// Upstream's `refresult` effect: whether a `ref` clause makes `ret` a
+    /// `!lit.ref`. A function may return a `!lit.ref` as its value, so the
+    /// type alone does not say it.
+    pub returns_reference: bool,
+    /// How many implicit origins the signature declares, upstream's
+    /// `numImplicitOriginDecls`: `*[0,k]` names the `k`-th.
+    pub implicit_origins: u32,
     pub required: Vec<bool>,
     pub variadic: Option<Ty>,
     /// How the positional collector takes its arguments, as upstream's
@@ -2079,8 +2112,6 @@ pub struct FuncTy {
     pub error: Option<Ty>,
     /// The argument convention of each regular parameter.
     pub conventions: Vec<Option<ArgConvention>>,
-    pub ref_params: Vec<Option<crate::origin::RefSig>>,
-    pub ref_return: Option<Box<crate::origin::RefSig>>,
     /// The function whose declared defaults fill the arguments a call
     /// through a value of this type leaves out, applied to the arguments
     /// of the binders in scope around it (its struct's, or the enclosing
@@ -2123,6 +2154,78 @@ impl FuncTy {
     /// raises: its declared error, or `Error` for a bare `raises`.
     pub fn raised_error(&self) -> Option<Ty> {
         self.error.clone().or_else(|| self.raises.then(Ty::error))
+    }
+
+    /// The value type of the regular parameter at `index`: a by-address
+    /// one's referent, every other one's own type.
+    pub fn value_ty(&self, index: usize) -> Option<&Ty> {
+        self.params.get(index).map(|ty| {
+            self.ref_argument(index)
+                .map_or(ty, |reference| &reference.referent)
+        })
+    }
+
+    /// [`Self::value_ty`] of every regular parameter, in order.
+    pub fn value_types(&self) -> impl ExactSizeIterator<Item = &Ty> + Clone {
+        self.params.iter().enumerate().map(|(index, ty)| {
+            self.ref_argument(index)
+                .map_or(ty, |reference| &reference.referent)
+        })
+    }
+
+    /// The type of the value the function returns: a `ref` result's
+    /// referent, every other one's own type.
+    pub fn result_ty(&self) -> &Ty {
+        self.ref_result().map_or(&self.ret, |held| &held.referent)
+    }
+
+    /// The `!lit.ref` type of the regular parameter at `index` when it is
+    /// typed as an address ([`Ty::argument_reference`]).
+    pub fn ref_argument(&self, index: usize) -> Option<&crate::origin::RefTy> {
+        let convention = self.conventions.get(index).copied().flatten();
+        self.params.get(index)?.argument_reference(convention)
+    }
+
+    /// The `!lit.ref` type of a `ref` result; `None` for one returned as its
+    /// value.
+    pub fn ref_result(&self) -> Option<&crate::origin::RefTy> {
+        match self.ret.kind() {
+            TyKind::Ref(reference) if self.returns_reference => Some(reference),
+            _ => None,
+        }
+    }
+
+    /// The regular parameter typed over the implicit origin `*[0,index]`.
+    pub fn implicit_owner(&self, index: u32) -> Option<usize> {
+        (0..self.params.len()).find(|&at| {
+            self.ref_argument(at).is_some_and(|reference| {
+                reference.origin == crate::origin::Origin::Implicit { depth: 0, index }
+            })
+        })
+    }
+
+    /// The `!lit.ref` of each `ref` parameter, then of the `ref` result, as
+    /// two function types compare them: an implicit origin is named by the
+    /// parameter typed over it, since how many precede it differs with what
+    /// else the two take by address. A `mut` or `read` parameter's origin is
+    /// its own, and says no more than its convention.
+    fn reference_contracts(&self) -> Vec<Option<crate::origin::RefTy>> {
+        let count = self.params.len() as u32;
+        let named = |reference: &crate::origin::RefTy| crate::origin::RefTy {
+            origin: reference.origin.map_implicit(&|index| {
+                self.implicit_owner(index)
+                    .map_or(count + index, |at| at as u32)
+            }),
+            ..reference.clone()
+        };
+        (0..self.params.len())
+            .map(|at| {
+                self.ref_argument(at)
+                    .filter(|_| self.conventions.get(at) == Some(&Some(ArgConvention::Ref)))
+            })
+            .chain(std::iter::once(self.ref_result()))
+            .map(|reference| reference.map(named))
+            .collect()
     }
 
     /// Every parameter, result, variadic, and error type, in that order.
@@ -2177,8 +2280,8 @@ impl FuncTy {
             keyword_only: self.keyword_only,
             raises: self.raises,
             conventions: self.conventions.clone(),
-            ref_params: self.ref_params.clone(),
-            ref_return: self.ref_return.clone(),
+            returns_reference: self.returns_reference,
+            implicit_origins: self.implicit_origins,
             defaults,
         })
     }
@@ -7316,8 +7419,6 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
         (TyKind::Func(from), TyKind::Func(to)) => {
             let FuncTy {
                 environment: from_environment,
-                params: from_params,
-                ret: from_ret,
                 variadic,
                 variadic_convention,
                 kw_variadic,
@@ -7325,14 +7426,10 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 conventions,
                 raises: from_raises,
                 error: from_error,
-                ref_params: from_ref_params,
-                ref_return: from_ref_return,
                 ..
             } = &**from;
             let FuncTy {
                 environment: to_environment,
-                params: to_params,
-                ret: to_ret,
                 variadic: to_variadic,
                 variadic_convention: to_variadic_convention,
                 kw_variadic: to_kw_variadic,
@@ -7340,8 +7437,6 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 conventions: to_conventions,
                 raises: to_raises,
                 error: to_error,
-                ref_params: to_ref_params,
-                ref_return: to_ref_return,
                 ..
             } = &**to;
             callable_environment_value_coerces(from_environment, to_environment)
@@ -7354,13 +7449,10 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                 && kw_variadic == to_kw_variadic
                 && (variadic.is_none() || keyword_only == to_keyword_only)
                 && conventions == to_conventions
-                // Reference conventions are not represented by the ordinary
-                // parameter/result `Ty`s. They carry the storage origin and
-                // permission contract, so erasing them here could coerce a
-                // value-returning callable to a reference-returning contract,
-                // or silently rebase a result from one argument to another.
-                && from_ref_params == to_ref_params
-                && from_ref_return == to_ref_return
+                // A reference carries the storage origin and permission
+                // contract, so a conversion that dropped it could rebase a
+                // result from one argument to another.
+                && from.reference_contracts() == to.reference_contracts()
                 && (!from_raises || *to_raises)
                 && match (from_error.as_ref().map(Ty::kind), to_error.as_ref().map(Ty::kind)) {
                     (None, None) => true,
@@ -7371,12 +7463,8 @@ pub fn coerces(from: &Ty, to: &Ty) -> bool {
                     (Some(TyKind::Never), None) => true,
                     (Some(_), None) => false,
                 }
-                && from_params.len() == to_params.len()
-                && from_params
-                    .iter()
-                    .zip(to_params)
-                    .all(|(from, to)| from == to)
-                && from_ret == to_ret
+                && from.value_types().eq(to.value_types())
+                && from.result_ty() == to.result_ty()
         }
         // A tuple coerces element-wise (same arity) — so a literal element
         // materializes: `(1, 2.0)` fits `Tuple[Float64, Float64]`.
@@ -8242,17 +8330,10 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
     })
 }
 
-/// [`rewrite_ty`] over a function signature: its types, its `ref` contracts,
-/// and the function its defaults are declared by.
+/// [`rewrite_ty`] over a function signature: its types and the function its
+/// defaults are declared by.
 fn rewrite_func(func: &FuncTy, rewrite: &mut dyn TyRewrite) -> Result<FuncTy, ParamError> {
     let mut rebuilt = func.try_map_types(|ty| rewrite_ty(ty, rewrite))?;
-    let contracts = rebuilt.ref_params.iter_mut().flatten();
-    for contract in contracts.chain(rebuilt.ref_return.as_deref_mut()) {
-        contract.origin = rewrite_sig_origin(&contract.origin, rewrite)?;
-        contract.address_space = contract
-            .address_space
-            .try_map(|space| rewrite.expr(space))?;
-    }
     rebuilt.defaults = func
         .defaults
         .as_deref()
@@ -8296,28 +8377,6 @@ fn rewrite_origin(
     rewrite: &mut dyn TyRewrite,
 ) -> Result<crate::origin::Origin, ParamError> {
     origin.try_map_symbolic_exprs(&mut |expr| rewrite.expr(expr))
-}
-
-/// [`rewrite_origin`] over the origin a `ref` contract names.
-fn rewrite_sig_origin(
-    origin: &crate::origin::SigOrigin,
-    rewrite: &mut dyn TyRewrite,
-) -> Result<crate::origin::SigOrigin, ParamError> {
-    use crate::origin::SigOrigin;
-    Ok(match origin {
-        SigOrigin::Bound(bound) => SigOrigin::Bound(rewrite_origin(bound, rewrite)?),
-        SigOrigin::Projected(base, path) => SigOrigin::Projected(
-            Box::new(rewrite_sig_origin(base, rewrite)?),
-            crate::origin::try_map_path_exprs(path, &mut |expr| rewrite.expr(expr))?,
-        ),
-        SigOrigin::Union(members) => SigOrigin::Union(
-            members
-                .iter()
-                .map(|member| rewrite_sig_origin(member, rewrite))
-                .collect::<Result<_, _>>()?,
-        ),
-        other => other.clone(),
-    })
 }
 
 /// [`rewrite_ty`] over a parameter-argument list.
@@ -10064,8 +10123,6 @@ fn write_callable(
 ) -> fmt::Result {
     let FuncTy {
         environment,
-        params,
-        ret,
         raises,
         ..
     } = func;
@@ -10086,8 +10143,10 @@ fn write_callable(
         }
         match slot {
             LayoutSlot::Regular(index) => match func.names.get(index) {
-                Some(name) if closure => write!(f, "{name}: {}", params[index])?,
-                _ => write!(f, "{}", params[index])?,
+                Some(name) if closure => {
+                    write!(f, "{name}: {}", func.value_ty(index).unwrap_or(&func.ret))?;
+                }
+                _ => write!(f, "{}", func.value_ty(index).unwrap_or(&func.ret))?,
             },
             LayoutSlot::Variadic => {
                 if func.variadic_convention == Some(ArgConvention::Var) {
@@ -10156,7 +10215,7 @@ fn write_callable(
     if *raises {
         write!(f, " raises")?;
     }
-    write!(f, " -> {ret}")?;
+    write!(f, " -> {}", func.result_ty())?;
     if let Some(decls) = decls {
         for decl in decls {
             for constraint in decl.constraints() {
@@ -11246,7 +11305,7 @@ mod collection_representation_tests {
 #[cfg(test)]
 mod encoding_tests {
     use super::*;
-    use crate::origin::{Origin, OriginPlace, OwnerId, RefSig, SigMutability, SigOrigin};
+    use crate::origin::{Mutability, Origin, OriginPlace, OwnerId, RefTy};
     use crate::param_expr::{MetaTy, ParamId};
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
@@ -11304,7 +11363,12 @@ mod encoding_tests {
             decls,
             func: FuncTy {
                 environment: crate::origin::CallableEnvironment::Default,
-                params: vec![array.clone()],
+                params: vec![Ty::lit_ref(RefTy {
+                    referent: array.clone(),
+                    origin: Origin::Param(crate::origin::OriginParamId(0)),
+                    mutability: Mutability::Immutable,
+                    address_space: crate::types::AddressSpaceSlot::GENERIC,
+                })],
                 names: vec!["xs".to_string()],
                 ret: array,
                 required: vec![true],
@@ -11315,13 +11379,9 @@ mod encoding_tests {
                 keyword_only: None,
                 raises: false,
                 error: None,
-                conventions: vec![None],
-                ref_params: vec![Some(RefSig {
-                    origin: SigOrigin::Bound(Origin::Param(crate::origin::OriginParamId(0))),
-                    mutability: SigMutability::Immutable,
-                    address_space: crate::types::AddressSpaceSlot::GENERIC,
-                })],
-                ref_return: None,
+                conventions: vec![Some(ArgConvention::Ref)],
+                returns_reference: false,
+                implicit_origins: 0,
                 defaults: None,
             },
         });
@@ -12478,8 +12538,8 @@ mod generic_callable_identity_tests {
                 raises: false,
                 error: None,
                 conventions: vec![None],
-                ref_params: vec![None],
-                ref_return: None,
+                returns_reference: false,
+                implicit_origins: 0,
                 defaults: None,
             },
         })

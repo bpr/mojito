@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::call_contract::value_types;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::order::{self, same_type};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -11,7 +12,6 @@ use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{
     FuncType, ParamListType, PointerType, StructType as TupleType, VariantType,
 };
-use mojito_dialect::kgen::utils::signature_types;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
@@ -160,6 +160,7 @@ fn applications_agree(
 /// structure.
 fn same_signature(ctx: &Context, a: &FuncType, b: &FuncType) -> bool {
     a.metadata.effects.throws == b.metadata.effects.throws
+        && a.metadata.effects.refresult == b.metadata.effects.refresult
         && a.args.pogs.len() == b.args.pogs.len()
         && a.args.pogs.iter().zip(&b.args.pogs).all(|(a, b)| {
             a.passing == b.passing
@@ -167,11 +168,9 @@ fn same_signature(ctx: &Context, a: &FuncType, b: &FuncType) -> bool {
                 && matches!(a.default, PogDefault::Absent)
                     == matches!(b.default, PogDefault::Absent)
         })
-        && paired(
-            &signature_types(ctx, a),
-            &signature_types(ctx, b),
-            |a, b| ty_equal_modulo_origins(ctx, a, b),
-        )
+        && paired(&value_types(ctx, a), &value_types(ctx, b), |a, b| {
+            ty_equal_modulo_origins(ctx, a, b)
+        })
 }
 
 /// Whether values of the two types lay out and drop alike

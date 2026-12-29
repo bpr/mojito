@@ -33,9 +33,7 @@ use crate::kgen::pog::{
 };
 use crate::kgen::types as kgen;
 use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin};
-use crate::lit::signature::{
-    PayloadEnvironment, PayloadRefArg, PayloadSigMutability, SigKey, SigPayload,
-};
+use crate::lit::signature::PayloadEnvironment;
 use crate::lit::{origin::PayloadSeg, types as lit};
 use crate::mojito::{
     ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
@@ -82,12 +80,6 @@ pub fn same_origin(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
 /// Whether two arguments of a struct type or a function's symbol are one.
 pub fn same_argument(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
     same_term(ctx, &argument_term(ctx, left), &argument_term(ctx, right))
-}
-
-/// Whether two arguments of function types have one `ref` contract, or
-/// neither has one.
-pub fn same_contract(ctx: &Context, left: &PayloadRefArg, right: &PayloadRefArg) -> bool {
-    same_term(ctx, &contract_term(ctx, left), &contract_term(ctx, right))
 }
 
 /// Whether two `where` constraints are one clause.
@@ -742,40 +734,6 @@ fn segment_term(segment: &PayloadSeg) -> Part {
     }
 }
 
-fn contract_term(ctx: &Context, contract: &PayloadRefArg) -> Part {
-    let PayloadRefArg::Ref(contract) = contract else {
-        return optional(None);
-    };
-    optional(Some(parts([
-        signature_term(ctx, contract.origin),
-        match contract.mutability {
-            PayloadSigMutability::Immutable => form(0, []),
-            PayloadSigMutability::Mutable => form(1, []),
-            PayloadSigMutability::BoolParam(slot) => form(2, [number(slot)]),
-            PayloadSigMutability::Infer => form(3, []),
-        },
-        space_term(&contract.address_space),
-    ])))
-}
-
-fn signature_term(ctx: &Context, origin: SigKey) -> Part {
-    match origin.get(ctx) {
-        SigPayload::SelfArg => form(0, []),
-        SigPayload::ArgSlot(slot) => form(1, [number(*slot)]),
-        SigPayload::Bound(origin) => form(2, [origin_term(ctx, *origin)]),
-        SigPayload::Static => form(3, []),
-        SigPayload::Untracked(mutable) => form(4, [number(*mutable)]),
-        SigPayload::Any(mutable) => form(5, [number(*mutable)]),
-        SigPayload::Projected { base, path } => {
-            form(6, [signature_term(ctx, *base), path_term(path)])
-        }
-        SigPayload::Union(members) => {
-            form(7, [list(members, |member| signature_term(ctx, *member))])
-        }
-        SigPayload::Infer => form(8, []),
-    }
-}
-
 fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
     let (inputs, results) = dyn_cast::<FunctionType>(ctx, func.values)
         .map_or_default(|values| (values.arg_types(), values.res_types()));
@@ -815,8 +773,8 @@ fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
                 })],
             ),
         },
-        list(&origins.ref_args, |contract| contract_term(ctx, contract)),
-        contract_term(ctx, &origins.ref_result),
+        number(func.metadata.effects.refresult),
+        number(origins.implicit_origins),
     ]);
     order::Term::Parts(held)
 }

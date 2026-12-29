@@ -35,7 +35,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl};
+use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl, TyKind};
 
 use super::pog::{
     BodyConstraint, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber, OptionalType,
@@ -132,12 +132,19 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
         func.names.len(),
         func.required.len(),
         func.conventions.len(),
-        func.ref_params.len(),
-    ] != [count; 4]
+    ] != [count; 3]
     {
         return input_err_noloc!(
-            "a function type holds one name, `required` flag, convention, and `ref` contract per parameter"
+            "a function type holds one name, `required` flag, and convention per parameter"
         );
+    }
+    if (func.conventions.iter().zip(&func.params)).any(|(convention, ty)| {
+        *convention == Some(ArgConvention::Ref) && !matches!(ty.kind(), TyKind::Ref(_))
+    }) {
+        return input_err_noloc!("a function type types its `ref` argument by its value");
+    }
+    if func.returns_reference && !matches!(func.ret.kind(), TyKind::Ref(_)) {
+        return input_err_noloc!("a function type types its `ref` result by its value");
     }
     if func.positional_only == Some(0) || func.positional_only.is_some_and(|at| at > count) {
         return input_err_noloc!(
@@ -243,14 +250,9 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
         conventions,
         effects: FnEffects {
             throws: func.raises,
-            refresult: func.ref_return.is_some(),
+            refresult: func.returns_reference,
         },
-        origins: FnOriginMetadata::import(
-            ctx,
-            &func.environment,
-            &func.ref_params,
-            func.ref_return.as_deref(),
-        )?,
+        origins: FnOriginMetadata::import(ctx, &func.environment, func.implicit_origins)?,
     };
     let args = PogList {
         pogs,

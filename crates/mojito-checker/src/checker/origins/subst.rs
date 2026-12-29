@@ -768,39 +768,45 @@ pub(in crate::checker) fn bind_ref_sig_operands(
     mut signature: mojito_types::origin::RefSig,
     bound: &dyn Fn(usize) -> Option<ParamExpr>,
 ) -> mojito_types::origin::RefSig {
-    use mojito_types::origin::{OriginSeg, ProjectionKey, ProjectionOperand, SigOrigin};
-    fn close<K: ProjectionKey>(
-        operand: &mut ProjectionOperand<K>,
-        bound: &dyn Fn(usize) -> Option<ParamExpr>,
-    ) {
-        if let ProjectionOperand::Binder(index) = *operand
-            && let Some(closed) = bound(index).and_then(|value| ProjectionOperand::of(value).ok())
-        {
-            *operand = closed;
-        }
-    }
+    use mojito_types::origin::SigOrigin;
     fn bind(origin: &mut SigOrigin, bound: &dyn Fn(usize) -> Option<ParamExpr>) {
         match origin {
             SigOrigin::Projected(base, path) => {
                 bind(base, bound);
-                for segment in path {
-                    match segment {
-                        OriginSeg::Interior(tag) => close::<String>(tag, bound),
-                        OriginSeg::Element(index) => close::<i64>(index, bound),
-                        _ => {}
-                    }
-                }
+                bind_path_operands(path, bound);
             }
             SigOrigin::Union(members) => {
                 for member in members {
                     bind(member, bound);
                 }
             }
+            SigOrigin::Bound(origin) => bind_origin_operands(origin, bound),
             _ => {}
         }
     }
     bind(&mut signature.origin, bound);
     signature
+}
+
+/// [`bind_ref_sig_operands`] over the origin a `!lit.ref` type names.
+pub(in crate::checker) fn bind_origin_operands(
+    origin: &mut mojito_types::origin::Origin,
+    bound: &dyn Fn(usize) -> Option<ParamExpr>,
+) {
+    use mojito_types::origin::Origin;
+    match origin {
+        Origin::Place(place) => bind_path_operands(&mut place.path, bound),
+        Origin::Projected(base, path) => {
+            bind_origin_operands(base, bound);
+            bind_path_operands(path, bound);
+        }
+        Origin::Union(members) => {
+            for member in members {
+                bind_origin_operands(member, bound);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The value a call's declared argument binds the binder a contract's
@@ -900,6 +906,32 @@ pub(in crate::checker) fn replace_struct_origins(
     Replacing::new(seam.ctx(), &BoundOrigins { seam, bindings })
         .ty(ty.0)
         .map_or(ty, AstType)
+}
+
+/// Each interior tag and element index of `path` that names a declared
+/// binder, replaced by the operand `bound` binds it to.
+fn bind_path_operands(
+    path: &mut [mojito_types::origin::OriginSeg],
+    bound: &dyn Fn(usize) -> Option<ParamExpr>,
+) {
+    use mojito_types::origin::{OriginSeg, ProjectionKey, ProjectionOperand};
+    fn close<K: ProjectionKey>(
+        operand: &mut ProjectionOperand<K>,
+        bound: &dyn Fn(usize) -> Option<ParamExpr>,
+    ) {
+        if let ProjectionOperand::Binder(index) = *operand
+            && let Some(closed) = bound(index).and_then(|value| ProjectionOperand::of(value).ok())
+        {
+            *operand = closed;
+        }
+    }
+    for segment in path {
+        match segment {
+            OriginSeg::Interior(tag) => close::<String>(tag, bound),
+            OriginSeg::Element(index) => close::<i64>(index, bound),
+            _ => {}
+        }
+    }
 }
 
 /// `ty` with each associated application's argument naming one of

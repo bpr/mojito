@@ -16,7 +16,6 @@ use mojito_dialect::type_facts::same_space;
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::ct::FuncSymbolRef;
-use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
 pub(super) use replace::{
@@ -833,6 +832,34 @@ impl Checker<'_> {
         })
     }
 
+    /// The type of the method of `sig`, a member of `owner`, as a function
+    /// value: its receiver the first parameter, an initializer's the result.
+    fn method_value_ty(&self, sig: &MethodSig, owner: &Ty) -> Result<Ty, TypeError> {
+        let references = self.method_reference_types(sig, owner)?;
+        let receiver = references.receiver(sig, owner);
+        let mut func = method_func_ty(
+            sig,
+            &references,
+            mojito_types::origin::CallableEnvironment::Thin,
+        );
+        if is_initializer_sig(sig) {
+            func.ret = sig
+                .refined_self
+                .as_ref()
+                .map_or(owner, TableType::ty)
+                .clone();
+        } else if let Some(receiver) = receiver {
+            func = with_receiver_parameter(func, sig.self_convention, receiver);
+        }
+        if sig.declared.decls().is_empty() {
+            return Ok(Ty::func(func));
+        }
+        Ok(Ty::func_generator(GenericFuncTy {
+            decls: sig.declared.decls().to_vec(),
+            func,
+        }))
+    }
+
     /// `callable` with the origins its bracket bound substituted into its
     /// signature, as upstream substitutes a bound declared list: each
     /// parameter, collector, and result type naming a bound origin binder
@@ -846,12 +873,9 @@ impl Checker<'_> {
             .iter()
             .map(|bound| (bound.id, bound.origin.clone()))
             .collect();
-        bind_callable_origins(
-            &self.seam,
-            bind_callable_ref_origins(callable, &tails),
-            &tails,
-            &|_, origin| self.bound_origin_mutability(origin),
-        )
+        bind_callable_origins(&self.seam, callable, &tails, &|_, origin| {
+            self.bound_origin_mutability(origin)
+        })
     }
 
     /// Materialize the monomorphic checked view of an explicitly specialized
@@ -925,15 +949,7 @@ impl Checker<'_> {
             let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
             self.held_type(self.resolve_call_dependent_ty(substituted, &values)?)
         };
-        let mut func = func.try_map_types(resolve)?;
-        for signature in func
-            .ref_params
-            .iter_mut()
-            .flatten()
-            .chain(func.ref_return.as_deref_mut())
-        {
-            *signature = super::origins::bind_ref_sig_operands(signature.clone(), &tag);
-        }
+        let func = super::origins::bind_reference_operands(func.try_map_types(resolve)?, &tag);
         Ok(BoundCallableValue {
             contract: Ty::func(func),
             view: tyargs,
@@ -2073,15 +2089,15 @@ impl Checker<'_> {
         let mut types = statics
             .iter()
             .map(|sig| {
-                let ty = method_value_ty(sig, &instance);
-                match info {
+                let ty = self.method_value_ty(sig, &instance)?;
+                Ok(match info {
                     Some(info) if !receiver.is_empty() => rewritten(&self.seam, &ty, |ty| {
                         Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, receiver)))
                     }),
                     _ => ty,
-                }
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, TypeError>>()?;
         // A method sharing its name with another lowers to its overload's
         // symbol, as the static call through the struct names it.
         let targets = statics
@@ -2582,69 +2598,21 @@ pub(super) fn origin_mutability_literal(
     }
 }
 
-fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
-    let mut func = method_func_ty(sig, mojito_types::origin::CallableEnvironment::Thin);
-    if is_initializer_sig(sig) {
-        func.ret = sig
-            .refined_self
-            .as_ref()
-            .map_or(owner, TableType::ty)
-            .clone();
-    } else if sig.has_self {
-        func = with_receiver_parameter(func, sig.self_convention, sig.self_ref.as_ref(), owner);
-    }
-    if sig.declared.decls().is_empty() {
-        return Ty::func(func);
-    }
-    Ty::func_generator(GenericFuncTy {
-        decls: sig.declared.decls().to_vec(),
-        func,
-    })
-}
-
-/// `func`, a method's call surface, with its `self` receiver of type
-/// `owner` passed under `convention` and `ref` contract `self_ref` as the
-/// leading positional parameter: each reference contract naming the
-/// receiver names that parameter, and every other parameter's index moves
-/// past it.
+/// `func`, a method's call surface, with its `self` receiver declared as
+/// `receiver` and passed under `convention` as the leading positional
+/// parameter.
 fn with_receiver_parameter(
     mut func: FuncTy,
     convention: Option<mojito_ast::ast::ArgConvention>,
-    self_ref: Option<&RefSig>,
-    owner: &Ty,
+    receiver: Ty,
 ) -> FuncTy {
-    let shift = |sig: &RefSig| RefSig {
-        origin: receiver_shifted_origin(&sig.origin),
-        mutability: sig.mutability.clone(),
-        address_space: sig.address_space.clone(),
-    };
-    func.ref_params = std::iter::once(self_ref.map(shift))
-        .chain(func.ref_params.iter().map(|sig| sig.as_ref().map(shift)))
-        .collect();
-    func.ref_return = func.ref_return.as_deref().map(|sig| Box::new(shift(sig)));
-    func.params.insert(0, owner.clone());
+    func.params.insert(0, receiver);
     func.names.insert(0, "self".to_string());
     func.required.insert(0, true);
     func.conventions.insert(0, convention);
     func.positional_only = Some(func.positional_only.map_or(1, |count| count + 1));
     func.keyword_only = func.keyword_only.map(|index| index + 1);
     func
-}
-
-/// `origin`, a reference contract of a method's call surface, read on the
-/// function whose first parameter is the receiver.
-fn receiver_shifted_origin(origin: &SigOrigin) -> SigOrigin {
-    match origin {
-        SigOrigin::Self_ => SigOrigin::Param(0),
-        SigOrigin::Param(index) => SigOrigin::Param(index + 1),
-        SigOrigin::Projected(base, segments) => {
-            SigOrigin::Projected(Box::new(receiver_shifted_origin(base)), segments.clone())
-        }
-        SigOrigin::Union(members) => {
-            SigOrigin::Union(members.iter().map(receiver_shifted_origin).collect())
-        }
-        other => other.clone(),
-    }
 }
 
 /// Whether `sig` is an initializer, whose `out self` receiver is its result.
@@ -2681,29 +2649,6 @@ pub(super) fn method_declared_arguments(
     method_instantiation_arguments(signature, arguments)
         .map(|_| declared.to_vec())
         .filter(|declared| declared.len() == signature.declared.decls().len())
-}
-
-/// `callable` with each `ref` contract over a bound origin binder rebound to
-/// the origin `tails` binds it to.
-fn bind_callable_ref_origins(
-    mut callable: Ty,
-    tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-) -> Ty {
-    callable.update_callable(|func| {
-        let FuncTy {
-            ref_params,
-            ref_return,
-            ..
-        } = func;
-        for signature in ref_params
-            .iter_mut()
-            .flatten()
-            .chain(ref_return.as_deref_mut())
-        {
-            signature.origin = bind_sig_origin(&signature.origin, tails);
-        }
-    });
-    callable
 }
 
 /// A generic function value's bracket bound

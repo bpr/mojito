@@ -7,8 +7,6 @@
 //! ([`mojito_symbol::type_key`]), and [`HandleForm`] opens a type handle for
 //! it, as its `TyForm` opens the check's `Ty`.
 
-use pliron::builtin::type_interfaces::FunctionTypeInterface;
-use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
@@ -21,6 +19,7 @@ use mojito_symbol::type_key::{
 };
 use mojito_types::types::CONTRACT_BINDER_OWNER;
 
+use crate::call_contract::value_types;
 use crate::display::{known_space, source};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::param::boolean::read_binder;
@@ -81,7 +80,7 @@ pub fn member_table_name(ctx: &Context, ty: TypeHandle) -> Option<String> {
 /// for any other type.
 pub fn contract_target(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let contract = callable_contract(ctx, ty)?;
-    dyn_cast::<FuncType>(ctx, contract).and_then(|func| called(ctx, &func))
+    dyn_cast::<FuncType>(ctx, contract).map(|func| called(ctx, &func))
 }
 
 /// The `__call__` requirement of the function-type trait `ty` names, a
@@ -321,8 +320,8 @@ impl ParameterReplacer for PackSlots {
 
 /// The `__call__` of the arguments `func` takes: its regular ones, then a
 /// collector's element, and a keyword collector's apart.
-fn called(ctx: &Context, func: &FuncType) -> Option<String> {
-    let taken = dyn_cast::<FunctionType>(ctx, func.values)?.arg_types();
+fn called(ctx: &Context, func: &FuncType) -> String {
+    let taken = value_types(ctx, func);
     let of = |kinds: &[VariadicKind]| -> Vec<TypeHandle> {
         func.args
             .pogs
@@ -337,11 +336,7 @@ fn called(ctx: &Context, func: &FuncType) -> Option<String> {
     let mut parameters = of(&[VariadicKind::NotVararg]);
     parameters.extend(of(&[VariadicKind::PosVararg, VariadicKind::PackVararg]));
     let keywords = of(&[VariadicKind::KwVararg]);
-    Some(contract_symbol(
-        &HandleForm(ctx),
-        &parameters,
-        keywords.first(),
-    ))
+    contract_symbol(&HandleForm(ctx), &parameters, keywords.first())
 }
 
 /// The function type of the generic `contract` with each parameter it declares

@@ -1,43 +1,31 @@
 //! Upstream LIT's function metadata, `#lit.fn_origin_metadata`
-//! (`LITAttrs.td`): a function type's captured origins, with the reference
-//! contracts Mojito keeps beside them.
+//! (`LITAttrs.td`): how many implicit origins a function type declares, and
+//! the origins its closure captured.
 //!
 //! Upstream's metadata holds `numImplicitOriginDecls`, `captureOrigins`, and
 //! the access promises (`definesInteriorOrigins`, `nestedOriginAccess`,
-//! `accessSets`). The captures are upstream's. A `ref` argument's or result's
-//! contract ([`PayloadRefSig`]) is Mojito's own: it names argument slots, where
-//! upstream types the argument `!lit.ref<T, o>` over its own implicit origin
-//! declarations.
+//! `accessSets`), which Mojito keeps with its checked declarations. A `ref`
+//! argument's or result's origin is its type's, `!lit.ref<T, o>`, where an
+//! implicit origin is `*[0,k]` ([`OriginPayload::Implicit`]).
 //!
-//! A contract origin ([`SigPayload`]) is uniqued as an origin is
-//! ([`crate::lit::origin`]), so equal sub-origins share one payload.
+//! [`OriginPayload::Implicit`]: super::origin::OriginPayload::Implicit
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
-use pliron::input_err_noloc;
 use pliron::result::Result;
-use pliron::uniqued_any::Uniqued;
 
-use mojito_types::origin::{
-    CallableEnvironment, CaptureAccess, CaptureOriginSet, RefSig, SigMutability, SigOrigin,
-};
+use mojito_types::origin::{CallableEnvironment, CaptureAccess, CaptureOriginSet};
 
-use super::origin::{OriginKey, PayloadSeg, import_origin};
-use crate::types::PayloadAddressSpace;
+use super::origin::{OriginKey, import_origin};
 
-/// One contract origin's node in a Pliron context.
-pub type SigKey = Uniqued<SigPayload>;
-
-/// `#lit.fn_origin_metadata`: the captures, with Mojito's reference contracts.
-#[format("`<` $environment `, [` vec($ref_args, CharSpace(`,`)) `], ` $ref_result `>`")]
+/// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
+#[format("`<` $implicit_origins `, ` $environment `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct FnOriginMetadata {
+    /// Upstream's `numImplicitOriginDecls`: the signature's `!lit.ref` types
+    /// name the origins below it, `*[0,k]`.
+    pub implicit_origins: u32,
     pub environment: PayloadEnvironment,
-    /// Each regular argument's `ref` contract, by argument.
-    pub ref_args: Vec<PayloadRefArg>,
-    /// The `ref` result's contract, which upstream's `refresult` effect
-    /// marks.
-    pub ref_result: PayloadRefArg,
 }
 
 impl FnOriginMetadata {
@@ -45,16 +33,11 @@ impl FnOriginMetadata {
     pub fn import(
         ctx: &Context,
         environment: &CallableEnvironment,
-        ref_params: &[Option<RefSig>],
-        ref_return: Option<&RefSig>,
+        implicit_origins: u32,
     ) -> Result<Self> {
         Ok(Self {
+            implicit_origins,
             environment: PayloadEnvironment::import(ctx, environment)?,
-            ref_args: ref_params
-                .iter()
-                .map(|sig| PayloadRefArg::import(ctx, sig.as_ref()))
-                .collect::<Result<_>>()?,
-            ref_result: PayloadRefArg::import(ctx, ref_return)?,
         })
     }
 }
@@ -100,117 +83,4 @@ impl PayloadEnvironment {
 pub struct PayloadCapture {
     pub origin: OriginKey,
     pub write: bool,
-}
-
-/// One argument's or the result's `ref` contract, when it has one.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadRefArg {
-    Plain,
-    Ref(PayloadRefSig),
-}
-
-impl PayloadRefArg {
-    fn import(ctx: &Context, sig: Option<&RefSig>) -> Result<Self> {
-        sig.map_or(Ok(Self::Plain), |sig| {
-            Ok(Self::Ref(PayloadRefSig {
-                origin: import_sig(ctx, &sig.origin)?,
-                mutability: PayloadSigMutability::import(&sig.mutability),
-                address_space: PayloadAddressSpace::import(ctx, &sig.address_space)?,
-            }))
-        })
-    }
-}
-
-/// A `ref[...]` clause's contract ([`RefSig`]): its origin, its `mut`,
-/// and its address space.
-#[format("`<` $origin `, ` $mutability `, ` $address_space `>`")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadRefSig {
-    pub origin: SigKey,
-    pub mutability: PayloadSigMutability,
-    pub address_space: PayloadAddressSpace,
-}
-
-/// A contract's mutability ([`SigMutability`]). A `Bool` binder is named by
-/// its declared index.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadSigMutability {
-    Immutable,
-    Mutable,
-    BoolParam(u64),
-    Infer,
-}
-
-impl PayloadSigMutability {
-    const fn import(mutability: &SigMutability) -> Self {
-        match mutability {
-            SigMutability::Immutable => Self::Immutable,
-            SigMutability::Mutable => Self::Mutable,
-            SigMutability::BoolParam(index) => Self::BoolParam(*index as u64),
-            SigMutability::Infer => Self::Infer,
-        }
-    }
-}
-
-/// A contract origin ([`SigOrigin`]), one variant per form Mojito keeps apart.
-/// Its roots name argument slots, where upstream's name the function's origin
-/// declarations.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum SigPayload {
-    /// The receiver's origin (`SigOrigin::Self_`).
-    SelfArg,
-    /// The origin of the regular argument at this index.
-    ArgSlot(u64),
-    /// A caller-side origin a specialized function value captured: a `lit`
-    /// origin attribute.
-    Bound(OriginKey),
-    /// `StaticConstantOrigin`.
-    Static,
-    /// `#lit.origin.union<> : !lit.origin<m>`, the untracked origin.
-    Untracked(bool),
-    /// `#lit.any.origin : !lit.origin<m>`.
-    Any(bool),
-    /// A projection of a contract origin, its steps in order.
-    #[format("`<` $base ` [` vec($path, CharSpace(`,`)) `]>`")]
-    Projected { base: SigKey, path: Vec<PayloadSeg> },
-    /// `#lit.origin.union<…>`.
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Union(Vec<SigKey>),
-    /// `#kgen.unknown`: an origin each call infers.
-    Infer,
-}
-
-/// Save `origin` in `ctx`, children first, as it is.
-pub fn import_sig(ctx: &Context, origin: &SigOrigin) -> Result<SigKey> {
-    let node = match origin {
-        SigOrigin::Self_ => SigPayload::SelfArg,
-        SigOrigin::Param(index) => SigPayload::ArgSlot(*index as u64),
-        SigOrigin::Bound(origin) => SigPayload::Bound(import_origin(ctx, origin)?),
-        SigOrigin::Static => SigPayload::Static,
-        SigOrigin::Untracked { mutable } => SigPayload::Untracked(*mutable),
-        SigOrigin::UnsafeAny { mutable } => SigPayload::Any(*mutable),
-        SigOrigin::Projected(base, path) => SigPayload::Projected {
-            base: import_sig(ctx, base)?,
-            path: path
-                .iter()
-                .map(|segment| PayloadSeg::import(ctx, segment))
-                .collect::<Result<_>>()?,
-        },
-        SigOrigin::Union(members) => SigPayload::Union(
-            members
-                .iter()
-                .map(|member| import_sig(ctx, member))
-                .collect::<Result<_>>()?,
-        ),
-        SigOrigin::Infer => SigPayload::Infer,
-        SigOrigin::Carried(ty) => {
-            return input_err_noloc!(
-                "the origins a `{ty}` names are a transfer's source, which no `ref` contract is"
-            );
-        }
-    };
-    Ok(Uniqued::new(ctx, node))
 }

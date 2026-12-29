@@ -558,7 +558,7 @@ pub fn concrete_signature(
             conventions.len()
         );
     }
-    let origins = FnOriginMetadata::import(ctx, &CallableEnvironment::default(), &[], None)?;
+    let origins = FnOriginMetadata::import(ctx, &CallableEnvironment::default(), 0)?;
     let metadata = FnMetadata {
         conventions,
         effects,
@@ -756,8 +756,8 @@ mod tests {
             raises: false,
             error: None,
             conventions: vec![None; count],
-            ref_params: vec![None; count],
-            ref_return: None,
+            returns_reference: false,
+            implicit_origins: 0,
             defaults: None,
         }
     }

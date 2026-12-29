@@ -6064,6 +6064,9 @@ pub struct DeclarationEffect {
     /// ([`mojito_types::origin::Origin::Implicit`]). Empty when every
     /// parameter is typed by its value.
     pub ref_arguments: Vec<Option<mojito_types::origin::RefTy>>,
+    /// How many implicit origins the signature declares
+    /// ([`mojito_dialect::declaration::FunctionDeclaration::implicit_origins`]).
+    pub implicit_origins: u32,
 }
 
 impl DeclarationEffect {
