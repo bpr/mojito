@@ -628,16 +628,12 @@ impl Checker<'_> {
         let collected = spelled(collector)?;
         let keywords = spelled(of_kind(ArgumentKind::KwVariadic))?;
         let result = self.ty_from_anno(ret)?;
-        let ref_return = (ret_reference.as_ref())
-            .map(|origin| self.lower_callable_ref_sig(origin, decls, &regular))
-            .transpose()?;
         let error = raises
             .then(|| match raises_type {
                 Some(error) => self.ty_from_anno(error),
                 None => Ok(AstType::error(self.ctx)),
             })
             .transpose()?;
-        let ref_params = self.lower_callable_ref_param_sigs(decls, &regular)?;
         let referents = arguments
             .iter()
             .map(|ty| self.held_type(*ty))
@@ -656,16 +652,23 @@ impl Checker<'_> {
                     .zip(arguments),
                 collector.map(|_| before),
             )
-            .with_bare_references(&ref_params);
-        let references = self.reference_types(&super::origins::ReferenceContracts {
+            .with_bare_references(regular.iter().map(|parameter| {
+                parameter.convention == Some(ArgConvention::Ref)
+                    && super::origins::clause_infers_origin(parameter.origin.as_ref(), decls)
+            }));
+        let clauses = super::origins::SignatureClauses {
             receiver: None,
-            regular: &ref_params,
-            binders: &[],
-            referents: &referents,
-            result: ref_return.as_ref().map(|contract| (contract, &returned)),
+            params: &function_params,
+            result: ret_reference.as_ref(),
             decls,
-            implicit,
-        })?;
+            struct_params: 0,
+        };
+        let types = super::origins::ReferentTypes {
+            receiver: None,
+            regular: &referents,
+            result: &returned,
+        };
+        let references = self.reference_types(&clauses, &types, &implicit)?;
         let origins = held(
             self.seam
                 .signature_origins(&environment, references.implicit_origins),
@@ -4251,30 +4254,6 @@ impl Checker<'_> {
                 format!("the origin {origin} as a pointer's origin")
             })
         })
-    }
-
-    /// Look up an enclosing `Origin`-bounded type parameter by name: the
-    /// binder and its declared `mut`.
-    pub(super) fn enclosing_origin_param(
-        &self,
-        name: &str,
-    ) -> Result<
-        (
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        ),
-        TypeError,
-    > {
-        let (index, decl) = self
-            .enclosing_origin_type_param(name)
-            .ok_or_else(|| TypeError::UnknownSelfParam(name.to_string()))?;
-        let id = mojito_types::origin::OriginParamId(index);
-        let mutability = self.declared_origin_mutability(&decl, id).ok_or_else(|| {
-            TypeError::Unsupported(format!(
-                "a reference through the origin binder '{name}', which declares no `mut`"
-            ))
-        })?;
-        Ok((id, mutability))
     }
 
     /// Resolve `Tuple[T1, …, Tn]` from its type arguments (each a type).

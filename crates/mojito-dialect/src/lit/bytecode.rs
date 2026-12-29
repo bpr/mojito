@@ -47,8 +47,8 @@ bytecode! {
         14 Unbound,
         15 Implicit { depth, index },
     }
-    enum PayloadIndex { 0 Known(index), 1 Expr(index), 2 Binder(slot) }
-    enum PayloadTag { 0 Known(name), 1 Expr(tag), 2 Binder(slot) }
+    enum PayloadIndex { 0 Known(index), 1 Expr(index) }
+    enum PayloadTag { 0 Known(name), 1 Expr(tag) }
     enum PayloadSeg { 0 Field(name), 1 AnyIndex, 2 Element(index), 3 Interior(tag), 4 Subtree }
     enum PayloadEnvironment { 0 Default, 1 Thin, 2 Capturing(captures) }
 }

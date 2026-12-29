@@ -131,11 +131,6 @@ pub enum ProjectionOperand<K> {
     /// The parameter expression the operand reads (a binder `name`), never
     /// a closed one: [`ProjectionOperand::of`] makes one `Known`.
     Expr(crate::param_expr::ParamExpr),
-    /// In a callable contract ([`SigOrigin`]): the declared binder at this
-    /// index, which no pack's implicit list binder takes a slot in, and which
-    /// a call substitutes with its argument. A contract names its binder by
-    /// index so contracts compare across independently named declarations.
-    Binder(usize),
 }
 
 /// The tag of an interior projection, upstream's `#lit.interior.origin`
@@ -218,7 +213,7 @@ impl<K: ProjectionKey> ProjectionOperand<K> {
     pub const fn known(&self) -> Option<&K> {
         match self {
             Self::Known(value) => Some(value),
-            Self::Expr(_) | Self::Binder(_) => None,
+            Self::Expr(_) => None,
         }
     }
 
@@ -234,7 +229,7 @@ impl<K: ProjectionKey> ProjectionOperand<K> {
     ) -> Result<Self, crate::param_expr::ParamError> {
         match self {
             Self::Expr(operand) => Self::of(rewrite(operand)?),
-            Self::Known(_) | Self::Binder(_) => Ok(self.clone()),
+            Self::Known(_) => Ok(self.clone()),
         }
     }
 
@@ -244,23 +239,21 @@ impl<K: ProjectionKey> ProjectionOperand<K> {
     pub fn subscript(&self) -> String {
         match self {
             Self::Known(value) => value.subscript(),
-            other => other.to_string(),
+            Self::Expr(operand) => operand.to_string(),
         }
     }
 }
 
 impl ElementIndex {
-    /// The parameter expression this index is, `None` for a contract's
-    /// binder, which only a call decides.
+    /// The parameter expression this index is.
     #[must_use]
     pub fn param_expr(
         &self,
         context: &crate::param_expr::ParamContext,
-    ) -> Option<crate::param_expr::ParamExpr> {
+    ) -> crate::param_expr::ParamExpr {
         match self {
-            Self::Known(index) => Some(context.value_argument(crate::ct::CtValue::Int(*index))),
-            Self::Expr(index) => Some(index.clone()),
-            Self::Binder(_) => None,
+            Self::Known(index) => context.value_argument(crate::ct::CtValue::Int(*index)),
+            Self::Expr(index) => index.clone(),
         }
     }
 }
@@ -282,7 +275,6 @@ impl<K: std::fmt::Display> std::fmt::Display for ProjectionOperand<K> {
         match self {
             Self::Known(value) => write!(f, "{value}"),
             Self::Expr(operand) => write!(f, "{operand}"),
-            Self::Binder(index) => write!(f, "param#{index}"),
         }
     }
 }
@@ -1560,28 +1552,14 @@ pub enum SigOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-/// Reference result or parameter contract retained in a callable signature:
-/// the origins and the one address space a `ref[...]` clause names
-/// (`AddressSpace.generic` when it names none).
+/// What an origin slot of a callable's view result names, over the
+/// callable's argument positions: the origin and its mutability.
 pub struct RefSig {
     pub origin: SigOrigin,
-    /// The clause's own, [`Mutability::unsolved`] where a call's argument
+    /// The origin's own, [`Mutability::unsolved`] where a call's argument
     /// decides it.
     pub mutability: Mutability,
     pub address_space: crate::types::AddressSpaceSlot,
-}
-
-impl RefSig {
-    /// The origin binder a parameter's clause names alone when its `mut=`
-    /// is a binder (`ref[o]` over `o: Origin[mut=m]`): the parameter's
-    /// `!lit.ref<T, o>` handle is as mutable as `o`, `Mutability::Param(o)`.
-    #[must_use]
-    pub const fn mut_binder_origin(&self) -> Option<OriginParamId> {
-        match (&self.origin, &self.mutability) {
-            (SigOrigin::Bound(Origin::Param(id)), Mutability::Param(_)) => Some(*id),
-            _ => None,
-        }
-    }
 }
 
 /// How a callee reaches the origins its argument types carry, apart from
@@ -1716,7 +1694,10 @@ impl SigOrigin {
 
 /// `path` with the operand of each interior and element segment rewritten by
 /// `rewrite`.
-fn try_map_path_exprs(
+///
+/// # Errors
+/// When `rewrite` fails.
+pub fn try_map_path_exprs(
     path: &[OriginSeg],
     rewrite: &mut dyn FnMut(
         &crate::param_expr::ParamExpr,

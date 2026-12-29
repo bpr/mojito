@@ -44,8 +44,6 @@ pub fn samples(params: &ParamContext) -> Vec<Origin> {
             vec![
                 OriginSeg::Interior(InteriorTag::Expr(name)),
                 OriginSeg::Element(ElementIndex::Expr(i)),
-                OriginSeg::Element(ElementIndex::Binder(1)),
-                OriginSeg::Interior(InteriorTag::Binder(0)),
             ],
         ),
         Origin::Projected(Box::new(Origin::SelfParam), vec![OriginSeg::Subtree]),

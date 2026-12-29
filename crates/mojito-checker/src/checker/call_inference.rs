@@ -2083,12 +2083,13 @@ impl Checker<'_> {
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
         let solved = |id| origins.as_ref()?.operand(id, self);
-        let references = CallReferences::of(func, binders, &open, &solved).map(&|mut reference| {
-            super::origins::bind_origin_operands(&mut reference.origin, &|index| {
-                super::origins::declared_projection_operand(binders, &declared, index)
+        let mut operands = mojito_types::param_expr::ParamBindings::new();
+        operands.bind_value_arguments(binders, &declared);
+        let references = CallReferences::of(func, binders, &open, &solved)
+            .with_operands(&operands)
+            .map(&|reference| {
+                close_address_space(reference, &|ty| resolve(ty).unwrap_or_else(|_| ty.clone()))
             });
-            close_address_space(reference, &|ty| resolve(ty).unwrap_or_else(|_| ty.clone()))
-        });
         let call = CallArguments {
             slots: &slots,
             conventions,

@@ -35,7 +35,8 @@ pub(super) struct MethodBody<'a> {
     /// The callable identity its transfer effects are committed under.
     pub(super) effect_key: String,
     pub(super) method_decls: &'a [ParamDecl],
-    pub(super) ref_return: Option<mojito_types::origin::RefSig>,
+    /// The signature's `ref` types, when it returns one.
+    pub(super) ref_return: Option<super::CallReferences>,
     /// The return annotation a `return` re-resolves
     /// ([`Checker::body_return_annotation`]).
     pub(super) return_annotation: Option<(Expr, bool)>,
@@ -662,17 +663,15 @@ impl Checker<'_> {
             .enumerate()
             .filter(|(_, p)| p.kind == mojito_ast::ast::ParamKind::Regular && !p.is_named_result())
             .collect();
-        let regular_params: Vec<&FnParam> = regular.iter().map(|(_, param)| *param).collect();
         let named_result = mojito_ast::ast::named_result(&method.params);
         let ret = method.ret.as_ref();
-        let self_ref = lower_ref_convention_sig(
-            method.self_convention,
-            method.self_origin.as_ref(),
-            &self.enclosing_param_decls,
-            &regular_params,
-            self.enclosing_struct_type_params.get(),
-            self,
-        )?;
+        let clauses = SignatureClauses {
+            receiver: method.self_origin.as_ref(),
+            params: &method.params,
+            result: method.ret_reference.as_ref(),
+            decls: &self.enclosing_param_decls,
+            struct_params: self.enclosing_struct_type_params.get(),
+        };
         let default_solves = regular
             .iter()
             .map(|(index, p)| {
@@ -755,11 +754,8 @@ impl Checker<'_> {
             ),
             view_return: self.view_return_origins(
                 value_result(method.ret.as_ref(), method.ret_reference.as_ref()),
-                &self.enclosing_param_decls,
-                &regular_params,
-                self.enclosing_struct_type_params.get(),
+                &clauses,
                 method.self_convention,
-                self_ref.as_ref(),
             ),
             implicit: method
                 .decorators
@@ -779,34 +775,8 @@ impl Checker<'_> {
             sig.result.handle(),
             true,
         )?;
-        let clauses = LoweredClauses {
-            receiver: self_ref,
-            params: lower_ref_param_sigs(
-                &self.enclosing_param_decls,
-                &regular_params,
-                self.enclosing_struct_type_params.get(),
-                self,
-            )?,
-            result: method
-                .ret_reference
-                .as_ref()
-                .map(|origin| {
-                    self.lower_ref_sig_resolved(
-                        origin,
-                        &self.enclosing_param_decls,
-                        &regular_params,
-                        self.enclosing_struct_type_params.get(),
-                        super::origins::pack_collector(&method.params),
-                    )
-                })
-                .transpose()?,
-        };
-        let binders: Vec<_> = regular_params
-            .iter()
-            .map(|param| self.reference_parameter_struct_binder(param.origin.as_deref()))
-            .collect();
         let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        self.with_reference_types(sig, &clauses, &binders, &self_ty)
+        self.with_reference_types(sig, &clauses, &self_ty)
     }
 
     /// The refined result type an initializer's `out self` annotation
@@ -2221,12 +2191,18 @@ impl Checker<'_> {
         overload_index: usize,
     ) -> Result<(), TypeError> {
         let owner = self.method_binder_owner(declaration, method_index, m);
-        let availability = self
+        let signature = self
             .structs
             .get(declaration)
             .and_then(|info| info.methods.get(lifecycle_method_name(m)))
             .and_then(|methods| methods.get(overload_index))
-            .map_or_default(|signature| signature.availability.clone());
+            .cloned()
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!(
+                    "method signature for '{declaration}.{}' is not registered",
+                    m.name
+                ))
+            })?;
         // Transfer summaries belong to the same callable identity as
         // dispatch. Same-name overloads may have different loan behavior,
         // so a bare method key would merge unrelated effects according to
@@ -2238,7 +2214,7 @@ impl Checker<'_> {
             m,
             (module, declaration, method_index),
             &owner,
-            &availability,
+            &signature,
             effect_key,
         )?;
         let default_solves = m
@@ -2274,7 +2250,7 @@ impl Checker<'_> {
         m: &Method,
         (module, declaration, method_index): (Option<&String>, &str, usize),
         owner: &str,
-        availability: &[GenericConstraint],
+        signature: &MethodSig,
         effect_key: String,
     ) -> Result<Vec<Option<Ty>>, TypeError> {
         // The body reads every value binder the method declares, an
@@ -2295,6 +2271,7 @@ impl Checker<'_> {
         let saved_struct_count = self.enclosing_struct_type_params.replace(saved.len());
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_param_decls.extend(enclosed);
+        let availability = &signature.availability;
         let mut assumptions = self.method_where_assumptions(m, availability);
         assumptions.extend(self.method_propositions(availability, &decls));
         self.push_assumptions(assumptions);
@@ -2325,7 +2302,8 @@ impl Checker<'_> {
                     .flatten();
                 self.record_declaration_verdict(site, verdict);
             }
-            let default_solves = self.check_method_inner(self_ty, m, owner, effect_key)?;
+            let default_solves =
+                self.check_method_inner(self_ty, m, owner, signature, effect_key)?;
             for (param, solved) in default_solves.iter().enumerate() {
                 if let Some(solved) = solved {
                     let solved = self.type_handle(solved)?;
@@ -2356,6 +2334,7 @@ impl Checker<'_> {
         self_ty: &Ty,
         m: &Method,
         owner: &str,
+        signature: &MethodSig,
         effect_key: String,
     ) -> Result<Vec<Option<Ty>>, TypeError> {
         check_operator_method(&m.name, m.has_self, &m.params)?;
@@ -2413,12 +2392,6 @@ impl Checker<'_> {
                     .to_string(),
             ));
         }
-        super::origins::validate_origin_signature(
-            &self.enclosing_param_decls,
-            &m.params,
-            m.self_origin.as_ref(),
-            self,
-        )?;
         if is_legacy_bare_move_constructor(m) {
             return Err(TypeError::Unsupported(
                 "the move initializer requires the consuming 'deinit' convention: write \
@@ -2493,57 +2466,6 @@ impl Checker<'_> {
             }
         })?;
         let ret_ty = self.table_row(ret_ty)?;
-        let regular: Vec<&FnParam> = m
-            .params
-            .iter()
-            .filter(|param| {
-                param.kind == mojito_ast::ast::ParamKind::Regular && !param.is_named_result()
-            })
-            .collect();
-        let ref_return = m
-            .ret_reference
-            .as_ref()
-            .map(|origin| {
-                self.lower_ref_sig_resolved(
-                    origin,
-                    &self.enclosing_param_decls,
-                    &regular,
-                    self.enclosing_struct_type_params.get(),
-                    super::origins::pack_collector(&m.params),
-                )
-            })
-            .transpose()?;
-        // The body judges a returned reference against its own parameters,
-        // each binder the contract names standing for the parameters bound
-        // through it, and each interior tag over a binder reading it.
-        let ref_return = match ref_return {
-            Some(signature) => {
-                let signatures = lower_ref_param_sigs(
-                    &self.enclosing_param_decls,
-                    &regular,
-                    self.enclosing_struct_type_params.get(),
-                    self,
-                )?;
-                let receiver = lower_ref_convention_sig(
-                    m.self_convention,
-                    m.self_origin.as_ref(),
-                    &self.enclosing_param_decls,
-                    &regular,
-                    self.enclosing_struct_type_params.get(),
-                    self,
-                )?;
-                bind_ref_binders_with_receiver(
-                    receiver.as_ref(),
-                    &signatures,
-                    Some(&signature),
-                    &|_| true,
-                )
-                .1
-                .map(|signature| with_arguments_within(signature, &signatures))
-                .map(|signature| self.body_interior_tags(signature, &self.enclosing_param_decls))
-            }
-            None => None,
-        };
         // The parameter types name the method's own origin binders past
         // its owner's, as its signature numbers them.
         let numbered = self.classify_param_list_after(
@@ -2600,7 +2522,7 @@ impl Checker<'_> {
                 .collect();
             self.enter_nested_scope(Some(effect_key.clone()), Some(binders), &m.body);
             let checked =
-                self.bind_and_check_method(self_ty, m, owner, ret_ty.ty(), ref_return, effect_key);
+                self.bind_and_check_method(self_ty, m, owner, ret_ty.ty(), signature, effect_key);
             self.leave_nested_scope();
             self.lifting_owner = enclosing;
             if let (Some((key, display)), Some(start)) = (site, start) {
@@ -2619,7 +2541,7 @@ impl Checker<'_> {
         m: &Method,
         owner: &str,
         ret_ty: &Ty,
-        ref_return: Option<mojito_types::origin::RefSig>,
+        signature: &MethodSig,
         effect_key: String,
     ) -> Result<(), TypeError> {
         // Compile-time callable/scalar value parameters occupy named runtime
@@ -2627,17 +2549,11 @@ impl Checker<'_> {
         // Type parameters remain type-only and are available through `tparams`.
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
         self.declare_value_parameters(&declared)?;
-        let self_writable = ref_binding_is_writable(
-            m.self_convention,
-            m.self_origin.as_deref(),
-            &self.enclosing_param_decls,
-            self,
-        );
-        let receiver = if m.has_self {
-            super::origins::CalleeReceiver::Passed(m.self_convention)
-        } else {
-            super::origins::CalleeReceiver::Absent
-        };
+        let self_writable = parameter_is_writable(&m.self_convention)
+            || (signature.receiver_clause()).is_some_and(|clause| {
+                clause.mutability == mojito_types::origin::Mutability::Mutable
+            });
+        let mut position = 0;
         // An initializer's `out self` follows the arguments its refined
         // annotation may read (`origin_of(iterable)`).
         let mut param_tys = Vec::with_capacity(m.params.len());
@@ -2678,15 +2594,16 @@ impl Checker<'_> {
                 mojito_ast::ast::ParamKind::Regular => pty,
             };
             param_tys.push(pty.clone());
-            let writable = ref_parameter_is_writable(
-                p,
-                (receiver, &m.params),
-                &self.enclosing_param_decls,
-                self,
-            );
             let binder = matches!(p.convention, Some(mojito_ast::ast::ArgConvention::Ref))
                 .then(|| self.reference_parameter_clause_binder(p.origin.as_deref()))
                 .flatten();
+            let clause = super::origins::is_regular_argument(p)
+                .then(|| {
+                    position += 1;
+                    signature.ref_clause(position - 1)
+                })
+                .flatten();
+            let writable = self.parameter_binding_is_writable(p, clause);
             self.bind_parameter(
                 BodyParam {
                     name: &p.name,
@@ -2733,7 +2650,7 @@ impl Checker<'_> {
                 ),
             effect_key,
             method_decls: &method_decls,
-            ref_return,
+            ref_return: signature.returns_reference.then(|| signature.references()),
             return_annotation: Self::body_return_annotation(
                 m.ret.as_ref(),
                 m.ret_reference.as_ref(),
@@ -2891,16 +2808,10 @@ impl Checker<'_> {
         self.raise_observation_frames
             .borrow_mut()
             .push((self.handled_raise_depth, false));
-        self.return_ref_contracts.push(ref_return.map(|signature| {
-            (
-                signature,
-                owners,
-                self_owner.map(|root| mojito_types::origin::OriginPlace {
-                    root,
-                    path: Vec::new(),
-                }),
-            )
-        }));
+        self.return_ref_contracts.push(
+            ref_return
+                .and_then(|references| ReturnRefContract::of(&references, owners, self_owner)),
+        );
         self.return_annotations.push(return_annotation);
         // A method body is a function scope for nested closures just as a
         // top-level `def` body is. In particular, an explicit capture list on a

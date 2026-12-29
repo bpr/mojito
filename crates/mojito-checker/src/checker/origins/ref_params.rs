@@ -10,7 +10,7 @@ use mojito_dialect::lit::types::RefType;
 impl Checker<'_> {
     /// `binder`: the enclosing struct's origin binder the parameter's clause
     /// names (`ref[Self.o] xs`), when it names one — see
-    /// [`Checker::reference_parameter_struct_binder`].
+    /// [`Checker::reference_parameter_clause_binder`].
     pub(in crate::checker) fn register_reference_parameter(
         &mut self,
         name: &str,
@@ -126,27 +126,23 @@ impl Checker<'_> {
         )
     }
 
-    /// The enclosing struct's origin binder a `ref` parameter's clause names
-    /// (`ref[Self.o] xs`), with its declared `mut`: the `origin` and `mut` arguments
-    /// of the `Pointer[T, Self.o]` a field declares. `None` for a
-    /// method-own binder, an inferred clause, or any other spelling.
-    pub(in crate::checker) fn reference_parameter_struct_binder(
+    /// Whether a body writes through its parameter `param`, whose `ref`
+    /// type is `clause` when it is a regular `ref` one: the convention
+    /// grants it, or the reference, or the origin binder a `ref`
+    /// collector's clause names, is mutable.
+    pub(in crate::checker) fn parameter_binding_is_writable(
         &self,
-        origin: Option<&[Expr]>,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        mojito_types::origin::Mutability,
-    )> {
-        let origins = clause_origins(origin, &self.enclosing_param_decls)?;
-        let [expression] = &*origins else {
-            return None;
-        };
-        let name = origin_binder_name(expression)?;
-        let (_, id) = origin_decl(&self.enclosing_param_decls, name)?;
-        if id.0 as usize >= self.enclosing_struct_type_params.get() {
-            return None;
-        }
-        self.enclosing_origin_param(name).ok()
+        param: &FnParam,
+        clause: Option<&mojito_types::origin::RefTy>,
+    ) -> bool {
+        use mojito_types::origin::Mutability;
+        parameter_is_writable(&param.convention)
+            || param.convention == Some(ArgConvention::Ref)
+                && match clause {
+                    Some(clause) => clause.mutability == Mutability::Mutable,
+                    None => (self.reference_parameter_clause_binder(param.origin.as_deref()))
+                        .is_some_and(|(_, mutability)| mutability == Mutability::Mutable),
+                }
     }
 
     /// The origin binder a `ref` parameter's clause names alone

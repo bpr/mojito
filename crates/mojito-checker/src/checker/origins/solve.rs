@@ -22,15 +22,6 @@ pub(in crate::checker) struct CallArguments<'c> {
     pub kwargs: &'c [mojito_ast::ast::KwArg],
 }
 
-/// The receiver a callee's body names `self`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::checker) enum CalleeReceiver {
-    /// A function's or a static method's: none.
-    Absent,
-    /// A method's or an initializer's, of this convention.
-    Passed(Option<ArgConvention>),
-}
-
 /// The receiver a call's `ref` result may borrow, and how its callee takes
 /// it.
 pub(in crate::checker) type CallReceiver<'c> = (&'c Expr, Option<ArgConvention>);
@@ -670,7 +661,11 @@ impl Checker<'_> {
             },
             &undecided,
         );
-        if demanded == Mutability::Mutable && actual.mutability != Mutability::Mutable {
+        // A clause's own cast to an immutable origin asks for no more.
+        if reference.mutability != Mutability::Immutable
+            && demanded == Mutability::Mutable
+            && actual.mutability != Mutability::Mutable
+        {
             return Err(TypeError::RefMutabilityMismatch {
                 slot,
                 ty: self.infer(expression)?.display(self.printer()).to_string(),

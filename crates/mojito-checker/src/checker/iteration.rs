@@ -881,16 +881,18 @@ impl Checker<'_> {
         let referent = instantiate(signature.result_ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
-        let reference_result = signature.references().receiver_result().map(|reference| {
-            instantiate_iterator_reference(
-                reference,
-                referent.clone(),
-                (info.params.decls(), &semantic_arguments),
-                &info.instance_origin_bindings(receiver_arguments),
-                signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                &|origin| self.rooted_binder_mutability(origin),
-            )
-        });
+        let reference_result = (signature.references_at(info.params.decls(), receiver_arguments))
+            .receiver_result()
+            .map(|reference| {
+                instantiate_iterator_reference(
+                    reference,
+                    referent.clone(),
+                    (info.params.decls(), &semantic_arguments),
+                    &info.instance_origin_bindings(receiver_arguments),
+                    signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
+                    &|origin| self.rooted_binder_mutability(origin),
+                )
+            });
         let result = reference_result.as_ref().map_or_else(
             || referent.clone(),
             |reference| Ty::lit_ref(reference.clone()),

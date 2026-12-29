@@ -2598,12 +2598,15 @@ impl Checker<'_> {
                     }
                     return Err(TypeError::ReturnsReferenceToLocal);
                 }
-                if let (Some(e), Some(Some((signature, parameter_owners, self_owner)))) =
-                    (expr, self.return_ref_contracts.last())
-                {
+                if let (Some(e), Some(Some(contract))) = (expr, self.return_ref_contracts.last()) {
+                    let ReturnRefContract {
+                        result,
+                        parameters,
+                        receiver,
+                    } = contract;
                     if let (Some(found), Some(expected)) = (
                         self.place_address_space(e).known(),
-                        signature.address_space.known(),
+                        result.address_space.known(),
                     ) && found != expected
                     {
                         return Err(TypeError::ReturnAddressSpaceIncompatible { found, expected });
@@ -2612,32 +2615,14 @@ impl Checker<'_> {
                         origin
                     } else {
                         let supplied = self.reference_actual(e)?.origin;
-                        self.returned_pointer_subscript_origin(e, self_owner.as_ref())
+                        self.returned_pointer_subscript_origin(e, *receiver)
                             .unwrap_or(supplied)
                     };
                     let actual = self.clause_binders_at_parameters(
                         actual,
-                        parameter_owners
-                            .iter()
-                            .copied()
-                            .chain(self_owner.as_ref().map(|place| place.root)),
+                        parameters.iter().copied().chain(*receiver),
                     );
-                    let parameter_origins: Vec<_> = parameter_owners
-                        .iter()
-                        .map(|owner| {
-                            Some(mojito_types::origin::Origin::Place(
-                                mojito_types::origin::OriginPlace {
-                                    root: *owner,
-                                    path: Vec::new(),
-                                },
-                            ))
-                        })
-                        .collect();
-                    let allowed = substitute_sig_origin_with_self(
-                        &signature.origin,
-                        &parameter_origins,
-                        self_owner.clone().map(mojito_types::origin::Origin::Place),
-                    );
+                    let allowed = &result.origin;
                     // Bundled collections intentionally abstract their private
                     // backing storage behind a public owned-interior region:
                     // List bridges its raw pointer slot to `element`, while Dict
@@ -2662,9 +2647,8 @@ impl Checker<'_> {
                     let untracked = match actual.uncast() {
                         mojito_types::origin::Origin::Untracked { mutable } => {
                             *mutable
-                                || signature.mutability
-                                    == mojito_types::origin::Mutability::Immutable
-                                || self.origin_is_immutable(&allowed)
+                                || result.mutability == mojito_types::origin::Mutability::Immutable
+                                || self.origin_is_immutable(allowed)
                         }
                         _ => false,
                     };
@@ -2672,10 +2656,10 @@ impl Checker<'_> {
                         // The returned place must be the declared origin or
                         // a field or tuple element of it; an element interior
                         // of a declared container is a different origin.
-                        if !origin_is_within(&actual, &allowed) {
+                        if !origin_is_within(&actual, allowed) {
                             return Err(TypeError::ReturnsReferenceToLocal);
                         }
-                        if !origin_is_declared(&actual, &allowed) {
+                        if !origin_is_declared(&actual, allowed) {
                             return Err(TypeError::ReturnOriginIncompatible);
                         }
                     }
@@ -2847,7 +2831,7 @@ impl Checker<'_> {
     /// named in the body mismatch diagnostic.
     ///
     /// A function's own `Origin` binders resolve in its signature and body
-    /// exactly as a method's do (`enclosing_origin_param`), indexed after any
+    /// exactly as a method's do (`enclosing_origin_type_param`), indexed after any
     /// enclosing struct and method binders.
     pub(super) fn check_def(&mut self, stmt: &Stmt, lambda: bool) -> Result<(), TypeError> {
         self.in_def_context(stmt, |this| this.check_def_inner(stmt, lambda))
@@ -3353,7 +3337,6 @@ impl Checker<'_> {
             param_tys,
             ret_ty,
             function_assumptions,
-            ref_return,
             declared_error,
             unavailable,
             fn_ty,
@@ -3563,16 +3546,27 @@ impl Checker<'_> {
             // Nothing to bind or infer: the pops below balance the pushes above.
         } else {
             result = self.declare_value_parameters(&declared);
-            let writable = |param: &FnParam, checker: &Self| {
-                ref_parameter_is_writable(
-                    param,
-                    (super::origins::CalleeReceiver::Absent, params),
-                    &checker.enclosing_param_decls,
-                    checker,
-                )
+            let writable: Vec<bool> = {
+                let mut position = 0;
+                (params.iter())
+                    .map(|param| {
+                        let clause = super::origins::is_regular_argument(param)
+                            .then(|| {
+                                position += 1;
+                                fn_ty.callable()?.ref_argument(position - 1)
+                            })
+                            .flatten();
+                        self.parameter_binding_is_writable(param, clause)
+                    })
+                    .collect()
             };
             if result.is_ok() {
-                for ((param, ty), opaque) in params.iter().zip(&param_tys).zip(&opaque_params) {
+                for (((param, ty), opaque), &writable) in params
+                    .iter()
+                    .zip(&param_tys)
+                    .zip(&opaque_params)
+                    .zip(&writable)
+                {
                     let bind_ty = match param.kind {
                         mojito_ast::ast::ParamKind::Variadic => {
                             self.variadic_collector_ty(ty.clone(), param.convention)
@@ -3594,7 +3588,7 @@ impl Checker<'_> {
                                 param.convention,
                                 Some(mojito_ast::ast::ArgConvention::Out)
                             )
-                            || writable(param, self),
+                            || writable,
                     );
                     if result.is_ok() {
                         self.record_owned_pack(&param.name, param.kind, param.convention);
@@ -3607,7 +3601,7 @@ impl Checker<'_> {
                         self.register_reference_parameter(
                             &param.name,
                             bind_ty.clone(),
-                            writable(param, self),
+                            writable,
                             binder,
                         );
                         self.register_reference_binder(
@@ -3713,8 +3707,13 @@ impl Checker<'_> {
                 self.raise_observation_frames
                     .borrow_mut()
                     .push((self.handled_raise_depth, false));
-                self.return_ref_contracts
-                    .push(ref_return.map(|signature| (signature, owners, None)));
+                let references = fn_ty
+                    .callable()
+                    .map(|func| super::CallReferences::of(func, &decls, &|_| true, &|_| None));
+                self.return_ref_contracts.push(
+                    references
+                        .and_then(|references| ReturnRefContract::of(&references, owners, None)),
+                );
                 self.return_annotations.push(Self::body_return_annotation(
                     ret_anno.as_ref(),
                     ret_reference.as_ref(),
@@ -4235,54 +4234,82 @@ impl Checker<'_> {
         let DefShape {
             variadic_idx,
             kw_variadic_idx,
-            regular,
             caller_regular,
             named_result,
             ..
         } = shape;
-        super::origins::validate_origin_signature(&decls, params, None, self)?;
         let pos_only = regular_marker_index(params, *positional_only);
         let kw_only = effective_keyword_only_index(params, *keyword_only, *variadic_idx);
         let ret = ret_anno.as_ref();
-        let (param_tys, ret_ty, compiled) = self.in_signature_scope(None, |this| {
-            this.declare_signature_arguments(None, params);
-            let generated = this.generated_declaration.replace(name.contains('$'));
-            let param_tys = this.param_tys(params, owner, &mut decls);
-            this.generated_declaration.set(generated);
-            let param_tys = param_tys?;
-            let ret_ty = match (&ret, named_result) {
-                (Some(referent), _) if ret_reference.is_some() => this.emit_expr_type(referent)?,
-                // A compiler-generated specialization (`$`-mangled) rebinds
-                // already-checked annotations whose origin identity is
-                // legitimately erased; signature concreteness applies to
-                // user-spelled declarations only.
-                (Some(t), _) if name.contains('$') => {
-                    this.resolve_generated_return_annotation(t)?
+        let (param_tys, ret_ty, compiled, referents, references) =
+            self.in_signature_scope(None, |this| {
+                this.declare_signature_arguments(None, params);
+                let generated = this.generated_declaration.replace(name.contains('$'));
+                let param_tys = this.param_tys(params, owner, &mut decls);
+                this.generated_declaration.set(generated);
+                let param_tys = param_tys?;
+                let ret_ty = match (&ret, named_result) {
+                    (Some(referent), _) if ret_reference.is_some() => {
+                        this.emit_expr_type(referent)?
+                    }
+                    // A compiler-generated specialization (`$`-mangled) rebinds
+                    // already-checked annotations whose origin identity is
+                    // legitimately erased; signature concreteness applies to
+                    // user-spelled declarations only.
+                    (Some(t), _) if name.contains('$') => {
+                        this.resolve_generated_return_annotation(t)?
+                    }
+                    (Some(t), _) => this.resolve_return_annotation(t)?,
+                    (None, Some(result)) => this.ty_from_anno(&result.ty)?,
+                    (None, None) => AstType::none(this.ctx),
+                };
+                let ret_ty = this.held_type(ret_ty)?;
+                if !name.contains('$') {
+                    this.check_result_origins(
+                        ret_anno.as_ref(),
+                        ret_reference.as_ref(),
+                        params,
+                        &param_tys,
+                        None,
+                    )?;
                 }
-                (Some(t), _) => this.resolve_return_annotation(t)?,
-                (None, Some(result)) => this.ty_from_anno(&result.ty)?,
-                (None, None) => AstType::none(this.ctx),
-            };
-            let ret_ty = this.held_type(ret_ty)?;
-            if !name.contains('$') {
-                this.check_result_origins(
-                    ret_anno.as_ref(),
-                    ret_reference.as_ref(),
-                    params,
-                    &param_tys,
+                // Upstream's `Signatures.cpp` emits the `where` clauses after the
+                // arguments, so a clause reads them (`where base.dtype ==
+                // DType.float32`) as the result annotation does, and the origins'
+                // `mut=` binders.
+                let compiled = where_clauses
+                    .iter()
+                    .map(|condition| this.compile_where_clause(condition))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let referents: Vec<Ty> = (params.iter().zip(&param_tys))
+                    .filter(|(param, _)| super::origins::is_regular_argument(param))
+                    .map(|(_, ty)| ty.clone())
+                    .collect();
+                let implicit = this.implicit_origins(
                     None,
-                )?;
-            }
-            // Upstream's `Signatures.cpp` emits the `where` clauses after the
-            // arguments, so a clause reads them (`where base.dtype ==
-            // DType.float32`) as the result annotation does, and the origins'
-            // `mut=` binders.
-            let compiled = where_clauses
-                .iter()
-                .map(|condition| this.compile_where_clause(condition))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((param_tys, ret_ty, compiled))
-        })?;
+                    (caller_regular.iter().zip(&referents))
+                        .map(|(parameter, ty)| (parameter.convention, this.asked(ty))),
+                    variadic_idx.map(|collector| {
+                        (params[..collector].iter())
+                            .filter(|param| super::origins::is_regular_argument(param))
+                            .count()
+                    }),
+                );
+                let clauses = SignatureClauses {
+                    receiver: None,
+                    params,
+                    result: ret_reference.as_ref(),
+                    decls: &decls,
+                    struct_params: 0,
+                };
+                let types = super::origins::ReferentTypes {
+                    receiver: None,
+                    regular: &referents,
+                    result: &ret_ty,
+                };
+                let references = this.reference_types(&clauses, &types, &implicit)?;
+                Ok((param_tys, ret_ty, compiled, referents, references))
+            })?;
         let mut function_assumptions = Vec::new();
         for constraint in compiled {
             self.guaranteed_facts(&constraint, &mut function_assumptions);
@@ -4300,19 +4327,6 @@ impl Checker<'_> {
             },
             decls.clone(),
         );
-        let ref_params = lower_ref_param_sigs(&decls, caller_regular, 0, self)?;
-        let ref_return = ret_reference
-            .as_ref()
-            .map(|origin| {
-                self.lower_ref_sig_resolved(
-                    origin,
-                    &decls,
-                    regular,
-                    0,
-                    super::origins::pack_collector(params),
-                )
-            })
-            .transpose()?;
         for (param, ty) in param_tys.iter().enumerate() {
             let ty = self.type_handle(ty)?;
             self.declaration_types.borrow_mut().insert(
@@ -4354,38 +4368,6 @@ impl Checker<'_> {
         let effect_raises = declared_error
             .as_ref()
             .is_some_and(|ty| !self.is_never(self.asked(ty)));
-        let referents: Vec<Ty> = caller_regular
-            .iter()
-            .map(|parameter| {
-                params
-                    .iter()
-                    .position(|candidate| std::ptr::eq(candidate, *parameter))
-                    .and_then(|index| param_tys.get(index).cloned())
-                    .unwrap_or_else(Ty::error)
-            })
-            .collect();
-        let implicit = self.implicit_origins(
-            None,
-            caller_regular
-                .iter()
-                .zip(&referents)
-                .map(|(parameter, ty)| (parameter.convention, self.asked(ty))),
-            variadic_idx.map(|collector| {
-                params[..collector]
-                    .iter()
-                    .filter(|parameter| caller_regular.iter().any(|p| std::ptr::eq(*p, *parameter)))
-                    .count()
-            }),
-        );
-        let references = self.reference_types(&super::origins::ReferenceContracts {
-            receiver: None,
-            regular: &ref_params,
-            binders: &[],
-            referents: &referents,
-            result: ref_return.as_ref().map(|result| (result, &ret_ty)),
-            decls: &decls,
-            implicit,
-        })?;
         let initial_environment = if self.function_bases.is_empty() {
             mojito_types::origin::CallableEnvironment::Thin
         } else {
@@ -4408,13 +4390,6 @@ impl Checker<'_> {
                 implicit_origins: references.implicit_origins,
             },
         );
-        // The body judges a returned reference against its own parameters,
-        // each binder the contract names standing for the parameters bound
-        // through it, and each interior tag over a binder reading it.
-        let body_ref_return = bind_ref_binders(&ref_params, ref_return.as_ref(), &|_| true)
-            .1
-            .map(|signature| with_arguments_within(signature, &ref_params))
-            .map(|signature| self.body_interior_tags(signature, &decls));
         let func = FuncTy {
             environment: initial_environment,
             params: references.declared_arguments(referents),
@@ -4437,10 +4412,13 @@ impl Checker<'_> {
         };
         let view_return = self.view_return_origins(
             value_result(ret_anno.as_ref(), ret_reference.as_ref()),
-            &decls,
-            regular,
-            0,
-            None,
+            &SignatureClauses {
+                receiver: None,
+                params,
+                result: ret_reference.as_ref(),
+                decls: &decls,
+                struct_params: 0,
+            },
             None,
         );
         super::origins::check_member_view_return(
@@ -4495,7 +4473,6 @@ impl Checker<'_> {
             param_tys,
             ret_ty,
             function_assumptions,
-            ref_return: body_ref_return,
             declared_error,
             unavailable,
             fn_ty,
@@ -5282,7 +5259,6 @@ struct DefSignature {
     function_assumptions: Vec<ParamExpr>,
     /// The result's `ref` contract as its body judges a return, over the
     /// parameters each binder it names is bound through.
-    ref_return: Option<mojito_types::origin::RefSig>,
     declared_error: Option<Ty>,
     unavailable: Option<String>,
     fn_ty: Ty,

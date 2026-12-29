@@ -259,10 +259,9 @@ pub(super) fn method_satisfies_requirement(
 }
 
 /// `requirement`, a trait method's signature, with each of its own origin
-/// binders, and each binder index its `ref` contracts read, numbered past
-/// `offset` parameters, as a conformer's own method numbers its own past
-/// its struct's: at the conformer, `Self`'s origin binders then never alias
-/// the requirement's.
+/// binders numbered past `offset` parameters, as a conformer's own method
+/// numbers its own past its struct's: at the conformer, `Self`'s origin
+/// binders then never alias the requirement's.
 ///
 /// # Errors
 ///
@@ -272,25 +271,7 @@ pub(super) fn own_origins_past(
     requirement: &MethodSig,
     offset: usize,
 ) -> Result<MethodSig, TypeError> {
-    use mojito_types::origin::{InteriorTag, Origin, OriginParamId, OriginSeg, RefTy};
-    fn shift_tags(origin: &mut Origin, offset: usize) {
-        match origin {
-            Origin::Projected(base, path) => {
-                shift_tags(base, offset);
-                for segment in path {
-                    if let OriginSeg::Interior(InteriorTag::Binder(index)) = segment {
-                        *index += offset;
-                    }
-                }
-            }
-            Origin::Union(members) => {
-                for member in members {
-                    shift_tags(member, offset);
-                }
-            }
-            _ => {}
-        }
-    }
+    use mojito_types::origin::{Origin, OriginParamId, RefTy};
     let shifted =
         |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
     let origins: HashMap<u32, Origin> = requirement
@@ -310,13 +291,9 @@ pub(super) fn own_origins_past(
         .with_types(ctx, |ty| {
             mojito_types::types::bind_origin_params(ty, &origins)
         })?
-        .with_references(ctx, |reference| {
-            let mut origin = reference.origin.substitute_params(&origins);
-            shift_tags(&mut origin, offset);
-            RefTy {
-                origin,
-                ..reference.clone()
-            }
+        .with_references(ctx, |reference| RefTy {
+            origin: reference.origin.substitute_params(&origins),
+            ..reference.clone()
         })?;
     let mut declared = shifted_sig.declared.decls().to_vec();
     for decl in &mut declared {
@@ -568,14 +545,14 @@ fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamB
     let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
     for (index, decl) in method.decls().iter().enumerate() {
-        renamed.bind(
-            decl.id().clone(),
-            context.decl_ref(
-                ParamId::new(mojito_types::types::CONTRACT_BINDER_OWNER, index),
-                &format!("${index}"),
-                decl.binder_meta(),
-            ),
+        // Its type may read the binders before it (`n: StringLiteral[value]`).
+        let position = context.decl_ref(
+            ParamId::new(mojito_types::types::CONTRACT_BINDER_OWNER, index),
+            &format!("${index}"),
+            decl.binder_meta(),
         );
+        let position = context.replace(&position, &renamed).unwrap_or(position);
+        renamed.bind(decl.id().clone(), position);
     }
     renamed
 }
@@ -611,12 +588,9 @@ fn canonical_view_return(method: &MethodSig) -> Vec<ViewReturnOrigin> {
     fn contract(origin: &SigOrigin, binders: &OwnBinders<'_>) -> SigOrigin {
         match origin {
             SigOrigin::Bound(origin) => SigOrigin::Bound(binders.origin(origin)),
-            SigOrigin::Projected(base, path) => SigOrigin::Projected(
-                Box::new(contract(base, binders)),
-                path.iter()
-                    .map(|segment| binders.segment(segment))
-                    .collect(),
-            ),
+            SigOrigin::Projected(base, path) => {
+                SigOrigin::Projected(Box::new(contract(base, binders)), binders.path(path))
+            }
             SigOrigin::Union(members) => SigOrigin::Union(
                 (members.iter())
                     .map(|member| contract(member, binders))
@@ -660,45 +634,32 @@ impl<'m> OwnBinders<'m> {
 
     fn origin(&self, origin: &mojito_types::origin::Origin) -> mojito_types::origin::Origin {
         use mojito_types::origin::Origin;
-        match origin {
-            Origin::Param(id) => Origin::Param(self.origins.get(id).copied().unwrap_or(*id)),
-            Origin::Projected(base, path) => Origin::Projected(
-                Box::new(self.origin(base)),
-                path.iter().map(|segment| self.segment(segment)).collect(),
-            ),
-            Origin::Union(members) => {
-                Origin::Union(members.iter().map(|member| self.origin(member)).collect())
+        fn renumbered(origin: &Origin, binders: &OwnBinders<'_>) -> Origin {
+            match origin {
+                Origin::Param(id) => Origin::Param(binders.origins.get(id).copied().unwrap_or(*id)),
+                Origin::Projected(base, path) => {
+                    Origin::Projected(Box::new(renumbered(base, binders)), path.clone())
+                }
+                Origin::Union(members) => Origin::Union(
+                    (members.iter())
+                        .map(|member| renumbered(member, binders))
+                        .collect(),
+                ),
+                other => other.clone(),
             }
-            other => other.clone(),
         }
+        super::origins::bind_origin_operands(&renumbered(origin, self), &self.values)
     }
 
-    /// An interior tag binder's index as the own list's canonical slot. It
-    /// counts the owner's parameters, as each own origin binder's id does, so
-    /// the first one shows how many there are.
-    fn segment(
+    fn path(
         &self,
-        segment: &mojito_types::origin::OriginSeg,
-    ) -> mojito_types::origin::OriginSeg {
-        use mojito_types::origin::{InteriorTag, OriginSeg};
-        let OriginSeg::Interior(InteriorTag::Binder(index)) = segment else {
-            return segment.clone();
-        };
-        let declared = || {
-            (self.method.declared.decls().iter())
-                .enumerate()
-                .filter(|(_, decl)| !decl.is_pack_list())
-        };
-        let own = declared()
-            .enumerate()
-            .find_map(|(index, (_, decl))| match decl {
-                ParamDecl::Origin { origin, .. } => (origin.0 as usize).checked_sub(index),
-                _ => None,
-            })
-            .and_then(|owner| index.checked_sub(owner))
-            .and_then(|own| declared().nth(own))
-            .map(|(slot, _)| CANONICAL_ORIGIN_BASE as usize + slot);
-        OriginSeg::Interior(InteriorTag::Binder(own.unwrap_or(*index)))
+        path: &[mojito_types::origin::OriginSeg],
+    ) -> Vec<mojito_types::origin::OriginSeg> {
+        let context = ParamContext::shared();
+        mojito_types::origin::try_map_path_exprs(path, &mut |operand| {
+            context.replace(operand, &self.values)
+        })
+        .unwrap_or_else(|_| path.to_vec())
     }
 
     fn mutability(

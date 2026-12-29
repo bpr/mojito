@@ -936,15 +936,13 @@ impl Checker<'_> {
             &ParamDecl::argument_view(decls),
             &tyargs,
         );
-        // An interior tag naming a binder takes the tag the bracket bound.
-        let tag = |index| super::origins::declared_projection_operand(decls, &declared, index);
         let decls = ParamDecl::argument_view(decls);
         let resolve = |ty: &Ty| {
             let expanded = expand_solved_packs(&self.seam, self.type_handle(ty)?, &decls, &tyargs);
             let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
             self.held_type(self.resolve_call_dependent_ty(substituted, &values)?)
         };
-        let func = super::origins::bind_reference_operands(func.try_map_types(resolve)?, &tag);
+        let func = func.try_map_types(resolve)?;
         Ok(BoundCallableValue {
             contract: Ty::func(func),
             view: tyargs,

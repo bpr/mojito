@@ -6720,7 +6720,7 @@ the lazy within-frame layer (interior origins are invalidation generations,
 not exclusive loans; eager whole-loan exclusivity is not promised). Mapping
 key yields are declaration-level immutable via the `ref` signature's
 immutable-origin cast (`ImmOrigin(...)`), which
-`lower_ref_sig` unwraps and pins to `Mutability::Immutable` so the loop
+`Checker::lower_ref_clause` unwraps and pins to `Mutability::Immutable` so the loop
 site's parametric-mutability upgrade never applies; the upgrade direction is
 rejected.
 
@@ -7449,7 +7449,7 @@ signature length. A heterogeneous `read` collector's `VariadicPack[origin=args,
 ...]` type carries the callable's implicit pack origin
 `OriginParamId::pack_binder()` above those, so `args[i]` names it, as
 upstream's `args.origin`, never a declared binder; a ref-return clause names it
-as `args.origin` or `type_of(args).origin` (`lower_ref_sig_resolved`,
+as `args.origin` or `type_of(args).origin` (`Checker::lower_ref_clause`,
 `pack_collector`), and each call binds the callee's declared one to the
 collected arguments' places before substituting actuals with
 `Checker::bind_pack_origin`. A reference reached through a `ref` parameter
@@ -7533,8 +7533,18 @@ A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that
 argument's implicit origin, which no operand is lent at, so an operand converts
 to it only from an untracked or any origin, and the body returns such a
-reference at the origin its clause names (`with_arguments_within`). A `ref`
+reference at the origin its clause names (`CallReferences::body_result`, which a
+body's return check, `ReturnRefContract`, compares the returned place with). A `ref`
 result over an argument the call consumes is a use of an uninitialized value.
+
+A `ref` clause is lowered once, to the origin it names, as upstream's
+`processRefOriginSpecifier` does (`Checker::reference_types` and
+`Checker::lower_ref_clause`, `origins/clause.rs`). Each argument is declared in
+the clause's scope (`ClauseScope`) once it is typed, at the origin its type is
+over, so a clause names only the arguments before it, and the result's any of
+them. An interior tag or element index holds the parameter it names, which a
+call, a function value's bracket, and a receiver's struct arguments bind by
+substitution (`origins::bind_origin_operands`).
 
 A `ref` result is typed the same way, as upstream's `typeCheckResult` types it:
 `!lit.ref<T, o>` over the origin its clause names

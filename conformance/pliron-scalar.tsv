@@ -728,6 +728,7 @@ assets/ok/int_literal_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/int_literal_value_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/int_mod_zero_divisor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/interior_dest_rebind_releases_loans.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/interior_tag_struct_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/invert_operator.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/io_error_kind.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/is_run_in_comptime_interpreter.mojo	-	ineligible	no-scalar-entry-shape
@@ -1418,9 +1419,11 @@ assets/ok/ref_binding_temporary_source.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_binding_to_pointer_reads_pointer.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_binder_body_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_binder_field_pointer_return.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_clause_cast_names_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_handle_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_names_argument_implicit_origin.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_clause_names_enclosing_local.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_self_origin_in_signature.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_field_of_interior_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	-	ineligible	no-scalar-entry-shape

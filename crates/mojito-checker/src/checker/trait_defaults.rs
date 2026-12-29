@@ -23,8 +23,8 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::types::ParamDecl;
 
 use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent};
-use super::origins::ref_binding_is_writable;
 use super::overload_support::method_lowered_name;
+use super::places::parameter_is_writable;
 use super::traits_support::{own_origins_past, same_resolved_shape};
 use super::{Checker, MethodSig, StructDeclaration, Ty};
 use mojito_checked::ast_type::TableType;
@@ -853,13 +853,13 @@ impl Checker<'_> {
         let (self_ty, saved) = self.enter_trait_scope(trait_name)?;
         let checked = self
             .register_trait_member(module, (trait_name, index), m, (&owner, symbol))
-            .and_then(|availability| {
+            .and_then(|signature| {
                 self.check_member(
                     &self_ty,
                     m,
                     (module, trait_name, index),
                     &owner,
-                    &availability,
+                    &signature,
                     symbol.to_string(),
                 )
                 .map(drop)
@@ -871,14 +871,14 @@ impl Checker<'_> {
     /// Type default `m` of trait `trait_name`, its `index`-th method, in its
     /// trait's scope, its own binders owned by `owner` after its trait's
     /// `_Self`; record it at its trait's method sites and on its trait's
-    /// default as the member `symbol`, and return its availability.
+    /// default as the member `symbol`, and return its signature.
     fn register_trait_member(
         &mut self,
         module: Option<&String>,
         (trait_name, index): (&str, usize),
         m: &Method,
         (owner, symbol): (&str, &str),
-    ) -> Result<Vec<super::GenericConstraint>, TypeError> {
+    ) -> Result<MethodSig, TypeError> {
         let method_decls = self.classify_param_list_after(
             owner,
             &m.type_params,
@@ -911,15 +911,14 @@ impl Checker<'_> {
                 symbol.to_string(),
             );
         }
-        let availability = sig.availability.clone();
         if let Some(default) = self.traits.get_mut(trait_name).and_then(|info| {
             info.defaults
                 .iter_mut()
                 .find(|default| default.declared_at == index)
         }) {
-            default.signature = Some(sig);
+            default.signature = Some(sig.clone());
         }
-        Ok(availability)
+        Ok(sig)
     }
 
     /// `wrapper`'s default as its trait registered it, its member named.
@@ -996,8 +995,7 @@ impl Checker<'_> {
             .push(signature.error.as_ref().map(TableType::handle));
         let result = (|| {
             self.declare_value_parameters(&signature.decls())?;
-            let self_writable =
-                ref_binding_is_writable(signature.self_convention, None, &[], &*self);
+            let self_writable = parameter_is_writable(&signature.self_convention);
             self.bind_receiver(self_ty, self_writable)?;
             let mut regular = signature.value_types();
             for param in &wrapper.shape.params {
@@ -1030,7 +1028,7 @@ impl Checker<'_> {
                         convention: param.convention,
                     },
                     &pty,
-                    ref_binding_is_writable(param.convention, None, &[], &*self),
+                    parameter_is_writable(&param.convention),
                     None,
                 )?;
             }
@@ -1053,7 +1051,7 @@ impl Checker<'_> {
                 initializing: false,
                 effect_key,
                 method_decls: &signature.decls(),
-                ref_return: signature.references().result_contract(),
+                ref_return: (signature.returns_reference).then(|| signature.references()),
                 return_annotation: None,
                 generic: !signature.decls().is_empty(),
                 ret_ty: signature.result_ty(),

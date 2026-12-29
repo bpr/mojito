@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1627
+# swept-count	1632
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -95,6 +95,7 @@ assets/type_error/implicit_constructor_own_origin_binder_mismatch.mojo	compile-r
 assets/type_error/indirect_call_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid indirect call: failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/interior_tag_parametric_at_call.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
 assets/type_error/interior_tag_parametric_ref_parameter.mojo	compile-reject	agree	error: interior origin name must be a string literal, it cannot be parametric when used
+assets/type_error/interior_tag_unqualified_struct_parameter.mojo	compile-reject	agree	error: unqualified access to struct parameter 'tag'; use 'Self.tag' instead
 assets/type_error/list_display_hole_first_element_deduces.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/list_slice_returned_at_list_origin.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/type_error/lit_origin_rejects_non_bool_mutability.mojo	compile-reject	agree	error: invalid MLIR type: !lit.origin<#lit.struct.extract<:!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype index}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>> n, "_mlir_value"> : !kgen.scalar<index>>
@@ -175,9 +176,11 @@ assets/type_error/ref_binding_aliases_mut_argument.mojo	compile-reject	agree	err
 assets/type_error/ref_binding_aliases_mut_receiver.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'n' argument in 'grow' call
 assets/type_error/ref_binding_of_two_places_aliases_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/ref_clause_consumed_argument.mojo	compile-reject	agree	error: use of uninitialized value '(expression temporary)'
+assets/type_error/ref_clause_cycle.mojo	compile-reject	agree	error: use of unknown declaration 'b'
 assets/type_error/ref_clause_implicit_origin_place.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'b' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/ref_clause_implicit_origin_receiver.mojo	compile-reject	agree	error: invalid call to 'read': value passed to 'b' cannot be converted from 'Int' to ref 'Int'
 assets/type_error/ref_clause_mutable_implicit_origin.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'b' cannot be converted from 'Int' to ref 'Int'
+assets/type_error/ref_clause_names_later_argument.mojo	compile-reject	agree	error: use of unknown declaration 'b'
 assets/type_error/ref_clause_names_other_argument.mojo	compile-reject	agree	error: invalid call to 'total': value passed to 'b' cannot be converted from 'List[Int]' to ref 'List[Int]'
 assets/type_error/ref_clause_read_argument_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/ref_clause_register_argument.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in origin specifier
@@ -185,6 +188,8 @@ assets/type_error/ref_mutable_origin_parameter_aliases_read.mojo	compile-reject	
 assets/type_error/ref_parameter_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and passed mutably to 'c' argument in 'f' call
 assets/type_error/ref_parameter_function_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
 assets/type_error/ref_receiver_method_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
+assets/type_error/ref_result_infers_origin.mojo	compile-reject	agree	error: cannot infer origin for a function result
+assets/type_error/ref_result_union_immutable_binder.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/result_initializer_origin_mut_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/result_initializer_parameter_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/return_immutable_untracked_at_mutable_self.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'ImmUnsafeUntrackedOrigin' vs 'origin_of(self)'

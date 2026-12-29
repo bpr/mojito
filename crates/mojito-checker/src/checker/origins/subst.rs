@@ -275,132 +275,6 @@ impl OriginBindings {
     }
 }
 
-pub(in crate::checker) fn lower_sig_origin_expression(
-    expression: &Expr,
-    decls: &[ParamDecl],
-    params: &[&FnParam],
-    struct_params: usize,
-    values: &dyn OriginDecls,
-) -> Result<mojito_types::origin::SigOrigin, TypeError> {
-    use mojito_types::origin::SigOrigin;
-    // A mutability cast names its receiver's storage; the capability it
-    // pins is the reference contract's ([`lower_ref_sig`]).
-    if let Some((receiver, _)) = origin_mut_cast_syntax(expression) {
-        return lower_sig_origin_expression(receiver, decls, params, struct_params, values);
-    }
-    if let Some(OriginProjection { base, kind }) = values.projection(expression) {
-        let segment = lower_sig_projection(kind, decls)?;
-        return Ok(SigOrigin::Projected(
-            Box::new(lower_sig_origin_expression(
-                base,
-                decls,
-                params,
-                struct_params,
-                values,
-            )?),
-            vec![segment],
-        ));
-    }
-    if let Some(application) = values.application(expression) {
-        let base =
-            lower_sig_origin_expression(application.operand, decls, params, struct_params, values)?;
-        return Ok(if application.path.is_empty() {
-            base
-        } else {
-            SigOrigin::Projected(Box::new(base), application.path)
-        });
-    }
-    match &expression.kind {
-        ExprKind::Identifier(name) if name == "self" => Ok(SigOrigin::Self_),
-        ExprKind::Identifier(name) => {
-            if let Some(index) = params.iter().position(|parameter| parameter.name == *name) {
-                return Ok(SigOrigin::Param(index));
-            }
-            if let Some(origin) = sig_origin_for_binder(name, decls, params, struct_params) {
-                if !name.starts_with("__")
-                    && origin_decl(decls, name)
-                        .is_some_and(|(_, id)| (id.0 as usize) < struct_params)
-                {
-                    return Err(unqualified_struct_binder(name));
-                }
-                return Ok(origin);
-            }
-            Err(TypeError::UndefinedVariable(name.clone()))
-        }
-        // Upstream's qualified struct-binder spelling (`Self.o`), including
-        // as the base of a projected clause such as
-        // `Self.o._get_owned_interior["element"]`.
-        ExprKind::Member { object, field }
-            if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
-                && let Some(origin) =
-                    sig_origin_for_binder(field, decls, params, struct_params) =>
-        {
-            Ok(origin)
-        }
-        ExprKind::Call {
-            name,
-            args,
-            kwargs,
-            param_args,
-        } if name == "origin_of" && kwargs.is_empty() && param_args.is_empty() => {
-            let members = args
-                .iter()
-                .map(|argument| {
-                    let (root, path) = place_path(argument).ok_or_else(|| {
-                        TypeError::Unsupported("origin_of requires parameter places".to_string())
-                    })?;
-                    let base = if root == "self" {
-                        SigOrigin::Self_
-                    } else {
-                        let index = params
-                            .iter()
-                            .position(|parameter| parameter.name == root)
-                            .ok_or_else(|| TypeError::UndefinedVariable(root.to_string()))?;
-                        SigOrigin::Param(index)
-                    };
-                    Ok(project_sig_origin(base, &path))
-                })
-                .collect::<Result<Vec<_>, TypeError>>()?;
-            Ok(match members.as_slice() {
-                [single] => single.clone(),
-                _ => SigOrigin::union(members),
-            })
-        }
-        ExprKind::Member { .. } | ExprKind::Index { .. } => {
-            let (root, path) = place_path(expression)
-                .ok_or_else(|| TypeError::Unsupported("invalid origin place".to_string()))?;
-            let base = if root == "self" {
-                SigOrigin::Self_
-            } else {
-                let index = params
-                    .iter()
-                    .position(|parameter| parameter.name == root)
-                    .ok_or_else(|| TypeError::UndefinedVariable(root.to_string()))?;
-                SigOrigin::Param(index)
-            };
-            Ok(project_sig_origin(base, &path))
-        }
-        _ => Err(TypeError::Unsupported(
-            "unsupported origin contract".to_string(),
-        )),
-    }
-}
-
-pub(in crate::checker) fn project_sig_origin(
-    base: mojito_types::origin::SigOrigin,
-    path: &[PlaceSeg],
-) -> mojito_types::origin::SigOrigin {
-    mojito_types::origin::SigOrigin::Projected(
-        Box::new(base),
-        path.iter()
-            .map(|segment| match segment {
-                PlaceSeg::Field(name) => mojito_types::origin::OriginSeg::Field(name.clone()),
-                PlaceSeg::Index => mojito_types::origin::OriginSeg::AnyIndex,
-            })
-            .collect(),
-    )
-}
-
 /// `origin` with a signature projection's `path` applied: a place takes the
 /// path, and a binder or the receiver keeps an interior, element, or subtree
 /// projection (`Self.o._get_owned_interior["element"]`), as upstream's
@@ -461,248 +335,66 @@ pub(in crate::checker) fn instantiate_bound_origin(
     }
 }
 
-/// Map a delegated callee's declared ref-return origin into the delegating
-/// caller's signature terms: the callee's `Self` becomes the caller's
-/// receiver path, and each callee struct origin parameter must resolve to the
-/// receiver type's corresponding origin argument (already spelled in caller
-/// terms). Unresolvable forms are contextual errors, not silent fallbacks —
-/// a wrong origin identity would let a returned reference escape checking.
-/// `receiver_fallback`: for a parameter-rooted receiver, the receiver origin a
-/// callee struct binder resolves to when nothing names it (see
-/// `delegated_call_ref_sig`).
-pub(in crate::checker) fn map_delegated_sig_origin(
-    callee: &mojito_types::origin::SigOrigin,
-    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-    receiver: &mojito_types::origin::SigOrigin,
-    correspondences: &[(u32, u32)],
-    caller_binder: Option<&mojito_types::origin::Origin>,
-    receiver_fallback: Option<&mojito_types::origin::SigOrigin>,
-) -> Result<mojito_types::origin::SigOrigin, TypeError> {
-    use mojito_types::origin::{Origin, SigOrigin};
+/// A delegated callee's receiver, as the clause that calls the callee names
+/// its parts ([`map_delegated_origin`]).
+pub(in crate::checker) struct DelegatedReceiver<'r> {
+    /// The origin of the receiver path.
+    pub origin: &'r mojito_types::origin::Origin,
+    /// The receiver type's own origin arguments, by the callee's binder.
+    pub arguments: &'r HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    /// The enclosing binder each of the callee's is, along the receiver path
+    /// ([`Checker::delegated_receiver_binder_map`]).
+    pub correspondences: &'r [(u32, u32)],
+    /// What a binder neither of those names is, when it can be only one.
+    pub fallback: Option<&'r mojito_types::origin::Origin>,
+}
 
-    pub(super) fn map_bound(
-        origin: &Origin,
-        receiver_tail: &HashMap<mojito_types::origin::OriginParamId, Origin>,
-        correspondences: &[(u32, u32)],
-        caller_binder: Option<&Origin>,
-    ) -> Result<Origin, TypeError> {
-        match origin {
-            Origin::Param(parameter) => receiver_tail
-                .get(parameter)
-                .filter(|bound| !matches!(bound, Origin::Unbound))
-                .cloned()
-                // The field application's recorded binder correspondence
-                // (`var iter: EntryIter[Self.o2]` maps EntryIter's binder to
-                // `o2`) resolves a tail the receiver type left symbolic.
-                .or_else(|| {
-                    correspondences
-                        .iter()
-                        .find(|(callee_index, _)| *callee_index == parameter.0)
-                        .map(|(_, enclosing)| {
-                            Origin::Param(mojito_types::origin::OriginParamId(*enclosing))
-                        })
-                })
-                .or_else(|| caller_binder.cloned())
-                .ok_or_else(|| {
-                    TypeError::Unsupported(
-                        "the delegated callee's origin parameter is not bound by the \
-                             receiver's type arguments"
-                            .to_string(),
-                    )
-                }),
-            Origin::Union(members) => Ok(Origin::union(
-                members
-                    .iter()
-                    .map(|member| map_bound(member, receiver_tail, correspondences, caller_binder))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )),
-            Origin::Projected(base, path) => {
-                map_bound(base, receiver_tail, correspondences, caller_binder)
-                    .map(|base| base.reprojected(path))
-            }
-            other => Ok(other.clone()),
-        }
-    }
-
-    match callee {
-        SigOrigin::Self_ => Ok(receiver.clone()),
-        SigOrigin::Bound(origin) => {
-            match map_bound(origin, receiver_tail, correspondences, caller_binder) {
-                Ok(bound) => Ok(SigOrigin::Bound(bound)),
-                Err(error) => receiver_fallback.cloned().ok_or(error),
-            }
-        }
-        SigOrigin::Static => Ok(SigOrigin::Static),
-        SigOrigin::Untracked { mutable } => Ok(SigOrigin::Untracked { mutable: *mutable }),
-        SigOrigin::UnsafeAny { mutable } => Ok(SigOrigin::UnsafeAny { mutable: *mutable }),
-        SigOrigin::Projected(base, path) => Ok(SigOrigin::Projected(
-            Box::new(map_delegated_sig_origin(
-                base,
-                receiver_tail,
-                receiver,
-                correspondences,
-                caller_binder,
-                receiver_fallback,
-            )?),
-            path.clone(),
-        )),
-        SigOrigin::Union(members) => Ok(SigOrigin::Union(
+/// `origin`, a delegated callee's `ref` result's as its body names it, in the
+/// terms of the clause delegating to it: the callee's `self` is the receiver
+/// path, and each of its struct's origin parameters the origin the receiver
+/// binds it to. One nothing binds is an error, not a silent fallback: a wrong
+/// origin would let a returned reference escape checking.
+pub(in crate::checker) fn map_delegated_origin(
+    origin: &mojito_types::origin::Origin,
+    receiver: &DelegatedReceiver<'_>,
+) -> Result<mojito_types::origin::Origin, TypeError> {
+    use mojito_types::origin::{Origin, OriginParamId};
+    match origin {
+        Origin::SelfParam => Ok(receiver.origin.clone()),
+        Origin::Param(id) => (receiver.arguments.get(id))
+            .filter(|bound| !matches!(bound, Origin::Unbound))
+            .cloned()
+            .or_else(|| {
+                (receiver.correspondences.iter())
+                    .find(|(callee, _)| *callee == id.0)
+                    .map(|(_, enclosing)| Origin::Param(OriginParamId(*enclosing)))
+            })
+            .or_else(|| receiver.fallback.cloned())
+            .ok_or_else(|| {
+                TypeError::Unsupported(
+                    "the delegated callee's origin parameter is not bound by the receiver's type \
+                     arguments"
+                        .to_string(),
+                )
+            }),
+        Origin::Union(members) => Ok(Origin::union(
             members
                 .iter()
-                .map(|member| {
-                    map_delegated_sig_origin(
-                        member,
-                        receiver_tail,
-                        receiver,
-                        correspondences,
-                        caller_binder,
-                        receiver_fallback,
-                    )
-                })
+                .map(|member| map_delegated_origin(member, receiver))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
-        SigOrigin::Param(_) | SigOrigin::Infer | SigOrigin::Carried(_) => {
-            Err(TypeError::Unsupported(
-                "the delegated callee's ref-return origin must be declared in terms of its \
-             receiver or struct origin parameters"
-                    .to_string(),
-            ))
+        Origin::Projected(base, path) => {
+            map_delegated_origin(base, receiver).map(|base| base.reprojected(path))
         }
+        Origin::MutCast(base, mutability) => map_delegated_origin(base, receiver)
+            .map(|base| Origin::mut_cast(base, mutability.clone())),
+        Origin::Implicit { .. } | Origin::Unbound => Err(TypeError::Unsupported(
+            "the delegated callee's ref-return origin must be declared in terms of its receiver \
+             or struct origin parameters"
+                .to_string(),
+        )),
+        other => Ok(other.clone()),
     }
-}
-
-/// A call's `ref` contracts, `signatures` per argument slot and `result`,
-/// with each origin binder `open` admits bound from the `ref` arguments
-/// whose own clause names it, as upstream's call infers a binder from the
-/// arguments passed to it: the contract over the binder names those slots'
-/// union (`SigOrigin::Param`), which the call's solve resolves to their
-/// origins. A binder no parameter's clause names keeps its own name, for
-/// pointer and struct-tail solving to bind.
-pub(in crate::checker) fn bind_ref_binders(
-    signatures: &[Option<mojito_types::origin::RefSig>],
-    result: Option<&mojito_types::origin::RefSig>,
-    open: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-) -> (
-    Vec<Option<mojito_types::origin::RefSig>>,
-    Option<mojito_types::origin::RefSig>,
-) {
-    bind_ref_binders_with_receiver(None, signatures, result, open)
-}
-
-/// [`bind_ref_binders`] for a method, whose receiver is argument 0: a
-/// binder the receiver's clause `receiver` names (`ref[o] self`) also
-/// stands for the receiver (`SigOrigin::Self_`), joined with the slots
-/// naming it.
-pub(in crate::checker) fn bind_ref_binders_with_receiver(
-    receiver: Option<&mojito_types::origin::RefSig>,
-    signatures: &[Option<mojito_types::origin::RefSig>],
-    result: Option<&mojito_types::origin::RefSig>,
-    open: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-) -> (
-    Vec<Option<mojito_types::origin::RefSig>>,
-    Option<mojito_types::origin::RefSig>,
-) {
-    use mojito_types::origin::{Origin, OriginParamId, RefSig, SigOrigin};
-    fn bind(
-        origin: &SigOrigin,
-        slots: &HashMap<OriginParamId, Vec<usize>>,
-        receiver: Option<OriginParamId>,
-    ) -> SigOrigin {
-        match origin {
-            SigOrigin::Bound(Origin::Param(id)) => {
-                let named: Vec<SigOrigin> = (receiver == Some(*id))
-                    .then_some(SigOrigin::Self_)
-                    .into_iter()
-                    .chain(
-                        slots
-                            .get(id)
-                            .into_iter()
-                            .flatten()
-                            .copied()
-                            .map(SigOrigin::Param),
-                    )
-                    .collect();
-                match named.len() {
-                    0 => origin.clone(),
-                    1 => named.into_iter().next().expect("one binding"),
-                    _ => SigOrigin::union(named),
-                }
-            }
-            SigOrigin::Projected(base, path) => {
-                SigOrigin::Projected(Box::new(bind(base, slots, receiver)), path.clone())
-            }
-            SigOrigin::Union(members) => {
-                SigOrigin::union(members.iter().map(|member| bind(member, slots, receiver)))
-            }
-            other => other.clone(),
-        }
-    }
-    let receiver = match receiver {
-        Some(RefSig {
-            origin: SigOrigin::Bound(Origin::Param(id)),
-            ..
-        }) if open(*id) => Some(*id),
-        _ => None,
-    };
-    let mut slots = HashMap::<OriginParamId, Vec<usize>>::new();
-    for (index, signature) in signatures.iter().enumerate() {
-        if let Some(RefSig {
-            origin: SigOrigin::Bound(Origin::Param(id)),
-            ..
-        }) = signature
-            && open(*id)
-        {
-            slots.entry(*id).or_default().push(index);
-        }
-    }
-    let rebind = |signature: &RefSig| RefSig {
-        origin: bind(&signature.origin, &slots, receiver),
-        mutability: signature.mutability.clone(),
-        address_space: signature.address_space.clone(),
-    };
-    (
-        signatures
-            .iter()
-            .map(|signature| signature.as_ref().map(rebind))
-            .collect(),
-        result.map(rebind),
-    )
-}
-
-/// The `ref` result contract `result` as a body with the `ref` contracts
-/// `signatures` judges its returned references by: beside the places it
-/// names, each argument whose own clause names only places within those
-/// (`ref a: T, ref [a] b: T` under `-> ref [a] T`), whose operand the call
-/// already converted to them.
-pub(in crate::checker) fn with_arguments_within(
-    mut result: mojito_types::origin::RefSig,
-    signatures: &[Option<mojito_types::origin::RefSig>],
-) -> mojito_types::origin::RefSig {
-    use mojito_types::origin::{OriginSeg, SigOrigin};
-    fn within(origin: &SigOrigin, allowed: &SigOrigin) -> bool {
-        if origin == allowed {
-            return true;
-        }
-        match (origin, allowed) {
-            (SigOrigin::Union(members), _) => members.iter().all(|member| within(member, allowed)),
-            (_, SigOrigin::Union(allowed)) => allowed.iter().any(|allowed| within(origin, allowed)),
-            (SigOrigin::Projected(base, path), _) => {
-                path.iter()
-                    .all(|segment| matches!(segment, OriginSeg::Field(_)))
-                    && within(base, allowed)
-            }
-            _ => false,
-        }
-    }
-    for (index, signature) in signatures.iter().enumerate() {
-        if let Some(signature) = signature
-            && signature.origin != SigOrigin::Infer
-            && within(&signature.origin, &result.origin)
-        {
-            result.origin = SigOrigin::union([result.origin, SigOrigin::Param(index)]);
-        }
-    }
-    result
 }
 
 /// `signature` with each contract over an origin binder `tails` binds
@@ -728,84 +420,19 @@ pub(in crate::checker) fn bind_sig_origin(
     }
 }
 
-/// `signature` with each interior tag and element index naming a declared
-/// binder ([`ProjectionOperand::Binder`](mojito_types::origin::ProjectionOperand::Binder))
-/// replaced by the operand `bound` binds it to, as upstream's call
-/// substitutes `name` in `#lit.interior.origin<o, name.value>` and `index`
-/// in `#lit.origin.element<o, index>`; a binder `bound` leaves open, or
-/// binds to a value of another type, keeps its index.
-pub(in crate::checker) fn bind_ref_sig_operands(
-    mut signature: mojito_types::origin::RefSig,
-    bound: &dyn Fn(usize) -> Option<ParamExpr>,
-) -> mojito_types::origin::RefSig {
-    use mojito_types::origin::SigOrigin;
-    fn bind(origin: &mut SigOrigin, bound: &dyn Fn(usize) -> Option<ParamExpr>) {
-        match origin {
-            SigOrigin::Projected(base, path) => {
-                bind(base, bound);
-                bind_path_operands(path, bound);
-            }
-            SigOrigin::Union(members) => {
-                for member in members {
-                    bind(member, bound);
-                }
-            }
-            SigOrigin::Bound(origin) => bind_origin_operands(origin, bound),
-            _ => {}
-        }
-    }
-    bind(&mut signature.origin, bound);
-    signature
-}
-
-/// [`bind_ref_sig_operands`] over the origin a `!lit.ref` type names.
+/// `origin`, a callee's, with each value parameter an interior tag or an
+/// element index of it reads replaced by what `bound` binds it to, as
+/// upstream's call substitutes `name` in `#lit.interior.origin<o,
+/// name.value>` and `index` in `#lit.origin.element<o, index>`. An operand
+/// bound to a value of another type keeps its parameter.
 pub(in crate::checker) fn bind_origin_operands(
-    origin: &mut mojito_types::origin::Origin,
-    bound: &dyn Fn(usize) -> Option<ParamExpr>,
-) {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Place(place) => bind_path_operands(&mut place.path, bound),
-        Origin::Projected(base, path) => {
-            bind_origin_operands(base, bound);
-            bind_path_operands(path, bound);
-        }
-        Origin::Union(members) => {
-            for member in members {
-                bind_origin_operands(member, bound);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The value a call's declared argument binds the binder a contract's
-/// [`ProjectionOperand::Binder`](mojito_types::origin::ProjectionOperand::Binder)
-/// `index` names: `declared` holds one argument per binder of `decls`.
-/// `None` for an argument that is no value.
-pub(in crate::checker) fn declared_projection_operand(
-    decls: &[ParamDecl],
-    declared: &[TyArg],
-    index: usize,
-) -> Option<ParamExpr> {
-    let binder = sig_interior_tag_decl(decls, index)?;
-    let position = decls.iter().position(|decl| decl.id() == binder.id())?;
-    let TyArg::Val(value) = declared.get(position)? else {
-        return None;
-    };
-    Some(value.clone())
-}
-
-pub(in crate::checker) fn sig_origin_has_bound(
-    signature: &mojito_types::origin::SigOrigin,
-) -> bool {
-    use mojito_types::origin::SigOrigin;
-    match signature {
-        SigOrigin::Bound(_) => true,
-        SigOrigin::Projected(base, _) => sig_origin_has_bound(base),
-        SigOrigin::Union(members) => members.iter().any(sig_origin_has_bound),
-        _ => false,
-    }
+    origin: &mojito_types::origin::Origin,
+    bound: &mojito_types::param_expr::ParamBindings,
+) -> mojito_types::origin::Origin {
+    let context = mojito_types::param_expr::ParamContext::shared();
+    origin
+        .try_map_symbolic_exprs(&mut |operand| context.replace(operand, bound))
+        .unwrap_or_else(|_| origin.clone())
 }
 
 /// Whether any place constituent of `origin` roots at `owner`. Used to detect
@@ -876,32 +503,6 @@ pub(in crate::checker) fn replace_struct_origins(
     Replacing::new(seam.ctx(), &BoundOrigins { seam, bindings })
         .ty(ty.0)
         .map_or(ty, AstType)
-}
-
-/// Each interior tag and element index of `path` that names a declared
-/// binder, replaced by the operand `bound` binds it to.
-fn bind_path_operands(
-    path: &mut [mojito_types::origin::OriginSeg],
-    bound: &dyn Fn(usize) -> Option<ParamExpr>,
-) {
-    use mojito_types::origin::{OriginSeg, ProjectionKey, ProjectionOperand};
-    fn close<K: ProjectionKey>(
-        operand: &mut ProjectionOperand<K>,
-        bound: &dyn Fn(usize) -> Option<ParamExpr>,
-    ) {
-        if let ProjectionOperand::Binder(index) = *operand
-            && let Some(closed) = bound(index).and_then(|value| ProjectionOperand::of(value).ok())
-        {
-            *operand = closed;
-        }
-    }
-    for segment in path {
-        match segment {
-            OriginSeg::Interior(tag) => close::<String>(tag, bound),
-            OriginSeg::Element(index) => close::<i64>(index, bound),
-            _ => {}
-        }
-    }
 }
 
 /// `ty` with each associated application's argument naming one of
@@ -1198,91 +799,6 @@ pub(in crate::checker) fn origin_is_declared(
             })
         }
         _ => actual.is_specialized_within(declared),
-    }
-}
-
-/// Whether the body of the callable declaring `params`, called on
-/// `receiver`, may mutate its `parameter`: as a binding of its clause may
-/// be ([`ref_binding_is_writable`]), or through a clause naming only
-/// arguments that are no `ref` themselves and are mutable there
-/// (`mut a: T, ref [a] b: U`).
-pub(in crate::checker) fn ref_parameter_is_writable(
-    parameter: &FnParam,
-    (receiver, params): (CalleeReceiver, &[FnParam]),
-    decls: &[ParamDecl],
-    values: &dyn OriginDecls,
-) -> bool {
-    use mojito_types::origin::SigOrigin;
-    fn names_mutable(origin: &SigOrigin, receiver: CalleeReceiver, params: &[FnParam]) -> bool {
-        let mutable = |convention| {
-            matches!(
-                convention,
-                Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit)
-            )
-        };
-        match origin {
-            SigOrigin::Param(index) => params
-                .get(*index)
-                .is_some_and(|parameter| mutable(parameter.convention)),
-            SigOrigin::Self_ => {
-                matches!(receiver, CalleeReceiver::Passed(convention) if mutable(convention))
-            }
-            SigOrigin::Projected(base, _) => names_mutable(base, receiver, params),
-            SigOrigin::Union(members) => members
-                .iter()
-                .all(|member| names_mutable(member, receiver, params)),
-            _ => false,
-        }
-    }
-    let origin = parameter.origin.as_ref();
-    ref_binding_is_writable(
-        parameter.convention,
-        origin.map(Vec::as_slice),
-        decls,
-        values,
-    ) || lower_ref_convention_sig(
-        parameter.convention,
-        origin,
-        decls,
-        &params.iter().collect::<Vec<_>>(),
-        0,
-        values,
-    )
-    .ok()
-    .flatten()
-    .is_some_and(|signature| {
-        signature.mutability.is_unsolved() && names_mutable(&signature.origin, receiver, params)
-    })
-}
-
-/// Whether a parameter/receiver may be mutated while its generic body is
-/// checked. A bare `ref` has parametric mutability: it propagates the caller's
-/// capability to returned references, but its body cannot assume that the
-/// caller supplied mutable storage. Only an explicitly mutable origin grants
-/// unconditional write access: one through a builtin mutable origin, or
-/// through an origin binder of the classified list `decls` declared
-/// `mut=True`.
-pub(in crate::checker) fn ref_binding_is_writable(
-    convention: Option<ArgConvention>,
-    origin: Option<&[Expr]>,
-    decls: &[ParamDecl],
-    values: &dyn OriginDecls,
-) -> bool {
-    if convention != Some(ArgConvention::Ref) {
-        return parameter_is_writable(&convention);
-    }
-    let origins = clause_origins(origin, decls);
-    let Some([expression]) = origins.as_deref() else {
-        return false;
-    };
-    let Some(origin_name) = origin_binder_name(expression) else {
-        return values.value(expression).is_some_and(|(_, mutable)| mutable);
-    };
-    match origin_decl(decls, origin_name) {
-        Some((decl, _)) => {
-            origin_decl_mutability(decl, decls) == mojito_types::origin::Mutability::Mutable
-        }
-        None => values.value(expression).is_some_and(|(_, mutable)| mutable),
     }
 }
 

@@ -9,6 +9,7 @@ use super::*;
 mod accesses;
 mod actuals;
 mod binders;
+mod clause;
 mod construct;
 mod exclusivity;
 mod interior;
@@ -23,6 +24,10 @@ mod transfer;
 pub(in crate::checker) use accesses::{AccessSignature, bind_access_contract};
 pub(in crate::checker) use actuals::mentions_origin_param;
 pub(in crate::checker) use binders::origin_construction;
+pub(in crate::checker) use clause::{
+    ClauseScope, ImplicitOrigins, ReferenceTypes, ReferentTypes, SignatureClauses,
+    clause_infers_origin, is_regular_argument, unqualified_struct_binder,
+};
 pub(in crate::checker) use construct::{
     CallValues, CalleeBinders, ConstructorOriginBindings, StructApplication,
     bracket_mutable_binders, declared_origin_binders, is_immutable_cast_of, names_origin_binder,
@@ -31,11 +36,10 @@ pub(in crate::checker) use construct::{
 pub(in crate::checker) use exclusivity::{
     CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver,
 };
-pub(in crate::checker) use interior::validate_origin_signature;
 pub(in crate::checker) use references::{
-    CallReferences, CalleeArgument, OriginOperand, bind_reference_operands, infer_bare_references,
+    CallReferences, CalleeArgument, OriginOperand, infer_bare_references,
 };
 pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;
-pub(in crate::checker) use solve::{CallArguments, CallOrigins, CalleeReceiver};
+pub(in crate::checker) use solve::{CallArguments, CallOrigins};
 pub(in crate::checker) use subst::*;

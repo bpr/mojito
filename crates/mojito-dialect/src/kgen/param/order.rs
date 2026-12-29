@@ -719,7 +719,6 @@ fn segment_term(segment: &PayloadSeg) -> Part {
             [match index {
                 PayloadIndex::Known(value) => form(0, [number(*value)]),
                 PayloadIndex::Expr(key) => form(1, [param(*key)]),
-                PayloadIndex::Binder(slot) => form(2, [number(*slot)]),
             }],
         ),
         PayloadSeg::Interior(tag) => form(
@@ -727,7 +726,6 @@ fn segment_term(segment: &PayloadSeg) -> Part {
             [match tag {
                 PayloadTag::Known(tag) => form(0, [text(tag)]),
                 PayloadTag::Expr(key) => form(1, [param(*key)]),
-                PayloadTag::Binder(slot) => form(2, [number(*slot)]),
             }],
         ),
         PayloadSeg::Subtree => form(4, []),

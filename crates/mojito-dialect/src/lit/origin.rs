@@ -110,8 +110,6 @@ pub enum OriginPayload {
 pub enum PayloadIndex {
     Known(i64),
     Expr(ParamKey),
-    /// A callable contract's declared binder at this index.
-    Binder(u64),
 }
 
 /// An interior projection's tag ([`InteriorTag`]): upstream's `userName`
@@ -121,8 +119,6 @@ pub enum PayloadIndex {
 pub enum PayloadTag {
     Known(String),
     Expr(ParamKey),
-    /// A callable contract's declared binder at this index.
-    Binder(u64),
 }
 
 impl PayloadIndex {
@@ -131,7 +127,6 @@ impl PayloadIndex {
         Ok(match index {
             ElementIndex::Known(index) => Self::Known(*index),
             ElementIndex::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
-            ElementIndex::Binder(slot) => Self::Binder(*slot as u64),
         })
     }
 }
@@ -142,7 +137,6 @@ impl PayloadTag {
         Ok(match tag {
             ProjectionOperand::Known(tag) => Self::Known(tag.clone()),
             ProjectionOperand::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
-            ProjectionOperand::Binder(slot) => Self::Binder(*slot as u64),
         })
     }
 }

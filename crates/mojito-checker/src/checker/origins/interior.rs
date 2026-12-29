@@ -1,49 +1,8 @@
-//! Origin-signature validation plus interior/aggregate origin
-//! recording and invalidation bookkeeping.
+//! Interior/aggregate origin recording and invalidation bookkeeping.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::types::RefType;
-
-/// Validate a callable's origin clauses against its declared binders: the
-/// classified list `decls` (any enclosing struct's binders first) names the
-/// origin binders a clause may name, and `params` the value parameters.
-/// Each binder's own `mut` argument was checked when `decls` was
-/// classified.
-pub(in crate::checker) fn validate_origin_signature(
-    decls: &[ParamDecl],
-    params: &[mojito_ast::ast::FnParam],
-    self_origin: Option<&mojito_ast::ast::OriginSpec>,
-    values: &dyn OriginDecls,
-) -> Result<(), TypeError> {
-    let origin_params: HashSet<&str> = decls
-        .iter()
-        .filter(|decl| decl.is_origin() && !is_origin_set(decl))
-        .map(ParamDecl::name)
-        .collect();
-    let value_params: HashSet<&str> = params.iter().map(|param| param.name.as_str()).collect();
-    let validate = |spec: &mojito_ast::ast::OriginSpec| {
-        for expr in clause_origins(Some(spec), decls).unwrap_or_default().iter() {
-            validate_origin_expr(expr, &origin_params, &value_params, values)?;
-        }
-        Ok::<(), TypeError>(())
-    };
-    if let Some(spec) = self_origin {
-        validate(spec)?;
-    }
-    for param in params {
-        if param.convention != Some(ArgConvention::Ref) && param.origin.is_some() {
-            return Err(TypeError::Unsupported(format!(
-                "origin clause on non-ref parameter '{}'",
-                param.name
-            )));
-        }
-        if let Some(spec) = &param.origin {
-            validate(spec)?;
-        }
-    }
-    Ok(())
-}
 
 impl Checker<'_> {
     /// Record that evaluating `expression` as a reference produces a fresh

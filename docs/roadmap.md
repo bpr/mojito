@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3770**.
+Next free ID: **R3773**.
 
 ## Ordered Work
 
@@ -1517,7 +1517,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `origins/sig.rs` (74).
   - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
   - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R3765 (a clause is lowered to an origin).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3581 A construction's and an argument's origins are Rust values**
@@ -2452,7 +2452,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `def pick(ref t: Tuple[Int, Int]) -> ref[t[0]] Int: return t[1]` runs, where
   the pin says "cannot return reference with incompatible origin:
   'origin_of(t[1])' vs 'origin_of(t[0])'".
-  - Cause: `project_sig_origin` (`checker/origins/subst.rs`) lowers a subscript
+  - Cause: `Checker::clause_place` (`checker/origins/clause.rs`) lowers a subscript
     in a `ref` clause to `OriginSeg::AnyIndex`, whatever its index, and
     `origin_is_declared` lets that stand for any element.
   - The lever: a tuple subscript in a clause is the element its accessor
@@ -3243,7 +3243,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     is already judged by `Checker::check_result_origins`
     (`crates/mojito-checker/src/checker/origins/sig.rs`).
   - The lever: judge every origin specifier's `origin_of` place the same
-    way, at `validate_origin_expr` and the body's origin resolution, with
+    way, at `Checker::clause_place` (`origins/clause.rs`, whose arguments with
+    no origin already are) and the body's origin resolution, with
     `Checker::register_passability`.
   - Probe: a call bracket's origin argument over a read `x: Int`
     (`is_mut[o=origin_of(x)]`, `f[ImmOrigin(origin_of(x)), 3]`) checks and
@@ -3854,6 +3855,59 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3770 A `ref` clause's mutability cast is held beside its origin, not
+  in it**
+
+  `def g[o: Origin, //](ref[ImmOrigin(o)] b: Int) -> Int` over a mutable `x`
+  runs, where the pin rejects `g(x)`: "value passed to 'b' cannot be converted
+  from 'Int' to ref 'Int'".
+  - Cause: `Checker::lower_ref_clause` (`checker/origins/clause.rs`) types the
+    argument over `o` itself, with the cast's `mut` as the reference's
+    mutability, so the call infers `o` from it. Upstream's origin is the cast
+    (`#lit.origin.mutcast`), over which nothing infers `o`.
+  - Lever: give the clause `Origin::mut_cast`, and let a cast through
+    `OwnBinders::origin` (`traits_support.rs`), `CallReferences::is_self_rooted`
+    (`origins/references.rs`), and `instantiate_bound_origin`.
+  - `Checker::check_reference_operand` (`origins/solve.rs`) then needs no test
+    of the clause's own mutability.
+  - Found while landing R3765 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3771 A `ref` clause that calls a method is matched by its shape, not
+  typed as an expression**
+
+  `Checker::delegated_call_origin` (`checker/origins/binders.rs`) reads a clause
+  such as `ref[self.items.at()]` from the callee's one `ref`-returning overload
+  and refuses any other. Upstream's `processRefOriginSpecifier` emits the
+  operand as any expression and takes the origin of the reference it is.
+  - Probe: a clause over a method with two `ref`-returning overloads.
+  - Probe: a clause over a free function's call, `ref[pick(a)]`, which is
+    "origin clauses must name origins or parameter places".
+  - Lever: declare the arguments typed so far where `infer` reads names, and
+    infer the operand there. `Checker::clause_place` already reads a local of
+    the function around the signature so.
+  - Found while landing R3765 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3772 A body cannot dereference a pointer over an interior its own
+  parameter tags**
+
+  `return p.unsafe_origin_cast[o._get_owned_interior[n]]()[]` over
+  `n: StringLiteral` is rejected ("interior origin name must be a string
+  literal, it cannot be parametric when used"), where the pin runs it and
+  prints 1.
+  - Cause: `reject_parametric_interior` (`checker/call_inference.rs`) refuses
+    every call whose result names such an interior. Upstream's
+    `checkInteriorOriginName` (`CheckLifetimes.cpp`) refuses only an interior
+    the body tracks, once it is used.
+  - Lever: move the rule to `check-lifetimes`, over the interiors it tracks.
+  - Probe: the same body in a method over the struct's tag, `Self.tag`.
+  - Found while landing R3765 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R1299 `origin_of` over origin values is rejected**
 
   Problem: `-> ref[origin_of(Self.origin, self_origin).unsafe_mut_cast[
@@ -4029,7 +4083,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     Int: return x` checks, and its call then fails in the VM ("stale
     reference to frame").
   - The return check compares the returned place against the declared
-    origin, never the declared mutability (`RefSig::mutability`).
+    origin, never the declared mutability (`ReturnRefContract::result`).
   - Probe: both functions above, each printing `h(x)` or `k(x)` from
     `main`.
   - Depends on nothing.
@@ -13983,27 +14037,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3765 A `ref` clause is lowered to a `SigOrigin` before it is an
-  `Origin`**
-
-  `lower_ref_sig` (`checker/origins/sig.rs`) makes a clause a `RefSig`, and
-  `Checker::reference_types` then rewrites it as the `!lit.ref` type the
-  signature holds. Upstream's clause is an origin from the start.
-  - Lever: lower the clause to an `Origin`, each argument it names as that
-    argument's implicit origin or binder, and delete
-    `ReferenceScope::origin`.
-  - A lowered signature's clauses are `LoweredClauses` (`origins/sig.rs`).
-  - A body's return check (`ReturnRefContract`) then compares `Origin`s too, and
-    so does a clause delegating to a callee's `ref` result. The two are the
-    readers of `CallReferences::result_contract` (`origins/references.rs`),
-    which this deletes.
-  - Probe: an interior tag or an element index names its binder by position
-    (`ProjectionOperand::Binder`), where upstream's operand is the parameter
-    itself. This drops that variant.
-  - Found while landing R589 (2026-12-28).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3766 A transfer effect, an access contract, and a view result name
   their origins by argument slot**
 
@@ -14014,10 +14047,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`crates/mojito-types/src/origin.rs`), `ViewReturnOrigin::sig`
     (`checker.rs`), and their readers `origins/transfer.rs` and
     `origins/accesses.rs`.
+  - A view result's slot is lowered as a clause is, to an `Origin`, then
+    rewritten by position (`view_slot_origin`, `origins/sig.rs`).
   - Done when `SigOrigin` and `RefSig` are deleted.
   - The package holds the first two, so its format changes.
   - Found while landing R589 (2026-12-28).
-  - Depends on R3765 (no clause is lowered to one).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3767 A bound receiver's origin is `Origin::SelfParam`, not the
@@ -14028,7 +14063,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: a clause's `self` in a function type (`def (ref[self.x] Int)`
     inside a method).
   - Probe: a bound receiver's pointer, and the type of a call through it.
-  - Lever: `ReferenceScope::origin` gives a function type inside a method the
+  - Probe: `def inner(ref[self.k] a: Int)` nested in a method, called as
+    `inner(self.k)`, is "operand origin 'origin_of(self.k)' doesn't match
+    expected origin 'origin_of(self.k)'", where the pin runs it.
+  - Lever: `Checker::clause_place` (`origins/clause.rs`) gives a function type
+    inside a method the
     receiver origin at its depth, `Origin::Implicit { depth: 1, .. }`, and
     `rebase_self_origin`'s callers substitute that one.
   - Done when `Origin::SelfParam` is deleted.

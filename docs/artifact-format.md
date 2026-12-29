@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <6, 0>]
+  [mojito_artifact_version: mojito.artifact_version <7, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -28,9 +28,10 @@ where 3 types them `!lit.ref<T, *[0,k]>` over the signature's implicit origins,
 major 3 typed a declaration's `ref` result by its value, where 4 types it
 `!lit.ref<T, o>`, major 4 typed a function type's by-address arguments and
 `ref` result by their values, beside contracts naming argument slots, where 5
-types them as a declaration's, and major 5 typed a memory-only `var` or
-`deinit` argument by its value, where 6 types it over its implicit origin. A
-reader refuses a module without the attribute
+types them as a declaration's, major 5 typed a memory-only `var` or `deinit`
+argument by its value, where 6 types it over its implicit origin, and major 6
+could name an interior tag or an element index by its parameter's position,
+where 7 names the parameter itself. A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito
 import-mojo` print and the pass goldens under `tests/dialect_passes` hold.

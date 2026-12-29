@@ -896,7 +896,7 @@ impl Checker<'_> {
                     .get(method)?
                     .iter()
                     .find(|signature| signature.returns_reference)?;
-                let references = signature.references();
+                let references = signature.references_at(info.params.decls(), arguments);
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
                 // (`ref[origin_of(self)._get_owned_interior["element"]]`)
@@ -919,7 +919,7 @@ impl Checker<'_> {
                 // recorded binder correspondences, then fall back to the
                 // unambiguous single-binder case the signature resolver uses
                 // for any binder the record leaves unmapped (the same
-                // map-then-fallback chain as `map_delegated_sig_origin`).
+                // map-then-fallback chain as `map_delegated_origin`).
                 let map = self
                     .delegated_receiver_binder_map(object)
                     .unwrap_or_default();
@@ -984,9 +984,9 @@ impl Checker<'_> {
     pub(in crate::checker) fn returned_pointer_subscript_origin(
         &self,
         expr: &Expr,
-        self_place: Option<&mojito_types::origin::OriginPlace>,
+        receiver: Option<mojito_types::origin::OwnerId>,
     ) -> Option<mojito_types::origin::Origin> {
-        use mojito_types::origin::Origin;
+        use mojito_types::origin::{Origin, OriginPlace};
         fn designates_storage(origin: &Origin) -> bool {
             match origin {
                 Origin::Place(_) | Origin::Untracked { .. } => true,
@@ -998,11 +998,14 @@ impl Checker<'_> {
             }
         }
         if let Some(spelled) = self.spelled_construction(expr) {
-            return self.returned_pointer_subscript_origin(&spelled, self_place);
+            return self.returned_pointer_subscript_origin(&spelled, receiver);
         }
         let origin = self.pointer_subscript_reference(expr)?.origin;
-        let origin = match self_place {
-            Some(place) => super::subst::rebase_self_origin(&origin, &Origin::Place(place.clone())),
+        let origin = match receiver {
+            Some(root) => {
+                let path = Vec::new();
+                rebase_self_origin(&origin, &Origin::Place(OriginPlace { root, path }))
+            }
             None => origin,
         };
         designates_storage(&origin).then_some(origin)
@@ -1141,68 +1144,6 @@ impl Checker<'_> {
                 (!retained.is_empty()).then(|| mojito_types::origin::Origin::union(retained))
             };
         substitute_origin_params(origin, &concrete)
-    }
-
-    /// Lower a reference-signature origin clause, first resolving upstream's
-    /// expression-origin spelling `ref [recv.method().field...]` — a delegated
-    /// ref-returning call projection — into the existing `SigOrigin` forms.
-    /// Non-delegated clauses fall through to the pure `lower_ref_sig`.
-    ///
-    /// Supported delegated subset (each violation is a contextual error): a
-    /// single origin member; a zero-argument callee method; a receiver path
-    /// rooted at `self` or a parameter through struct fields; a callee whose
-    /// explicit (non-`Infer`) ref-return contract is already registered.
-    /// Trailing field projections (`.key`) stay within the delegated call's
-    /// returned region and are dropped from the origin identity, exactly as
-    /// `returned_reference_parameter_origin` documents for projections
-    /// through a reference value.
-    ///
-    /// `collector` is the callable's `read` heterogeneous collector
-    /// ([`super::sig::pack_collector`]): a member naming its pack origin
-    /// (`args.origin`, `type_of(args).origin`) is the callable's implicit
-    /// pack binder, which each call binds to its collected arguments.
-    pub(in crate::checker) fn lower_ref_sig_resolved(
-        &self,
-        spec: &mojito_ast::ast::OriginSpec,
-        decls: &[ParamDecl],
-        params: &[&FnParam],
-        struct_params: usize,
-        collector: Option<&str>,
-    ) -> Result<mojito_types::origin::RefSig, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, OriginParamId, RefSig, SigOrigin};
-        let (origins, address_space) = super::sig::split_ref_clause(spec, decls, self)?;
-        let (pack, rest): (Vec<&Expr>, Vec<&Expr>) = origins.iter().partition(|member| {
-            collector.is_some_and(|collector| super::sig::names_pack_origin(member, collector))
-        });
-        if !pack.is_empty() {
-            // The pack origin is `Origin[mut=False]` for a `read` collector,
-            // so the reference it joins is immutable.
-            let pack = SigOrigin::Bound(Origin::Param(OriginParamId::pack_binder()));
-            let origin = if rest.is_empty() {
-                pack
-            } else {
-                let rest: mojito_ast::ast::OriginSpec = rest.into_iter().cloned().collect();
-                SigOrigin::union(vec![
-                    pack,
-                    self.lower_ref_sig_resolved(&rest, decls, params, struct_params, None)?
-                        .origin,
-                ])
-            };
-            return Ok(RefSig {
-                origin,
-                mutability: Mutability::Immutable,
-                address_space,
-            });
-        }
-        if let [member] = &*origins
-            && let Some(resolved) = self.delegated_call_ref_sig(member, decls, params)?
-        {
-            return Ok(RefSig {
-                address_space,
-                ..resolved
-            });
-        }
-        lower_ref_sig(spec, decls, params, struct_params, self)
     }
 
     /// The immutable borrow of the temporary a compile-time value (a value
@@ -1371,14 +1312,12 @@ impl Checker<'_> {
         let applied = inferred.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
         let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(name, target)?;
-        let declared = self
-            .structs
-            .get(name)?
-            .methods
-            .get(method)?
-            .iter()
-            .find(|signature| signature.overload.as_deref() == qualifier)?
-            .references();
+        let info = self.structs.get(name)?;
+        let signature = (info.methods.get(method)?.iter())
+            .find(|signature| signature.overload.as_deref() == qualifier)?;
+        let applied = self.held_type(inferred).ok()?;
+        let (_, arguments) = applied.kind().as_non_pointer_struct()?;
+        let declared = signature.references_at(info.params.decls(), arguments);
         if !declared.result_is_self_rooted() {
             return None;
         }

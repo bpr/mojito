@@ -5873,8 +5873,8 @@ fn explicitly_specializes_callable_origin_values() {
         "{declaration}def main():\n    var value = 40\n    var other = 2\n    var function = borrow[origin_of(value)]\n    ref result = function(other)\n"
     ));
     assert!(
-        matches!(error, TypeError::TypeMismatch { ref context, .. }
-            if context == "call through an origin-specialized function value"),
+        matches!(error, TypeError::BadCall { ref reason, .. }
+            if reason.contains("doesn't match expected origin 'origin_of(value)'")),
         "got {error:?}"
     );
 }
@@ -8615,7 +8615,10 @@ fn origin_cast_from_is_rejected() {
     let TypeError::Unsupported(message) = err(src) else {
         panic!("expected the cast to name no origin");
     };
-    assert!(message.contains("invalid origin place"), "{message}");
+    assert!(
+        message.contains("origin clauses must name origins or parameter places"),
+        "{message}"
+    );
 }
 
 #[test]

@@ -609,10 +609,8 @@ fn segment_term(segment: &OriginSeg) -> Part {
         OriginSeg::AnyIndex => form(1, []),
         OriginSeg::Element(ElementIndex::Known(value)) => form(2, [form(0, [number(*value)])]),
         OriginSeg::Element(ElementIndex::Expr(expr)) => form(2, [form(1, [param(expr)])]),
-        OriginSeg::Element(ElementIndex::Binder(slot)) => form(2, [form(2, [index(*slot)])]),
         OriginSeg::Interior(ProjectionOperand::Known(tag)) => form(3, [form(0, [text(tag)])]),
         OriginSeg::Interior(ProjectionOperand::Expr(expr)) => form(3, [form(1, [param(expr)])]),
-        OriginSeg::Interior(ProjectionOperand::Binder(slot)) => form(3, [form(2, [index(*slot)])]),
         OriginSeg::Subtree => form(4, []),
     }
 }

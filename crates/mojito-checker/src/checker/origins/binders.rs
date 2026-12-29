@@ -7,8 +7,6 @@ use mojito_dialect::lit::origin::{OriginPayload, uncast};
 use mojito_types::types::{LitOriginMut, nominal_parts};
 
 impl Checker<'_> {
-    /// See [`Checker::lower_ref_sig_resolved`]. `Ok(None)` when `member` is
-    /// not a delegated-call projection at all.
     /// The composed origin-binder correspondence along a `self`-rooted field
     /// path: for each origin parameter of the FINAL field's struct, the
     /// enclosing origin-parameter index the chained field applications bound
@@ -53,71 +51,62 @@ impl Checker<'_> {
         current
     }
 
-    pub(super) fn delegated_call_ref_sig(
+    /// The origin of upstream's expression-origin clause operand
+    /// `recv.method().field...`, a projection of the reference a method call
+    /// returns, and how mutable it is: that of the callee's `ref` result, its
+    /// `self` the receiver path and its struct's origin parameters what the
+    /// receiver binds them to. `Ok(None)` for any other operand.
+    ///
+    /// The receiver path roots at `self` or an argument, through struct
+    /// fields, and the method has one declared overload returning a `ref`.
+    /// Trailing field projections (`.key`) stay within the region the call
+    /// returns, as `returned_reference_parameter_origin` documents for
+    /// projections through a reference value. The call's arguments are
+    /// checked at each call site.
+    pub(super) fn delegated_call_origin(
         &self,
-        member: &Expr,
-        decls: &[ParamDecl],
-        params: &[&FnParam],
-    ) -> Result<Option<mojito_types::origin::RefSig>, TypeError> {
-        use mojito_types::origin::{Mutability, OriginSeg, RefSig, SigOrigin};
+        operand: &Expr,
+        scope: &ClauseScope<'_>,
+    ) -> Result<
+        Option<(
+            mojito_types::origin::Origin,
+            mojito_types::origin::Mutability,
+        )>,
+        TypeError,
+    > {
+        use mojito_types::origin::{Mutability, Origin, OriginSeg};
 
         // Strip trailing field projections down to the delegated call.
-        let mut expr = member;
+        let mut expr = operand;
         while let ExprKind::Member { object, .. } = &expr.kind {
             expr = object;
         }
-        let ExprKind::MethodCall {
-            object,
-            method,
-            args,
-            kwargs,
-        } = &expr.kind
-        else {
+        let ExprKind::MethodCall { object, method, .. } = &expr.kind else {
             return Ok(None);
         };
-        // Argument-taking delegated callees are legal (pin-attested): the
-        // clause's origin depends only on the receiver walk, and the call's
-        // arguments are checked at each call site as usual.
-        let _ = (args, kwargs);
-        // The receiver path: `self` or a parameter, projected through fields.
-        let mut segs: Vec<OriginSeg> = Vec::new();
+        // The receiver path: `self` or an argument, projected through fields.
+        let mut fields = Vec::new();
         let mut root = object.as_ref();
         while let ExprKind::Member { object, field } = &root.kind {
-            segs.push(OriginSeg::Field(field.clone()));
+            fields.push(field);
             root = object;
         }
-        segs.reverse();
-        let (base, mut receiver_ty) = match &root.kind {
-            ExprKind::Identifier(name) if name == "self" => {
-                let Some(self_ty) = self.self_type().cloned() else {
-                    return Err(TypeError::Unsupported(
-                        "a delegated-call origin expression requires a 'self' receiver in scope"
-                            .to_string(),
-                    ));
-                };
-                (SigOrigin::Self_, self_ty)
-            }
-            ExprKind::Identifier(name) => {
-                let Some(index) = params.iter().position(|param| &param.name == name) else {
-                    return Ok(None);
-                };
-                (
-                    SigOrigin::Param(index),
-                    self.held_type(self.ty_from_anno(&params[index].ty)?)?,
-                )
-            }
-            _ => {
-                return Err(TypeError::Unsupported(
-                    "a delegated-call origin expression must root at 'self' or a parameter"
-                        .to_string(),
-                ));
-            }
+        fields.reverse();
+        let Some(name) = root.identifier() else {
+            return Err(TypeError::Unsupported(
+                "a delegated-call origin expression must root at 'self' or a parameter".to_string(),
+            ));
+        };
+        let (declared, base, _) = scope
+            .argument_at(name)
+            .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))??;
+        let mut receiver_ty = if name == "self" {
+            self.self_type().unwrap_or(declared).clone()
+        } else {
+            declared.clone()
         };
         // Walk the receiver's fields to the delegating struct type.
-        for seg in &segs {
-            let OriginSeg::Field(field) = seg else {
-                unreachable!("receiver path collects field segments only");
-            };
+        for field in &fields {
             let Some((name, arguments)) = receiver_ty.kind().as_non_pointer_struct() else {
                 return Err(TypeError::Unsupported(format!(
                     "delegated-call origin receiver field '{field}' projects a non-struct type"
@@ -126,11 +115,12 @@ impl Checker<'_> {
             let Some(info) = self.structs.get(name) else {
                 return Err(TypeError::UndefinedVariable(name.to_string()));
             };
-            let Some((_, field_ty)) = info.fields.iter().find(|(candidate, _)| candidate == field)
+            let Some((_, field_ty)) =
+                (info.fields.iter()).find(|(candidate, _)| candidate == *field)
             else {
                 return Err(TypeError::NoSuchField {
                     object_type: name.to_string(),
-                    field: field.clone(),
+                    field: (*field).clone(),
                 });
             };
             receiver_ty = self.held_type(self.substitute_at(field_ty.handle(), info, arguments))?;
@@ -155,14 +145,14 @@ impl Checker<'_> {
                  already be declared)"
             )));
         };
-        let references = callee.references();
-        let callee_ref = &references.result_contract().expect("filtered above");
-        let parameter_rooted = matches!(base, SigOrigin::Param(_));
-        let receiver = if segs.is_empty() {
-            base
-        } else {
-            SigOrigin::Projected(Box::new(base), segs)
-        };
+        let result = callee
+            .references_at(info.params.decls(), receiver_args)
+            .receiver_result()
+            .expect("filtered above");
+        let path: Vec<OriginSeg> = (fields.iter())
+            .map(|field| OriginSeg::Field((*field).clone()))
+            .collect();
+        let receiver = base.reprojected(&path);
         // Origin arguments are validated then erased from struct type
         // identity, so the receiver's type args usually cannot name the
         // binding. The adapter pattern's unambiguous case remains resolvable:
@@ -173,20 +163,15 @@ impl Checker<'_> {
             .origin_decls()
             .filter(|(_, decl)| !is_origin_set(decl))
             .count();
-        let mut caller_binders = decls.iter().filter_map(|decl| match decl {
+        let mut caller_binders = scope.decls().iter().filter_map(|decl| match decl {
             ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => Some(*origin),
             _ => None,
         });
         let caller_binder = match (caller_binders.next(), caller_binders.next()) {
-            (Some(origin), None) if callee_origin_binders == 1 => {
-                Some(mojito_types::origin::Origin::Param(origin))
-            }
+            (Some(origin), None) if callee_origin_binders == 1 => Some(Origin::Param(origin)),
             _ => None,
         };
-        let correspondences = self
-            .delegated_receiver_binder_map(object)
-            .unwrap_or_default();
-        // A receiver rooted at a bare carrier PARAMETER (`ref[c.current().key]`
+        // A receiver rooted at a bare carrier argument (`ref[c.current().key]`
         // with `c: EntryCursor`) has no binder record and no enclosing binder
         // of its own to name the callee's: the returned reference is declared
         // to borrow the carrier itself. The carrier's construction-time loans
@@ -194,28 +179,29 @@ impl Checker<'_> {
         // a conservative encoding of upstream's exact origin (Mojito
         // additionally rejects mutating the carrier while the reference
         // lives).
-        let receiver_fallback = parameter_rooted.then_some(&receiver);
-        let receiver_tail = info.instance_origin_bindings(receiver_args);
-        let origin = map_delegated_sig_origin(
-            &callee_ref.origin,
-            &receiver_tail,
-            &receiver,
-            &correspondences,
-            caller_binder.as_ref(),
-            receiver_fallback,
+        let fallback = caller_binder.or_else(|| (name != "self").then(|| receiver.clone()));
+        let origin = super::map_delegated_origin(
+            &result.origin,
+            &super::DelegatedReceiver {
+                origin: &receiver,
+                arguments: &info.instance_origin_bindings(receiver_args),
+                correspondences: &self
+                    .delegated_receiver_binder_map(object)
+                    .unwrap_or_default(),
+                fallback: fallback.as_ref(),
+            },
         )?;
-        let mutability = match &callee_ref.mutability {
+        let mutability = match &result.mutability {
             Mutability::Param(binder) => (info.params.decls().iter())
                 .position(|decl| *decl.id() == binder.id)
                 .and_then(|index| receiver_args.get(index)?.as_bool())
-                .map_or_else(Mutability::unsolved, Mutability::of),
-            decided => decided.clone(),
-        };
-        Ok(Some(RefSig {
-            origin,
-            mutability,
-            address_space: callee_ref.address_space.clone(),
-        }))
+                .map(Mutability::of),
+            decided => Some(decided.clone()),
+        }
+        .filter(|mutability| !mutability.is_unsolved())
+        .or_else(|| self.clause_origin_mutability(&origin, scope))
+        .unwrap_or_else(Mutability::unsolved);
+        Ok(Some((origin, mutability)))
     }
 
     /// Whether `origin` is rooted only in storage that is writable at this
@@ -444,7 +430,6 @@ impl Checker<'_> {
                         .ok()
                         .map(OriginSeg::Interior)
                 }
-                OriginSeg::Interior(InteriorTag::Binder(_)) => None,
                 segment => Some(segment),
             })
             .collect::<Option<Vec<_>>>()?;

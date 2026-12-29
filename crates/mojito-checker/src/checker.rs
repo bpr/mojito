@@ -1941,104 +1941,6 @@ impl<'c> Checker<'c> {
         }))
     }
 
-    /// Lower a callable annotation's origin contract. Declaration contracts
-    /// normally refer to their own parameters and use `lower_ref_sig`; a
-    /// contextual function-value type may additionally bind `origin_of(local)`
-    /// directly to the checked local owner.
-    fn lower_callable_ref_sig(
-        &self,
-        spec: &mojito_ast::ast::OriginSpec,
-        decls: &[ParamDecl],
-        params: &[&FnParam],
-    ) -> Result<mojito_types::origin::RefSig, TypeError> {
-        use mojito_types::origin::{Mutability, RefSig, SigOrigin};
-
-        if let Ok(signature) = lower_ref_sig(spec, decls, params, 0, self) {
-            return Ok(signature);
-        }
-        let (spec, address_space) = origins::split_ref_clause(spec, decls, self)?;
-        let mut members = Vec::new();
-        let mut bound_mutability = Vec::new();
-        for expression in spec.iter() {
-            match &expression.kind {
-                ExprKind::Call {
-                    name,
-                    args,
-                    kwargs,
-                    param_args,
-                } if name == "origin_of" && kwargs.is_empty() && param_args.is_empty() => {
-                    if args.is_empty() {
-                        return Err(TypeError::Unsupported(
-                            "origin_of requires at least one place".to_string(),
-                        ));
-                    }
-                    for argument in args {
-                        let (root, path) = place_path(argument).ok_or_else(|| {
-                            TypeError::Unsupported("origin_of requires places".to_string())
-                        })?;
-                        if root == "self" {
-                            members.push(project_sig_origin(SigOrigin::Self_, &path));
-                        } else if let Some(index) =
-                            params.iter().position(|parameter| parameter.name == root)
-                        {
-                            members.push(project_sig_origin(SigOrigin::Param(index), &path));
-                        } else {
-                            let actual = self.reference_actual(argument)?;
-                            bound_mutability.push(actual.mutability);
-                            members.push(SigOrigin::Bound(actual.origin));
-                        }
-                    }
-                }
-                _ => members.push(lower_sig_origin_expression(
-                    expression, decls, params, 0, self,
-                )?),
-            }
-        }
-        let origin = match members.as_slice() {
-            [] => SigOrigin::Infer,
-            [single] => single.clone(),
-            _ => SigOrigin::union(members),
-        };
-        let mutability = if bound_mutability.is_empty() {
-            Mutability::unsolved()
-        } else if bound_mutability
-            .iter()
-            .all(|mutability| *mutability == Mutability::Immutable)
-        {
-            Mutability::Immutable
-        } else {
-            Mutability::Mutable
-        };
-        Ok(RefSig {
-            origin,
-            mutability,
-            address_space,
-        })
-    }
-
-    fn lower_callable_ref_param_sigs(
-        &self,
-        decls: &[ParamDecl],
-        params: &[&FnParam],
-    ) -> Result<Vec<Option<mojito_types::origin::RefSig>>, TypeError> {
-        params
-            .iter()
-            .map(|parameter| {
-                if parameter.convention != Some(ArgConvention::Ref) {
-                    return Ok(None);
-                }
-                match &parameter.origin {
-                    Some(spec) => self.lower_callable_ref_sig(spec, decls, params).map(Some),
-                    None => Ok(Some(mojito_types::origin::RefSig {
-                        origin: mojito_types::origin::SigOrigin::Infer,
-                        mutability: mojito_types::origin::Mutability::unsolved(),
-                        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                    })),
-                }
-            })
-            .collect()
-    }
-
     /// Contextually instantiate a generic function value when a monomorphic
     /// callable type supplies all of its type information. Runtime execution is
     /// still type-erased; this produces the checked callable view used by the
@@ -3849,6 +3751,15 @@ impl MethodSig {
         origins::CallReferences::of_method(self, &|_| true, &|_| None)
     }
 
+    /// [`Self::references`] of a receiver whose struct declares `decls` and
+    /// is applied to `arguments`, each of the struct's value parameters
+    /// their origins read bound to its argument.
+    fn references_at(&self, decls: &[ParamDecl], arguments: &[TyArg]) -> origins::CallReferences {
+        let mut operands = mojito_types::param_expr::ParamBindings::new();
+        operands.bind_value_arguments(decls, arguments);
+        self.references().with_operands(&operands)
+    }
+
     /// The type of the regular argument at `index` when it is a `ref` one.
     fn ref_clause(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
         self.ref_argument(index)
@@ -5333,11 +5244,31 @@ impl<'a> MethodCallArguments<'a> {
     }
 }
 
-type ReturnRefContract = (
-    mojito_types::origin::RefSig,
-    Vec<mojito_types::origin::OwnerId>,
-    Option<mojito_types::origin::OriginPlace>,
-);
+/// What a body's `return`s are judged by when it returns a `ref`
+/// ([`origins::CallReferences::body_result`]).
+struct ReturnRefContract {
+    /// The signature's `ref` result, its origin in the body's own places.
+    result: mojito_types::origin::RefTy,
+    /// The body's regular arguments, in order.
+    parameters: Vec<mojito_types::origin::OwnerId>,
+    receiver: Option<mojito_types::origin::OwnerId>,
+}
+
+impl ReturnRefContract {
+    /// The one of a body returning `references`' result, its arguments bound
+    /// at `parameters` and `receiver`. `None` for a body returning a value.
+    fn of(
+        references: &origins::CallReferences,
+        parameters: Vec<mojito_types::origin::OwnerId>,
+        receiver: Option<mojito_types::origin::OwnerId>,
+    ) -> Option<Self> {
+        Some(Self {
+            result: references.body_result(&parameters, receiver)?,
+            parameters,
+            receiver,
+        })
+    }
+}
 
 #[derive(Clone)]
 struct CapturePolicy {
@@ -5484,17 +5415,20 @@ impl MethodInstantiation {
 
     /// The `ref` types of `sig` with the origins its bracket bound
     /// (`t.first[origin_of(s)]()`), then those the call solved, put in them,
-    /// and each interior tag naming one of the method's own binders bound to
-    /// the tag the call bound it to. A type counts the binders of
-    /// `enclosing`, its struct's list, before the method's own
-    /// ([`origins::lower_sig_interior_tag`]).
+    /// and each value parameter their origins read bound to what the call
+    /// bound it to, one of the struct's as its instance `receiver` does: the
+    /// struct's declared list and the instance's arguments.
     fn references(
         &self,
         checker: &Checker,
         sig: &MethodSig,
-        enclosing: &[ParamDecl],
+        receiver: Option<(&[ParamDecl], &[TyArg])>,
     ) -> origins::CallReferences {
-        let offset = enclosing.iter().filter(|decl| !decl.is_pack_list()).count();
+        let mut operands = mojito_types::param_expr::ParamBindings::new();
+        if let Some((decls, arguments)) = receiver {
+            operands.bind_value_arguments(decls, arguments);
+        }
+        operands.bind_value_arguments(sig.declared.decls(), &self.declared);
         let bracket = |id| {
             (self.bracket_origins.get(&id)).map(|origin| origins::OriginOperand {
                 origin: origin.clone(),
@@ -5504,16 +5438,7 @@ impl MethodInstantiation {
         let open = |id| !self.bracket_origins.contains_key(&id);
         origins::CallReferences::of_method(sig, &open, &bracket)
             .binding(&|id| self.origin_bindings.as_ref()?.operand(id, checker))
-            .map(&|mut reference| {
-                origins::bind_origin_operands(&mut reference.origin, &|index| {
-                    origins::declared_projection_operand(
-                        sig.declared.decls(),
-                        &self.declared,
-                        index.checked_sub(offset)?,
-                    )
-                });
-                reference
-            })
+            .with_operands(&operands)
     }
 
     /// `contract`, the accesses the method declares, with the binders of

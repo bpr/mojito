@@ -412,7 +412,8 @@ impl Checker<'_> {
                 Err(error) if single_candidate => return Err(error),
                 Err(_) => continue,
             };
-            let references = instantiated.references(self, sig, info.params.decls());
+            let references =
+                instantiated.references(self, sig, Some((info.params.decls(), &instance)));
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),

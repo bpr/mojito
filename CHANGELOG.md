@@ -14,6 +14,22 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A `ref` clause is lowered once, to the origin it names (R3765), as upstream's
+  `processRefOriginSpecifier` does, where it was first a contract naming argument
+  positions. An interior tag or element index in it is the parameter it names, so
+  the artifact format is 7. As at the pin:
+  - a clause casts the origin of another argument
+    (`assets/ok/ref_clause_cast_names_argument.mojo`), names a local of the
+    enclosing function (`ref_clause_names_enclosing_local.mojo`), and tags an
+    interior by its struct's parameter (`interior_tag_struct_parameter.mojo`);
+  - a clause that names an argument declared after it
+    (`assets/type_error/ref_clause_names_later_argument.mojo`,
+    `ref_clause_cycle.mojo`), `-> ref[_] T` (`ref_result_infers_origin.mojo`), a
+    struct's tag spelled without `Self.`
+    (`interior_tag_unqualified_struct_parameter.mojo`), and a write through a
+    result over a union with an immutable binder
+    (`ref_result_union_immutable_binder.mojo`) are refused.
+
 - A call puts its operands' origins in the callee's `!lit.ref` types (R3764), as
   upstream's `substituteImplicitOriginsIntoValues` does, instead of solving
   contracts that named argument slots. A memory-only `var` or `deinit` argument is

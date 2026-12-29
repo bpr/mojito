@@ -677,12 +677,6 @@ impl Checker<'_> {
             ));
         }
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
-        super::origins::validate_origin_signature(
-            &declared,
-            &m.params,
-            m.self_origin.as_ref(),
-            self,
-        )?;
         let regular: Vec<_> = m
             .params
             .iter()
@@ -738,119 +732,94 @@ impl Checker<'_> {
                     "'where' clauses on trait methods are not supported".to_string(),
                 ));
             }
+            this.check_result_origins(
+                m.ret.as_ref(),
+                m.ret_reference.as_ref(),
+                &m.params,
+                &all_types,
+                Some((m.self_convention, &Ty::self_type())),
+            )?;
+            let collectors = Collectors::of(&m.params, m.keyword_only, &all_types);
+            if let Some(index) = m
+                .params
+                .iter()
+                .position(|param| param.kind == mojito_ast::ast::ParamKind::KwVariadic)
+            {
+                this.kwargs_collector_ty(
+                    all_types[index].clone(),
+                    &format!("trait method '{}.{}' keyword collector", name, m.name),
+                )?;
+            }
             // The `ref` clauses read the method's value binders
             // (`ref[_, a] self`), in scope only here.
-            let ref_return = m
-                .ret_reference
-                .as_ref()
-                .map(|origin| lower_ref_sig(origin, &declared, &regular_params, 0, this))
-                .transpose()?;
-            let ref_params = lower_ref_param_sigs(&declared, &regular_params, 0, this)?;
-            let self_ref = lower_ref_convention_sig(
-                m.self_convention,
-                m.self_origin.as_ref(),
-                &declared,
-                &regular_params,
-                0,
-                this,
-            )?;
+            let clauses = SignatureClauses {
+                receiver: m.self_origin.as_ref(),
+                params: &m.params,
+                result: m.ret_reference.as_ref(),
+                decls: &this.enclosing_param_decls,
+                struct_params: 0,
+            };
             let view_return = this.view_return_origins(
                 value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
-                &declared,
-                &regular_params,
-                0,
+                &clauses,
                 m.self_convention,
-                self_ref.as_ref(),
             );
-            Ok((
-                (defaults, default_solves),
-                all_types,
-                ret,
+            let sig = MethodSig {
+                declared: this.table_params(declared)?,
+                availability: Vec::new(),
+                has_self: true,
+                arguments: this
+                    .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
+                names: regular
+                    .iter()
+                    .map(|(_, param)| param.name.clone())
+                    .collect(),
+                required: required_mask(&regular_params, collectors.keyword_only)?,
+                defaults: regular
+                    .iter()
+                    .map(|(index, _)| defaults[*index].clone())
+                    .collect(),
+                default_solves: default_solves
+                    .into_iter()
+                    .map(|solved| this.table_option(solved))
+                    .collect::<Result<_, _>>()?,
+                variadic: this.table_option(collectors.variadic)?,
+                variadic_index: collectors.variadic_index,
+                variadic_convention: collectors.variadic_convention,
+                variadic_name: collectors.variadic_name,
+                kw_variadic: this.table_option(collectors.kw_variadic)?,
+                positional_only: m.positional_only,
+                keyword_only: collectors.keyword_only,
+                conventions: regular.iter().map(|(_, param)| param.convention).collect(),
+                result: ret,
+                returns_reference: false,
+                implicit_origins: 0,
+                raises: error
+                    .as_ref()
+                    .is_some_and(|ty| !ty.handle().isa::<NeverType>(this.ctx)),
                 error,
-                (
-                    LoweredClauses {
-                        receiver: self_ref,
-                        params: ref_params,
-                        result: ref_return,
-                    },
-                    view_return,
+                self_convention: m.self_convention,
+                refined_self: None,
+                custom_self: None,
+                receiver_ref: None,
+                view_return_interior: view_return_interior_tags(
+                    value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
+                    this,
                 ),
-            ))
+                view_return,
+                implicit: false,
+                synthesized_default: false,
+                accesses: mojito_types::origin::AccessContract::default(),
+                overload: None,
+                generated: false,
+            };
+            let sig = this.with_reference_types(sig, &clauses, &Ty::self_type())?;
+            Ok((sig, all_types))
         });
         self.pop_param_scope();
         self.enclosing_type_params = saved_type_params;
         self.enclosing_param_decls = saved_decls;
-        let ((defaults, default_solves), all_types, ret, error, (contracts, view_return)) =
-            signature?;
-        self.check_result_origins(
-            m.ret.as_ref(),
-            m.ret_reference.as_ref(),
-            &m.params,
-            &all_types,
-            Some((m.self_convention, &Ty::self_type())),
-        )?;
-        let collectors = Collectors::of(&m.params, m.keyword_only, &all_types);
-        if let Some(index) = m
-            .params
-            .iter()
-            .position(|param| param.kind == mojito_ast::ast::ParamKind::KwVariadic)
-        {
-            self.kwargs_collector_ty(
-                all_types[index].clone(),
-                &format!("trait method '{}.{}' keyword collector", name, m.name),
-            )?;
-        }
-        let sig = MethodSig {
-            declared: self.table_params(declared)?,
-            availability: Vec::new(),
-            has_self: true,
-            arguments: self
-                .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
-            names: regular
-                .iter()
-                .map(|(_, param)| param.name.clone())
-                .collect(),
-            required: required_mask(&regular_params, collectors.keyword_only)?,
-            defaults: regular
-                .iter()
-                .map(|(index, _)| defaults[*index].clone())
-                .collect(),
-            default_solves: default_solves
-                .into_iter()
-                .map(|solved| self.table_option(solved))
-                .collect::<Result<_, _>>()?,
-            variadic: self.table_option(collectors.variadic)?,
-            variadic_index: collectors.variadic_index,
-            variadic_convention: collectors.variadic_convention,
-            variadic_name: collectors.variadic_name,
-            kw_variadic: self.table_option(collectors.kw_variadic)?,
-            positional_only: m.positional_only,
-            keyword_only: collectors.keyword_only,
-            conventions: regular.iter().map(|(_, param)| param.convention).collect(),
-            result: ret,
-            returns_reference: false,
-            implicit_origins: 0,
-            raises: error
-                .as_ref()
-                .is_some_and(|ty| !ty.handle().isa::<NeverType>(self.ctx)),
-            error,
-            self_convention: m.self_convention,
-            refined_self: None,
-            custom_self: None,
-            receiver_ref: None,
-            view_return_interior: view_return_interior_tags(
-                value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
-                self,
-            ),
-            view_return,
-            implicit: false,
-            synthesized_default: false,
-            accesses: mojito_types::origin::AccessContract::default(),
-            overload: None,
-            generated: false,
-        };
-        let sig = self.with_reference_types(sig, &contracts, &[], &Ty::self_type())?;
-        Ok((sig, all_types))
+        signature
     }
 
     /// Register a struct and check its method bodies. A generic struct's type
@@ -1822,33 +1791,22 @@ impl Checker<'_> {
 
     /// Member `sig`, each of its types a value's, declared where `Self` is
     /// `self_ty`, with the arguments it takes by address and its `ref` result
-    /// typed as its `clauses` say ([`Self::reference_types`]), a
-    /// clause naming one of the struct's origin binders alone over it, as
-    /// `binders` gives each regular argument's.
+    /// typed as its `clauses` say ([`Self::reference_types`]).
     pub(super) fn with_reference_types(
         &self,
         sig: MethodSig,
-        clauses: &LoweredClauses,
-        binders: &[Option<(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        )>],
+        clauses: &SignatureClauses<'_>,
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
         let implicit = self.method_implicit_origins(&sig, self_ty)?;
         let self_ty = Ty::self_type();
         let referents: Vec<Ty> = sig.arguments.iter().map(|ty| ty.ty().clone()).collect();
-        let references = self.reference_types(&super::origins::ReferenceContracts {
-            receiver: sig
-                .has_self
-                .then_some((clauses.receiver.as_ref(), &self_ty)),
-            regular: &clauses.params,
-            binders,
-            referents: &referents,
-            result: (clauses.result.as_ref()).map(|result| (result, sig.result.ty())),
-            decls: sig.declared.decls(),
-            implicit,
-        })?;
+        let types = super::origins::ReferentTypes {
+            receiver: sig.has_self.then_some((sig.self_convention, &self_ty)),
+            regular: &referents,
+            result: sig.result.ty(),
+        };
+        let references = self.reference_types(clauses, &types, &implicit)?;
         sig.typed_over(self.ctx, references)
     }
 

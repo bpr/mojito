@@ -331,7 +331,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, sig, info.params.decls());
+            let references = instantiated.references(self, sig, Some((info.params.decls(), targs)));
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
@@ -531,8 +531,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            // A trait requirement's contract counts its own binders alone.
-            let references = instantiated.references(self, &sig, &[]);
+            let references = instantiated.references(self, &sig, None);
             let declared_ret =
                 instantiated.bound_result(self, at_receiver(sig.result_handle(self.ctx)));
             let MethodInstantiation {

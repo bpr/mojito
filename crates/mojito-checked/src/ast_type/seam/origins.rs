@@ -41,7 +41,6 @@ impl Seam<'_> {
         Ok(match index {
             PayloadIndex::Known(index) => ElementIndex::Known(*index),
             PayloadIndex::Expr(key) => ElementIndex::Expr(self.exported_param(*key)?),
-            PayloadIndex::Binder(at) => ElementIndex::Binder(slot(*at)?),
         })
     }
 
@@ -49,7 +48,6 @@ impl Seam<'_> {
         Ok(match tag {
             PayloadTag::Known(tag) => InteriorTag::Known(tag.clone()),
             PayloadTag::Expr(key) => InteriorTag::Expr(self.exported_param(*key)?),
-            PayloadTag::Binder(at) => InteriorTag::Binder(slot(*at)?),
         })
     }
 

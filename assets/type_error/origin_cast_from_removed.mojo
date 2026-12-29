@@ -1,4 +1,4 @@
-# expect: invalid origin place
+# expect: origin clauses must name origins or parameter places
 # `Origin` declares no `cast_from`, so `Origin[mut=False].cast_from[o]` names
 # no origin at the pinned head; the capability cast is spelled `ImmOrigin(o)`.
 struct Cell[m: Bool, //, o: Origin[mut=m]]:

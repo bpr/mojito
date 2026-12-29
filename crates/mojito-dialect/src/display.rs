@@ -712,7 +712,6 @@ impl Display for Source<'_, &PayloadIndex> {
         match self.part {
             PayloadIndex::Known(index) => write!(f, "{index}"),
             PayloadIndex::Expr(key) => write!(f, "{}", self.printer.source(*key)),
-            PayloadIndex::Binder(slot) => write!(f, "param#{slot}"),
         }
     }
 }
@@ -722,7 +721,6 @@ impl Display for Source<'_, &PayloadTag> {
         match self.part {
             PayloadTag::Known(tag) => f.write_str(tag),
             PayloadTag::Expr(key) => write!(f, "{}", self.printer.source(*key)),
-            PayloadTag::Binder(slot) => write!(f, "param#{slot}"),
         }
     }
 }

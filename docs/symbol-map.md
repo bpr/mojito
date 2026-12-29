@@ -1085,13 +1085,12 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `_get_element` (`OriginSeg::Element`, `#lit.origin.element`, an
   `ElementIndex` read and bound as an interior's tag is, both a
   `ProjectionOperand`), and `_subtree`, an interior's tag an `InteriorTag`: a
-  closed string, a `StringLiteral` parameter expression that
+  closed string, or a `StringLiteral` parameter expression that
   `Origin::{any_symbolic_expr, try_map_symbolic_exprs}` rewrite beside a cast's
-  mutability, or, in a contract, the binder's index
-  `origins/sig.rs::lower_sig_interior_tag` lowers and a call binds through
-  `origins/subst.rs::{bind_ref_sig_operands, declared_projection_operand}` and
-  `MethodInstantiation::references`, and a body's return check reads as the
-  body reads the binder (`Checker::body_interior_tags`, `origins/sig.rs`); a
+  mutability, lowered by `ClauseScope::projection_segment` (`origins/clause.rs`)
+  and bound by a call through `origins/subst.rs::bind_origin_operands`
+  (`CallReferences::with_operands`, `MethodSig::references_at`,
+  `MethodInstantiation::references`); a
   call result left at a parametric tag, `Origin::has_parametric_interior`, is
   rejected by `call_inference.rs::reject_parametric_interior`), read by
   `explicit_origin_argument` and, over a pointer's `Origin` and `mut` arguments
@@ -1113,7 +1112,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`named_origins`, `origin_loans::construction_origin_places`);
   `Origin::single_place` is the one representation predicate for a pointer to
   one known place, which the emitter's `origin_bearing_pointer` reads,
-  `lower_ref_sig_resolved`; `origins/sig.rs`'s `check_result_origins` is the
+  `Checker::lower_ref_clause`; `origins/sig.rs`'s `check_result_origins` is the
   one rule for which parameter or receiver a result may name the origin of,
   called once per struct method, trait requirement, and `def` signature), and
   cross-call transfer effects (`abstract_body_origin`,
@@ -4134,7 +4133,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   the slot's convention, parsed by `Parser::parse_result` /
   `Parser::parse_reference_slot` into `ret_reference` (`StmtKind::Def`,
   `Method`, `TraitMethod`, `FunctionTypeExpr`), never a type, and the checker
-  lowers it through `lower_ref_sig_resolved`; a field's is parsed only to
+  lowers it through `Checker::lower_ref_clause`; a field's is parsed only to
   reject it with the pin's words (`REF_FIELD`). The checker reads an
   annotation's shape off the expression, and `emit_expr_type` maps the `None`
   value to the none type in the type context. `Checker::emit_expr_type`,
@@ -4858,19 +4857,18 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `in_def_context`, `statements.rs`; `lower_parameterized_member`,
   `constraints.rs`). Origin signatures read their binders from a classified
   list only, through `origins::origin_decl` and `origin_decl_mutability`
-  (`origins/sig.rs`): `lower_ref_param_sigs`, `lower_ref_sig`,
-  `view_return_origins`, `sig_origin_for_binder`, `lower_sig_origin_expression`
-  and `ref_binding_is_writable` (`origins/subst.rs`), `lower_ref_sig_resolved`
-  and `delegated_call_ref_sig`, `Checker::reference_types` (the `!lit.ref`
-  type of each argument passed by address and of a `ref` result, from a
-  `ReferenceContracts`), the free function `validate_origin_signature`
-  (`origins/interior.rs`, run on the list once it is classified), and
-  `function_signature_type` (`type_resolution.rs`), whose context
-  `lower_anonymous_callable_type` builds. A clause over a callable's own
-  origin binder names the binder (`SigOrigin::Bound(Origin::Param(o))`);
-  `origins::bind_ref_binders` (`origins/subst.rs`,
-  `bind_ref_binders_with_receiver` also over a method's receiver clause) binds
-  one from the `ref` arguments naming it, for a body's return check. A function
+  (`origins/sig.rs`): the clause lowering of `origins/clause.rs`
+  (`Checker::reference_types`, the `!lit.ref` type of each argument passed by
+  address and of a `ref` result, from a declaration's `SignatureClauses` and
+  `ReferentTypes`; `Checker::lower_ref_clause`, one clause as a `RefTy`, whose
+  operand `Checker::clause_operand` reads in a `ClauseScope`; `ImplicitOrigins`),
+  `view_return_origins` (`origins/sig.rs`, over `ClauseScope::of_view_result`),
+  `delegated_call_origin` (`origins/binders.rs`), and `function_signature_type`
+  (`type_resolution.rs`), whose context `lower_anonymous_callable_type` builds. A
+  clause over a callable's own origin binder names the binder
+  (`Origin::Param(o)`), and `CallReferences::body_result` puts the parameters of
+  the `ref` arguments naming it in it, for a body's return check
+  (`ReturnRefContract`, `checker.rs`). A function
   type and a method's signature hold each clause as a `!lit.ref` type, which
   `Checker::bind_bracket_origins` (`generics.rs`) binds as any other and a call
   substitutes its operands into, as upstream's
@@ -4881,8 +4879,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   each implicit origin is the own one of, and `Checker::{solve_call_origins,
   check_receiver_ref, call_reference_result}` (`origins/solve.rs`) take the
   operands (`CallArguments`, `CallReceiver`), judge them, and type the result,
-  over `Origin::substitute_implicit` (`mojito-types/src/origin.rs`). A
-  signature's lowered clauses are `LoweredClauses` (`origins/sig.rs`).
+  over `Origin::substitute_implicit` (`mojito-types/src/origin.rs`).
   `Checker::with_reference_types` (`traits.rs`) types a
   method's signature, `MethodSig::{arguments, result, receiver_ref}`, whose
   values' types are `MethodSig::{value_types, param_handles, result_ty}` and

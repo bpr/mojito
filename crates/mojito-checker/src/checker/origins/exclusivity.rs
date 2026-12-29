@@ -541,8 +541,8 @@ impl Checker<'_> {
         pairs
             .iter()
             .filter_map(|(left, right)| {
-                let left = left.param_expr(context)?;
-                let right = right.param_expr(context)?;
+                let left = left.param_expr(context);
+                let right = right.param_expr(context);
                 context
                     .infix(InfixOp::Ne, &left, &right)
                     .ok()
