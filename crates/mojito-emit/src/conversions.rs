@@ -48,7 +48,7 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
 use mojito_dialect::lit::type_decl_info::is_string_literal;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
@@ -62,7 +62,6 @@ use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::Mutability;
 
 use crate::call_shape::ShapedCallee;
 use crate::calls::{CallTarget, CollectorOperand};
@@ -295,7 +294,7 @@ impl Emitter<'_> {
         self.constructor_shape(constructor.0)?;
         let raised = if conversion.by_address {
             let place = Place::root(slot, Some(ty));
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(ctx, &place, handle_ty, (site, slot))?
         } else {
             self.move_out_of(ctx, (slot, ty), Some((site, None)))?
@@ -385,7 +384,7 @@ impl Emitter<'_> {
         };
         let place = self.materialized_place(ctx, value, ty)?;
         let slot = place.root;
-        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
         let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
         let loans = self.aggregate_borrows(ctx, expression)?;
         self.establish_loans(ctx, slot, &loans, &location)?;
@@ -431,7 +430,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         expression: &HirExpr,
         temporary: MaterializedTemporary,
-        wanted: Option<Mutability>,
+        wanted: Option<OriginMutSlot>,
     ) -> Result<Value, EmitError> {
         let (slot, reference) = self.stored_temporary(ctx, expression, temporary)?;
         if let Some(reference) = reference {
@@ -540,7 +539,13 @@ impl Emitter<'_> {
         };
         if self.binders.lifted {
             let slot = self.intern_slot(ctx, &format!("{MATERIALIZED_SLOT}{reg}"))?;
-            self.comptime_memory(ctx, location, slot, (value, ty), &Mutability::Mutable)?;
+            self.comptime_memory(
+                ctx,
+                location,
+                slot,
+                (value, ty),
+                &OriginMutSlot::Known(true),
+            )?;
             self.owner_slots.insert(temporary.owner, slot);
             return Ok(slot);
         }
@@ -753,7 +758,7 @@ impl Emitter<'_> {
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
             let place = self.slot_root(slot);
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
             return Ok(ReadSource::Reference(reference));
         }
@@ -787,9 +792,9 @@ impl Emitter<'_> {
             && !self.reaches_reference_result(source)
             && !self.rooted_at_unstored(source);
         let place = self.lvalue(ctx, source)?;
-        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
         let argument = if self.holds_reference(ctx, &place) {
-            self.stored_handle_operand(ctx, (&place, Mutability::Immutable), location)?
+            self.stored_handle_operand(ctx, (&place, OriginMutSlot::Known(false)), location)?
         } else {
             let origin = if placed {
                 read_origin(&place)
@@ -907,8 +912,8 @@ impl Emitter<'_> {
             return self.refuse("slot.untyped");
         };
         let wanted = match conversion.source {
-            ConversionSource::Borrow { .. } => Some(Mutability::Mutable),
-            ConversionSource::Read => Some(Mutability::Immutable),
+            ConversionSource::Borrow { .. } => Some(OriginMutSlot::Known(true)),
+            ConversionSource::Read => Some(OriginMutSlot::Known(false)),
             ConversionSource::Owned => None,
         };
         let argument = match (reference, wanted) {
@@ -1042,7 +1047,7 @@ impl Emitter<'_> {
         let slot = self.call_result_slot(ctx, built, (reg, ty))?;
         let place = Place::root(slot, Some(ty));
         if materialization.by_address {
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             return self.place_reference(ctx, &place, handle_ty, (location, slot));
         }
         let read = self.load_place(ctx, &place, ty, (location, slot))?;

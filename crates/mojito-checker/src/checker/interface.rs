@@ -1210,7 +1210,7 @@ impl DeclarationInterface {
                      its {fact}"
                 ));
             }
-            let methods = project_methods(name, info, lowered)?;
+            let methods = project_methods(ctx, name, info, lowered)?;
             if methods.is_some() {
                 info.methods = MethodTable::default();
             }
@@ -1535,6 +1535,7 @@ fn struct_projection_differs(
 /// The first fact of a method's signature its lowered `declaration` does
 /// not say byte for byte, or `None`.
 fn method_projection_differs(
+    ctx: &Context,
     method: &str,
     owner_decls: &[ParamDecl],
     sig: &MethodSig,
@@ -1609,7 +1610,9 @@ fn method_projection_differs(
         ),
         (
             "receiver type",
-            sig.receiver_ref == checked_receiver_ref(declaration),
+            checked_receiver_ref(ctx, declaration).is_ok_and(|declared| {
+                same_reference(ctx, sig.receiver_ref.as_ref(), declared.as_ref())
+            }),
         ),
         ("raises", sig.raises == declaration.raises),
         ("error", same_types(&sig.error, &declaration.error_ty)),
@@ -1641,11 +1644,18 @@ fn checked_result(method: &str, declaration: &FunctionDeclaration) -> Ty {
 
 /// The `!lit.ref` type over `Self` the check gives the receiver of the method
 /// whose lowered declaration is `declaration`, when it takes one by address.
-fn checked_receiver_ref(declaration: &FunctionDeclaration) -> Option<mojito_types::origin::RefTy> {
-    (declaration.receiver_ref.as_ref()).map(|reference| mojito_types::origin::RefTy {
-        referent: Ty::self_type(),
-        ..reference.clone()
-    })
+///
+/// # Errors
+///
+/// One that does not import into `ctx`.
+fn checked_receiver_ref(
+    ctx: &Context,
+    declaration: &FunctionDeclaration,
+) -> Result<Option<RefType>, String> {
+    let held = (declaration.receiver_ref.as_ref())
+        .map(|reference| Seam::new(ctx).held_ref(reference))
+        .transpose()?;
+    Ok(held.map(|reference| over(reference, AstType::self_type(ctx))))
 }
 
 /// The receiver convention the check gives `method`, whose lowered
@@ -1684,6 +1694,7 @@ fn default_declared_alike(
 /// whose function's name would not split back into its name and overload
 /// qualifier.
 fn project_methods(
+    ctx: &Context,
     owner: &str,
     info: &StructInfo,
     lowered: &LoweredDeclaration,
@@ -1703,7 +1714,7 @@ fn project_methods(
             };
             let declaration = &lowered.functions[function];
             if let Some(fact) =
-                method_projection_differs(method, info.params.decls(), sig, declaration)
+                method_projection_differs(ctx, method, info.params.decls(), sig, declaration)
             {
                 return Err(format!(
                     "the lowered declaration of method `{lowered_name}` says other than its \
@@ -1795,7 +1806,7 @@ impl MethodResidue {
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
-            receiver_ref: checked_receiver_ref(declaration),
+            receiver_ref: checked_receiver_ref(ctx, declaration)?,
             view_return_interior: self.view_return_interior,
             view_return: self.view_return,
             default_solves: self.default_solves,
@@ -2263,6 +2274,7 @@ mod tests {
         use mojito_types::origin::{Mutability, Origin, RefTy};
         use mojito_types::types::AddressSpaceSlot;
         let ctx = Context::new();
+        let seam = Seam::new(&ctx);
         // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
         let over = |referent: Ty, origin: Origin, mutability: Mutability| RefTy {
             referent,
@@ -2271,7 +2283,7 @@ mod tests {
             address_space: AddressSpaceSlot::GENERIC,
         };
         let implicit = |index| Origin::Implicit { depth: 0, index };
-        let owner = Origin::Param(mojito_types::origin::OriginParamId(0));
+        let owner = Origin::Param(OriginParamId(0));
         let function = FunctionDeclaration {
             param_names: vec!["x".to_string(), "y".to_string()],
             param_types: vec![
@@ -2294,24 +2306,28 @@ mod tests {
         assert_eq!(sig.param_tys(), [Ty::float64(), Ty::int()]);
         assert_eq!(sig.result_ty(), &Ty::int());
         assert_eq!(
-            sig.owner_origin_binder(1),
-            Some((mojito_types::origin::OriginParamId(0), &Mutability::Mutable))
+            sig.owner_origin_binder(&ctx, 1),
+            Some((OriginParamId(0), OriginMutSlot::Known(true)))
         );
         // Each `!lit.ref` type is read where it stands, and only the `ref`
         // argument has a clause.
-        assert_eq!(sig.receiver_ref, function.receiver_ref);
+        let held = |reference: &RefTy| Some(seam.held_ref(reference).expect("imports"));
+        assert_eq!(
+            sig.receiver_ref,
+            function.receiver_ref.as_ref().and_then(held)
+        );
         assert_eq!(sig.receiver_clause(), None);
-        let declared = |index: usize| function.param_types[index].argument_reference(None);
-        assert_eq!(sig.ref_argument(0), declared(0));
-        assert_eq!(sig.ref_clause(0), None);
+        let declared = function.param_types[0].argument_reference(None);
+        assert_eq!(sig.ref_argument(&ctx, 0), declared.and_then(held));
+        assert_eq!(sig.ref_clause(&ctx, 0), None);
         let clause = over(Ty::int(), owner, Mutability::Mutable);
-        assert_eq!(sig.ref_clause(1), Some(&clause));
+        assert_eq!(sig.ref_clause(&ctx, 1), held(&clause));
         let result = over(
             Ty::int(),
             Origin::union([implicit(0), implicit(1)]),
             Mutability::Immutable,
         );
-        assert_eq!(sig.ref_result(), Some(&result));
+        assert_eq!(sig.ref_result(&ctx), held(&result));
     }
 
     #[test]

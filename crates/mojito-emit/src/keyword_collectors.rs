@@ -15,6 +15,7 @@
 //! (`call.variadic.unbound`) is refused.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::types::OriginMutSlot;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -28,7 +29,6 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
-use mojito_types::origin::Mutability;
 
 use crate::call_defaults::{DefaultBindings, constructed_arguments};
 use crate::call_shape::CallShape;
@@ -67,8 +67,12 @@ impl Emitter<'_> {
                     declared_struct(ctx, key_ty).map_or_default(|literal| literal.args.clone());
                 let text = Const::Str((*keyword).to_string());
                 let (key, _) = this.filled_constant(ctx, (key_ty, &text), location)?;
-                let receiver =
-                    this.filled_slot_reference(ctx, slot, (ty, Mutability::Mutable), location)?;
+                let receiver = this.filled_slot_reference(
+                    ctx,
+                    slot,
+                    (ty, OriginMutSlot::Known(true)),
+                    location,
+                )?;
                 this.library_call(
                     ctx,
                     (LangMethod::StringDictInsert.symbol(), arguments),

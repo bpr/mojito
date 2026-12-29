@@ -217,51 +217,41 @@ impl Checker<'_> {
     /// checker-global), grounded where the storage lives.
     pub(in crate::checker) fn abstract_body_origin(
         &self,
-        origin: &mojito_types::origin::Origin,
-        param_owners: &[mojito_types::origin::OwnerId],
-        self_owner: Option<mojito_types::origin::OwnerId>,
+        origin: OriginKey,
+        param_owners: &[OwnerId],
+        self_owner: Option<OwnerId>,
     ) -> Option<mojito_types::origin::SigOrigin> {
-        use mojito_types::origin::{Origin, SigOrigin};
-        match origin {
-            Origin::Place(place) => {
-                if Some(place.root) == self_owner {
-                    return Some(SigOrigin::Self_);
-                }
-                if let Some(index) = param_owners.iter().position(|owner| *owner == place.root) {
-                    return Some(SigOrigin::Param(index));
-                }
-                self.owner_in_enclosing_scope(place.root).then(|| {
-                    SigOrigin::Bound(Origin::Place(mojito_types::origin::OriginPlace {
-                        root: place.root,
-                        path: Vec::new(),
-                    }))
-                })
+        use mojito_types::origin::SigOrigin;
+        let abstracted = |origin| self.abstract_body_origin(origin, param_owners, self_owner);
+        if let Some(owner) = place_owner(self.ctx, origin) {
+            if Some(owner) == self_owner {
+                return Some(SigOrigin::Self_);
             }
-            Origin::SelfParam => Some(SigOrigin::Self_),
-            Origin::MutCast(inner, _) => self.abstract_body_origin(inner, param_owners, self_owner),
-            Origin::Union(origins) => {
-                let members: Vec<_> = origins
-                    .iter()
-                    .filter_map(|origin| {
-                        self.abstract_body_origin(origin, param_owners, self_owner)
-                    })
-                    .collect();
+            if let Some(index) = param_owners.iter().position(|param| *param == owner) {
+                return Some(SigOrigin::Param(index));
+            }
+            return (self.owner_in_enclosing_scope(owner))
+                .then(|| self.owner_sig(owner, &[]).ok())
+                .flatten();
+        }
+        match origin.get(self.ctx) {
+            OriginPayload::SelfRef => Some(SigOrigin::Self_),
+            OriginPayload::MutCast { operand, .. } => abstracted(*operand),
+            OriginPayload::Union(origins) => {
+                let mut members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
                 match members.len() {
                     0 => None,
-                    1 => members.into_iter().next(),
+                    1 => members.pop(),
                     _ => Some(SigOrigin::union(members)),
                 }
             }
-            Origin::Projected(base, path) => self
-                .abstract_body_origin(base, param_owners, self_owner)
-                .map(|base| SigOrigin::Projected(Box::new(base), path.clone())),
-            Origin::Param(_)
-            | Origin::Of(_)
-            | Origin::Implicit { .. }
-            | Origin::Static
-            | Origin::Untracked { .. }
-            | Origin::UnsafeAny { .. }
-            | Origin::Unbound => None,
+            _ => {
+                let (root, path) = root_and_path(self.ctx, origin);
+                if path.is_empty() {
+                    return None;
+                }
+                self.projected_sig(abstracted(root)?, &path).ok()
+            }
         }
     }
 
@@ -390,18 +380,18 @@ impl Checker<'_> {
                 });
             if let Some(origin) = lent {
                 let except = match &expression.kind {
-                    ExprKind::Identifier(name) if self.lookup_ref_binding(name).is_some() => {
+                    ExprKind::Identifier(name) if self.ref_binding(name).is_some() => {
                         self.lookup_owner(name)
                     }
                     _ => None,
                 };
                 self.record_aggregate_origin_invalidation_except(
-                    expression.source_span(),
-                    self.held_origin(origin)?,
+                    &expression.source_span(),
+                    origin,
                     except,
                 );
             } else {
-                self.record_interior_invalidation(expression.source_span(), expression);
+                self.record_interior_invalidation(&expression.source_span(), expression);
             }
         }
         let mut mutabilities = HashMap::new();
@@ -582,7 +572,7 @@ impl Checker<'_> {
             };
             let origin = match self.reference_actual(expression) {
                 Ok(reference) => {
-                    let carried = self.origin_keys(&self.aggregate_origins(expression))?;
+                    let carried = self.aggregate_origins(expression);
                     if carried.is_empty() {
                         reference.origin.origin
                     } else {
@@ -833,13 +823,12 @@ impl Checker<'_> {
     pub(in crate::checker) fn check_storage_origin_demands(
         &self,
         context: &str,
-        demands: &[(String, mojito_types::origin::Origin)],
-        actuals: &[mojito_types::origin::Origin],
+        demands: &[(String, OriginKey)],
+        actuals: &[OriginKey],
     ) -> Result<(), TypeError> {
         let ctx = self.ctx;
-        let actuals = self.origin_keys(actuals)?;
         for (parameter, demand) in demands {
-            let demand = self.origin_key(demand)?;
+            let demand = *demand;
             if is_static(ctx, demand) {
                 if !actuals.iter().all(|actual| is_static(ctx, *actual)) {
                     return Err(TypeError::Unsupported(

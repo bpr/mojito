@@ -22,6 +22,7 @@
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType};
+use mojito_dialect::lit::origin::place_parts;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -56,7 +57,7 @@ use mojito_dialect::lit::ops::{
     TryRaiseOp, TryYieldOp, try_label_name,
 };
 use mojito_dialect::lit::ownership::OwnershipUseOp;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::loan::{InteriorsInvalidateOp, InvalidateAttr};
@@ -64,7 +65,7 @@ use mojito_dialect::mojito::slot::{
     PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr, referent,
 };
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode};
+use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
@@ -72,7 +73,7 @@ use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::{Mutability, OwnerId};
+use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::ParamExpr;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
@@ -145,24 +146,20 @@ impl Emitter<'_> {
         fallback: Option<VarId>,
     ) -> Result<(), EmitError> {
         for invalidation in invalidations {
-            let Some(root) = self
-                .owner_slots
-                .get(&invalidation.base.root)
-                .copied()
-                .or(fallback)
-            else {
+            let Some((owner, path)) = place_parts(ctx, invalidation.base) else {
                 continue;
             };
-            self.owner_slots
-                .entry(invalidation.base.root)
-                .or_insert(root);
+            let Some(root) = self.owner_slots.get(&owner).copied().or(fallback) else {
+                continue;
+            };
+            self.owner_slots.entry(owner).or_insert(root);
             let except = invalidation
                 .except
                 .and_then(|owner| self.owner_slots.get(&owner).copied())
                 .map(|slot| self.slot(slot))
                 .transpose()?;
             let attr = InvalidateAttr {
-                path: self.payload_path(ctx, &invalidation.base.path)?,
+                path,
                 include_base_generation: invalidation.include_base_generation,
             };
             let marker = self.fresh(site, Some(root));
@@ -693,10 +690,7 @@ impl Emitter<'_> {
                 expr,
                 origin,
                 mutable,
-            } => {
-                let origin = self.imported_origin(ctx, origin)?;
-                self.borrow_iteration_source(ctx, (*dest, expr), origin, *mutable)
-            }
+            } => self.borrow_iteration_source(ctx, (*dest, expr), *origin, *mutable),
             HirInstr::Try {
                 body,
                 handlers,
@@ -937,7 +931,7 @@ impl Emitter<'_> {
                 &location,
                 slot,
                 (source, ty),
-                &Mutability::Immutable,
+                &OriginMutSlot::Known(false),
             );
         }
         let binding_ty = ty.map_or(OptionalType::Absent, |ty| {
@@ -1073,7 +1067,7 @@ impl Emitter<'_> {
                 let location = node.location();
                 let mut place = Place::root(slot, Some(slot_ty));
                 place.through = Some(slot);
-                let Some(handle_ty) = self.handle_ty(ctx, &place, true, None)? else {
+                let Some(handle_ty) = place_handle_ty(ctx, &place, true, None) else {
                     return self.refuse("ref.untyped");
                 };
                 let handle = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
@@ -1165,9 +1159,9 @@ impl Emitter<'_> {
             self.slot_tys.insert(reference, ty.0);
         }
         let mutability = if mutable {
-            Mutability::Mutable
+            OriginMutSlot::Known(true)
         } else {
-            Mutability::Immutable
+            OriginMutSlot::Known(false)
         };
         let bound = self
             .slot_tys
@@ -1177,7 +1171,7 @@ impl Emitter<'_> {
         let binds_root = self.ref_bindings.contains(&place.root);
         let handle_ty = match bound {
             Some(ty) => Some(ty),
-            None => self.handle_ty(ctx, &place, binds_root, Some(&mutability))?,
+            None => place_handle_ty(ctx, &place, binds_root, Some(mutability)),
         };
         let Some(handle_ty) = handle_ty else {
             return self.refuse("ref.untyped");
@@ -1201,7 +1195,7 @@ impl Emitter<'_> {
             setup: false,
         };
         let mut loans = Vec::new();
-        for origin in self.reference_places(ctx, value)? {
+        for origin in self.reference_places(ctx, value) {
             let named = self.loaned(ctx, |slots| slots.interior_origin(origin, Some(root)));
             let Some(canonical) = named else {
                 continue;
@@ -1450,7 +1444,7 @@ impl Emitter<'_> {
             let mut place = self.slot_root(dest);
             let binds_root = self.ref_bindings.contains(&dest);
             let Some(handle_ty) =
-                self.handle_ty(ctx, &place, binds_root, Some(&Mutability::Mutable))?
+                place_handle_ty(ctx, &place, binds_root, Some(OriginMutSlot::Known(true)))
             else {
                 return self.refuse("bind.reference");
             };

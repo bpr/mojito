@@ -14,6 +14,7 @@
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::CalleeResults;
 use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::lit::types::OriginMutSlot;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -59,7 +60,7 @@ use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use mojito_types::origin::{Mutability, OwnerId};
+use mojito_types::origin::OwnerId;
 
 use crate::binders::{EnclosingBinders, value_and_type_binders};
 use crate::calls::AwaitedSetup;
@@ -288,7 +289,7 @@ pub struct Emitter<'a> {
     pub read_params: HashSet<VarId>,
     /// The mutability of each `ref` parameter's origin binder, which a
     /// reference to a place rooted at it takes.
-    pub handle_binders: HashMap<VarId, Mutability>,
+    pub handle_binders: HashMap<VarId, OriginMutSlot>,
     /// The place each `ref` binding over a place aliases, as the loan its
     /// declaration establishes: a read or a write of the binding goes to
     /// that place through it.
@@ -1022,7 +1023,7 @@ pub struct Frame {
     pub error: Option<AstType>,
     pub reference_params: HashSet<VarId>,
     pub read_params: HashSet<VarId>,
-    pub handle_binders: HashMap<VarId, Mutability>,
+    pub handle_binders: HashMap<VarId, OriginMutSlot>,
     pub named_result: Option<NamedResult>,
     pub captures: CaptureSlots,
     pub returns_reference: bool,
@@ -1420,14 +1421,9 @@ impl<P: DeclaredParam> Callable<'_, P> {
         let mut reference_params = HashSet::new();
         let mut read_params = HashSet::new();
         let mut handle_binders = HashMap::new();
-        let handle_binder = |index: usize| {
-            effect
-                .ref_arguments
-                .get(index)
-                .cloned()
-                .flatten()
-                .map(|reference| reference.mutability)
-        };
+        let argument_mutability = (effect.ref_arguments.iter())
+            .map(|reference| reference.as_ref()?.origin.mutability(ctx))
+            .collect::<Vec<_>>();
         let mut convention_of =
             |slot: VarId, convention: Option<ArgConvention>, index: Option<usize>| {
                 if ArgConvention::is_reference(convention) {
@@ -1436,7 +1432,9 @@ impl<P: DeclaredParam> Callable<'_, P> {
                     read_params.insert(slot);
                 }
                 let declared = index.filter(|_| convention == Some(ArgConvention::Ref));
-                if let Some(mutability) = declared.and_then(handle_binder) {
+                if let Some(mutability) =
+                    declared.and_then(|index| argument_mutability.get(index).cloned().flatten())
+                {
                     handle_binders.insert(slot, mutability);
                 }
             };

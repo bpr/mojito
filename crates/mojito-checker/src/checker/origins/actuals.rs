@@ -46,7 +46,7 @@ impl Checker<'_> {
         if let Some(interior) = self.fact(&expr.source_span(), |facts| {
             facts.interior_reference.as_ref()
         }) {
-            return self.place_key(&interior);
+            return Ok(interior);
         }
         match &expr.kind {
             ExprKind::Identifier(name) => {
@@ -175,7 +175,6 @@ impl Checker<'_> {
     /// The reference the check recorded the call or subscript `expr` returns.
     fn recorded_reference(&self, expr: &Expr) -> Option<RefType> {
         self.fact(&expr.source_span(), |facts| facts.reference_result.as_ref())
-            .and_then(|reference| self.held_ref(&reference).ok())
     }
 
     /// The reference the subscript `expr` is: its accessor's result, or a
@@ -274,7 +273,7 @@ impl Checker<'_> {
             if retained.is_empty() {
                 return Ok(reference);
             }
-            let retained = union(self.ctx, self.origin_keys(&retained)?);
+            let retained = union(self.ctx, retained);
             return Ok(self.reference_at(reference, retained));
         }
 
@@ -546,7 +545,7 @@ impl Checker<'_> {
                 if !crate::checker::places::is_place_expr(expression) {
                     let carried = self.carried_argument_origins(expression);
                     if !carried.is_empty() {
-                        return Ok(Some(union(self.ctx, self.origin_keys(&carried)?)));
+                        return Ok(Some(union(self.ctx, carried)));
                     }
                 }
                 if let Some((id, _)) = self.clause_bound_place(expression) {
@@ -833,7 +832,7 @@ impl Checker<'_> {
                 getter
                     .as_ref()
                     .and_then(|getter| getter.reference_result.as_ref())
-                    .and_then(|reference| self.origin_key(&reference.origin).ok())
+                    .map(|reference| reference.origin.origin)
                     .filter(binder_rooted)
                     .or_else(|| {
                         self.self_rooted_result_origin(object, &getter?.target)
@@ -1105,9 +1104,6 @@ impl Checker<'_> {
             if retained.is_empty() {
                 return Ok(None);
             }
-            let retained = (retained.iter())
-                .map(|origin| self.seam.origin_key(origin))
-                .collect::<Result<Vec<_>, _>>()?;
             Ok(Some(union(self.ctx, retained)))
         };
         try_substitute_origin_params(self.ctx, origin, &concrete).unwrap_or(origin)
@@ -1238,7 +1234,7 @@ impl Checker<'_> {
             return None;
         }
         self.fact(&expr.source_span(), |facts| facts.selected_call.as_deref())
-            .and_then(|getter| self.held_ref(&getter.reference_result?).ok())
+            .and_then(|getter| getter.reference_result)
     }
 
     /// The origin the method `target` selected on `object` returns under,
@@ -1322,7 +1318,7 @@ impl Checker<'_> {
             .filter(|argument| matches!(argument, TyArg::Origin(..)))
             .nth(position)
         {
-            let Ok(origin) = self.held_origin(origin) else {
+            let Ok(origin) = self.seam.origin(origin) else {
                 return ty;
             };
             *argument = argument.with_origin(origin);

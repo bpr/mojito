@@ -39,20 +39,15 @@ use mojito_dialect::import::place_reference;
 use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::{GeneratorType, StructType as LiteralStructType};
-use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, import_origin, import_path};
-use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
 use mojito_dialect::place::{
-    InteriorOrigin, Place, PlaceLoan, Proj, StoredHandle, place_handle_ty, place_holds_reference,
-    place_value_ty, stored_handle,
+    InteriorOrigin, Place, PlaceLoan, Proj, place_holds_reference, place_value_ty,
 };
 use mojito_dialect::slots::MATERIALIZED_SLOT;
-use mojito_dialect::types::import_reference;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::types::{ParamDecl, Ty};
 
 use crate::call_defaults::declared_params;
@@ -389,20 +384,6 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The checked origin `origin` as the dialects hold it.
-    pub fn imported_origin(&self, ctx: &Context, origin: &Origin) -> Result<OriginKey, EmitError> {
-        import_origin(ctx, origin).map_err(|error| self.failed(&error))
-    }
-
-    /// The payload segments of origin path `path`.
-    pub fn payload_path(
-        &self,
-        ctx: &Context,
-        path: &[OriginSeg],
-    ) -> Result<Vec<PayloadSeg>, EmitError> {
-        import_path(ctx, path).map_err(|error| self.failed(&error))
-    }
-
     /// The element that storage subscript `node`, which `expression`
     /// evaluates, reads: a pack's element is loaded from its place, and any
     /// other storage's is a `mojito.storage_get` of the storage's value.
@@ -504,15 +485,6 @@ impl Emitter<'_> {
             })
     }
 
-    /// The dialect's type of the reference `reference`.
-    pub fn imported_reference(
-        &self,
-        ctx: &Context,
-        reference: &RefTy,
-    ) -> Result<TypeHandle, EmitError> {
-        import_reference(ctx, reference).map_err(|error| self.failed(&error))
-    }
-
     /// The parameters `decls` declare, as the input list of a generator.
     pub fn imported_params(
         &self,
@@ -560,36 +532,6 @@ impl Emitter<'_> {
     /// ([`place_value_ty`]).
     pub fn place_value_ty(&self, ctx: &Context, place: &Place) -> Option<TypeHandle> {
         place_value_ty(ctx, place, self.ref_bindings.contains(&place.root))
-    }
-
-    /// The type of the reference `place` lends at `requested`
-    /// ([`place_handle_ty`]); `binds_root` says whether its root is a `ref`
-    /// binding. `None` for an untyped place.
-    pub fn handle_ty(
-        &self,
-        ctx: &Context,
-        place: &Place,
-        binds_root: bool,
-        requested: Option<&Mutability>,
-    ) -> Result<Option<TypeHandle>, EmitError> {
-        let requested = requested
-            .map(|mutability| self.mutability(ctx, mutability))
-            .transpose()?;
-        Ok(place_handle_ty(ctx, place, binds_root, requested))
-    }
-
-    /// How `place` lends the reference it holds as mutable as `wanted`
-    /// ([`stored_handle`]), and the type of the handle lent.
-    pub fn stored_handle(
-        &self,
-        ctx: &Context,
-        place: &Place,
-        binds_root: bool,
-        wanted: &Mutability,
-    ) -> Result<Option<(Place, TypeHandle)>, EmitError> {
-        let wanted = self.mutability(ctx, wanted)?;
-        Ok(stored_handle(ctx, place, binds_root, wanted)
-            .map(|StoredHandle { place, handle }| (place, handle)))
     }
 
     /// The place `expression` designates, the ops reaching a call's
@@ -857,15 +799,6 @@ impl Emitter<'_> {
         };
         roots.push(self.slot(interior.root)?);
         Ok(OptionalPath::Some(interior.path.clone()))
-    }
-
-    /// The origin mutability `mutability` is.
-    fn mutability(
-        &self,
-        ctx: &Context,
-        mutability: &Mutability,
-    ) -> Result<OriginMutSlot, EmitError> {
-        OriginMutSlot::import(ctx, mutability).map_err(|error| self.failed(&error))
     }
 }
 

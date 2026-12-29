@@ -39,7 +39,7 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, OwnerId};
+use mojito_types::origin::OwnerId;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
@@ -242,7 +242,7 @@ impl Emitter<'_> {
         let place = self.slot_root(iter);
         let handle = lent(
             ctx,
-            self.place_handle_ty(ctx, &place, Mutability::Mutable)?,
+            self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?,
             lends,
         );
         let receiver = self.place_reference(ctx, &place, handle, (&span, iter))?;

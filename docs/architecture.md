@@ -4115,7 +4115,7 @@ set of owners whose declaration is a `ref` binding — a `ref` local
 anchor), a `ref` or bare destructuring leaf, and a loop or comprehension
 target the iteration plan binds by `BorrowReference`
 (`declare_loop_binder`). A name reads through to its referent only when
-its owner is recorded (`lookup_ref_binding`; `owner_binds_reference` for a
+its owner is recorded (`ref_binding`; `owner_binds_reference` for a
 capture, which holds only the owner); a binding typed `TyKind::Ref` by any
 other declaration is a value binding. The binding's published type stays
 `TyKind::Ref`, the reference value it holds, as upstream's is `!lit.ref`.
@@ -4962,8 +4962,8 @@ with the projection below it, and `without_projection` (`lit/origin.rs`) drops a
 binder pattern's projection from an actual origin; `Origin::pointer_loan_origin` is
 the loan-tracked root, with the projection dropped, for the readers that ask
 which storage a loan keeps, `Origin::clone_binder_for_place` the clone origin
-binder a caller place respells as in a specialization key, `Origin::places` the
-places an origin names, `single_place` and `ends_in_subtree` (`lit/origin.rs`)
+binder a caller place respells as in a specialization key, `single_place` and
+`ends_in_subtree` (`lit/origin.rs`)
 the address rules, and `Mutability::known` the static
 permission. The checker asks each of these of the dialects' own attribute, by the
 rule of the same name in `lit/origin.rs`, wherever it types a place, an
@@ -4997,7 +4997,7 @@ binder, `Mutability::mut_argument` spells its read), as upstream's
 `!lit.origin<m>` holds `#kgen.param.decl.ref<"m">`; a place below a `ref[o]`
 parameter carries the parameter's `mut=` binder (`Checker::constructed_type`).
 A value substitution reaches a pointer's or reference's `mut` as any `mut=`
-argument (`types::rewrite_ty`, `Mutability::replaced`), and the elaborator
+argument (`types::rewrite_ty`), and the elaborator
 closes both at its instance, an origin that decides the mutability (an
 untracked or static one) deciding it for a pointer, and an immutable one
 keeping a `!lit.ref` immutable. `Ty::new` folds every other spelling into it,
@@ -5959,8 +5959,8 @@ Its types are the ops' own handles, a parametric step's index
 `InteriorOrigin`'s path is made of `lit::origin::PayloadSeg`s, so a pass reads
 a place out of its op (`export::chain_place`) with nothing exported. The
 emitter types its slots, its values, and its places with the handles the checked
-facts hold (`Emitter::node_ty`): it imports a type only where a fact still holds
-the `RefTy` of a reference (`Emitter::imported_reference`), and exports nothing.
+facts hold (`Emitter::node_ty`), a reference's origin and mutability among them
+(`lit::origin::RefType`), so a body imports and exports no type.
 A callee's signature is its op's. Every function of the program has one before
 any body is emitted, as upstream's `DeclResolver` resolves a declaration's
 signature before its body, so a call of a function defined further down reads the
@@ -7531,9 +7531,10 @@ operand to convert to the result, the mutability judged before the origin.
 as mutable as the `and` of its members' operands. All of it is over the dialects'
 own `!lit.ref` types and origin attributes, as are a place's and an argument's
 reference (`Checker::{place_origin, argument_reference_actual}`) and what a
-construction binds (`ConstructorOriginBindings`). A caller still over a Rust
-`Origin` converts at its edge (`Checker::{origin_key, held_origin}`). A function
-value's call solves the same way over its `FuncTy`.
+construction binds (`ConstructorOriginBindings`), what a value was built from
+(`Checker::aggregate_origins`), what a loop, a clause, or a capture names, and
+the checked facts themselves (`RefType`, `PayloadCapture`). A function value's
+call solves the same way over its `FuncTy`.
 
 A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that

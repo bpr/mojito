@@ -16,6 +16,7 @@
 //! the body is built ([`Emitter::reserve_filled`], [`Emitter::filled_slot`]).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::types::OriginMutSlot;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -34,11 +35,10 @@ use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
-use mojito_dialect::place::{Place, UseMode};
+use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 use mojito_dialect::type_facts::{literal_materializes_to, simd_storage};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
-use mojito_types::origin::Mutability;
 
 use crate::call_defaults::{
     Declared, DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments,
@@ -548,7 +548,12 @@ impl Emitter<'_> {
             return self.filled_slot_forward(ctx, slot, ty, location);
         }
         if default.by_address {
-            return self.filled_slot_reference(ctx, slot, (ty, Mutability::Immutable), location);
+            return self.filled_slot_reference(
+                ctx,
+                slot,
+                (ty, OriginMutSlot::Known(false)),
+                location,
+            );
         }
         let result = self.reserve_filled(location);
         let place = Place::root(slot, Some(ty));
@@ -606,14 +611,13 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         slot: VarId,
-        (ty, mutability): (TypeHandle, Mutability),
+        (ty, mutability): (TypeHandle, OriginMutSlot),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let result = self.reserve_filled(location);
         let place = Place::root(slot, Some(ty));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
-        let handle_ty = self
-            .handle_ty(ctx, &place, false, Some(&mutability))?
+        let handle_ty = place_handle_ty(ctx, &place, false, Some(mutability))
             .unwrap_or_else(|| AstType::error(ctx).0);
         let op = RefMakeOp::new(ctx, root, attr, handle_ty).get_operation();
         self.define_filled(ctx, op, &[result]);

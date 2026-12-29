@@ -11,7 +11,7 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
-use mojito_types::origin::Mutability;
+use mojito_dialect::lit::types::OriginMutSlot;
 
 /// How a call operand binds the parameter its call's selected callee
 /// declares for it.
@@ -88,15 +88,17 @@ impl OperandBinding {
 pub const fn receiver_by_address(
     contract: &CheckedCallContract,
     register_passable_read: bool,
-) -> Option<Mutability> {
+) -> Option<OriginMutSlot> {
     if contract.receiver_elided {
         return None;
     }
     if contract.receiver_requires_place {
-        return Some(Mutability::Mutable);
+        return Some(OriginMutSlot::Known(true));
     }
     match contract.receiver_convention {
-        None | Some(ArgConvention::Imm) if !register_passable_read => Some(Mutability::Immutable),
+        None | Some(ArgConvention::Imm) if !register_passable_read => {
+            Some(OriginMutSlot::Known(false))
+        }
         _ => None,
     }
 }
@@ -130,9 +132,9 @@ pub struct LinkSides {
     /// How the dunder takes the left operand by address, if it does: a
     /// lent operand's mutable address, a memory-only `read` one's
     /// immutable address.
-    pub left_by_address: Option<Mutability>,
+    pub left_by_address: Option<OriginMutSlot>,
     /// How the dunder takes the right operand by address, if it does.
-    pub right_by_address: Option<Mutability>,
+    pub right_by_address: Option<OriginMutSlot>,
 }
 
 /// How chain link `link`, whose dunder `contract` selected, binds its
@@ -143,16 +145,16 @@ pub fn chain_link_sides(link: &CheckedCompareLink, contract: &CheckedCallContrac
     let receiver_lent = lends_receiver(contract);
     let argument_lent = lends_argument(contract);
     let receiver_by_address = if receiver_lent {
-        Some(Mutability::Mutable)
+        Some(OriginMutSlot::Known(true))
     } else {
         receiver_by_address(contract, link.receiver_by_value)
     };
     let argument_by_address = if argument_lent {
-        Some(Mutability::Mutable)
+        Some(OriginMutSlot::Known(true))
     } else {
         (OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0))
             == Some(OperandBinding::Read { by_address: true }))
-        .then_some(Mutability::Immutable)
+        .then_some(OriginMutSlot::Known(false))
     };
     if link.reflected {
         LinkSides {
@@ -307,7 +309,7 @@ mod tests {
         let contract = contract(&ctx, None, Some(ArgConvention::Mut));
         let sides = chain_link_sides(&link(contract.clone(), false), &contract);
         assert!(sides.right_lends && !sides.left_lends);
-        assert_eq!(sides.right_by_address, Some(Mutability::Mutable));
+        assert_eq!(sides.right_by_address, Some(OriginMutSlot::Known(true)));
         assert_eq!(sides.left_by_address, None);
     }
 
@@ -334,7 +336,7 @@ mod tests {
         };
         assert_eq!(
             chain_link_sides(&memory_only, &contract).right_by_address,
-            Some(Mutability::Immutable)
+            Some(OriginMutSlot::Known(false))
         );
     }
 

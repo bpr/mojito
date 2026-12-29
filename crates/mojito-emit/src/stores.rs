@@ -18,7 +18,7 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::addressed_operand;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::mojito::slot::referent;
@@ -27,7 +27,6 @@ use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::Mutability;
 
 use crate::calls::{CallInvalidation, CallSetup, CallTail, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
@@ -99,7 +98,7 @@ impl<'a> Emitter<'a> {
                     self.element_place(ctx, (core, core_node), plan, borrow == Some(true))?;
                 let wanted = contract
                     .receiver_requires_place
-                    .then_some(Mutability::Mutable);
+                    .then_some(OriginMutSlot::Known(true));
                 let location = core_node.location();
                 let receiver =
                     self.receiver_of_place(ctx, &held, (&location, core_node), wanted)?;
@@ -432,7 +431,7 @@ impl<'a> Emitter<'a> {
         let handle = self.reference_handle(ctx, target, &reference)?;
         let reference = match self.held_reference_ty(ctx, handle) {
             Some(held) => held,
-            None => self.imported_reference(ctx, &reference)?,
+            None => reference.handle(ctx),
         };
         self.held_reference_place(
             ctx,
@@ -537,8 +536,7 @@ impl<'a> Emitter<'a> {
         let handle = self.store_getter(ctx, (target, node), &plan.getter, held)?;
         let handle = self.peel_handle(ctx, handle, plan.operand_ty.0, &location);
         let declared = plan.getter.reference_result.as_ref();
-        let declared = declared.map(|reference| self.imported_reference(ctx, reference));
-        let declared = declared.transpose()?;
+        let declared = declared.map(|reference| reference.handle(ctx));
         let held = self.held_reference_ty(ctx, handle);
         let Some(reference) = held.or(declared) else {
             return self.refuse("aug.subscript_reference");
@@ -551,7 +549,7 @@ impl<'a> Emitter<'a> {
         )?;
         let wanted = inplace
             .receiver_requires_place
-            .then_some(Mutability::Mutable);
+            .then_some(OriginMutSlot::Known(true));
         let receiver = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
         let operand = self.in_place_operand(ctx, inplace, value)?;
         let stored = self.core_invalidation(target);
@@ -588,7 +586,7 @@ impl<'a> Emitter<'a> {
         )?;
         let wanted = inplace
             .receiver_requires_place
-            .then_some(Mutability::Mutable);
+            .then_some(OriginMutSlot::Known(true));
         let updated = self.receiver_of_place(ctx, &element, (&location, node), wanted)?;
         self.in_place_dunder(ctx, node, (updated, inplace), operand, None)?;
         self.store_subscript(
@@ -650,7 +648,7 @@ impl<'a> Emitter<'a> {
                 ctx,
                 place,
                 (&location, node),
-                by_address.then_some(Mutability::Immutable),
+                by_address.then_some(OriginMutSlot::Known(false)),
             );
         }
         let converts_by_address = matches!(
@@ -662,9 +660,12 @@ impl<'a> Emitter<'a> {
         );
         let value = match element {
             StoredElement::Value(value) => value,
-            StoredElement::Slot(slot) if converts_by_address => {
-                self.receiver_of_place(ctx, slot, (&location, node), Some(Mutability::Immutable))?
-            }
+            StoredElement::Slot(slot) if converts_by_address => self.receiver_of_place(
+                ctx,
+                slot,
+                (&location, node),
+                Some(OriginMutSlot::Known(false)),
+            )?,
             StoredElement::Slot(slot) => {
                 let Some(ty) = slot.ty else {
                     return self.refuse("expr.untyped");
@@ -690,7 +691,12 @@ impl<'a> Emitter<'a> {
         };
         let held = self.call_result_slot(ctx, value, (reg, ty))?;
         let place = Place::root(held, Some(ty));
-        self.receiver_of_place(ctx, &place, (&location, node), Some(Mutability::Immutable))
+        self.receiver_of_place(
+            ctx,
+            &place,
+            (&location, node),
+            Some(OriginMutSlot::Known(false)),
+        )
     }
 
     /// `expression` under the borrows over it.
@@ -980,7 +986,7 @@ impl<'a> Emitter<'a> {
                 else {
                     return self.refuse("expr.unchecked");
                 };
-                let ty = self.handle_of(ctx, &reference.referent)?;
+                let ty = reference.referent;
                 let handle = self.reference_handle(ctx, call, reference)?;
                 let read = self.fresh(&location, None);
                 let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
@@ -1228,7 +1234,7 @@ impl<'a> Emitter<'a> {
             None => false,
         };
         if passed_as_is {
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
             return Ok((reference, Held::Reference));
         }
@@ -1323,11 +1329,11 @@ fn index_address(
     contract: &CheckedCallContract,
     source: CheckedCallArgumentSource,
     ty: TypeHandle,
-) -> Option<Mutability> {
+) -> Option<OriginMutSlot> {
     if requires_place(contract, source) {
-        return Some(Mutability::Mutable);
+        return Some(OriginMutSlot::Known(true));
     }
-    passes_as_is(ctx, contract, source, ty).then_some(Mutability::Immutable)
+    passes_as_is(ctx, contract, source, ty).then_some(OriginMutSlot::Known(false))
 }
 
 /// Whether `contract` passes an index typed `ty` at `source` as it is, by

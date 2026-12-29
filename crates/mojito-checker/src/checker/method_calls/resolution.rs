@@ -859,5 +859,5 @@ fn member_at_receiver(
     subst.bind(binder.id().clone(), receiver);
     member
         .clone()
-        .with_types(seam.ctx(), |ty| subst.rebound(seam, ty))
+        .with_types(seam, |ty| subst.rebound_type(seam.ctx(), ty))
 }

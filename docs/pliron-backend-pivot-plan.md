@@ -1317,7 +1317,7 @@ package's checked syntax.
 | W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14b |
 | W7.15 | R3580 (landed 2026-12-28) | A call's origins are solved over Rust `Origin`s. Landed with the types a call reads, their substitutions, and the solve over the dialects' attribute, in `origins/references.rs` as well. What was found is below. | `origins/{subst,solve,sig,references}.rs` name a Rust origin only where they read a `RefTy` a later entry owns, or read or write a `SigOrigin` (R3766). | W7.14a |
 | W7.16 | R3581 (landed 2026-12-28) | A construction's and an argument's origins are Rust values. Landed with the mutability rules, brackets, and scopes those files read. What was found is below. | The three files name no `mojito_types::origin` type. | W7.15 |
-| W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
+| W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
 | W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14e |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
@@ -2283,7 +2283,7 @@ package's checked syntax.
     `canonical_generic_signature` did in each of 8,084 questions, 1,315 of them
     "no", and the old rule is deleted.
   - A contract's origin and `mut=` binders are still renamed over `Ty` first
-    (`canonical_own_binder_reads`), which R3582 ends.
+    (`canonical_own_binder_reads`), which R3582 ended.
   - The lists of the declaration being checked, and the function that builds a
     list, are a slice of their own (R3750, W7.14b), as an annotation's resolver
     is (W7.14a).
@@ -2583,6 +2583,27 @@ package's checked syntax.
     names_no_binder, single_place, multi_element, ends_in_subtree}`).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
     397 programs sampled.
+- What R3582 (W7.17) found, on 2026-12-28:
+  - The entry's test, that no file of the checker names `mojito_types::origin`,
+    cannot be met by moving the checker alone. What names it now is a form
+    another entry owns:
+    - an origin named by argument slot, with the paths and access contracts
+      made of them (R3766);
+    - a `FuncTy`'s captures and a `ParamDecl`'s mutability (R3750);
+    - a bracket's `TyArg` (R3763), and a lowered declaration's `receiver_ref`
+      (R3762).
+  - The checked facts had to move with their writers. A reference fact is a
+    `RefType`, a capture a `PayloadCapture`, and an interior an `OriginKey`, so
+    the emitter's imports of them are gone and the package format is 375.
+  - A contract's own binders are renamed by binding each in a
+    `ParameterEvaluator` (`set_origin_binding`). The struct substitution
+    (`replace_struct_origins`) is no renaming: it keeps a pointer's origin while
+    the `mut` that governs it is undecided.
+  - One diagnostic changed. A `Pointer` whose address space stays unbound names
+    its origin `origin_of(x)`, as the pin does, where it printed the owner's
+    number.
+  - `check` prints what it did over the other 3,810 of the 3,811 fixtures, and
+    `emit-mir` over the 397 programs sampled.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

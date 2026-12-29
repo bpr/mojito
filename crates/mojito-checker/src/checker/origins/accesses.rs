@@ -14,11 +14,14 @@ use super::*;
 use mojito_ast::ast::{
     AccessEntry, AccessKind, AccessesClause, DeclaredParam, Decorator, UncheckedAccess,
 };
-use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::kgen::param::order::same_origin;
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginParamId, OwnerId, is_specialized_within, stepped, without_subtree,
+};
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_types::origin::{
     AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginAccess, OriginAccessSet,
-    OriginParamId, OriginPlace, OriginSeg, OwnerId, SigOrigin,
+    OriginPlace, OriginSeg, SigOrigin,
 };
 
 /// The signature an `__accesses(...)` clause belongs to.
@@ -168,7 +171,7 @@ impl Checker<'_> {
                 return Ok(AccessPath::origin(Origin::Param(id)));
             }
             if let Some((origin, _)) = OriginDecls::value(self, expr) {
-                return self.held_origin(origin).map(AccessPath::origin);
+                return held(self.seam.origin(origin)).map(AccessPath::origin);
             }
             return if qualified {
                 Ok(AccessPath::default())
@@ -330,7 +333,7 @@ impl Checker<'_> {
                         .into_iter()
                         .map(|(place, mutable)| {
                             (
-                                place.without_subtree(),
+                                without_subtree(self.ctx, place),
                                 mutable && access.mutable != Some(false),
                             )
                         })
@@ -346,25 +349,32 @@ impl Checker<'_> {
         origin: &SigOrigin,
         mutable: Option<bool>,
         accesses: &[ArgumentAccess],
-    ) -> Vec<(OriginPlace, bool)> {
+    ) -> Vec<(OriginKey, bool)> {
         let stored = |slot: ArgumentSlot| {
             accesses
                 .iter()
                 .filter(|access| access.slot == Some(slot))
-                .flat_map(|access| access.own.iter().cloned())
+                .flat_map(|access| access.own.iter().copied())
                 .map(|(place, written)| (place, mutable.unwrap_or(written)))
                 .collect()
         };
         match origin {
             SigOrigin::Self_ => stored(ArgumentSlot::Receiver),
             SigOrigin::Param(index) => stored(ArgumentSlot::Parameter(*index)),
-            SigOrigin::Bound(origin) => self.origin_places(origin, mutable),
+            SigOrigin::Bound(origin) => self
+                .seam
+                .origin_key(origin)
+                .map_or_else(|_| Vec::new(), |origin| self.origin_places(origin, mutable)),
             SigOrigin::Projected(base, path) => {
-                let mut places = self.access_places(base, mutable, accesses);
-                for (place, _) in &mut places {
-                    place.path.extend_from_slice(path);
-                }
-                places
+                let places = self.access_places(base, mutable, accesses);
+                let Ok(path) = self.seam.path_steps(path) else {
+                    return Vec::new();
+                };
+                (places.into_iter())
+                    .map(|(place, written)| {
+                        (stepped(self.ctx, place, path.iter().cloned()), written)
+                    })
+                    .collect()
             }
             SigOrigin::Static
             | SigOrigin::Untracked { .. }
@@ -433,8 +443,8 @@ pub(super) struct SpecializedAccessSet {
     /// The set refines an argument's own storage, not an origin the
     /// argument types name.
     pub(super) storage: bool,
-    pub(super) root: Vec<OriginPlace>,
-    pub(super) accesses: Vec<(OriginPlace, bool)>,
+    pub(super) root: Vec<OriginKey>,
+    pub(super) accesses: Vec<(OriginKey, bool)>,
 }
 
 /// Replace the default `accesses` below each set's root with the set's own.
@@ -447,15 +457,19 @@ pub(super) struct SpecializedAccessSet {
 /// bound type does, as upstream's `findArgumentIndex` picks it. Two
 /// arguments naming one variable therefore leave a refinement of the
 /// second on the first.
-pub(super) fn refine_accesses(accesses: &mut Vec<ArgumentAccess>, sets: &[SpecializedAccessSet]) {
+pub(super) fn refine_accesses(
+    ctx: &Context,
+    accesses: &mut Vec<ArgumentAccess>,
+    sets: &[SpecializedAccessSet],
+) {
     let attributed: Vec<Option<usize>> = sets
         .iter()
         .map(|set| {
-            let reaches = |places: &[OriginPlace]| {
+            let reaches = |places: &[OriginKey]| {
                 places.iter().any(|place| {
                     set.root
                         .iter()
-                        .any(|root| is_within(place, root) || is_within(root, place))
+                        .any(|root| is_within(ctx, *place, *root) || is_within(ctx, *root, *place))
                 })
             };
             accesses
@@ -469,9 +483,9 @@ pub(super) fn refine_accesses(accesses: &mut Vec<ArgumentAccess>, sets: &[Specia
             accesses[argument].own.clear();
         } else {
             for access in &mut *accesses {
-                access
-                    .carried
-                    .retain(|(place, _)| !set.root.iter().any(|root| is_within(place, root)));
+                access.carried.retain(|(place, _)| {
+                    !set.root.iter().any(|root| is_within(ctx, *place, *root))
+                });
             }
         }
         if let Some(argument) = argument {
@@ -728,55 +742,48 @@ fn names_opaque_origin(root: &SigOrigin, path: &[OriginSeg]) -> bool {
 /// Whether `place` is `root` or a field or element projection of it,
 /// upstream's `isSpecializedOriginWithin`. A `_subtree` root is itself
 /// alone.
-fn is_within(place: &OriginPlace, root: &OriginPlace) -> bool {
-    if place.without_subtree() == root.without_subtree() {
-        return true;
-    }
-    Origin::Place(place.clone()).is_specialized_within(&Origin::Place(root.clone()))
+fn is_within(ctx: &Context, place: OriginKey, root: OriginKey) -> bool {
+    same_origin(ctx, without_subtree(ctx, place), without_subtree(ctx, root))
+        || is_specialized_within(ctx, place, root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_dialect::lit::origin::{PayloadSeg, owner_origin, step};
 
     const X: OwnerId = OwnerId(1);
     const Y: OwnerId = OwnerId(2);
 
-    fn field(root: OwnerId, name: &str) -> OriginPlace {
-        OriginPlace {
-            root,
-            path: vec![OriginSeg::Field(name.to_string())],
-        }
+    fn field(ctx: &Context, root: OwnerId, name: &str) -> OriginKey {
+        step(ctx, whole(ctx, root), PayloadSeg::Field(name.to_string()))
     }
 
-    fn whole(root: OwnerId) -> OriginPlace {
-        OriginPlace {
-            root,
-            path: Vec::new(),
-        }
+    fn whole(ctx: &Context, root: OwnerId) -> OriginKey {
+        owner_origin(ctx, root)
     }
 
     /// A `mut` argument stored at `place`.
-    fn stored(index: usize, place: OriginPlace) -> ArgumentAccess {
+    fn stored(index: usize, place: OriginKey) -> ArgumentAccess {
         ArgumentAccess {
             slot: Some(ArgumentSlot::Parameter(index)),
-            reached: vec![place.clone()],
+            reached: vec![place],
             own: vec![(place, true)],
             ..ArgumentAccess::default()
         }
     }
 
     /// An argument whose bound type carries `place`, mutably.
-    fn carrying(index: usize, place: OriginPlace) -> ArgumentAccess {
+    fn carrying(index: usize, place: OriginKey) -> ArgumentAccess {
         ArgumentAccess {
             slot: Some(ArgumentSlot::Parameter(index)),
-            reached: vec![place.clone()],
+            reached: vec![place],
             carried: vec![(place, true)],
             ..ArgumentAccess::default()
         }
     }
 
-    fn paths(accesses: &[ArgumentAccess]) -> Vec<(usize, OriginPlace, bool)> {
+    fn paths(accesses: &[ArgumentAccess]) -> Vec<(usize, OriginKey, bool)> {
         accesses
             .iter()
             .flat_map(|access| {
@@ -785,68 +792,73 @@ mod tests {
                 };
                 access
                     .paths()
-                    .map(move |(place, mutable)| (index, place.clone(), *mutable))
+                    .map(move |(place, mutable)| (index, *place, *mutable))
             })
             .collect()
     }
 
     #[test]
     fn a_storage_set_replaces_its_arguments_storage_alone() {
-        let mut accesses = vec![stored(0, whole(X)), stored(1, field(X, "b"))];
+        let ctx = &Context::new();
+        let mut accesses = vec![stored(0, whole(ctx, X)), stored(1, field(ctx, X, "b"))];
         refine_accesses(
+            ctx,
             &mut accesses,
             &[SpecializedAccessSet {
                 storage: true,
-                root: vec![whole(X)],
-                accesses: vec![(field(X, "a"), true)],
+                root: vec![whole(ctx, X)],
+                accesses: vec![(field(ctx, X, "a"), true)],
             }],
         );
         assert_eq!(
             paths(&accesses),
-            [(1, field(X, "b"), true), (0, field(X, "a"), true)]
+            [(1, field(ctx, X, "b"), true), (0, field(ctx, X, "a"), true)]
         );
     }
 
     #[test]
     fn a_named_origins_set_replaces_what_every_argument_carries_of_it() {
+        let ctx = &Context::new();
         let mut accesses = vec![
-            carrying(0, whole(X)),
-            carrying(1, field(X, "a")),
-            carrying(2, whole(Y)),
-            stored(3, whole(X)),
+            carrying(0, whole(ctx, X)),
+            carrying(1, field(ctx, X, "a")),
+            carrying(2, whole(ctx, Y)),
+            stored(3, whole(ctx, X)),
         ];
         refine_accesses(
+            ctx,
             &mut accesses,
             &[SpecializedAccessSet {
                 storage: false,
-                root: vec![whole(X)],
-                accesses: vec![(whole(X), false)],
+                root: vec![whole(ctx, X)],
+                accesses: vec![(whole(ctx, X), false)],
             }],
         );
         assert_eq!(
             paths(&accesses),
             [
-                (2, whole(Y), true),
-                (3, whole(X), true),
-                (0, whole(X), false)
+                (2, whole(ctx, Y), true),
+                (3, whole(ctx, X), true),
+                (0, whole(ctx, X), false)
             ]
         );
     }
 
     #[test]
     fn a_set_belongs_to_the_first_argument_reaching_its_root() {
+        let ctx = &Context::new();
         let set = || SpecializedAccessSet {
             storage: true,
-            root: vec![whole(X)],
+            root: vec![whole(ctx, X)],
             accesses: Vec::new(),
         };
-        let mut accesses = vec![stored(0, whole(X)), stored(1, whole(X))];
-        refine_accesses(&mut accesses, &[set(), set()]);
-        assert_eq!(paths(&accesses), [(1, whole(X), true)]);
+        let mut accesses = vec![stored(0, whole(ctx, X)), stored(1, whole(ctx, X))];
+        refine_accesses(ctx, &mut accesses, &[set(), set()]);
+        assert_eq!(paths(&accesses), [(1, whole(ctx, X), true)]);
 
-        let mut accesses = vec![stored(0, whole(X)), stored(1, whole(X))];
-        accesses[1].declared = vec![whole(X)];
-        refine_accesses(&mut accesses, &[set()]);
-        assert_eq!(paths(&accesses), [(0, whole(X), true)]);
+        let mut accesses = vec![stored(0, whole(ctx, X)), stored(1, whole(ctx, X))];
+        accesses[1].declared = vec![whole(ctx, X)];
+        refine_accesses(ctx, &mut accesses, &[set()]);
+        assert_eq!(paths(&accesses), [(0, whole(ctx, X), true)]);
     }
 }

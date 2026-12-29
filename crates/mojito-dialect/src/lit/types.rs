@@ -115,6 +115,17 @@ impl RefType {
         Self::get(ctx, referent, origin, address_space).into()
     }
 
+    /// The type this reference is.
+    pub fn handle(&self, ctx: &Context) -> TypeHandle {
+        Self::get(
+            ctx,
+            self.referent,
+            self.origin.clone(),
+            self.address_space.clone(),
+        )
+        .into()
+    }
+
     /// Whether the reference is known to be mutable.
     pub fn is_mutable(&self, ctx: &Context) -> bool {
         self.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))

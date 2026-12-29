@@ -373,23 +373,32 @@ pub(in crate::checker) fn map_delegated_origin(
 /// `signature` with each contract over an origin binder `tails` binds
 /// naming the bound origin instead (`g[origin_of(xs)]` over
 /// `-> ref [o] Int`).
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 pub(in crate::checker) fn bind_sig_origin(
+    seam: &Seam<'_>,
     signature: &SigOrigin,
-    tails: &HashMap<OriginParamId, mojito_types::origin::Origin>,
-) -> SigOrigin {
-    match signature {
-        SigOrigin::Bound(mojito_types::origin::Origin::Param(id)) => tails.get(id).map_or_else(
-            || signature.clone(),
-            |origin| SigOrigin::Bound(origin.clone()),
-        ),
+    tails: &HashMap<OriginParamId, OriginKey>,
+) -> Result<SigOrigin, String> {
+    Ok(match signature {
+        SigOrigin::Bound(origin) => {
+            let bound = substitute_origin_params(seam.ctx(), seam.origin_key(origin)?, &|id| {
+                tails.get(&id).copied()
+            });
+            SigOrigin::Bound(seam.origin(bound)?)
+        }
         SigOrigin::Projected(base, path) => {
-            SigOrigin::Projected(Box::new(bind_sig_origin(base, tails)), path.clone())
+            SigOrigin::Projected(Box::new(bind_sig_origin(seam, base, tails)?), path.clone())
         }
-        SigOrigin::Union(members) => {
-            SigOrigin::union(members.iter().map(|member| bind_sig_origin(member, tails)))
-        }
+        SigOrigin::Union(members) => SigOrigin::union(
+            (members.iter())
+                .map(|member| bind_sig_origin(seam, member, tails))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         _ => signature.clone(),
-    }
+    })
 }
 
 /// `origin`, a callee's, with each value parameter an interior tag or an
@@ -502,6 +511,28 @@ pub(in crate::checker) fn map_member_origins(
     map: &dyn Fn(OriginKey) -> Option<OriginKey>,
 ) -> AstType {
     replaced(ctx, ty, &MemberOrigins(map))
+}
+
+/// `ty` with each origin a part of it names that `map` rewrites replaced,
+/// through type arguments, tuples, packs, and referents. A pointer keeps its
+/// origin.
+pub(in crate::checker) fn map_type_origins(
+    ctx: &Context,
+    ty: AstType,
+    map: &dyn Fn(OriginKey) -> Option<OriginKey>,
+) -> AstType {
+    let pointers = false;
+    replaced(ctx, ty, &TypeOrigins { map, pointers })
+}
+
+/// [`map_type_origins`] over a pointer's origin too.
+pub(in crate::checker) fn map_every_origin(
+    ctx: &Context,
+    ty: AstType,
+    map: &dyn Fn(OriginKey) -> Option<OriginKey>,
+) -> AstType {
+    let pointers = true;
+    replaced(ctx, ty, &TypeOrigins { map, pointers })
 }
 
 /// The bare-`ref` binders (`x_is_origin`) among `decls`
@@ -1022,6 +1053,45 @@ impl ParameterReplacer for BoundOrigins<'_> {
                 }
             })
         })
+    }
+}
+
+/// [`map_type_origins`]'s and [`map_every_origin`]'s replacement.
+struct TypeOrigins<'a> {
+    map: &'a dyn Fn(OriginKey) -> Option<OriginKey>,
+    /// Whether a pointer's own origin is mapped.
+    pointers: bool,
+}
+
+impl ParameterReplacer for TypeOrigins<'_> {
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let (ctx, held) = (walk.context(), AstType(ty));
+        if self.pointers || !held.is_pointer(ctx) {
+            return Ok(None);
+        }
+        (held.non_simd_struct(ctx)).map_or(Ok(None), |applied| {
+            applied_with(walk, ty, &applied, type_argument)
+        })
+    }
+
+    fn try_replace_origin(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(Some((self.map)(origin).unwrap_or(origin)))
     }
 }
 

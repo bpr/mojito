@@ -57,7 +57,7 @@ use mojito_dialect::kgen::constant::{
 use mojito_dialect::kgen::param::domain::{is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
-use mojito_dialect::lit::types::{RefType, StructType};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::VariadicPackType;
@@ -67,14 +67,13 @@ use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
-use mojito_dialect::place::{Place, PlaceLoan, UseMode};
+use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty};
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage, simd_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
-use mojito_types::origin::Mutability;
 use mojito_types::param_expr::{ParamExpr, ParamKind};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -224,7 +223,7 @@ impl<'a> Emitter<'a> {
                 .expression(self.tables.held(expression.node))
                 .map_or_else(|| node.location(), CheckedExpr::location);
             let Some(handle_ty) =
-                self.handle_ty(ctx, &place, self.ref_bindings.contains(&place.root), None)?
+                place_handle_ty(ctx, &place, self.ref_bindings.contains(&place.root), None)
             else {
                 return self.refuse("return.untyped");
             };
@@ -239,18 +238,18 @@ impl<'a> Emitter<'a> {
             // target, holds the handle itself.
             let mut place = self.slot_root(slot);
             place.through = Some(slot);
-            let Some(handle_ty) = self
-                .handle_ty(ctx, &place, self.ref_bindings.contains(&slot), None)?
-                .filter(|_| self.runtime_aliases.contains(&slot))
+            let Some(handle_ty) =
+                place_handle_ty(ctx, &place, self.ref_bindings.contains(&slot), None)
+                    .filter(|_| self.runtime_aliases.contains(&slot))
             else {
                 return self.refuse("return.forwarded_handle");
             };
             return self.place_reference(ctx, &place, handle_ty, (&node.location(), slot));
         };
         let mutability = if loan.mutable {
-            Mutability::Mutable
+            OriginMutSlot::Known(true)
         } else {
-            Mutability::Immutable
+            OriginMutSlot::Known(false)
         };
         let bound = self
             .slot_tys
@@ -260,7 +259,7 @@ impl<'a> Emitter<'a> {
         let binds_root = self.ref_bindings.contains(&loan.place.root);
         let handle_ty = match bound {
             Some(ty) => Some(ty),
-            None => self.handle_ty(ctx, &loan.place, binds_root, Some(&mutability))?,
+            None => place_handle_ty(ctx, &loan.place, binds_root, Some(mutability)),
         };
         let Some(handle_ty) = handle_ty else {
             return self.refuse("return.untyped");
@@ -339,7 +338,7 @@ impl<'a> Emitter<'a> {
         let mut place = Place::root(slot, Some(slot_ty));
         let binds_root = self.ref_bindings.contains(&slot);
         let Some(handle_ty) =
-            self.handle_ty(ctx, &place, binds_root, Some(&Mutability::Immutable))?
+            place_handle_ty(ctx, &place, binds_root, Some(OriginMutSlot::Known(false)))
         else {
             return self.refuse("expr.reference_name");
         };
@@ -663,7 +662,7 @@ impl<'a> Emitter<'a> {
         place: &Place,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let handle_ty = self.place_handle_ty(ctx, place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, place, OriginMutSlot::Known(false))?;
         self.place_reference(ctx, place, handle_ty, (location, place.root))
     }
 
@@ -1027,8 +1026,8 @@ impl<'a> Emitter<'a> {
             CheckedOp::Variant { op, .. } => self.variant_op(ctx, (expression, node), op, uses),
             CheckedOp::Named { .. } => self.walrus_read(ctx, (expression, node), uses),
             CheckedOp::FieldRef { .. } => {
-                let seam = Seam::new(ctx);
-                let Some(reference) = node.ty.and_then(|ty| seam.held_reference(ty)) else {
+                let held = node.ty.and_then(|ty| ty.dyn_cast::<RefType>(ctx));
+                let Some(reference) = held.map(|held| held.clone()) else {
                     return self.refuse("expr.FieldRef");
                 };
                 self.reference_handle(ctx, expression, &reference)

@@ -21,6 +21,7 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::kgen::utils::positional_elements;
 use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::origin::untracked;
 use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
@@ -1780,9 +1781,9 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                ref_result: sig.ref_result().cloned(),
+                ref_result: sig.ref_result(self.ctx),
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses()),
+                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },
         );
@@ -1799,15 +1800,14 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
         let implicit = self.method_implicit_origins(&sig, self_ty)?;
-        let self_ty = Ty::self_type();
-        let referents: Vec<Ty> = sig.arguments.iter().map(|ty| ty.ty().clone()).collect();
+        let referents: Vec<AstType> = sig.arguments.iter().map(TableType::handle).collect();
         let types = super::origins::ReferentTypes {
-            receiver: sig.has_self.then_some((sig.self_convention, &self_ty)),
+            receiver: (sig.has_self).then(|| (sig.self_convention, AstType::self_type(self.ctx))),
             regular: &referents,
-            result: sig.result.ty(),
+            result: sig.result.handle(),
         };
         let references = self.reference_types(clauses, &types, &implicit)?;
-        sig.typed_over(self.ctx, references)
+        sig.typed_over(&self.seam, references)
     }
 
     /// Member `sig` as one declared where `Self` is `self_ty`: which of its
@@ -1818,8 +1818,8 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
         let implicit = self.method_implicit_origins(sig, self_ty)?;
-        let references = implicit.redeclared(&self.seam, sig, self_ty)?;
-        (sig.clone().by_value(self.ctx)?).typed_over(self.ctx, references)
+        let references = implicit.redeclared(&self.seam, sig, self.type_handle(self_ty)?)?;
+        (sig.clone().by_value(self.ctx)?).typed_over(&self.seam, references)
     }
 
     /// The implicit origins of member `sig` declared where `Self` is
@@ -2252,7 +2252,7 @@ impl Checker<'_> {
                     })?;
             for req_sig in req_sigs {
                 let want = self.requirement_at(
-                    &own_origins_past(self.ctx, req_sig, struct_info.params.decls().len())?,
+                    &own_origins_past(&self.seam, req_sig, struct_info.params.decls().len())?,
                     self_ty,
                 )?;
                 let satisfies = |got: &MethodSig| {
@@ -2409,9 +2409,7 @@ impl Checker<'_> {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(Ok(TyArg::origin(mojito_types::origin::Origin::Untracked {
-                                    mutable: false,
-                                })))
+                                Some(self.origin_attribute(untracked(self.ctx, false)))
                             }
                             constraints::AssocParamKind::Type => {
                                 Some(self.placeholder_argument(param))
@@ -2504,7 +2502,7 @@ impl Checker<'_> {
             let requirements = required.param_handles(self.ctx);
             for (index, witness) in got.param_handles(self.ctx).into_iter().enumerate() {
                 let bound = self.bind_unbound_tails(witness, requirements[index]);
-                normalized.set_argument_value(self.ctx, index, self.held_type(bound)?)?;
+                normalized.set_argument_value(&self.seam, index, bound)?;
             }
         }
         if !ref_return_within_subtree(&self.seam, &normalized, required)?
@@ -2536,11 +2534,12 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
         let subject = self.type_handle(self_ty)?;
-        let at = |ty: &Ty| rewritten(&self.seam, ty, |ty| Ok(self.requirement_ty_at(ty, subject)));
+        let at = |ty| self.requirement_ty_at(ty, subject);
         // The requirement's result reads its own receiver's mutability, as a
         // conformer's signature does.
-        let ret = self
-            .with_signature_arguments(requirement_receiver(req_sig), || at(req_sig.result_ty()));
+        let ret = self.with_signature_arguments(requirement_receiver(req_sig), || {
+            at(req_sig.result_handle(self.ctx))
+        });
         let mut signature = MethodSig {
             has_self: true,
             refined_self: None,
@@ -2548,9 +2547,9 @@ impl Checker<'_> {
             synthesized_default: false,
             overload: None,
             generated: false,
-            ..req_sig.clone().with_types(self.ctx, at)?
+            ..req_sig.clone().with_types(&self.seam, at)?
         };
-        signature.set_result_value(self.ctx, ret)?;
+        signature.set_result_value(&self.seam, ret)?;
         Ok(signature)
     }
 
@@ -3171,7 +3170,9 @@ impl Checker<'_> {
                                 kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
-                                receiver_ref: sig.receiver_ref.clone(),
+                                receiver_ref: (sig.receiver_ref.as_ref())
+                                    .map(|reference| held(self.seam.reference_record(reference)))
+                                    .transpose()?,
                                 implicit_origins: sig.implicit_origins,
                                 param_decls: sig.declared.decls().to_vec(),
                                 return_type: sig.result_ty().clone(),

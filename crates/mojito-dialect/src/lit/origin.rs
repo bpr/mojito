@@ -524,6 +524,58 @@ pub fn overlaps(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
     }
 }
 
+/// What would make two storage places disjoint, as upstream's
+/// `OriginPath::mayOverlap` compares accesses.
+///
+/// `None` when they are disjoint, or either is no place. Otherwise the pairs
+/// of element indices any one of which being unequal makes them disjoint
+/// (`t[i][j]` and `t[k][l]` when `i != k` or `j != l`), empty when no such
+/// condition would. The comparison stops where either path ends: an access to
+/// a place covers all below it.
+pub fn may_overlap(
+    ctx: &Context,
+    left: OriginKey,
+    right: OriginKey,
+) -> Option<Vec<(PayloadIndex, PayloadIndex)>> {
+    let ((owner, path), (other, beside)) = place_parts(ctx, left).zip(place_parts(ctx, right))?;
+    (owner == other)
+        .then(|| unequal_indices(ctx, &path, &beside))
+        .flatten()
+}
+
+/// Whether `origin` projects an owned interior whose tag an instantiation
+/// decides, through unions and casts: upstream's
+/// `#lit.interior.origin<o, name.value>`, which it rejects where a call result
+/// names it.
+pub fn has_parametric_interior(ctx: &Context, origin: OriginKey) -> bool {
+    let (root, path) = root_and_path(ctx, origin);
+    let parametric = |step: &PayloadSeg| matches!(step, PayloadSeg::Interior(PayloadTag::Expr(_)));
+    path.iter().any(parametric)
+        || match root.get(ctx) {
+            OriginPayload::MutCast { operand, .. } => has_parametric_interior(ctx, *operand),
+            OriginPayload::Union(members) => members
+                .iter()
+                .any(|member| has_parametric_interior(ctx, *member)),
+            _ => false,
+        }
+}
+
+/// Append each of `values` to `origins` that is not among them.
+pub fn append_origins(
+    ctx: &Context,
+    origins: &mut Vec<OriginKey>,
+    values: impl IntoIterator<Item = OriginKey>,
+) {
+    for value in values {
+        if !origins
+            .iter()
+            .any(|present| order::same_origin(ctx, *present, value))
+        {
+            origins.push(value);
+        }
+    }
+}
+
 /// Whether `origin` names no storage the check tracks: the untracked empty
 /// union, or the unsafe-any origin.
 pub fn is_untracked(ctx: &Context, origin: OriginKey) -> bool {
@@ -901,6 +953,16 @@ pub fn step(ctx: &Context, base: OriginKey, segment: PayloadSeg) -> OriginKey {
     Uniqued::new(ctx, node)
 }
 
+/// `base` with each step of `path` applied in turn ([`step`]).
+pub fn stepped(
+    ctx: &Context,
+    base: OriginKey,
+    path: impl IntoIterator<Item = PayloadSeg>,
+) -> OriginKey {
+    path.into_iter()
+        .fold(base, |base, segment| step(ctx, base, segment))
+}
+
 /// The storage places `origin` names, in order: itself, or a union's
 /// members, below their mutability casts.
 pub fn places(ctx: &Context, origin: OriginKey) -> Vec<OriginKey> {
@@ -1158,8 +1220,7 @@ pub fn without_projection(
         OriginPayload::Local(_) | OriginPayload::Binder(_)
     );
     let ends = (path[kept..].iter().zip(tail)).all(|(left, right)| same_step(ctx, left, right));
-    (rooted && ends)
-        .then(|| (path.into_iter().take(kept)).fold(root, |base, segment| step(ctx, base, segment)))
+    (rooted && ends).then(|| stepped(ctx, root, path.into_iter().take(kept)))
 }
 
 /// Whether `origin` is a subtree below a mutability cast: its root or any
@@ -1414,13 +1475,32 @@ impl ParameterReplacer for OriginParts<'_> {
 /// either ends, since an access to a place covers all below it, and an index
 /// only an instance decides may be any other.
 fn paths_overlap(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> bool {
-    left.iter().zip(right).all(|steps| match steps {
-        (PayloadSeg::AnyIndex | PayloadSeg::Subtree, _)
-        | (_, PayloadSeg::AnyIndex | PayloadSeg::Subtree)
-        | (PayloadSeg::Element(PayloadIndex::Expr(_)), PayloadSeg::Element(_))
-        | (PayloadSeg::Element(_), PayloadSeg::Element(PayloadIndex::Expr(_))) => true,
-        (left, right) => same_step(ctx, left, right),
-    })
+    unequal_indices(ctx, left, right).is_some()
+}
+
+/// The element indices two paths below one owner differ at, as
+/// [`may_overlap`] reports them.
+fn unequal_indices(
+    ctx: &Context,
+    left: &[PayloadSeg],
+    right: &[PayloadSeg],
+) -> Option<Vec<(PayloadIndex, PayloadIndex)>> {
+    let mut unequal = Vec::new();
+    for steps in left.iter().zip(right) {
+        match steps {
+            (PayloadSeg::AnyIndex | PayloadSeg::Subtree, _)
+            | (_, PayloadSeg::AnyIndex | PayloadSeg::Subtree) => {}
+            (left, right) if same_step(ctx, left, right) => {}
+            (PayloadSeg::Element(left), PayloadSeg::Element(right))
+                if matches!(left, PayloadIndex::Expr(_))
+                    || matches!(right, PayloadIndex::Expr(_)) =>
+            {
+                unequal.push((left.clone(), right.clone()));
+            }
+            _ => return None,
+        }
+    }
+    Some(unequal)
 }
 
 /// Whether a union member designates storage no call site substitutes: a

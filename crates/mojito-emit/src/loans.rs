@@ -21,15 +21,14 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, compare_members, place_owner, place_parts, places, step,
-    uncast,
+    OriginKey, PayloadSeg, PayloadTag, place_owner, place_parts, step, uncast,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{carries_references, pointer_or_lit_ref};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Origin, OriginPlace, OwnerId};
+use mojito_types::origin::OwnerId;
 
 use crate::calls::child;
 use crate::conversions::fresh_temporary;
@@ -37,7 +36,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::origin_loans::{
     LoanSlots, borrowed_ref_arguments, construction_origin_places, field_interior, interior_path,
-    is_construction, is_union, lies_in_interior, place_fields, pointer_origin_loans,
+    is_construction, is_union, lies_in_interior, named_places, place_fields, pointer_origin_loans,
     pointer_place_loan, source_within, transfer_destinations, transferred_loans,
     view_type_interior_loans,
 };
@@ -380,7 +379,7 @@ impl Emitter<'_> {
             };
             *root = match self.place(ctx, operand) {
                 Ok(place) => vec![place.root],
-                Err(_) => self.projected_roots(ctx, operand)?,
+                Err(_) => self.projected_roots(ctx, operand),
             };
             if root.is_empty() && self.stands_in_place(operand) {
                 return self.refuse("call.transfer_destination");
@@ -414,19 +413,14 @@ impl Emitter<'_> {
             .collect();
         for (transfer, root) in installs {
             let whole = transfer.dest_path.is_empty();
-            let domain = (root, self.payload_path(ctx, &transfer.dest_path)?);
+            let domain = (root, transfer.dest_path.clone());
             let held = if whole {
                 self.aggregate_loans.get(&root).cloned()
             } else {
                 self.transfer_domain_loans.get(&domain).cloned()
             };
-            let sources = transfer
-                .sources
-                .iter()
-                .map(|source| self.imported_origin(ctx, source))
-                .collect::<Result<Vec<_>, _>>()?;
             let added = self.loaned(ctx, |slots| {
-                let adding = (sources.as_slice(), transfer.mutable);
+                let adding = (transfer.sources.as_slice(), transfer.mutable);
                 transferred_loans(slots, adding, held.unwrap_or_default())
             });
             let Some(loans) = added else {
@@ -593,7 +587,7 @@ impl Emitter<'_> {
         named: &[String],
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = self.aggregate_borrows(ctx, source)?;
-        let mut lent = self.subscripted_origins(ctx, source)?;
+        let mut lent = self.subscripted_origins(ctx, source);
         if named.is_empty() {
             lent.retain(|origin| lies_in_interior(ctx, *origin));
         }
@@ -652,45 +646,20 @@ impl Emitter<'_> {
     /// The places the reference value of `expression` may point into: its
     /// interior references, and those the origin of the reference it reads
     /// names.
-    pub fn reference_places(
-        &self,
-        ctx: &Context,
-        expression: &HirExpr,
-    ) -> Result<Vec<OriginKey>, EmitError> {
+    pub fn reference_places(&self, ctx: &Context, expression: &HirExpr) -> Vec<OriginKey> {
         let interior = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
                 ..
-            }) => interior.as_ref(),
+            }) => *interior,
             op => op
                 .and_then(CheckedOp::callee)
-                .and_then(|callee| callee.interior_reference.as_ref()),
+                .and_then(|callee| callee.interior_reference),
         };
         let read = self
             .read_reference(expression)
-            .map(|(reference, _)| self.imported_origin(ctx, &reference.origin))
-            .transpose()?;
-        self.named_places(ctx, interior, read)
-    }
-
-    /// The place a check recorded as `interior` and those the origin `read`
-    /// names, in canonical order, each once.
-    pub fn named_places(
-        &self,
-        ctx: &Context,
-        interior: Option<&OriginPlace>,
-        read: Option<OriginKey>,
-    ) -> Result<Vec<OriginKey>, EmitError> {
-        let interior = interior
-            .map(|place| self.imported_origin(ctx, &Origin::Place(place.clone())))
-            .transpose()?;
-        let mut named: Vec<OriginKey> = interior
-            .into_iter()
-            .chain(read.map_or_default(|origin| places(ctx, origin)))
-            .collect();
-        named.sort_by(|left, right| compare_members(ctx, *left, *right));
-        named.dedup();
-        Ok(named)
+            .map(|(reference, _)| reference.origin.origin);
+        named_places(ctx, interior, read)
     }
 
     /// The loans a borrow of place `source` takes, `shared` when a pointer's:
@@ -721,7 +690,7 @@ impl Emitter<'_> {
         }
         let root = container.as_ref().map(|place| place.root);
         let mut loans = Vec::new();
-        for origin in self.projected_origins(ctx, source)? {
+        for origin in self.projected_origins(ctx, source) {
             let named = self.loaned(ctx, |slots| slots.interior_origin(origin, root));
             let Some(canonical) = named else {
                 continue;
@@ -766,13 +735,9 @@ impl Emitter<'_> {
     /// The origins a view receiver `source` read through a subscript lies
     /// at: those of the reference the subscript returns, below which its
     /// fields lie; none for a receiver no name's subscript reaches.
-    fn subscripted_origins(
-        &self,
-        ctx: &Context,
-        source: &HirExpr,
-    ) -> Result<Vec<OriginKey>, EmitError> {
+    fn subscripted_origins(&self, ctx: &Context, source: &HirExpr) -> Vec<OriginKey> {
         if self.subscript_root(source).is_none() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         self.projected_origins(ctx, source)
     }
@@ -796,11 +761,7 @@ impl Emitter<'_> {
     /// The places borrowed place `expression` lies in when a subscript or a
     /// call's reference result reaches it: each place that reference may
     /// point into, then the fields projected below it.
-    fn projected_origins(
-        &self,
-        ctx: &Context,
-        expression: &HirExpr,
-    ) -> Result<Vec<OriginKey>, EmitError> {
+    fn projected_origins(&self, ctx: &Context, expression: &HirExpr) -> Vec<OriginKey> {
         let mut fields = Vec::new();
         let mut current = expression;
         while !self.crosses_reference(current) {
@@ -811,7 +772,7 @@ impl Emitter<'_> {
                 _ => fields.clear(),
             }
             let Some(object) = self.projected_object(current) else {
-                return Ok(Vec::new());
+                return Vec::new();
             };
             current = object;
         }
@@ -819,25 +780,21 @@ impl Emitter<'_> {
             let below = fields.iter().rev().cloned();
             below.fold(place, |place, field| step(ctx, place, field))
         };
-        let reached = self.reference_places(ctx, current)?;
-        Ok(reached.into_iter().map(projected).collect())
+        let reached = self.reference_places(ctx, current);
+        reached.into_iter().map(projected).collect()
     }
 
     /// The slots borrowed place `expression` may lie in when a subscript or a
     /// call's reference result reaches it ([`Self::projected_origins`]).
-    fn projected_roots(
-        &self,
-        ctx: &Context,
-        expression: &HirExpr,
-    ) -> Result<Vec<VarId>, EmitError> {
+    fn projected_roots(&self, ctx: &Context, expression: &HirExpr) -> Vec<VarId> {
         let mut roots: Vec<VarId> = self
-            .projected_origins(ctx, expression)?
+            .projected_origins(ctx, expression)
             .into_iter()
             .filter_map(|place| self.owner_slots.get(&place_owner(ctx, place)?).copied())
             .collect();
         roots.sort_unstable();
         roots.dedup();
-        Ok(roots)
+        roots
     }
 
     /// Whether `expression` reads its place through a subscript or a call's

@@ -2,7 +2,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::lit::origin::uncast;
+use mojito_dialect::lit::origin::{
+    PayloadSeg, PayloadTag, append_origins, binder_projection, owner_origin, place_owner, places,
+    step, stepped, uncast,
+};
 use mojito_dialect::lit::types::RefType;
 
 impl Checker<'_> {
@@ -15,10 +18,10 @@ impl Checker<'_> {
         name: &str,
     ) {
         if self.has_fact(&site, |facts| {
-            facts.interior_reference.as_ref().is_some_and(|origin| {
+            facts.interior_reference.is_some_and(|origin| {
                 matches!(
-                    origin.path.last(),
-                    Some(mojito_types::origin::OriginSeg::Interior(tag)) if tag.known().map(String::as_str) == Some(name)
+                    origin.get(self.ctx),
+                    OriginPayload::Interior { tag: PayloadTag::Known(tag), .. } if tag == name
                 )
             })
         }) {
@@ -26,11 +29,11 @@ impl Checker<'_> {
             // through itself when the same checked expression is revisited.
             return;
         }
-        if let Ok(mojito_types::origin::Origin::Place(mut origin)) = self.held_place_origin(base) {
-            origin
-                .path
-                .push(mojito_types::origin::OriginSeg::Interior(name.into()));
-            self.record_at(site).interior_reference = Some(origin);
+        if let Ok(origin) = self.place_origin(base)
+            && place_owner(self.ctx, origin).is_some()
+        {
+            let interior = PayloadSeg::Interior(PayloadTag::Known(name.to_string()));
+            self.record_at(site).interior_reference = Some(step(self.ctx, origin, interior));
         }
     }
 
@@ -38,12 +41,12 @@ impl Checker<'_> {
     /// path become stale. If `base` is itself a local reference, mutations
     /// through that handle preserve its own generation while still invalidating
     /// interiors nested underneath it.
-    pub(in crate::checker) fn record_interior_invalidation(&self, site: SourceSpan, base: &Expr) {
-        let Ok(origin) = self.held_place_origin(base) else {
+    pub(in crate::checker) fn record_interior_invalidation(&self, site: &SourceSpan, base: &Expr) {
+        let Ok(origin) = self.place_origin(base) else {
             return;
         };
         let except = match &base.kind {
-            ExprKind::Identifier(name) if self.lookup_ref_binding(name).is_some() => {
+            ExprKind::Identifier(name) if self.ref_binding(name).is_some() => {
                 self.lookup_owner(name)
             }
             _ => None,
@@ -62,7 +65,7 @@ impl Checker<'_> {
     ///   replaces the place(s) whose handles it retains.
     pub(in crate::checker) fn record_place_write_invalidation(
         &self,
-        site: SourceSpan,
+        site: &SourceSpan,
         place: &Expr,
     ) {
         let pointer_object = match &place.kind {
@@ -71,23 +74,23 @@ impl Checker<'_> {
         };
         if let Some(reference) = pointer_object
             .and_then(|object| self.infer(object).ok())
-            .and_then(|ty| self.held_type(ty).ok()?.pointer_lit_ref())
-            && matches!(
-                reference.origin.uncast(),
-                mojito_types::origin::Origin::Place(_) | mojito_types::origin::Origin::Union(_)
-            )
+            .and_then(|ty| ty.pointer_lit_ref(self.ctx))
         {
-            for origin in reference.origin.places() {
-                self.record_origin_invalidation(site.clone(), origin.clone(), None);
+            let origin = uncast(self.ctx, reference.origin.origin);
+            let named = places(self.ctx, origin);
+            if !named.is_empty() || matches!(origin.get(self.ctx), OriginPayload::Union(_)) {
+                for origin in named {
+                    self.record_origin_invalidation(site.clone(), origin, None);
+                }
+                return;
             }
-            return;
         }
 
         if self.place_reference_storage(place).is_some() {
-            let mut origins = self.aggregate_origins(place).into_iter().peekable();
-            if origins.peek().is_some() {
+            let origins = self.aggregate_origins(place);
+            if !origins.is_empty() {
                 for origin in origins {
-                    self.record_aggregate_origin_invalidation(site.clone(), origin);
+                    self.record_aggregate_origin_invalidation(site, origin);
                 }
                 return;
             }
@@ -98,47 +101,28 @@ impl Checker<'_> {
 
     pub(in crate::checker) fn record_aggregate_origin_invalidation(
         &self,
-        site: SourceSpan,
-        origin: mojito_types::origin::Origin,
+        site: &SourceSpan,
+        origin: OriginKey,
     ) {
         self.record_aggregate_origin_invalidation_except(site, origin, None);
     }
 
     pub(in crate::checker) fn record_aggregate_origin_invalidation_except(
         &self,
-        site: SourceSpan,
-        origin: mojito_types::origin::Origin,
-        except: Option<mojito_types::origin::OwnerId>,
+        site: &SourceSpan,
+        origin: OriginKey,
+        except: Option<OwnerId>,
     ) {
-        match origin {
-            mojito_types::origin::Origin::Place(place) => {
-                self.record_origin_invalidation(site, place, except);
-            }
-            mojito_types::origin::Origin::Union(members) => {
-                for member in members {
-                    self.record_aggregate_origin_invalidation_except(site.clone(), member, except);
-                }
-            }
-            mojito_types::origin::Origin::MutCast(inner, _) => {
-                self.record_aggregate_origin_invalidation_except(site, *inner, except);
-            }
-            mojito_types::origin::Origin::Param(_)
-            | mojito_types::origin::Origin::Of(_)
-            | mojito_types::origin::Origin::SelfParam
-            | mojito_types::origin::Origin::Implicit { .. }
-            | mojito_types::origin::Origin::Projected(..)
-            | mojito_types::origin::Origin::Static
-            | mojito_types::origin::Origin::Untracked { .. }
-            | mojito_types::origin::Origin::UnsafeAny { .. }
-            | mojito_types::origin::Origin::Unbound => {}
+        for place in places(self.ctx, origin) {
+            self.record_origin_invalidation(site.clone(), place, except);
         }
     }
 
     pub(in crate::checker) fn record_origin_invalidation(
         &self,
         site: SourceSpan,
-        base: mojito_types::origin::OriginPlace,
-        except: Option<mojito_types::origin::OwnerId>,
+        base: OriginKey,
+        except: Option<OwnerId>,
     ) {
         let fact = mojito_checked::checked::InteriorInvalidation {
             base,
@@ -155,43 +139,25 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_owner_invalidation(
         &self,
         site: SourceSpan,
-        owner: mojito_types::origin::OwnerId,
-        path: Vec<mojito_types::origin::OriginSeg>,
+        owner: OwnerId,
+        path: Vec<PayloadSeg>,
     ) {
-        let fact = mojito_checked::checked::InteriorInvalidation {
-            base: mojito_types::origin::OriginPlace { root: owner, path },
-            except: None,
-            include_base_generation: false,
-        };
-        let mut record = self.record_at(site);
-        let values = record.interior_invalidations.get_or_insert_default();
-        if !values.contains(&fact) {
-            values.push(fact);
-        }
+        let base = stepped(self.ctx, owner_origin(self.ctx, owner), path);
+        self.record_origin_invalidation(site, base, None);
     }
 
-    pub(in crate::checker) fn lookup_aggregate_origins(
-        &self,
-        name: &str,
-    ) -> Vec<mojito_types::origin::Origin> {
+    pub(in crate::checker) fn lookup_aggregate_origins(&self, name: &str) -> Vec<OriginKey> {
         let mut origins = self.lookup_scoped_aggregate_origins(name);
         // Merge origins a callee's store transferred into this binding.
         if let Some(owner) = self.lookup_owner(name)
             && let Some(transferred) = self.transferred_origins.borrow().get(&owner)
         {
-            for origin in transferred {
-                if !origins.contains(origin) {
-                    origins.push(origin.clone());
-                }
-            }
+            append_origins(self.ctx, &mut origins, transferred.iter().copied());
         }
         origins
     }
 
-    pub(super) fn lookup_scoped_aggregate_origins(
-        &self,
-        name: &str,
-    ) -> Vec<mojito_types::origin::Origin> {
+    pub(super) fn lookup_scoped_aggregate_origins(&self, name: &str) -> Vec<OriginKey> {
         self.aggregate_origin_scopes
             .iter()
             .rev()
@@ -202,7 +168,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn set_aggregate_origins(
         &mut self,
         name: &str,
-        origins: Vec<mojito_types::origin::Origin>,
+        origins: Vec<OriginKey>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -223,7 +189,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn call_result_field_origins(
         &self,
         expression: &Expr,
-    ) -> HashMap<String, Vec<mojito_types::origin::Origin>> {
+    ) -> HashMap<String, Vec<OriginKey>> {
         let recorded = self
             .call_result_origins
             .borrow()
@@ -241,7 +207,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return HashMap::new();
         };
-        let mut result: HashMap<String, Vec<mojito_types::origin::Origin>> = HashMap::new();
+        let mut result: HashMap<String, Vec<OriginKey>> = HashMap::new();
         for (field, ty) in &info.fields {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
@@ -252,11 +218,7 @@ impl Checker<'_> {
                     });
                 if carries {
                     let origins = result.entry(field.clone()).or_default();
-                    if let Ok(origin) = self.held_origin(uncast(self.ctx, *origin))
-                        && !origins.contains(&origin)
-                    {
-                        origins.push(origin);
-                    }
+                    append_origins(self.ctx, origins, [uncast(self.ctx, *origin)]);
                 }
             }
         }
@@ -269,20 +231,27 @@ impl Checker<'_> {
     pub(in crate::checker) fn holder_slot_is_immutable_cast(
         &self,
         holder: &Expr,
-        id: mojito_types::origin::OriginParamId,
+        id: OriginParamId,
     ) -> bool {
-        let Ok(ty) = self.infer(holder).and_then(|ty| self.held_type(ty)) else {
+        let Ok(ty) = self.infer(holder) else {
             return false;
         };
-        ty.kind()
-            .as_non_pointer_struct()
-            .and_then(|(name, arguments)| {
-                self.structs
-                    .get(name)
-                    .map(|info| ParamDecl::instance_origins(info.params.decls(), arguments))
+        let Some(applied) = ty.non_pointer_struct(self.ctx) else {
+            return false;
+        };
+        let origins = applied.args.iter().filter_map(|argument| match argument {
+            PayloadTyArg::Origin { origin, .. } => Some(*origin),
+            _ => None,
+        });
+        self.structs
+            .get(applied.symbol.as_str())
+            .and_then(|info| {
+                info.origin_decls()
+                    .zip(origins)
+                    .find(|((binder, _), _)| *binder == id)
             })
-            .and_then(|mut tails| tails.find(|(binder, _)| *binder == id))
-            .is_some_and(|(_, origin)| origin.is_immutable_cast())
+            .and_then(|(_, origin)| cast_parts(self.ctx, origin))
+            .is_some_and(|(_, mutability)| mutability == OriginMutSlot::Known(false))
     }
 
     /// The explicit origin demands recorded for an annotated local binding
@@ -291,7 +260,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_storage_origin_demands(
         &self,
         name: &str,
-    ) -> Vec<(String, mojito_types::origin::Origin)> {
+    ) -> Vec<(String, OriginKey)> {
         self.storage_origin_demand_scopes
             .iter()
             .rev()
@@ -302,7 +271,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn set_storage_origin_demands(
         &mut self,
         name: &str,
-        demands: Vec<(String, mojito_types::origin::Origin)>,
+        demands: Vec<(String, OriginKey)>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -317,7 +286,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_aggregate_field_origins(
         &self,
         name: &str,
-    ) -> HashMap<String, Vec<mojito_types::origin::Origin>> {
+    ) -> HashMap<String, Vec<OriginKey>> {
         self.aggregate_field_origin_scopes
             .iter()
             .rev()
@@ -328,7 +297,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn set_aggregate_field_origins(
         &mut self,
         name: &str,
-        fields: HashMap<String, Vec<mojito_types::origin::Origin>>,
+        fields: HashMap<String, Vec<OriginKey>>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -347,18 +316,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn aggregate_field_origins(
         &self,
         expression: &Expr,
-    ) -> HashMap<String, Vec<mojito_types::origin::Origin>> {
-        fn append_unique(
-            into: &mut Vec<mojito_types::origin::Origin>,
-            values: impl IntoIterator<Item = mojito_types::origin::Origin>,
-        ) {
-            for value in values {
-                if !into.contains(&value) {
-                    into.push(value);
-                }
-            }
-        }
-
+    ) -> HashMap<String, Vec<OriginKey>> {
         match &expression.kind {
             ExprKind::Identifier(name) => self.lookup_aggregate_field_origins(name),
             ExprKind::Transfer(inner) | ExprKind::Named { value: inner, .. } => {
@@ -371,7 +329,7 @@ impl Checker<'_> {
             } => {
                 let mut result = self.aggregate_field_origins(then_branch);
                 for (field, origins) in self.aggregate_field_origins(else_branch) {
-                    append_unique(result.entry(field).or_default(), origins);
+                    append_origins(self.ctx, result.entry(field).or_default(), origins);
                 }
                 result
             }
@@ -416,12 +374,12 @@ impl Checker<'_> {
                     // A `ref[o]` field, or upstream's `Pointer[T, Self.o]`
                     // storage of a forwarded `ref[Self.o]` parameter.
                     let origin_bearing = field_ty.handle().isa::<RefType>(self.ctx)
-                        || field_ty.ty().pointer_lit_ref().is_some_and(|pointer| {
-                            matches!(
-                                pointer.origin.uncast().projection_base(),
-                                mojito_types::origin::Origin::Param(_)
-                            )
-                        });
+                        || field_ty
+                            .handle()
+                            .pointer_lit_ref(self.ctx)
+                            .is_some_and(|pointer| {
+                                binder_projection(self.ctx, pointer.origin.origin).is_some()
+                            });
                     if !origin_bearing {
                         continue;
                     }
@@ -442,13 +400,12 @@ impl Checker<'_> {
                         let origins = self
                             .reference_actual(argument)
                             .ok()
-                            .and_then(|reference| self.held_origin(reference.origin.origin).ok())
-                            .map(|origin| vec![origin])
+                            .map(|reference| vec![reference.origin.origin])
                             .or_else(|| {
                                 (signature.conventions.get(index)
                                     == Some(&Some(ArgConvention::Ref)))
                                 .then(|| {
-                                    self.held_place_origin(argument)
+                                    self.place_origin(argument)
                                         .ok()
                                         .into_iter()
                                         .collect::<Vec<_>>()

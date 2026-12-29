@@ -14,6 +14,7 @@
 use super::{Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, Ty, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
 use mojito_checked::checked::{CheckedRaiseRoute, HandlerFacts, TryHandling, Warning};
+use mojito_dialect::lit::origin::OwnerId;
 
 impl Checker<'_> {
     /// Check `try: body` with its `except` clauses `handlers`, its `else`,
@@ -155,7 +156,7 @@ impl Checker<'_> {
         body: &[Stmt],
         ret: Option<&Ty>,
         in_loop: bool,
-    ) -> Result<Option<mojito_types::origin::OwnerId>, TypeError> {
+    ) -> Result<Option<OwnerId>, TypeError> {
         let binding = match name {
             Some(name) => {
                 self.declare(name, self.type_handle(error_ty)?)?;

@@ -94,17 +94,14 @@ impl Checker<'_> {
                 .get(&object.source_span())
                 .and_then(|facts| facts.reference_result.clone());
             if let Some(reference) = returned_reference {
-                if !Self::require_writable_reference(&reference.mutability) {
+                if !self.require_writable_reference(&reference) {
                     return Err(TypeError::ImmutableBinding(
                         "reference-returning method receiver".to_string(),
                     ));
                 }
                 // The method writes through a handle whose mutability is the
                 // instance's: it lends mutably, as a store through it does.
-                if matches!(
-                    reference.mutability,
-                    mojito_types::origin::Mutability::Param(_)
-                ) {
+                if self.reference_mutability(&reference).reads_binder(self.ctx) {
                     self.record_at(object.source_span()).reference_value_use = Some(true);
                 }
             } else {
@@ -122,35 +119,30 @@ impl Checker<'_> {
                 })?;
             }
             if !preserves_receiver_interiors {
-                self.record_interior_invalidation(span.clone(), object);
+                self.record_interior_invalidation(span, object);
             }
         }
         Ok(())
     }
 
-    /// Whether a write through a reference of `mutability` may stand: only
+    /// Whether a write through `reference` may stand: only
     /// a provably mutable one. A parametric one (`Origin[mut=m]`), whether
     /// over the enclosing struct's binder or the function's own, is judged
     /// in the generic body as upstream judges it, where `m` is not provably
     /// `True` however a caller binds it, and rejects.
-    pub(in crate::checker) fn require_writable_reference(
-        mutability: &mojito_types::origin::Mutability,
-    ) -> bool {
-        *mutability == mojito_types::origin::Mutability::Mutable
+    pub(in crate::checker) fn require_writable_reference(&self, reference: &RefType) -> bool {
+        reference.is_mutable(self.ctx)
     }
 
     /// Record that the call at `span` returns `reference` by its `ref`
     /// result convention, as upstream's `lit.call` hands back the
-    /// `!lit.ref` the expression reads through, and give the referent as
-    /// the expression's type ([`mojito_checked::checked::ImplicitOp::ReadReference`]).
+    /// `!lit.ref` the expression reads through ([`mojito_checked::checked::ImplicitOp::ReadReference`]).
     pub(in crate::checker) fn record_reference_result(
         &self,
         span: &SourceSpan,
-        reference: mojito_types::origin::RefTy,
-    ) -> Ty {
-        let referent = reference.referent.clone();
+        reference: RefType,
+    ) {
         self.record_at(span.clone()).reference_result = Some(reference);
-        referent
     }
 
     /// A `ref self` receiver classifies as an immutable access for
@@ -432,7 +424,7 @@ impl Checker<'_> {
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
         origins: CallOrigins,
-    ) -> Result<Option<mojito_types::origin::RefTy>, TypeError> {
+    ) -> Result<Option<RefType>, TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -450,13 +442,14 @@ impl Checker<'_> {
         let Some(returned) = returned else {
             return Ok(None);
         };
-        let reference = held(self.seam.reference_record(&RefType {
+        let reference = RefType {
             referent: resolved.return_type.0,
             ..returned
-        }))?;
+        };
         crate::checker::call_inference::reject_parametric_interior(
+            self.ctx,
             Some(&reference),
-            &reference.referent,
+            resolved.return_type,
         )?;
         self.record_reference_result(span, reference.clone());
         // Iterator refinement: a `ref`-returning `__next__` satisfying a

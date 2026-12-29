@@ -30,11 +30,11 @@ use mojito_dialect::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
 };
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replacing};
-use mojito_dialect::types::PayloadTyArg;
+use mojito_dialect::lit::types::RefType;
+use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use mojito_types::ct::CtValue;
-use mojito_types::origin::RefTy;
 use mojito_types::param_expr::{ParamError, ParamExpr};
-use mojito_types::types::{ParamDecl, Ty, TyKind, TyRewrite, rewrite_func_ref};
+use mojito_types::types::{ParamDecl, Ty, TyRewrite, rewrite_func_ref};
 use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 
@@ -65,6 +65,13 @@ pub trait RewriteHandles {
     ///
     /// As [`Self::ty`].
     fn argument(&mut self, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError>;
+
+    /// The reference type `reference` with its parts replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ty`].
+    fn reference(&mut self, reference: &RefType) -> Result<RefType, ParamError>;
 }
 
 impl<R: ParameterReplacer + ?Sized> RewriteHandles for Replacing<'_, R> {
@@ -74,6 +81,15 @@ impl<R: ParameterReplacer + ?Sized> RewriteHandles for Replacing<'_, R> {
 
     fn argument(&mut self, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
         self.ty_arg(argument)
+    }
+
+    fn reference(&mut self, reference: &RefType) -> Result<RefType, ParamError> {
+        let ctx = self.context();
+        let rebuilt = Replacing::ty(self, reference.handle(ctx))?;
+        Ok(
+            dyn_cast::<RefType>(ctx, rebuilt)
+                .map_or_else(|| reference.clone(), |held| held.clone()),
+        )
     }
 }
 
@@ -162,12 +178,10 @@ impl RewriteTypes for ParamExpr {
     }
 }
 
-impl RewriteTypes for RefTy {
+impl RewriteTypes for RefType {
     fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
-        let mut ty = Ty::from(TyKind::Ref(self.clone()));
-        ty.rewrite_types(rewrite);
-        if let TyKind::Ref(rebuilt) = ty.kind() {
-            *self = rebuilt.clone();
+        if let Ok(rebuilt) = rewrite.handles.reference(self) {
+            *self = rebuilt;
         }
     }
 }
@@ -1353,9 +1367,8 @@ impl RewriteTypes for DeclarationEffect {
             implicit_origins: _,
         } = self;
         error.rewrite_types(rewrite);
-        for reference in ref_arguments.iter_mut().flatten().chain(ref_result) {
-            reference.referent.rewrite_types(rewrite);
-        }
+        ref_arguments.rewrite_types(rewrite);
+        ref_result.rewrite_types(rewrite);
     }
 }
 

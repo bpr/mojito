@@ -780,14 +780,14 @@ pub fn synthesized_declaration(
 /// checked type `ty`, at: a by-address argument's or a `ref` result's
 /// `!lit.ref` type `reference` over it, as upstream types it, every other
 /// one's `ty`.
-pub fn declared_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
-    match reference {
-        Some(reference) => Ty::lit_ref(RefTy {
-            referent: ty,
+pub fn declared_ty(ctx: &Context, ty: AstType, reference: Option<RefType>) -> AstType {
+    reference.map_or(ty, |reference| {
+        let reference = RefType {
+            referent: ty.0,
             ..reference
-        }),
-        None => ty,
-    }
+        };
+        AstType(reference.handle(ctx))
+    })
 }
 
 /// The type of the one slot `parameter`, declared `ty`, binds in its
@@ -1068,20 +1068,19 @@ fn declare_function(
             p.kind == ParamKind::Regular && !matches!(p.convention, Some(ArgConvention::Out))
         })
         .collect();
+    let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
     let ret_ty = checked_or_record(
         seam,
-        signature.result,
+        (signature.result).map(|ty| declared_ty(seam.ctx(), ty, effect.ref_result.clone())),
         &format!("return type of function '{name}'"),
         invariant_errors,
     );
-    let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
     let error_ty = error_or_record(
         seam,
         &effect,
         &format!("function '{name}'"),
         invariant_errors,
     );
-    let ret_ty = declared_ty(ret_ty, effect.ref_result.clone());
     let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let defaults = regular
         .iter()
@@ -1105,14 +1104,12 @@ fn declare_function(
         .iter()
         .enumerate()
         .map(|(index, p)| {
-            declared_ty(
-                checked_or_record(
-                    seam,
-                    signature.param(position(p)).copied(),
-                    &format!("parameter '{}' of function '{name}'", p.name),
-                    invariant_errors,
-                ),
-                ref_argument(index),
+            checked_or_record(
+                seam,
+                (signature.param(position(p)))
+                    .map(|ty| declared_ty(seam.ctx(), *ty, ref_argument(index))),
+                &format!("parameter '{}' of function '{name}'", p.name),
+                invariant_errors,
             )
         })
         .collect();
@@ -1200,15 +1197,15 @@ fn declare_member<P: DeclaredParam>(
         })
         .collect();
     let signature = m.signature;
-    let ret_ty = checked_or_record(
-        seam,
-        signature.result,
-        &format!("return type of method '{source_mangled}'"),
-        invariant_errors,
-    );
     let effect = effect_or_record(
         signature,
         &format!("method '{source_mangled}'"),
+        invariant_errors,
+    );
+    let ret_ty = checked_or_record(
+        seam,
+        (signature.result).map(|ty| declared_ty(seam.ctx(), ty, effect.ref_result.clone())),
+        &format!("return type of method '{source_mangled}'"),
         invariant_errors,
     );
     let error_ty = error_or_record(
@@ -1279,21 +1276,29 @@ fn declare_member<P: DeclaredParam>(
     let ret_ty = if out_self {
         receiver.clone().unwrap_or_else(|| self_type.clone())
     } else {
-        declared_ty(ret_ty, effect.ref_result.clone())
+        ret_ty
     };
     let has_receiver = m.has_self && !out_self;
+    let receiver_ref = has_receiver
+        .then(|| ref_argument(0))
+        .flatten()
+        .map(|reference| seam.reference_record(&reference))
+        .transpose()
+        .unwrap_or_else(|error| {
+            invariant_errors.push(format!("receiver of method '{source_mangled}': {error}"));
+            None
+        });
     let param_types = regular
         .iter()
         .enumerate()
         .map(|(index, param)| {
-            declared_ty(
-                checked_or_record(
-                    seam,
-                    signature.param(position(param)).copied(),
-                    &format!("parameter '{}' of method '{source_mangled}'", param.name()),
-                    invariant_errors,
-                ),
-                ref_argument(usize::from(m.has_self) + index),
+            let reference = ref_argument(usize::from(m.has_self) + index);
+            checked_or_record(
+                seam,
+                (signature.param(position(param)))
+                    .map(|ty| declared_ty(seam.ctx(), *ty, reference)),
+                &format!("parameter '{}' of method '{source_mangled}'", param.name()),
+                invariant_errors,
             )
         })
         .collect();
@@ -1334,7 +1339,7 @@ fn declare_member<P: DeclaredParam>(
         raises: effect.raises,
         error_ty,
         receiver_ty: receiver.filter(|receiver| has_receiver && *receiver != self_type),
-        receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
+        receiver_ref,
         availability: effect.availability.clone(),
         enclosing: None,
         region_binders: Vec::new(),

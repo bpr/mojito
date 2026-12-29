@@ -1443,6 +1443,8 @@ type through `Checker::asked`, and reads one's answer through
   - A package's declarations are shared by every context
     (`Arc<PackageDeclarations>`), and `Declarations::structure` answers with no
     context.
+  - `receiver_ref` is a `RefTy` that `checker/traits.rs` and
+    `checker/interface.rs` convert.
   - Hold `TypeHandle`s, or have the reader ask the op, as W10 will. Other sites:
     `kgen/decl.rs` and `checker/interface.rs`.
   - Done when `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or
@@ -1481,6 +1483,10 @@ type through `Checker::asked`, and reads one's answer through
   - A default and a `where` clause are imported where they enter a list until
     R3583.
   - `TableParams` becomes its handle with its last `.decls()`.
+  - A binder's declared mutability is read off its `ParamDecl`
+    (`Checker::declared_mutability`), and a `FuncTy` the checker builds holds a
+    Rust `CallableEnvironment` (`method_func_ty`,
+    `Seam::callable_environment`).
   - Done when no file of `mojito-checker` names `ParamDecl`.
   - Depends on R3749 (W7.14a).
   - Model: Opus, Planned.
@@ -1498,6 +1504,8 @@ type through `Checker::asked`, and reads one's answer through
     `declarations.rs` (100) and `type_resolution.rs` (88).
   - Hold a `PayloadTyArg`, and pair it with its parameter through
     `DeclaredParams::aligned`.
+  - `Checker::{argument_origin, origin_attribute, origin_argument}` convert an
+    argument's origin, and go.
   - Done when no struct or signature of `type_resolution.rs` names `TyArg`.
   - Depends on R3750 (W7.14b), whose lists the arguments are paired with.
   - Model: Opus, Planned.
@@ -1509,24 +1517,6 @@ Track: `waist-w7c`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3582 The rest of the checker reads Rust `Origin`s**
-
-  Slice W7.17 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `checker.rs` (102 lines), `iteration.rs` (54),
-    `origins/ref_params.rs` (43), `origins/clause.rs` (43),
-    `origins/interior.rs` (38), and the files with fewer.
-  - A value's aggregate origins (`Checker::aggregate_origins`), a clause's
-    lowering, and an access record (`origins/{accesses,exclusivity}.rs`) are what
-    still hold one, and each converts what a place gives it.
-  - `rewritten_origin` (`generics/replace.rs`) is a rule over the dialects'
-    origin called from a site still over a Rust one. It and
-    `Checker::{origin_key, origin_keys, held_origin, held_place_origin,
-    place_key, held_place, held_mutability, mutability_slot, held_ref,
-    reference_record}` go with the last such site.
-  - Done when no file of `mojito-checker` names `mojito_types::origin`.
-  - Depends on R3581 (W7.16).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3583 The checker builds and folds `ParamExpr`s**
 
@@ -1581,7 +1571,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     (`Checker::printer`).
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
   - Done when a type, a parameter, a value, and an origin each have one form.
-  - Depends on R3585 (W7.20), R3761 (W7.14c).
+  - Depends on R3585 (W7.20), R3761 (W7.14c), R3766.
   - Model: Opus, Not Planned.
 
 - [ ] **R3587 Every parameter expression is one attribute class, where
@@ -14045,6 +14035,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `origins/accesses.rs`, and the rules in `origins/{subst,solve,sig}.rs` that
     read one (`substitute_sig_origin_with_self`, `bind_sig_origin`,
     `translate_call_through`, `abstract_body_origin`, `view_return_origins`).
+  - An access path's steps are `OriginSeg`s and its place an `OriginPlace`
+    (`origins/accesses.rs`), and a requirement's view result is a rewritten
+    `SigOrigin` (`canonical_view_return`, `OwnBinders::path`,
+    `traits_support.rs`). These are the checker's last places and steps of a
+    Rust origin.
   - A view result's slot is lowered as a clause is, to an `Origin`, then
     rewritten by position (`view_slot_origin`, `origins/sig.rs`).
   - Done when `SigOrigin` and `RefSig` are deleted.
@@ -14277,7 +14272,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     binder's own name.
   - The dialects' printer has upstream's rule for an infer-only parameter
     (`PrinterContext::eliding_infer_only`), which only some diagnostics ask
-    for (`Checker::printed_type`). A struct over a pack keeps every argument
+    for (`Checker::elided_type`). A struct over a pack keeps every argument
     there, and so do the messages that print a `Ty`.
   - Found while landing R1169 (2026-10-27).
   - Depends on nothing.

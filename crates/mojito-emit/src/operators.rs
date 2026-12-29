@@ -24,6 +24,7 @@
 //! middle operands evaluated once and held for the next link (`ChainMiddle`).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -58,7 +59,6 @@ use mojito_dialect::type_facts::{casts_to_scalar, owns_droppable_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 
@@ -229,10 +229,10 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         (cond, comptime): (&HirExpr, Option<&ParamExpr>),
         arms: [&HirExpr; 2],
-        reference: &RefTy,
+        reference: &RefType,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let ty = self.imported_reference(ctx, reference)?;
+        let ty = reference.handle(ctx);
         let test = self.arm_test(ctx, cond, comptime)?;
         let op = test.op(ctx, vec![ty]);
         for (index, arm) in arms.into_iter().enumerate() {
@@ -651,7 +651,7 @@ impl<'a> Emitter<'a> {
         let read = if self.reads_by_value(tested.operand) {
             self.load_place(ctx, &place, ty, at)?
         } else {
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(ctx, &place, handle_ty, at)?
         };
         match tested.truthiness {
@@ -1147,7 +1147,7 @@ impl<'a> Emitter<'a> {
             None => {
                 let binding = chain_link_binding(chain.links, 0, false);
                 let address = if left_lent {
-                    Some(&Mutability::Mutable)
+                    Some(&OriginMutSlot::Known(true))
                 } else {
                     left_address
                 };
@@ -1303,14 +1303,14 @@ impl<'a> Emitter<'a> {
         setup: &mut CallSetup,
         (operand, binding): (&HirExpr, Option<OperandBinding>),
         role: ChainRole<'_>,
-        address: Option<&Mutability>,
+        address: Option<&OriginMutSlot>,
     ) -> Result<Value, EmitError> {
         let read = matches!(binding, Some(OperandBinding::Read { .. }));
         let temporary = self
             .tables
             .expression(self.tables.held(operand.node))
             .is_some_and(fresh_operand);
-        let lent = address == Some(&Mutability::Mutable);
+        let lent = address == Some(&OriginMutSlot::Known(true));
         if !lent
             && !read
             && let Some(transfer) = self.transfer_under_read(operand)
@@ -1377,7 +1377,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         operand: &HirExpr,
         value: Value,
-        mutability: &Mutability,
+        mutability: &OriginMutSlot,
     ) -> Result<(Value, Option<(VarId, TypeHandle)>), EmitError> {
         // A value defined outside the block being built is owned only as the
         // operand's node is.
@@ -1392,7 +1392,10 @@ impl<'a> Emitter<'a> {
                 fresh_operand(node) || matches!(node.op, CheckedOp::Transfer { .. })
             });
         let materializable = fresh || (local && self.materializable(ctx, operand, value));
-        if *mutability == Mutability::Mutable || self.is_reference(ctx, value) || !materializable {
+        if *mutability == OriginMutSlot::Known(true)
+            || self.is_reference(ctx, value)
+            || !materializable
+        {
             return Ok((value, None));
         }
         let held = self.tables.held(operand.node);
@@ -1411,7 +1414,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         place: &Place,
-        address: Option<(Mutability, ChainRole<'_>)>,
+        address: Option<(OriginMutSlot, ChainRole<'_>)>,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let Some(ty) = place.ty else {

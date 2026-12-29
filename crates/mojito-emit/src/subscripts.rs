@@ -296,7 +296,7 @@ impl Emitter<'_> {
             filled.operands(&written, &defaults)
         };
         let operands = std::iter::once(receiver).chain(operands).collect();
-        let captures = self.captured_accesses(ctx, &contract.captures)?;
+        let captures = self.captured_accesses(ctx, &contract.captures);
         let value = self.collecting_call_op(
             ctx,
             (target, operands, collector),
@@ -536,7 +536,7 @@ impl Emitter<'_> {
             (receiver_value, 0, None),
             ty,
         )?;
-        let captures = self.captured_accesses(ctx, &contract.captures)?;
+        let captures = self.captured_accesses(ctx, &contract.captures);
         self.call_op(
             ctx,
             target,

@@ -8,7 +8,7 @@ use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
-use mojito_dialect::lit::origin::TypedOrigin;
+use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -84,7 +84,7 @@ impl Checker<'_> {
                             &iter_ty,
                             Self::iteration_mode(iter),
                             *binding,
-                            source.as_ref(),
+                            source,
                             source_mutable,
                         )?;
                         if !raises.is_empty() {
@@ -543,7 +543,7 @@ impl Checker<'_> {
                 .borrow()
                 .get(&expr.source_span())
                 .and_then(|facts| facts.reference_result.as_ref())
-                && self.is_implicitly_copyable(self.asked(&reference.referent))
+                && self.is_implicitly_copyable(AstType(reference.referent))
             {
                 self.copyable_reference_result_reads
                     .borrow_mut()
@@ -582,13 +582,9 @@ impl Checker<'_> {
         if let Some(construction) = self.spelled_construction(expr) {
             return self.infer_reference_value(&construction);
         }
-        if let Some(reference) = self
-            .emitter
-            .borrow()
-            .get(&expr.source_span())
-            .and_then(|facts| facts.reference_result.clone())
-        {
-            return self.held_ref(&reference).ok();
+        let returned = self.fact(&expr.source_span(), |facts| facts.reference_result.as_ref());
+        if returned.is_some() {
+            return returned;
         }
         match &expr.kind {
             // `^` changes ownership of the reference *value*, not what that
@@ -599,10 +595,9 @@ impl Checker<'_> {
             ExprKind::Transfer(inner) | ExprKind::Named { value: inner, .. } => {
                 self.infer_reference_value(inner)
             }
-            ExprKind::Identifier(name) => self.ref_binding(name).or_else(|| {
-                self.lookup_reference_parameter(name)
-                    .and_then(|reference| self.held_ref(&reference).ok())
-            }),
+            ExprKind::Identifier(name) => {
+                (self.ref_binding(name)).or_else(|| self.lookup_reference_parameter(name))
+            }
             _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
                 self.interior_reference_to(expr, || self.infer(expr).ok())
             }
@@ -624,11 +619,11 @@ impl Checker<'_> {
         expr: &Expr,
         referent: impl FnOnce() -> Option<AstType>,
     ) -> Option<RefType> {
-        let place = self.fact(&expr.source_span(), |facts| {
+        let origin = self.fact(&expr.source_span(), |facts| {
             facts.interior_reference.as_ref()
         })?;
-        let mutable = OriginMutSlot::Known(self.owner_is_mutable(place.root));
-        let origin = self.place_key(&place).ok()?;
+        let owner = place_owner(self.ctx, origin)?;
+        let mutable = OriginMutSlot::Known(self.owner_is_mutable(owner));
         Some(RefType {
             referent: referent()?.0,
             origin: TypedOrigin::new(self.ctx, origin, mutable),
@@ -1580,7 +1575,7 @@ impl Checker<'_> {
                             index,
                         },
                     );
-                    self.record_interior_invalidation(span, object);
+                    self.record_interior_invalidation(&span, object);
                     Ok(alternative)
                 }
                 _ => unreachable!("checked Variant operation"),
@@ -2701,7 +2696,6 @@ impl Checker<'_> {
         if tt.is_equal_canon(self.ctx, et)
             && let Some(reference) = self.selected_reference(then_branch, else_branch)
         {
-            let reference = self.reference_record(&reference)?;
             self.record_at(expr.source_span()).reference_result = Some(reference);
             return Ok(tt);
         }

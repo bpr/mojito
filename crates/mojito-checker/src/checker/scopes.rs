@@ -7,7 +7,6 @@ use super::*;
 use mojito_dialect::kgen::types::FuncType;
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::RefType;
-use mojito_types::origin::RefTy;
 
 /// What a scope binds a name to.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -74,7 +73,7 @@ pub(super) struct SignatureArguments {
     /// its declared `mut`: upstream types the argument as `!lit.ref<T,
     /// o>`, so `origin_of(x)` is `o` in the signature as in the body
     /// ([`Checker::reference_parameter_clause_binder`]).
-    pub(super) binders: HashMap<String, (mojito_types::origin::OriginParamId, OriginMutSlot)>,
+    pub(super) binders: HashMap<String, (OriginParamId, OriginMutSlot)>,
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
@@ -84,13 +83,13 @@ pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr
 impl Checker<'_> {
     /// Allocate a stable identity for a source binding's storage (or for a
     /// materialized borrow-source temporary, which has no source name).
-    pub(super) fn fresh_owner(&self) -> Result<mojito_types::origin::OwnerId, TypeError> {
-        Ok(mojito_types::origin::OwnerId(self.reserve_owners(1)?))
+    pub(super) fn fresh_owner(&self) -> Result<OwnerId, TypeError> {
+        Ok(OwnerId(self.reserve_owners(1)?))
     }
 
     /// The identity the next `fresh_owner` returns.
-    pub(super) const fn peek_owner(&self) -> mojito_types::origin::OwnerId {
-        mojito_types::origin::OwnerId(self.owner_cursor(1))
+    pub(super) const fn peek_owner(&self) -> OwnerId {
+        OwnerId(self.owner_cursor(1))
     }
 
     /// Allocate `count` consecutive identities and return the first.
@@ -184,14 +183,14 @@ impl Checker<'_> {
 
     /// Bind `name` as upstream's `ref` declaration binds it: a `!lit.ref`
     /// value of type `reference` whose every use reads through to its
-    /// referent ([`Self::lookup_ref_binding`]).
+    /// referent ([`Self::ref_binding`]).
     pub(super) fn declare_reference(
         &mut self,
         name: &str,
-        reference: RefTy,
+        reference: &RefType,
         mutable: bool,
     ) -> Result<(), TypeError> {
-        let reference = self.type_handle(&Ty::lit_ref(reference))?;
+        let reference = AstType(reference.handle(self.ctx));
         self.declare_with_mutability(name, reference, mutable)?;
         if let Some(owner) = self.lookup_owner(name) {
             self.ref_bindings.insert(owner);
@@ -202,13 +201,6 @@ impl Checker<'_> {
     /// The reference `name` binds when its declaration is a `ref` binding,
     /// the one binding a read of whose name reads through to its referent;
     /// `None` for every other binding, whatever its type.
-    pub(super) fn lookup_ref_binding(&self, name: &str) -> Option<RefTy> {
-        self.lookup_reference_type(name)
-            .and_then(|ty| self.held_reference(ty))
-    }
-
-    /// The `!lit.ref` the `ref` binding `name` is
-    /// ([`Self::lookup_ref_binding`]).
     pub(super) fn ref_binding(&self, name: &str) -> Option<RefType> {
         self.lookup_reference_type(name)?
             .dyn_cast::<RefType>(self.ctx)
@@ -216,7 +208,7 @@ impl Checker<'_> {
     }
 
     /// The `!lit.ref` type the `ref` binding `name` has; `None` for every
-    /// other binding ([`Self::lookup_ref_binding`]).
+    /// other binding ([`Self::ref_binding`]).
     fn lookup_reference_type(&self, name: &str) -> Option<AstType> {
         self.lookup_owner(name)
             .filter(|owner| self.ref_bindings.contains(owner))
@@ -225,20 +217,20 @@ impl Checker<'_> {
     }
 
     /// The type of what the `ref` binding `name` refers to
-    /// ([`Self::lookup_ref_binding`]).
+    /// ([`Self::ref_binding`]).
     pub(super) fn lookup_referent(&self, name: &str) -> Option<AstType> {
         self.lookup_reference_type(name)?.referent(self.ctx)
     }
 
     /// Whether `name`'s declaration is a `ref` binding
-    /// ([`Self::lookup_ref_binding`]).
+    /// ([`Self::ref_binding`]).
     pub(super) fn names_ref_binding(&self, name: &str) -> bool {
         self.lookup_reference_type(name).is_some()
     }
 
     /// Whether `owner`'s declaration is a `ref` binding, for the consumers
     /// that hold a binding's owner after its scope is gone (a capture).
-    pub(super) fn owner_binds_reference(&self, owner: mojito_types::origin::OwnerId) -> bool {
+    pub(super) fn owner_binds_reference(&self, owner: OwnerId) -> bool {
         self.ref_bindings.contains(&owner)
     }
 
@@ -341,7 +333,7 @@ impl Checker<'_> {
     pub(super) fn signature_argument_binder(
         &self,
         name: &str,
-    ) -> Option<(mojito_types::origin::OriginParamId, OriginMutSlot)> {
+    ) -> Option<(OriginParamId, OriginMutSlot)> {
         self.signature_arguments
             .borrow()
             .last()
@@ -755,15 +747,15 @@ impl Checker<'_> {
     pub(super) fn installed_binding(
         &self,
         name: &str,
-    ) -> Option<(mojito_types::origin::OwnerId, &interface::ModuleBinding)> {
+    ) -> Option<(OwnerId, &interface::ModuleBinding)> {
         let (installed, base) = self.installed.as_ref()?;
         let (ordinal, binding) = installed.binding(name)?;
-        Some((mojito_types::origin::OwnerId(base + ordinal), binding))
+        Some((OwnerId(base + ordinal), binding))
     }
 
     /// Whether `owner` is a module `comptime` binding a compile-time
     /// expression may read.
-    pub(super) fn is_comptime_binding_owner(&self, owner: mojito_types::origin::OwnerId) -> bool {
+    pub(super) fn is_comptime_binding_owner(&self, owner: OwnerId) -> bool {
         self.comptime_binding_owners.contains(&owner)
             || self
                 .installed_owner(owner)
@@ -1006,7 +998,7 @@ impl Checker<'_> {
     /// signature's later annotations read (`-> P[origin_of(value)]` beside a
     /// module `def value()`) — so such a name never reaches the module
     /// binding's owner.
-    pub(super) fn lookup_owner(&self, name: &str) -> Option<mojito_types::origin::OwnerId> {
+    pub(super) fn lookup_owner(&self, name: &str) -> Option<OwnerId> {
         self.owner_scopes
             .iter()
             .skip(1)
@@ -1026,7 +1018,7 @@ impl Checker<'_> {
     /// The source name of an owner in scope (the inverse of
     /// [`Self::lookup_owner`]), for diagnostics that spell an origin as
     /// upstream's `origin_of(name)`.
-    pub(super) fn owner_name(&self, owner: mojito_types::origin::OwnerId) -> Option<&str> {
+    pub(super) fn owner_name(&self, owner: OwnerId) -> Option<&str> {
         self.owner_scopes
             .iter()
             .rev()
@@ -1044,7 +1036,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn owner_is_mutable(&self, owner: mojito_types::origin::OwnerId) -> bool {
+    pub(super) fn owner_is_mutable(&self, owner: OwnerId) -> bool {
         self.owner_scopes
             .iter()
             .zip(&self.mutable_scopes)
@@ -1064,7 +1056,7 @@ impl Checker<'_> {
 
     /// The outermost scope binding `owner`; a package module binding's is
     /// the module scope.
-    pub(super) fn owner_scope(&self, owner: mojito_types::origin::OwnerId) -> Option<usize> {
+    pub(super) fn owner_scope(&self, owner: OwnerId) -> Option<usize> {
         self.owner_scopes
             .iter()
             .position(|owners| owners.values().any(|candidate| *candidate == owner))
@@ -1080,10 +1072,7 @@ impl Checker<'_> {
     }
 
     /// The package module binding owning `owner`, by name.
-    fn installed_owner(
-        &self,
-        owner: mojito_types::origin::OwnerId,
-    ) -> Option<(&str, &interface::ModuleBinding)> {
+    fn installed_owner(&self, owner: OwnerId) -> Option<(&str, &interface::ModuleBinding)> {
         let (installed, base) = self.installed.as_ref()?;
         let name = installed.binding_name(owner.0.checked_sub(*base)?)?;
         self.installed_binding(name)

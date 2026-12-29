@@ -17,6 +17,9 @@
 //! they die after it with its other operands.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::origin::place_parts;
+use mojito_dialect::lit::signature::PayloadCapture;
+use mojito_dialect::lit::types::OriginMutSlot;
 use std::collections::HashSet;
 
 use pliron::context::Context;
@@ -27,13 +30,12 @@ use mojito_ast::ast::CaptureKind;
 use mojito_checked::checked::{CheckedExpr, CheckedOp, CheckedStmtId};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::BINDING_SLOT_TAG;
-use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
+use mojito_types::origin::OwnerId;
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{
@@ -86,7 +88,7 @@ impl Emitter<'_> {
             let mut place = Place::root(storage.slot, Some(storage.ty.0));
             place.project(Proj::Field(capture.field.clone()), capture.ty.0);
             let handle = if capture.stores_handle(ctx) {
-                let borrow_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+                let borrow_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
                 let borrow = self.place_reference(ctx, &place, borrow_ty, origin)?;
                 let read = self.fresh(&storage.location, Some(storage.slot));
                 let op = RefLoadOp::new(ctx, borrow, None, handle_ty).get_operation();
@@ -212,27 +214,20 @@ impl Emitter<'_> {
             self.value_tys.insert(value, storage.ty.0);
             return Ok(Some(value));
         }
-        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
         self.place_reference(ctx, &place, handle_ty, origin)
             .map(Some)
     }
 
     /// The accesses call `node` makes to the owners the closures it reaches
     /// capture: those its contract records, else its callee's.
-    pub fn call_captures(
-        &self,
-        ctx: &Context,
-        node: &CheckedExpr,
-    ) -> Result<CapturedAccesses, EmitError> {
+    pub fn call_captures(&self, ctx: &Context, node: &CheckedExpr) -> CapturedAccesses {
         let captures = node
             .op
             .selected_call()
             .map(|contract| &contract.captures)
             .or_else(|| node.op.callee()?.capture_accesses.as_ref());
-        captures.map_or_else(
-            || Ok(Vec::new()),
-            |captures| self.captured_accesses(ctx, captures),
-        )
+        captures.map_or_default(|captures| self.captured_accesses(ctx, captures))
     }
 
     /// The accesses `captures` records of the owners this frame holds, each on
@@ -240,25 +235,15 @@ impl Emitter<'_> {
     pub fn captured_accesses(
         &self,
         ctx: &Context,
-        captures: &[CaptureOrigin],
-    ) -> Result<CapturedAccesses, EmitError> {
+        captures: &[PayloadCapture],
+    ) -> CapturedAccesses {
         captures
             .iter()
             .filter_map(|capture| {
-                let Origin::Place(place) = &capture.origin else {
-                    return None;
-                };
-                let root = self.owner_slots.get(&place.root).copied()?;
-                Some((root, &place.path, capture.access))
-            })
-            .map(|(root, path, access)| {
-                let path = path
-                    .iter()
-                    .map(|segment| PayloadSeg::import(ctx, segment))
-                    .collect::<Result<_, _>>()
-                    .map_err(|error| self.failed(&error))?;
-                let write = access == CaptureAccess::Write;
-                Ok((root, PayloadCaptureAccess { path, write }))
+                let (owner, path) = place_parts(ctx, capture.origin)?;
+                let root = self.owner_slots.get(&owner).copied()?;
+                let write = capture.write;
+                Some((root, PayloadCaptureAccess { path, write }))
             })
             .collect()
     }

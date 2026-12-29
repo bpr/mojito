@@ -434,35 +434,57 @@ pub fn decoded_type(index: u32) -> Result<TypeHandle, String> {
     CONTEXT.with(|ctx| READING.with(|section| section.type_at(ctx, index)))
 }
 
-/// A type argument encodes as the bytes of a record of the section, inside
-/// [`encoding`] alone.
-impl Serialize for PayloadTyArg {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+/// The derived encoding of a value of the dialects': the bytes of a record.
+///
+/// It is written inside [`encoding`] and read inside [`decoding`] alone, its
+/// types and attributes in the context the records decode in.
+///
+/// A field of one names it, `#[serde(with = "mojito_dialect::bytecode::recorded")]`.
+pub mod recorded {
+    use super::{Bytecode, CONTEXT, READING, WRITING};
+    use serde::{Deserialize, Serialize};
+
+    pub fn serialize<T: Bytecode, S: serde::Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         if !WRITING.is_set() {
             return Err(serde::ser::Error::custom(
-                "a type argument encodes in a package's records alone",
+                "a value of the dialects' encodes in a package's records alone",
             ));
         }
         CONTEXT
-            .with(|ctx| WRITING.with(|section| section.borrow_mut().record(ctx, self)))
+            .with(|ctx| WRITING.with(|section| section.borrow_mut().record(ctx, value)))
             .map_err(serde::ser::Error::custom)?
             .serialize(serializer)
     }
-}
 
-/// The argument of a record, its types and attributes read into the context
-/// the records decode in, inside [`decoding`] alone.
-impl<'de> Deserialize<'de> for PayloadTyArg {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    pub fn deserialize<'de, T: Bytecode, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<T, D::Error> {
         let bytes = Vec::<u8>::deserialize(deserializer)?;
         if !READING.is_set() {
             return Err(serde::de::Error::custom(
-                "a type argument decodes from a package's records alone",
+                "a value of the dialects' decodes from a package's records alone",
             ));
         }
         CONTEXT
             .with(|ctx| READING.with(|section| section.record(ctx, &bytes)))
             .map_err(serde::de::Error::custom)
+    }
+}
+
+/// A type argument encodes as a record of the section ([`recorded`]).
+impl Serialize for PayloadTyArg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        recorded::serialize(self, serializer)
+    }
+}
+
+/// The argument of a record of the section ([`recorded`]).
+impl<'de> Deserialize<'de> for PayloadTyArg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        recorded::deserialize(deserializer)
     }
 }
 

@@ -116,24 +116,19 @@ impl CallReferences {
         bound: BoundOriginParameters<'_>,
     ) -> Result<Self, String> {
         let ctx = seam.ctx();
-        let held = |ty: AstType| ty.dyn_cast::<RefType>(ctx).map(|held| held.clone());
-        let arguments = (sig.arguments.iter().enumerate())
-            .map(|(at, argument)| {
-                (
-                    sig.ref_argument(at).and_then(|_| held(argument.handle())),
-                    sig.conventions.get(at).copied().flatten(),
-                )
+        let arguments = (0..sig.arguments.len())
+            .map(|at| {
+                let convention = sig.conventions.get(at).copied().flatten();
+                (sig.ref_argument(ctx, at), convention)
             })
             .collect();
-        let receiver = (sig.receiver_ref.as_ref())
-            .map(|reference| seam.held_ref(reference))
-            .transpose()?;
         Self::of_signature(
             ctx,
             &Signature {
-                receiver: receiver.map(|reference| (reference, sig.self_convention)),
+                receiver: (sig.receiver_ref.clone())
+                    .map(|reference| (reference, sig.self_convention)),
                 arguments,
-                result: sig.ref_result().and_then(|_| held(sig.result.handle())),
+                result: sig.ref_result(ctx),
                 names: &sig.names,
                 decls: sig.declared.decls(),
                 implicit_origins: sig.implicit_origins,
@@ -565,6 +560,22 @@ pub(in crate::checker) fn infer_bare_references(
     })
 }
 
+/// The implicit origin `*[0,index]` of a signature.
+pub(in crate::checker) fn implicit_origin(ctx: &Context, index: u32) -> OriginKey {
+    Uniqued::new(ctx, OriginPayload::Implicit { depth: 0, index })
+}
+
+/// `reference` at `origin`, as mutable as it is.
+pub(in crate::checker) const fn at_origin(reference: RefType, origin: OriginKey) -> RefType {
+    RefType {
+        origin: TypedOrigin {
+            origin,
+            ty: reference.origin.ty,
+        },
+        ..reference
+    }
+}
+
 /// Replace each `ref` argument's `!lit.ref` type of `func`, and its `ref`
 /// result's.
 fn rewrite_references(
@@ -573,22 +584,26 @@ fn rewrite_references(
     rewrite: &dyn Fn(RefType) -> Result<RefType, String>,
 ) -> Result<(), String> {
     let ctx = seam.ctx();
-    let rewritten = |held: &mojito_types::origin::RefTy| {
+    let rewritten = |held: RefType| {
         let RefType {
             referent,
             origin,
             address_space,
-        } = rewrite(seam.held_ref(held)?)?;
+        } = rewrite(held)?;
         let ty: TypeHandle = RefType::get(ctx, referent, origin, address_space).into();
         seam.ty(AstType(ty))
     };
     for at in 0..func.params.len() {
-        let argument = func.ref_argument(at).map(rewritten).transpose()?;
+        let argument = (func.ref_argument(at))
+            .map(|held| rewritten(seam.held_ref(held)?))
+            .transpose()?;
         if let Some(ty) = argument {
             func.params[at] = ty;
         }
     }
-    let result: Option<Ty> = func.ref_result().map(rewritten).transpose()?;
+    let result: Option<Ty> = (func.ref_result())
+        .map(|held| rewritten(seam.held_ref(held)?))
+        .transpose()?;
     if let Some(ty) = result {
         func.ret = ty;
     }
@@ -668,20 +683,4 @@ fn holds_field(ctx: &Context, origin: OriginKey, allowed: OriginKey) -> bool {
         && place_owner(ctx, root).is_none()
         && (path.iter()).all(|segment| matches!(segment, PayloadSeg::Field(_)))
         && holds_field(ctx, root, allowed)
-}
-
-/// The implicit origin `*[0,index]` of a signature.
-fn implicit_origin(ctx: &Context, index: u32) -> OriginKey {
-    Uniqued::new(ctx, OriginPayload::Implicit { depth: 0, index })
-}
-
-/// `reference` at `origin`, as mutable as it is.
-const fn at_origin(reference: RefType, origin: OriginKey) -> RefType {
-    RefType {
-        origin: TypedOrigin {
-            origin,
-            ty: reference.origin.ty,
-        },
-        ..reference
-    }
 }

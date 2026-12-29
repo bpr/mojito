@@ -48,8 +48,9 @@ use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
+use mojito_dialect::lit::origin::{TypedOrigin, owner_origin};
 use mojito_dialect::lit::types::RefType;
-use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
+use mojito_dialect::types::PayloadAddressSpace;
 
 impl Checker<'_> {
     /// Check the statement `stmt`, `target = value`. For a tuple target the
@@ -94,9 +95,7 @@ impl Checker<'_> {
             .then(|| self.materialized_reference_actual(value))
             .transpose()
         {
-            Ok(source) => source
-                .map(|source| self.reference_record(&source))
-                .transpose()?,
+            Ok(source) => source,
             Err(error) if served => return Err(error),
             Err(_) => None,
         };
@@ -112,7 +111,12 @@ impl Checker<'_> {
                 let owner = self.fresh_owner()?;
                 temporary = Some(owner);
                 consumed = self.infer_reference_value(value).is_none() && !binds_reference(items);
-                Some(temporary_source(owner, &vt, consumed))
+                Some(temporary_source(
+                    self.ctx,
+                    owner,
+                    self.type_handle(&vt)?,
+                    consumed,
+                ))
             }
             source => source,
         };
@@ -527,7 +531,7 @@ impl Checker<'_> {
         &mut self,
         items: &[DestructureTarget],
         vt: &Ty,
-        source: Option<&RefTy>,
+        source: Option<&RefType>,
         consumed: bool,
         value: &Expr,
         leaves: &mut Vec<DeclaredLeaf>,
@@ -576,7 +580,7 @@ impl Checker<'_> {
                 {
                     let owner = self.fresh_owner()?;
                     let held = self.held_type(element.ty)?;
-                    let source = temporary_source(owner, &held, false);
+                    let source = temporary_source(self.ctx, owner, element.ty, false);
                     element.elements = self.destructure_elements(
                         inner,
                         &held,
@@ -621,9 +625,13 @@ impl Checker<'_> {
                              tuple storage"
                         )));
                     };
-                    reference.mutability = Mutability::Immutable;
+                    reference.origin = TypedOrigin::new(
+                        self.ctx,
+                        reference.origin.origin,
+                        OriginMutSlot::Known(false),
+                    );
                     element.reference = Some(reference.clone());
-                    self.declare_reference(name, reference, false)?;
+                    self.declare_reference(name, &reference, false)?;
                     leaves.push(self.declared_leaf(name));
                 }
                 DestructureTargetKind::Place(place) => {
@@ -698,7 +706,7 @@ impl Checker<'_> {
             return self.destructure_into_subscript(place, elem, &element, &value_name);
         }
         let target_ty = self.check_place(place)?;
-        self.record_place_write_invalidation(place.source_span(), place);
+        self.record_place_write_invalidation(&place.source_span(), place);
         if !self.converts_by_origins(self.asked(elem), target_ty) {
             if let Some(mismatch) = self.struct_origin_mismatch(self.asked(elem), target_ty) {
                 return Err(mismatch);
@@ -741,7 +749,7 @@ impl Checker<'_> {
         let site = place.source_span();
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.record_at(site.clone()).selected_call = Some(Box::new(setter));
-        self.record_place_write_invalidation(site, place);
+        self.record_place_write_invalidation(&site, place);
         Ok(())
     }
 
@@ -762,7 +770,7 @@ impl Checker<'_> {
         let Some(existing) = self.lookup(name).filter(|_| self.is_binding_mutable(name)) else {
             return Err(TypeError::ImmutableBinding(name.to_string()));
         };
-        let reference = self.lookup_ref_binding(name);
+        let reference = self.ref_binding(name);
         let target = self.lookup_referent(name).unwrap_or(existing);
         if !self.converts_by_origins(self.asked(elem), target) {
             return Err(TypeError::TypeMismatch {
@@ -772,7 +780,7 @@ impl Checker<'_> {
             });
         }
         if reference.is_some() {
-            self.record_place_write_invalidation(place.source_span(), place);
+            self.record_place_write_invalidation(&place.source_span(), place);
         } else if let Some(owner) = self.lookup_owner(name) {
             self.record_owner_invalidation(place.source_span(), owner, Vec::new());
         }
@@ -782,8 +790,8 @@ impl Checker<'_> {
             // expression, so its complete slot metadata is retained explicitly
             // for the emitter and for a nested closure that captures the
             // introduction.
-            let referent = self.optional_handle(reference.as_ref().map(|held| &held.referent))?;
-            self.record_at(place.source_span()).ty = Some(referent.unwrap_or(existing));
+            let referent = reference.map_or(existing, |reference| AstType(reference.referent));
+            self.record_at(place.source_span()).ty = Some(referent);
             self.record_at(place.source_span()).place_ty = Some(existing);
             self.record_at(place.source_span()).binding_ty = Some(existing);
         }
@@ -809,19 +817,15 @@ fn binds_reference(items: &[DestructureTarget]) -> bool {
 /// The reference a temporary tuple of type `vt` held under `owner` is read
 /// through: mutable when its elements are `consumed`, taken out of the
 /// owned value as upstream's subscript of an owned rvalue is.
-fn temporary_source(owner: mojito_types::origin::OwnerId, vt: &Ty, consumed: bool) -> RefTy {
-    RefTy {
-        referent: vt.clone(),
-        origin: Origin::Place(OriginPlace {
-            root: owner,
-            path: Vec::new(),
-        }),
-        mutability: if consumed {
-            Mutability::Mutable
-        } else {
-            Mutability::Immutable
-        },
-        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+fn temporary_source(ctx: &Context, owner: OwnerId, vt: AstType, consumed: bool) -> RefType {
+    RefType {
+        referent: vt.0,
+        origin: TypedOrigin::new(
+            ctx,
+            owner_origin(ctx, owner),
+            OriginMutSlot::Known(consumed),
+        ),
+        address_space: PayloadAddressSpace::Known(0),
     }
 }
 

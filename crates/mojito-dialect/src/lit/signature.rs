@@ -16,7 +16,7 @@ use pliron::result::Result;
 
 use mojito_types::origin::{CallableEnvironment, CaptureAccess, CaptureOriginSet};
 
-use super::origin::{OriginKey, import_origin};
+use super::origin::{OriginKey, OriginPayload, compare_members, import_origin};
 
 /// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
 #[format("`<` $implicit_origins `, ` $environment `>`")]
@@ -83,4 +83,48 @@ impl PayloadEnvironment {
 pub struct PayloadCapture {
     pub origin: OriginKey,
     pub write: bool,
+}
+
+impl PayloadCapture {
+    pub const fn read(origin: OriginKey) -> Self {
+        Self {
+            origin,
+            write: false,
+        }
+    }
+
+    pub const fn write(origin: OriginKey) -> Self {
+        Self {
+            origin,
+            write: true,
+        }
+    }
+
+    /// The canonical set of `captures`: unions flattened, members in
+    /// [`compare_members`]'s order, each origin once. A write of an origin
+    /// subsumes a read of it.
+    pub fn canonical(ctx: &Context, captures: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let mut members: Vec<Self> = captures
+            .into_iter()
+            .flat_map(|capture| {
+                let origins = match capture.origin.get(ctx) {
+                    OriginPayload::Union(members) => members.clone(),
+                    _ => vec![capture.origin],
+                };
+                origins.into_iter().map(move |origin| Self {
+                    origin,
+                    write: capture.write,
+                })
+            })
+            .collect();
+        members.sort_by(|left, right| {
+            compare_members(ctx, left.origin, right.origin).then(left.write.cmp(&right.write))
+        });
+        members.dedup_by(|later, kept| {
+            let same = compare_members(ctx, later.origin, kept.origin).is_eq();
+            kept.write |= same && later.write;
+            same
+        });
+        members
+    }
 }

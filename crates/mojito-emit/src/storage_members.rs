@@ -23,7 +23,7 @@ use mojito_checked::checked::CheckedDef;
 use mojito_common::slot::VarId;
 use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
-use mojito_dialect::place::{Place, UseMode};
+use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 use mojito_hir::hir::Cfg;
 use mojito_types::types::ParamDecl;
 
@@ -161,8 +161,7 @@ impl Emitter<'_> {
             operands.push(match forwarded {
                 ForwardedArgument::Owned => self.take_slot(ctx, slot, ty, UseMode::Forward)?,
                 ForwardedArgument::Address(mutability) => {
-                    let handle = self
-                        .handle_ty(ctx, &place, false, Some(mutability))?
+                    let handle = place_handle_ty(ctx, &place, false, Some(mutability.clone()))
                         .unwrap_or_else(|| AstType::error(ctx).0);
                     self.lend_place(ctx, &place, handle)?
                 }

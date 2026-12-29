@@ -594,7 +594,7 @@ impl Checker<'_> {
         let param_types = self.held_types(selected.param_types.clone())?;
         let mut declared = selected.declared_params.clone();
         let mut accesses = selected.accesses.clone();
-        if (0..sig.arguments.len()).any(|index| sig.owner_origin_binder(index).is_some())
+        if (0..sig.arguments.len()).any(|index| sig.owner_origin_binder(self.ctx, index).is_some())
             || !explicit_origins.is_empty()
         {
             let mut bound_slots = Vec::new();
@@ -665,13 +665,9 @@ impl Checker<'_> {
             })?;
         let returned = match returned {
             Some(returned) => {
-                let reference = held(self.seam.reference_record(&RefType {
-                    referent: selected.return_type.0,
-                    ..returned
-                }))?;
-                let ty = self.reference_handle(selected.return_type, &reference)?;
-                self.record_at(span.clone()).reference_result = Some(reference);
-                Some(ty)
+                let reference = over(returned, selected.return_type);
+                self.record_at(span.clone()).reference_result = Some(reference.clone());
+                Some(reference)
             }
             None => None,
         };
@@ -868,7 +864,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(sname) else {
             return Ok(());
         };
-        let origin_bound = |id: mojito_types::origin::OriginParamId| {
+        let origin_bound = |id: OriginParamId| {
             bracket
                 .explicit
                 .origins()
@@ -885,7 +881,7 @@ impl Checker<'_> {
                     })
                 })
                 || (0..sig.arguments.len())
-                    .filter_map(|index| sig.owner_origin_binder(index))
+                    .filter_map(|index| sig.owner_origin_binder(self.ctx, index))
                     .any(|(binder, _)| binder == id)
         };
         crate::checker::origins::uninferred_origin_parameter(

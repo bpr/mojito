@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rest of the checker's origins are the dialects' own attribute (R3582), as
+  upstream's parser holds them: what a value was built from, a loop's protocol, a
+  clause, a capture, an access, and the checked facts and package that record
+  them, in package format 375. No program's output changes. The diagnostic for a
+  `Pointer` whose address space stays unbound names its origin as Mojo does,
+  `origin_of(x)`, where it printed a number. `Origin::{places,
+  has_parametric_interior, is_immutable_cast}`, `Mutability::replaced`,
+  `ElementIndex::param_expr`, `CaptureOriginSet::empty`, and `TyKind::as_lit_ref`
+  are removed.
+
 - The origin of a place, of an argument's reference, of a bracket, and of what a
   construction binds is the dialects' own attribute in the checker (R3581), as
   upstream's parser holds it, where it was a Rust `Origin`. No program's output

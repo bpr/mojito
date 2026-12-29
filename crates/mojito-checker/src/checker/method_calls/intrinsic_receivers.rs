@@ -118,7 +118,7 @@ impl Checker<'_> {
                 method,
                 "append" | "insert" | "remove" | "pop" | "clear" | "reverse" | "extend"
             ) {
-                self.record_interior_invalidation(span.clone(), object);
+                self.record_interior_invalidation(span, object);
             }
             return Ok(Some(result));
         }

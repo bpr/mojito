@@ -4,6 +4,7 @@
 //! Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::scopes::ScopeValue;
+use mojito_dialect::lit::origin::binder_origin;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -863,7 +864,7 @@ impl Checker<'_> {
     /// that it evaluates to a value ([`MemberBodyError::NotAType`]). The
     /// declaration's own parameters are put in scope (any enclosing struct's
     /// parameters already are), so type parameters resolve to their binders, value
-    /// parameters to a residual parameter expression, and origin parameters to `Origin::Param`;
+    /// parameters to a residual parameter expression, and origin parameters to [`OriginPayload::Binder`];
     /// concrete resolution substitutes an application's arguments into the result.
     /// A bracket whose head names no type (`__mlir_attr[...]`) is evaluated
     /// like any other body, so a type result is a type template whatever
@@ -878,7 +879,7 @@ impl Checker<'_> {
     ) -> Result<AstType, MemberBodyError> {
         // Member type parameters resolve as their binders (via the `tparams` scope
         // the caller built, like a generic def's parameters); origin parameters
-        // resolve to `Origin::Param` via `enclosing_type_params`; value
+        // resolve to [`OriginPayload::Binder`] via `enclosing_type_params`; value
         // parameters resolve to a residual parameter expression through the value
         // scope `decls` open.
         let saved = self.enclosing_type_params.len();
@@ -1009,8 +1010,7 @@ impl Checker<'_> {
                 .replace(body, &bindings)
                 .and_then(|replaced| context.fold(&replaced))
                 .map_err(param_error)?;
-            let value =
-                context.bind_value_origins(value, &declared_origin_bindings(decls, &closed));
+            let value = context.bind_declared_origins(value, decls, &closed);
             return Ok((value, arguments));
         }
         let body = context.replace(body, &bindings).map_err(param_error)?;
@@ -1237,9 +1237,9 @@ impl Checker<'_> {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
             self.bind_declared(&mut outer, info.params.decls(), &arguments)?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
-            let value = self
-                .param_context
-                .bind_value_origins(value, &struct_origin_bindings(info, &arguments));
+            let value =
+                self.param_context
+                    .bind_declared_origins(value, info.params.decls(), &arguments);
             // A partial binding's `where` clauses wait for its application.
             if let Some(bound) = bound.into_iter().collect::<Option<Vec<_>>>() {
                 self.validate_member_availability(
@@ -5223,9 +5223,7 @@ impl Checker<'_> {
             let body = context
                 .replace(&body, &outer)
                 .and_then(|replaced| context.fold(&replaced))
-                .map(|folded| {
-                    context.bind_value_origins(folded, &struct_origin_bindings(info, arguments))
-                })
+                .map(|folded| context.bind_declared_origins(folded, info.params.decls(), arguments))
                 .map_err(param_error)?;
             Ok(mojito_types::ct::GeneratorValue {
                 params: decls.to_vec(),
@@ -7069,10 +7067,10 @@ impl Checker<'_> {
             // with its member reads on a now-concrete subject closed
             // (`T.IteratorType[ao].Element` at `T = C` is `C`'s element).
             ConstraintOperand::Type(ty) => {
-                let ty = mojito_types::types::substitute_origin_params(
-                    ty,
-                    &environment.origin_bindings(),
-                );
+                let origins = OriginBindings::of_origins(environment.origin_bindings(&self.seam));
+                let ty = rewritten(&self.seam, ty, |ty| {
+                    Ok(replace_struct_origins(self.ctx, ty, &origins))
+                });
                 let replaced = mojito_types::types::replace_parameters(
                     &self.param_context,
                     &ty,
@@ -7476,8 +7474,8 @@ impl Checker<'_> {
         if !self.is_library_origin(&head) {
             return None;
         }
-        let binder =
-            mojito_types::origin::Origin::Param(mojito_types::origin::OriginParamId(index));
+        let binder = binder_origin(self.ctx, OriginParamId(index));
+        let binder = self.seam.origin(binder).ok()?;
         let arguments: Vec<_> = arguments
             .into_iter()
             .map(|argument| match argument {
@@ -7514,9 +7512,7 @@ impl Checker<'_> {
             .and_then(|folded| {
                 context.answer_propositions(&folded, &mut |node| self.closed_proposition(node))
             })
-            .map(|folded| {
-                context.bind_value_origins(folded, &struct_origin_bindings(info, arguments))
-            })
+            .map(|folded| context.bind_declared_origins(folded, info.params.decls(), arguments))
             .map_err(param_error)
     }
 
@@ -7627,7 +7623,9 @@ impl Checker<'_> {
         let info = self.structs.get(applied.symbol.as_str())?;
         ParamDecl::aligned_pairs(info.params.decls(), &arguments).find_map(|(decl, argument)| {
             match argument {
-                TyArg::Origin(origin, ..) if decl.name() == field => self.origin_key(origin).ok(),
+                TyArg::Origin(origin, ..) if decl.name() == field => {
+                    self.seam.origin_key(origin).ok()
+                }
                 _ => None,
             }
         })
@@ -8121,32 +8119,6 @@ fn argument_binding(operand: &TyArg) -> Result<ParamExpr, ParamError> {
         .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
 }
 
-/// The origin each of a struct's origin binders, infer-only ones included,
-/// takes at the instance `arguments`, by the binder's slot: the origins a
-/// member's value read at the instance names in place of the struct's own.
-fn struct_origin_bindings(
-    info: &StructInfo,
-    arguments: &[TyArg],
-) -> HashMap<u32, mojito_types::origin::Origin> {
-    declared_origin_bindings(info.params.decls(), arguments)
-}
-
-/// The origin each origin binder of `decls` is bound to by `arguments`,
-/// one per declared binder, keyed by its binder's slot.
-fn declared_origin_bindings(
-    decls: &[ParamDecl],
-    arguments: &[TyArg],
-) -> HashMap<u32, mojito_types::origin::Origin> {
-    ParamDecl::aligned_pairs(decls, arguments)
-        .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Origin { origin, .. }, TyArg::Origin(bound, ..)) => {
-                Some((origin.0, bound.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 /// The arguments a constraint is judged under, each under the identity of
 /// the binder it binds. A binder erased from its declaration (an origin's
 /// mutability) has no identity of its own and is bound under its spelling's
@@ -8159,7 +8131,7 @@ pub(super) struct ConstraintEnvironment<'a> {
     /// in its declaring list, so two lists bound at once (a struct's and
     /// its member's) may share one: a slot bound to two different origins
     /// is ambiguous and stays a parameter.
-    origins: HashMap<u32, Option<mojito_types::origin::Origin>>,
+    origins: HashMap<OriginParamId, Option<&'a TyArg>>,
 }
 
 impl<'a> ConstraintEnvironment<'a> {
@@ -8179,8 +8151,10 @@ impl<'a> ConstraintEnvironment<'a> {
     }
 
     pub(super) fn bind_declared(&mut self, decls: &[ParamDecl], arguments: &'a [TyArg]) {
-        for (slot, origin) in declared_origin_bindings(decls, arguments) {
-            self.bind_origin(slot, origin);
+        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
+            if let ParamDecl::Origin { origin: slot, .. } = decl {
+                self.bind_origin(*slot, argument);
+            }
         }
         self.bound.extend(
             ParamDecl::aligned_pairs(decls, arguments)
@@ -8195,11 +8169,9 @@ impl<'a> ConstraintEnvironment<'a> {
             .flat_map(|decls| decls.iter())
             .filter(|decl| !decl.is_type_pack() && decl.spelling() == spelling)
             .collect();
-        if let TyArg::Origin(origin, _) = argument {
-            for decl in &declared {
-                if let ParamDecl::Origin { origin: slot, .. } = decl {
-                    self.bind_origin(slot.0, origin.clone());
-                }
+        for decl in &declared {
+            if let ParamDecl::Origin { origin: slot, .. } = decl {
+                self.bind_origin(*slot, argument);
             }
         }
         if declared.is_empty() {
@@ -8217,22 +8189,29 @@ impl<'a> ConstraintEnvironment<'a> {
     }
 
     /// The origin each unambiguously bound origin binder takes, by slot.
-    fn origin_bindings(&self) -> HashMap<u32, mojito_types::origin::Origin> {
-        self.origins
-            .iter()
-            .filter_map(|(slot, origin)| Some((*slot, origin.clone()?)))
+    fn origin_bindings(&self, seam: &Seam<'_>) -> HashMap<OriginParamId, OriginKey> {
+        (self.origins.iter())
+            .filter_map(|(slot, argument)| {
+                let origin = argument.as_ref()?.as_origin()?;
+                Some((*slot, seam.origin_key(origin).ok()?))
+            })
             .collect()
     }
 
-    fn bind_origin(&mut self, slot: u32, origin: mojito_types::origin::Origin) {
+    /// Bind the origin binder at `slot` to `argument`, which binds nothing
+    /// where it is no origin.
+    fn bind_origin(&mut self, slot: OriginParamId, argument: &'a TyArg) {
+        let Some(origin) = argument.as_origin() else {
+            return;
+        };
         self.origins
             .entry(slot)
             .and_modify(|bound| {
-                if bound.as_ref() != Some(&origin) {
+                if bound.and_then(TyArg::as_origin) != Some(origin) {
                     *bound = None;
                 }
             })
-            .or_insert(Some(origin));
+            .or_insert(Some(argument));
     }
 
     pub(super) fn arguments(&self) -> impl Iterator<Item = &'a TyArg> {

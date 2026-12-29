@@ -244,20 +244,6 @@ impl<K: ProjectionKey> ProjectionOperand<K> {
     }
 }
 
-impl ElementIndex {
-    /// The parameter expression this index is.
-    #[must_use]
-    pub fn param_expr(
-        &self,
-        context: &crate::param_expr::ParamContext,
-    ) -> crate::param_expr::ParamExpr {
-        match self {
-            Self::Known(index) => context.value_argument(crate::ct::CtValue::Int(*index)),
-            Self::Expr(index) => index.clone(),
-        }
-    }
-}
-
 impl From<&str> for InteriorTag {
     fn from(tag: &str) -> Self {
         Self::Known(tag.to_owned())
@@ -600,25 +586,6 @@ impl Origin {
         }
     }
 
-    /// Whether this origin projects an interior at a tag only an
-    /// instantiation decides, through unions and casts: upstream's
-    /// `#lit.interior.origin<o, name.value>`, which it rejects where a call
-    /// result names it.
-    #[must_use]
-    pub fn has_parametric_interior(&self) -> bool {
-        let parametric = |path: &[OriginSeg]| {
-            path.iter()
-                .any(|segment| matches!(segment, OriginSeg::Interior(tag) if tag.known().is_none()))
-        };
-        match self {
-            Self::Place(place) => parametric(&place.path),
-            Self::Projected(base, path) => parametric(path) || base.has_parametric_interior(),
-            Self::MutCast(base, _) => base.has_parametric_interior(),
-            Self::Union(members) => members.iter().any(Self::has_parametric_interior),
-            _ => false,
-        }
-    }
-
     /// The storage this origin designates, below a mutability cast.
     #[must_use]
     pub fn uncast(&self) -> &Self {
@@ -626,12 +593,6 @@ impl Origin {
             Self::MutCast(inner, _) => inner,
             other => other,
         }
-    }
-
-    /// Whether this is an `ImmOrigin(...)` cast, one to `False`.
-    #[must_use]
-    pub const fn is_immutable_cast(&self) -> bool {
-        matches!(self, Self::MutCast(_, LitOriginMut::Known(false)))
     }
 
     /// Whether this origin is `root` or a field or element projection of it
@@ -916,20 +877,6 @@ impl Origin {
         }
     }
 
-    /// The places this origin names below a mutability cast: the place
-    /// itself, or each place member of a union, in the union's normalized
-    /// order.
-    pub fn places(&self) -> impl Iterator<Item = &OriginPlace> {
-        let members = match self.uncast() {
-            Self::Union(members) => members.as_slice(),
-            single => std::slice::from_ref(single),
-        };
-        members.iter().filter_map(|member| match member.uncast() {
-            Self::Place(place) => Some(place),
-            _ => None,
-        })
-    }
-
     /// The origin one field or element projection above this one,
     /// upstream's `OriginType::getProjectionBase`, or `None` when this
     /// origin is not such a projection.
@@ -1107,10 +1054,6 @@ impl CaptureOriginSet {
         }
         Self(canonical)
     }
-
-    pub const fn empty() -> Self {
-        Self(Vec::new())
-    }
 }
 
 /// How a checked callable relates to an environment.
@@ -1249,22 +1192,6 @@ impl Mutability {
                 || Self::Expr(Box::new(argument.clone())),
                 |binder| Self::param(binder.clone()),
             )),
-        }
-    }
-
-    /// This mutability with its binders' reads replaced through `replace`,
-    /// as a substitution binds any `mut=` argument: unchanged when closed,
-    /// or when `replace` yields no `Bool`.
-    #[must_use]
-    pub fn replaced(
-        &self,
-        replace: impl FnOnce(&crate::param_expr::ParamExpr) -> Option<crate::param_expr::ParamExpr>,
-    ) -> Self {
-        match self {
-            Self::Param(_) | Self::Expr(_) => replace(&self.mut_argument())
-                .and_then(|argument| Self::of_bool(&argument))
-                .unwrap_or_else(|| self.clone()),
-            closed => closed.clone(),
         }
     }
 
@@ -1825,7 +1752,10 @@ mod tests {
         let x = place(1, &[]);
         let imm = Origin::mut_cast(x.clone(), known(false));
         assert_eq!(imm, Origin::immutable(x.clone()));
-        assert!(imm.is_immutable_cast());
+        assert!(matches!(
+            imm,
+            Origin::MutCast(_, LitOriginMut::Known(false))
+        ));
         let flipped = Origin::mut_cast(imm.clone(), known(true));
         assert_eq!(flipped, Origin::MutCast(Box::new(x.clone()), known(true)));
         assert_eq!(flipped.static_mutability(), Some(true));

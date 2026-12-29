@@ -37,8 +37,13 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::param::boolean::truth;
+use mojito_dialect::kgen::param::order::same_origin;
+use mojito_dialect::lit::origin::{
+    PayloadIndex, is_untracked, may_overlap, place_owner, places, pointer_parts, root_and_path,
+    static_mutability, stepped, uncast, without_subtree,
+};
 use mojito_dialect::lit::types::RefType;
-use mojito_types::origin::{AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace};
+use mojito_types::origin::{AccessContract, NestedOriginAccess};
 
 /// What a call's exclusivity is judged against besides its arguments: the
 /// callee's name, its parameter names and types, and how it reaches the
@@ -136,13 +141,13 @@ pub(super) struct ArgumentAccess {
     /// Which of the callee's arguments this is; `None` for one a collector
     /// gathers.
     pub(super) slot: Option<ArgumentSlot>,
-    pub(super) own: Vec<(OriginPlace, bool)>,
-    pub(super) carried: Vec<(OriginPlace, bool)>,
+    pub(super) own: Vec<(OriginKey, bool)>,
+    pub(super) carried: Vec<(OriginKey, bool)>,
     /// The places the declared parameter type carries, and those the
     /// argument reaches at all, which a refined origin is attributed by;
     /// empty for a callee that refines none.
-    pub(super) declared: Vec<OriginPlace>,
-    pub(super) reached: Vec<OriginPlace>,
+    pub(super) declared: Vec<OriginKey>,
+    pub(super) reached: Vec<OriginKey>,
     /// The callee only reads the places the argument's type carries.
     pub(super) carried_read_only: bool,
     /// A parameter type it fills names an `OriginSet` slot, which carries
@@ -161,16 +166,17 @@ impl ArgumentAccess {
         }
     }
 
-    fn carry(&mut self, place: &OriginPlace, mutable: bool) {
-        let place = place.without_subtree();
+    fn carry(&mut self, ctx: &Context, place: OriginKey, mutable: bool) {
+        let place = without_subtree(ctx, place);
         let mutable = mutable && !self.carried_read_only;
-        match self.carried.iter_mut().find(|(known, _)| *known == place) {
+        let known = |(known, _): &&mut (OriginKey, bool)| same_origin(ctx, *known, place);
+        match self.carried.iter_mut().find(known) {
             Some((_, known_mutable)) => *known_mutable |= mutable,
             None => self.carried.push((place, mutable)),
         }
     }
 
-    pub(super) fn paths(&self) -> impl Iterator<Item = &(OriginPlace, bool)> {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &(OriginKey, bool)> {
         self.own.iter().chain(&self.carried)
     }
 }
@@ -417,7 +423,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|set| self.specialized_access_set(set, &accesses))
                 .collect();
-            super::accesses::refine_accesses(&mut accesses, &sets);
+            super::accesses::refine_accesses(self.ctx, &mut accesses, &sets);
         }
         accesses
     }
@@ -442,18 +448,14 @@ impl Checker<'_> {
             self.record_carried_places(access, declared, CarriedSlots::Declared);
         }
         if refined {
-            access.declared = access
-                .carried
-                .iter()
-                .map(|(place, _)| place.clone())
-                .collect();
+            access.declared = access.carried.iter().map(|(place, _)| *place).collect();
         }
         if let Some(bound) = bound {
             self.record_carried_places(access, bound, CarriedSlots::Declared);
         }
         self.record_held_sets(access, argument);
         if refined {
-            let reached = access.paths().map(|(place, _)| place.clone()).collect();
+            let reached = access.paths().map(|(place, _)| *place).collect();
             access.reached = reached;
         }
         if !reached {
@@ -468,49 +470,51 @@ impl Checker<'_> {
     /// (`p[]`, `p[].a`). Empty for a value, a value getter's
     /// result among them, which a `mut` argument writes back once the call
     /// returns, and for a reference of an untracked origin.
-    pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<OriginPlace> {
+    pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<OriginKey> {
         if self.is_owned_subscript(argument) {
             return Vec::new();
         }
-        let place = match self.held_place_origin(argument) {
-            Ok(Origin::Place(place)) => place,
-            Ok(origin) => return origin.places().cloned().collect(),
+        let ctx = self.ctx;
+        let place = match self.place_origin(argument) {
+            Ok(place) if place_owner(ctx, place).is_some() => place,
+            Ok(origin) => return places(ctx, origin),
             Err(_) => {
                 return self
                     .fact(&argument.source_span(), |facts| {
                         facts.reference_result.as_ref()
                     })
-                    .map_or_else(Vec::new, |reference| {
-                        reference.origin.places().cloned().collect()
-                    });
+                    .map_or_else(Vec::new, |reference| places(ctx, reference.origin.origin));
             }
         };
+        let owner = place_owner(ctx, place);
         if let Some((element, referents)) = &*self.inplace_element.borrow()
-            && *element == place.root
+            && Some(*element) == owner
         {
-            return project_places(referents, &place);
+            return project_places(ctx, referents, place);
         }
         let Some(reference) = crate::checker::places::place_path(argument)
-            .filter(|(root, _)| self.lookup_owner(root) == Some(place.root))
-            .and_then(|(root, _)| self.lookup_ref_binding(root))
+            .filter(|(root, _)| self.lookup_owner(root) == owner)
+            .and_then(|(root, _)| self.ref_binding(root))
         else {
             return vec![place];
         };
-        let referents: Vec<OriginPlace> = reference.origin.places().cloned().collect();
-        match reference.origin.uncast() {
-            // An untracked reference names no storage the caller tracks.
-            Origin::Untracked { .. } | Origin::UnsafeAny { .. } => Vec::new(),
-            _ if referents.is_empty() => vec![place],
-            _ => project_places(&referents, &place),
+        let referent = reference.origin.origin;
+        let referents = places(ctx, referent);
+        // An untracked reference names no storage the caller tracks.
+        if is_untracked(ctx, uncast(ctx, referent)) {
+            Vec::new()
+        } else if referents.is_empty() {
+            vec![place]
+        } else {
+            project_places(ctx, &referents, place)
         }
     }
 
     /// Whether accesses to `left` and `right` may reach common storage in
     /// some instance the enclosing scope allows, as upstream's
     /// `ExclusivityChecker` judges a pair of paths.
-    pub(super) fn may_alias(&self, left: &OriginPlace, right: &OriginPlace) -> bool {
-        left.may_overlap(right)
-            .is_some_and(|unequal| !self.any_proven_unequal(&unequal))
+    pub(super) fn may_alias(&self, left: OriginKey, right: OriginKey) -> bool {
+        may_overlap(self.ctx, left, right).is_some_and(|unequal| !self.any_proven_unequal(&unequal))
     }
 
     /// Whether a mutable path of `access` may alias any path of `other`.
@@ -519,7 +523,7 @@ impl Checker<'_> {
             *mutable
                 && other
                     .paths()
-                    .any(|(theirs, _)| self.may_alias(place, theirs))
+                    .any(|(theirs, _)| self.may_alias(*place, *theirs))
         })
     }
 
@@ -532,7 +536,7 @@ impl Checker<'_> {
             .flat_map(|access| &access.carried)
             .filter(|(_, mutable)| *mutable)
         {
-            self.record_origin_invalidation(call.clone(), place.clone(), None);
+            self.record_origin_invalidation(call.clone(), *place, None);
         }
     }
 
@@ -540,15 +544,17 @@ impl Checker<'_> {
     /// is unequal. Only an assumption proves it: the pin keeps `i != i + 1`
     /// undecided, where `ParamContext::infix` folds it, so `t[i]` and
     /// `t[i + 1]` may alias.
-    fn any_proven_unequal(&self, pairs: &[(&ElementIndex, &ElementIndex)]) -> bool {
+    fn any_proven_unequal(&self, pairs: &[(PayloadIndex, PayloadIndex)]) -> bool {
         let context = &self.param_context;
+        let read = |index: &PayloadIndex| match index {
+            PayloadIndex::Known(index) => Some(context.value_argument(CtValue::Int(*index))),
+            PayloadIndex::Expr(index) => self.seam.param(*index).ok(),
+        };
         pairs
             .iter()
             .filter_map(|(left, right)| {
-                let left = left.param_expr(context);
-                let right = right.param_expr(context);
                 context
-                    .infix(InfixOp::Ne, &left, &right)
+                    .infix(InfixOp::Ne, &read(left)?, &read(right)?)
                     .ok()
                     .filter(|unequal| unequal.as_bool().is_none())
             })
@@ -576,7 +582,7 @@ impl Checker<'_> {
         convention: Option<ArgConvention>,
         writes: bool,
         (nested, declared): (NestedOriginAccess, Option<AstType>),
-    ) -> Vec<(OriginPlace, bool)> {
+    ) -> Vec<(OriginKey, bool)> {
         let (designator, transferred) = match &argument.kind {
             ExprKind::Transfer(inner) => (inner.as_ref(), true),
             _ => (argument, false),
@@ -597,7 +603,7 @@ impl Checker<'_> {
         };
         self.designated_places(designator)
             .into_iter()
-            .map(|place| (place.without_subtree(), mutable))
+            .map(|place| (without_subtree(self.ctx, place), mutable))
             .collect()
     }
 
@@ -623,9 +629,9 @@ impl Checker<'_> {
         if let Some(reference) = ty.dyn_cast::<RefType>(self.ctx) {
             self.record_carried_places(access, AstType(reference.referent), slots);
             if slots != CarriedSlots::Sets
-                && let Ok((origin, mutability)) = self.seam.reference(&reference.origin)
+                && let Some(mutability) = reference.origin.mutability(self.ctx)
             {
-                self.record_origin_places(access, &origin, mutability.known());
+                self.record_origin_places(access, reference.origin.origin, mutability.known());
             }
             return;
         }
@@ -637,10 +643,11 @@ impl Checker<'_> {
         } else if let Some(reference) = ty.pointer_lit_ref(self.ctx) {
             self.record_carried_places(access, AstType(reference.referent), slots);
             if slots == CarriedSlots::Declared
-                && let Ok((origin, mutability)) = self.seam.reference(&reference.origin)
-                && let Some((origin, mutability)) = origin.canonical_pointer_parts(&mutability)
+                && let Some(mutability) = reference.origin.mutability(self.ctx)
+                && let Some((origin, mutability)) =
+                    pointer_parts(self.ctx, reference.origin.origin, mutability)
             {
-                self.record_origin_places(access, &origin, mutability.known());
+                self.record_origin_places(access, origin, mutability.known());
             }
         }
     }
@@ -699,20 +706,18 @@ impl Checker<'_> {
                 } if read_through(&binder.id) => Some(false),
                 _ => None,
             };
-            if let Ok(origin) = self.seam.origin(origin) {
-                self.record_origin_places(access, &origin, mutable);
-            }
+            self.record_origin_places(access, origin, mutable);
         }
     }
 
     fn record_origin_places(
         &self,
         access: &mut ArgumentAccess,
-        origin: &Origin,
+        origin: OriginKey,
         mutable: Option<bool>,
     ) {
         for (place, mutable) in self.origin_places(origin, mutable) {
-            access.carry(&place, mutable);
+            access.carry(self.ctx, place, mutable);
         }
     }
 
@@ -721,30 +726,25 @@ impl Checker<'_> {
     /// else as the place's owner allows.
     pub(super) fn origin_places(
         &self,
-        origin: &Origin,
+        origin: OriginKey,
         mutable: Option<bool>,
-    ) -> Vec<(OriginPlace, bool)> {
-        match origin {
-            Origin::Place(place) => vec![(
-                place.clone(),
-                mutable.unwrap_or_else(|| self.owner_is_mutable(place.root)),
-            )],
-            Origin::Union(members) => members
+    ) -> Vec<(OriginKey, bool)> {
+        match origin.get(self.ctx) {
+            OriginPayload::Union(members) => members
                 .iter()
-                .flat_map(|member| self.origin_places(member, mutable))
+                .flat_map(|member| self.origin_places(*member, mutable))
                 .collect(),
-            Origin::MutCast(inner, _) => {
-                self.origin_places(inner, origin.static_mutability().or(mutable))
+            OriginPayload::MutCast { operand, .. } => {
+                self.origin_places(*operand, static_mutability(self.ctx, origin).or(mutable))
             }
-            Origin::Param(_)
-            | Origin::Of(_)
-            | Origin::SelfParam
-            | Origin::Implicit { .. }
-            | Origin::Projected(..)
-            | Origin::Static
-            | Origin::Untracked { .. }
-            | Origin::UnsafeAny { .. }
-            | Origin::Unbound => Vec::new(),
+            _ => (place_owner(self.ctx, origin).into_iter())
+                .map(|owner| {
+                    (
+                        origin,
+                        mutable.unwrap_or_else(|| self.owner_is_mutable(owner)),
+                    )
+                })
+                .collect(),
         }
     }
 
@@ -792,12 +792,10 @@ enum CarriedSlots {
 }
 
 /// `place`'s projections, rooted at each of `referents` instead.
-fn project_places(referents: &[OriginPlace], place: &OriginPlace) -> Vec<OriginPlace> {
+fn project_places(ctx: &Context, referents: &[OriginKey], place: OriginKey) -> Vec<OriginKey> {
+    let (_, path) = root_and_path(ctx, place);
     referents
         .iter()
-        .map(|referent| OriginPlace {
-            root: referent.root,
-            path: referent.path.iter().chain(&place.path).cloned().collect(),
-        })
+        .map(|referent| stepped(ctx, *referent, path.iter().cloned()))
         .collect()
 }

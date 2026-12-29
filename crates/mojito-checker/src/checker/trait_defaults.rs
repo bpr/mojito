@@ -8,6 +8,7 @@
 //! inside its trait; the check checks the member after every module
 //! declaration is bound, and builds the wrapper.
 
+use mojito_dialect::lit::types::RefType;
 use std::collections::{HashMap, HashSet};
 
 use mojito_ast::ast::{
@@ -27,7 +28,7 @@ use super::overload_support::method_lowered_name;
 use super::places::parameter_is_writable;
 use super::traits_support::{own_origins_past, same_resolved_shape};
 use super::{Checker, MethodSig, StructDeclaration, Ty};
-use mojito_checked::ast_type::TableType;
+use mojito_checked::ast_type::{AstType, TableType};
 use mojito_symbol::symbol::lifecycle_method_name;
 
 /// A trait's own default, as its declaration gives it: what a conformer
@@ -657,7 +658,7 @@ impl Checker<'_> {
         };
         let want = self.requirement_at(
             &own_origins_past(
-                self.ctx,
+                &self.seam,
                 &self.default_requirement(wrapper)?,
                 info.params.decls().len(),
             )?,
@@ -739,22 +740,23 @@ impl Checker<'_> {
             sig.declared.decls(),
             &super::annotations::binder_owner(&lowered),
         );
-        let reowned = |ty: &Ty| {
-            mojito_types::types::replace_parameters(
-                &mojito_types::param_expr::ParamContext::shared(),
-                ty,
-                &bindings,
-                0,
-            )
-            .unwrap_or_else(|_| ty.clone())
+        let reowned = |ty: AstType| {
+            let reowned = self.seam.ty(ty).and_then(|held| {
+                mojito_types::types::replace_parameters(
+                    &mojito_types::param_expr::ParamContext::shared(),
+                    &held,
+                    &bindings,
+                    0,
+                )
+                .map_err(|error| error.to_string())
+            });
+            (reowned.and_then(|reowned| self.seam.handle(&reowned))).unwrap_or(ty)
         };
         sig = sig
-            .with_types(self.ctx, reowned)?
-            .with_references(self.ctx, |reference| {
-                match reowned(&Ty::lit_ref(reference.clone())).kind() {
-                    mojito_types::types::TyKind::Ref(reowned) => reowned.clone(),
-                    _ => reference.clone(),
-                }
+            .with_types(&self.seam, reowned)?
+            .with_references(&self.seam, |reference| {
+                (reowned(AstType(reference.handle(self.ctx))).dyn_cast::<RefType>(self.ctx))
+                    .map_or(reference, |reowned| reowned.clone())
             })?;
         sig.declared = self.table_params(decls)?;
         if let Some(gate) = &wrapper.gate {
@@ -816,9 +818,9 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                ref_result: sig.ref_result().cloned(),
+                ref_result: sig.ref_result(self.ctx),
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses()),
+                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },
         );

@@ -38,7 +38,6 @@ use mojito_dialect::mojito::lifecycle::PointerTakeOp;
 use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::value::{CallParamArg, Const};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, RefTy};
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
@@ -232,7 +231,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         source: &Place,
-        (element, reference): (&CheckedTupleUnpackElement, &RefTy),
+        (element, reference): (&CheckedTupleUnpackElement, &RefType),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let Some(accessor) = &element.accessor else {
@@ -242,11 +241,14 @@ impl<'a> Emitter<'a> {
             return self.refuse("call.undeclared");
         };
         debug_assert_eq!(declaration.receiver_convention, Some(ArgConvention::Ref));
-        let writes = reference.mutability == Mutability::Mutable;
+        let writes = reference.is_mutable(ctx);
         let lends = lends_receiver_immutably(declaration, writes);
         self.fresh(location, None);
         let dest = self.fresh(location, None);
-        let handle_ty = self.place_handle_ty(ctx, source, reference.mutability.clone())?;
+        let Some(wanted) = reference.origin.mutability(ctx) else {
+            return self.refuse("destructure.accessor");
+        };
+        let handle_ty = self.place_handle_ty(ctx, source, wanted)?;
         let receiver = self.place_reference(
             ctx,
             source,
@@ -271,7 +273,7 @@ impl<'a> Emitter<'a> {
             param_args,
             receiver: None,
         };
-        let ty = self.imported_reference(ctx, reference)?;
+        let ty = reference.handle(ctx);
         self.call_op(ctx, target, vec![receiver], (dest, ty), (None, None))
     }
 
@@ -282,7 +284,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         handle: Value,
-        (element, reference): (&CheckedTupleUnpackElement, &RefTy),
+        (element, reference): (&CheckedTupleUnpackElement, &RefType),
         (root, location): (VarId, &SourceSpan),
     ) -> Result<Value, EmitError> {
         if element.consumed {
@@ -304,10 +306,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         handle: Value,
-        (element, reference): (&CheckedTupleUnpackElement, &RefTy),
+        (element, reference): (&CheckedTupleUnpackElement, &RefType),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let held = self.imported_reference(ctx, reference)?;
+        let held = reference.handle(ctx);
         let space = AstType(held)
             .dyn_cast::<RefType>(ctx)
             .map_or(PayloadAddressSpace::Known(0), |held| {
@@ -338,21 +340,21 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         handle: Value,
-        reference: &RefTy,
+        reference: &RefType,
         (root, location): (&Place, &SourceSpan),
     ) -> Result<Place, EmitError> {
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let storage = self.imported_reference(ctx, reference)?;
+        let storage = reference.handle(ctx);
         let slot = self.hidden_slot(ctx, handle, (&format!("$destr_ref_r{reg}"), storage))?;
         self.bind_reference(ctx, slot)?;
-        let loan = element_loan(root, reference.mutability == Mutability::Mutable);
+        let loan = element_loan(root, reference.is_mutable(ctx));
         let loans = vec![loan];
         self.establish_loans(ctx, slot, &reference_binding_loans(&loans), location)?;
         self.aggregate_loans.insert(slot, loans);
         let mut place = Place::root(slot, Some(storage));
-        place.ty = Some(self.handle_of(ctx, &reference.referent)?);
+        place.ty = Some(reference.referent);
         place.through = Some(slot);
         Ok(place)
     }

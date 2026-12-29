@@ -10,7 +10,10 @@ use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
 use mojito_dialect::kgen::types::NeverType;
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::types::StructType;
+pub use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::lit::origin::PayloadSeg;
+use mojito_dialect::lit::signature::PayloadCapture;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
@@ -225,8 +228,10 @@ pub struct CheckedCallContract {
     /// retains the declared ABI handle requirement.
     pub receiver_convention: Option<mojito_ast::ast::ArgConvention>,
     pub arguments: Vec<CheckedCallArgument>,
-    pub captures: Vec<mojito_types::origin::CaptureOrigin>,
-    pub reference_result: Option<mojito_types::origin::RefTy>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub captures: Vec<PayloadCapture>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub reference_result: Option<RefType>,
     /// The call's compile-time parameters, one per binder of the argument
     /// view of `param_decls` ([`CheckedCallParameter`]), as the method
     /// binder binds them.
@@ -396,7 +401,8 @@ impl CheckedIterationBinding {
 pub struct CheckedIteratorCall {
     pub target: SymbolRef,
     pub result_ty: AstType,
-    pub reference_result: Option<mojito_types::origin::RefTy>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub reference_result: Option<RefType>,
     pub raises: Option<AstType>,
     pub result_adapter: Option<CheckedResultAdapter>,
     /// The bound a call through a trait bound selects its requirement
@@ -478,7 +484,8 @@ pub struct IterationProtocol {
     /// structural invalidation. Generic `Iterable` remains `None`: its
     /// abstract `Iterator.__next__` requirement yields `Element` values, so a
     /// `ref` loop target over a generic bound is rejected outright.
-    pub borrowed_origin: Option<mojito_types::origin::Origin>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub borrowed_origin: Option<OriginKey>,
     /// The declared interior projection of the yielded reference relative to
     /// the source origin (`__next__ -> ref[o._get_owned_interior["element"]]`
     /// leaves `[Interior("element")]`). Appended to the attached borrowed
@@ -486,7 +493,8 @@ pub struct IterationProtocol {
     /// so the source loan carries the iterator's declared granularity;
     /// empty when the iterator declares no projection (whole-place loan) or
     /// the projection already resolved onto a concrete origin.
-    pub yield_interior: Vec<mojito_types::origin::OriginSeg>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub yield_interior: Vec<PayloadSeg>,
     /// Whether the normalized iterator may refer to its source: its type
     /// carries an origin or its `__next__` returns a reference. Only then does
     /// the loop keep a split source live (and loaned) until the loop exits;
@@ -503,8 +511,8 @@ pub struct IterationProtocol {
     /// memory-only source as an immutable one, as upstream's `lit.call`
     /// takes a `!lit.ref` of the source's storage. `None` for an owned
     /// source and a register-passable `read` one.
-    #[serde(default)]
-    pub prepare_receiver: Option<mojito_types::origin::Mutability>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub prepare_receiver: Option<OriginMutSlot>,
     /// The bound a `prepare` through a trait bound selects its `__iter__`
     /// requirement through, when it differs from what the source type
     /// spells ([`CheckedCallContract::refined_bound`]).
@@ -568,7 +576,8 @@ impl IterationProtocol {
 /// ordinary write through its storage.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InteriorInvalidation {
-    pub base: mojito_types::origin::OriginPlace,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub base: OriginKey,
     pub except: Option<mojito_types::origin::OwnerId>,
     pub include_base_generation: bool,
 }
@@ -794,7 +803,8 @@ pub enum ImplicitOp {
     /// and a value consumer loads, as upstream's emitter takes an lvalue's
     /// reference or loads it by the category its consumer requests.
     ReadReference {
-        reference: mojito_types::origin::RefTy,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        reference: RefType,
     },
     /// A call's `deinit` receiver, which the call consumes, as upstream's
     /// call emission takes it owned: `by_address` for a memory-only type,
@@ -1156,7 +1166,8 @@ pub enum VariantOp {
     Project {
         alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
-        interior: Option<mojito_types::origin::OriginPlace>,
+        #[serde(with = "mojito_dialect::bytecode::recorded")]
+        interior: Option<OriginKey>,
     },
     /// `storage.unsafe_get[T]()`: the payload of alternative `index`, read
     /// where it lies; as a place, the payload's place.
@@ -1569,7 +1580,8 @@ pub struct CheckedTupleUnpackElement {
     /// The owner of the hidden slot an unpacked temporary lives in while
     /// its elements are read through references into it.
     pub temporary: Option<mojito_types::origin::OwnerId>,
-    pub reference: Option<mojito_types::origin::RefTy>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub reference: Option<RefType>,
     /// The element's storage carries owner loans (a view or other
     /// origin-bearing value), so its binding inherits the unpacked value's
     /// loans the way an ordinary binding of the whole value does.
@@ -1714,7 +1726,8 @@ pub struct CheckedCallee {
     /// arguments, for a call that records no `contract`: the emitter
     /// translates their owners to function-local slots, and loan analysis
     /// treats them as the call's effects.
-    pub capture_accesses: Option<Vec<mojito_types::origin::CaptureOrigin>>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub capture_accesses: Option<Vec<PayloadCapture>>,
     /// The conversion the error this raising call raises takes, in its
     /// error region, to the error type its context propagates, as
     /// upstream's `emitRaise` converts a raised value to its error slot's
@@ -1751,7 +1764,8 @@ pub struct CheckedCallee {
     /// returns points into (`xs[i]` into `xs`'s `element`), as the origin of
     /// upstream's `!lit.ref` result. The full stable path is a checker fact;
     /// the emitter does not reconstruct it from indexing syntax.
-    pub interior_reference: Option<mojito_types::origin::OriginPlace>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub interior_reference: Option<OriginKey>,
     /// The type a construction builds and the initializer it builds it
     /// through: a display's or comprehension's constructor, or a
     /// construction of a type the check left symbolic (a type parameter, a
@@ -2278,16 +2292,13 @@ impl CheckedOp {
     /// The op a variant projection is, in the owned-interior region
     /// `interior`; any other op unchanged.
     #[must_use]
-    pub fn with_projected_interior(
-        mut self,
-        interior: Option<&mojito_types::origin::OriginPlace>,
-    ) -> Self {
+    pub const fn with_projected_interior(mut self, interior: Option<OriginKey>) -> Self {
         if let Self::Variant {
             op: VariantOp::Project { interior: slot, .. },
             ..
         } = &mut self
         {
-            *slot = interior.cloned();
+            *slot = interior;
         }
         self
     }
@@ -5040,7 +5051,8 @@ pub struct CheckedClosureStorage {
     /// The captured origin each reference field's origin parameter is
     /// applied to at the closure's value, in field order, as upstream's
     /// `emitClosureInstance` applies the promoted origins.
-    pub origin_arguments: Vec<mojito_types::origin::Origin>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub origin_arguments: Vec<OriginKey>,
     /// The closure trait the struct conforms to, as upstream's
     /// `emitClosure` declares the conformance: the closure's function
     /// type, its captures a `Capturing` environment.
@@ -5104,7 +5116,7 @@ impl CheckedClosureStorage {
                     name: format!("__origin_{}", field.name),
                     origin: OriginParamId(position as u32),
                     mutability: mojito_types::types::OriginMutability::Fixed(
-                        reference.mutability == mojito_types::origin::Mutability::Mutable,
+                        reference.mutability == OriginMutSlot::Known(true),
                     ),
                     infer_only: false,
                     keyword_only: false,
@@ -5170,7 +5182,8 @@ pub struct CheckedStorageField {
 /// `outlineAndPromoteOrigins` promotes each captured origin to one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StorageReference {
-    pub mutability: mojito_types::origin::Mutability,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub mutability: OriginMutSlot,
     /// The struct's origin parameter the field refers through: its
     /// position among the reference fields, in capture order, which is its
     /// position in [`CheckedClosureStorage::origin_arguments`]. The lifted
@@ -5190,7 +5203,8 @@ pub struct CheckedCapture {
     /// Canonical outer-owner effects retained by this environment entry. Owned
     /// copy/move captures contribute only loans already stored in their value;
     /// read/ref/mut captures also contribute their source place.
-    pub origins: Vec<mojito_types::origin::CaptureOrigin>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub origins: Vec<PayloadCapture>,
     /// The captured binding is a `ref` declaration, whose slot holds the
     /// reference a read goes through.
     #[serde(default)]
@@ -6023,8 +6037,10 @@ pub struct CheckedCallTransfer {
     /// Interior path below the destination actual's root that receives the
     /// loans (empty = the whole root). Lowering turns a non-empty path into
     /// the `EstablishLoans` destination domain.
-    pub dest_path: Vec<mojito_types::origin::OriginSeg>,
-    pub sources: Vec<mojito_types::origin::Origin>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub dest_path: Vec<PayloadSeg>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub sources: Vec<OriginKey>,
     pub mutable: bool,
 }
 
@@ -6049,7 +6065,8 @@ pub struct DeclarationEffect {
     /// types it under its `refresult` effect: its origin the binder,
     /// argument, or origin its clause names, at the clause's mutability.
     /// `None` for a result returned as its value.
-    pub ref_result: Option<mojito_types::origin::RefTy>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub ref_result: Option<RefType>,
     /// A struct member's trailing `where` clauses, one entry per clause,
     /// over the owner's and the member's binders. A clause that does not
     /// hold under an instance's arguments leaves the member out of that
@@ -6061,9 +6078,10 @@ pub struct DeclarationEffect {
     /// argument's origin is the binder or origin its clause names (a bare
     /// `ref x` its implicit `x_is_origin`), at the clause's mutability; a
     /// `mut` one's and a memory-only `read` one's is its implicit origin
-    /// ([`mojito_types::origin::Origin::Implicit`]). Empty when every
-    /// parameter is typed by its value.
-    pub ref_arguments: Vec<Option<mojito_types::origin::RefTy>>,
+    /// ([`mojito_dialect::lit::origin::OriginPayload::Implicit`]). Empty when
+    /// every parameter is typed by its value.
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    pub ref_arguments: Vec<Option<RefType>>,
     /// How many implicit origins the signature declares
     /// ([`mojito_dialect::declaration::FunctionDeclaration::implicit_origins`]).
     pub implicit_origins: u32,
@@ -6073,8 +6091,8 @@ impl DeclarationEffect {
     /// [`Self::ref_arguments`] from each parameter's type, empty when
     /// every one is typed by its value.
     pub fn ref_arguments(
-        arguments: impl IntoIterator<Item = Option<mojito_types::origin::RefTy>>,
-    ) -> Vec<Option<mojito_types::origin::RefTy>> {
+        arguments: impl IntoIterator<Item = Option<RefType>>,
+    ) -> Vec<Option<RefType>> {
         let arguments: Vec<_> = arguments.into_iter().collect();
         if arguments.iter().all(Option::is_none) {
             return Vec::new();
@@ -6580,7 +6598,7 @@ pub(crate) fn expression_node(
         .with_result(result)
         .with_callee(node_callee(facts))
         .with_subscript_lvalue(node_subscript_lvalue(facts))
-        .with_projected_interior(facts.interior_reference.as_ref());
+        .with_projected_interior(facts.interior_reference);
     CheckedExpr {
         id,
         category: value_category(ctx, facts, &op, bracket_base),
@@ -7122,7 +7140,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         view_result: facts.view_result.clone(),
         receiver_value_result: facts.receiver_value_result,
         display: facts.display_construction,
-        interior_reference: facts.interior_reference.clone(),
+        interior_reference: facts.interior_reference,
         construction: facts.construction.clone(),
     };
     (!callee.is_empty()).then(|| Box::new(callee))
@@ -7224,7 +7242,7 @@ node_facts! {
         /// See [`CheckedCallee::conventions`].
         call_conventions: Vec<CheckedArgumentConvention>,
         /// See [`CheckedCallee::capture_accesses`].
-        call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
+        call_capture_accesses: Vec<PayloadCapture>,
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (AstType, Vec<PayloadTyArg>),
         /// See [`CheckedCallee::callable_defaults`].
@@ -7289,7 +7307,7 @@ node_facts! {
         reflected_field: ReflectedFieldStep,
         /// The reference a call returns by its `ref` result convention,
         /// which its value reads through ([`ImplicitOp::ReadReference`]).
-        reference_result: mojito_types::origin::RefTy,
+        reference_result: RefType,
         /// See [`CheckedStmtOp::Destructure`]'s `elements`.
         tuple_unpack_plan: Vec<CheckedTupleUnpackElement>,
         /// A destructuring statement's declared leaves, in its target's
@@ -7306,7 +7324,7 @@ node_facts! {
         raised_error: AstType,
         /// See [`CheckedCallee::interior_reference`]; a variant
         /// projection's is its op's ([`VariantOp::Project`]).
-        interior_reference: mojito_types::origin::OriginPlace,
+        interior_reference: OriginKey,
         /// See [`EffectFacts::invalidations`].
         interior_invalidations: Vec<InteriorInvalidation>,
         /// See [`CheckedCallee::borrowed_arguments`].

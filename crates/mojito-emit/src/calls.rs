@@ -108,7 +108,7 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr, referent};
-use mojito_dialect::place::{Place, Proj, UseMode};
+use mojito_dialect::place::{Place, Proj, StoredHandle, UseMode, place_handle_ty, stored_handle};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
@@ -117,7 +117,6 @@ use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::origin::Mutability;
 use mojito_types::types::{ScalarKind, struct_template};
 
 use crate::call_defaults::DefaultBindings;
@@ -619,7 +618,7 @@ impl<'a> Emitter<'a> {
             .into_iter()
             .chain(filled.operands(&operands, &defaults))
             .collect();
-        let captures = self.call_captures(ctx, node)?;
+        let captures = self.call_captures(ctx, node);
         self.collecting_call_op(
             ctx,
             (
@@ -1217,7 +1216,7 @@ impl<'a> Emitter<'a> {
         &self,
         ctx: &Context,
         place: &Place,
-        wanted: Mutability,
+        wanted: OriginMutSlot,
     ) -> Result<TypeHandle, EmitError> {
         let binds_root = self.ref_bindings.contains(&place.root);
         let immutable_root = binds_root
@@ -1228,16 +1227,16 @@ impl<'a> Emitter<'a> {
             });
         let mutability = if self.read_params.contains(&place.root)
             || immutable_root
-            || wanted == Mutability::Immutable
+            || wanted == OriginMutSlot::Known(false)
         {
-            Mutability::Immutable
+            OriginMutSlot::Known(false)
         } else {
             self.handle_binders
                 .get(&place.root)
                 .cloned()
                 .unwrap_or(wanted)
         };
-        match self.handle_ty(ctx, place, binds_root, Some(&mutability))? {
+        match place_handle_ty(ctx, place, binds_root, Some(mutability)) {
             Some(ty) => Ok(ty),
             None => self.refuse("arg.untyped_place"),
         }
@@ -1325,10 +1324,14 @@ impl<'a> Emitter<'a> {
     pub fn stored_handle_operand(
         &mut self,
         ctx: &mut Context,
-        (place, wanted): (&Place, Mutability),
+        (place, wanted): (&Place, OriginMutSlot),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let Some((handle_place, handle)) = self.stored_handle(ctx, place, true, &wanted)? else {
+        let Some(StoredHandle {
+            place: handle_place,
+            handle,
+        }) = stored_handle(ctx, place, true, wanted)
+        else {
             return self.refuse("arg.untyped_place");
         };
         let made = self.fresh(location, Some(place.root));
@@ -1569,12 +1572,12 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let origin = (location, place.root);
         let binds_root = self.ref_bindings.contains(&place.root);
-        if let Some((place, handle)) =
-            self.stored_handle(ctx, place, binds_root, &Mutability::Immutable)?
+        if let Some(StoredHandle { place, handle }) =
+            stored_handle(ctx, place, binds_root, OriginMutSlot::Known(false))
         {
             return self.place_reference(ctx, &place, handle, origin);
         }
-        let handle_ty = self.place_handle_ty(ctx, place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, place, OriginMutSlot::Known(false))?;
         self.place_reference(ctx, place, handle_ty, origin)
     }
 
@@ -1990,10 +1993,10 @@ impl<'a> Emitter<'a> {
                 return self.value(ctx, value);
             }
             let wanted = if self.retains(operand) {
-                Some(Mutability::Mutable)
+                Some(OriginMutSlot::Known(true))
             } else {
                 (binding == Some(OperandBinding::Read { by_address: true }))
-                    .then_some(Mutability::Immutable)
+                    .then_some(OriginMutSlot::Known(false))
             };
             return self.materialized_operand(ctx, operand, temporary, wanted);
         }
@@ -2104,17 +2107,19 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         if self.reaches_reference_result(operand) || self.takes_ops(operand) {
             let place = self.lvalue(ctx, operand)?;
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
             return self.place_reference(ctx, &place, handle_ty, (location, place.root));
         }
         let place = self.place(ctx, operand)?;
         let binds_root = self.ref_bindings.contains(&place.root);
-        if let Some((handle_place, handle)) =
-            self.stored_handle(ctx, &place, binds_root, &Mutability::Mutable)?
+        if let Some(StoredHandle {
+            place: handle_place,
+            handle,
+        }) = stored_handle(ctx, &place, binds_root, OriginMutSlot::Known(true))
         {
             return self.place_reference(ctx, &handle_place, handle, (location, place.root));
         }
-        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
         self.place_reference(ctx, &place, handle_ty, (location, read_origin(&place)))
     }
 
@@ -2128,9 +2133,9 @@ impl<'a> Emitter<'a> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         if self.holds_reference(ctx, place) {
-            return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
+            return self.stored_handle_operand(ctx, (place, OriginMutSlot::Known(false)), location);
         }
-        let handle_ty = self.place_handle_ty(ctx, place, Mutability::Immutable)?;
+        let handle_ty = self.place_handle_ty(ctx, place, OriginMutSlot::Known(false))?;
         self.place_reference(ctx, place, handle_ty, (location, read_origin(place)))
     }
 
@@ -2217,7 +2222,7 @@ impl<'a> Emitter<'a> {
             self.retained_operand(ctx, read, &node.location())?
         } else if by_address && !copies && self.takes_ops(read) {
             let place = self.lvalue(ctx, read)?;
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(
                 ctx,
                 &place,
@@ -2229,7 +2234,7 @@ impl<'a> Emitter<'a> {
                 .projects_reference(ctx, read, bound != Some(true))
                 .then(|| node.location());
             let place = self.at(at, |this| this.lvalue(ctx, read))?;
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(ctx, &place, handle_ty, (&node.location(), place.root))?
         } else if by_address {
             if copies {
@@ -2368,7 +2373,7 @@ impl<'a> Emitter<'a> {
             && self.lends_place(value)
         {
             let place = self.lvalue(ctx, value)?;
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             return self.place_reference(ctx, &place, handle_ty, (&location, read_origin(&place)));
         }
         let before = self.block().deref(ctx).iter(ctx).count();
@@ -2411,7 +2416,7 @@ impl<'a> Emitter<'a> {
             }
             self.slot_forward(ctx, slot, &location)?
         } else if by_address {
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(ctx, &place, handle_ty, (&location, slot))?
         } else {
             self.load_place(ctx, &place, ty, (&location, slot))?
@@ -2545,7 +2550,7 @@ impl<'a> Emitter<'a> {
         self.aggregate_loans.insert(slot, loans);
         let place = Place::root(slot, Some(ty));
         let read = if addressed {
-            let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
             self.place_reference(ctx, &place, handle_ty, (&location, slot))?
         } else {
             let read = self.load_place(ctx, &place, ty, (&location, slot))?;
@@ -2959,9 +2964,8 @@ impl Emitter<'_> {
     fn borrows_reference_result(&self, ctx: &Context, read: &HirExpr) -> bool {
         self.used(read, "arg").is_ok_and(|(used, _)| {
             self.read_reference(used).is_some_and(|(reference, _)| {
-                self.handle_of(ctx, &reference.referent).is_ok_and(|ty| {
-                    AstType(ty).expression(ctx).is_some() || owns_droppable_storage(ctx, ty)
-                })
+                let ty = reference.referent;
+                AstType(ty).expression(ctx).is_some() || owns_droppable_storage(ctx, ty)
             })
         })
     }

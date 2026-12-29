@@ -4,7 +4,11 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::lit::origin::{root_and_path, union};
+use mojito_dialect::kgen::param::order::same_origin;
+use mojito_dialect::lit::origin::{
+    TypedOrigin, is_static_storage, place_owner, place_parts, places, reference_mutability,
+    reprojected, root_and_path, same_step, uncast, union,
+};
 use mojito_dialect::lit::types::RefType;
 use mojito_symbol::symbol::TRAIT_DISPATCH;
 
@@ -19,7 +23,7 @@ pub(super) type IteratorRaises = Vec<(String, Ty)>;
 /// declares none).
 pub(super) struct IterationMethod {
     pub(super) result: Ty,
-    pub(super) reference: Option<mojito_types::origin::RefTy>,
+    pub(super) reference: Option<RefType>,
     pub(super) error: Option<Ty>,
     pub(super) instantiated_args: Vec<TyArg>,
 }
@@ -50,7 +54,7 @@ impl Checker<'_> {
         iter_ty: &Ty,
         mode: mojito_checked::checked::IterationMode,
         binding: mojito_ast::ast::BindingMode,
-        source: Option<&mojito_types::origin::Origin>,
+        source: Option<OriginKey>,
         source_mutable: bool,
     ) -> Result<(mojito_checked::checked::IterationProtocol, IteratorRaises), TypeError> {
         let mut raises = Vec::new();
@@ -112,7 +116,7 @@ impl Checker<'_> {
             };
         let mode = protocol.mode;
         self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
-        self.resolve_iterator_origin(source, &mut protocol)?;
+        self.resolve_iterator_origin(source, &mut protocol);
         protocol.iterator_ty = self.settle_member_mutabilities(protocol.iterator_ty);
         if let Some(resolved) =
             self.resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)?
@@ -141,16 +145,11 @@ impl Checker<'_> {
     /// loop-owned, and so mutable). A reference that a call returns or a
     /// conditional selects is borrowed through its handle, at every origin
     /// it names.
-    pub(super) fn iteration_source(
-        &self,
-        iter: &Expr,
-    ) -> (Option<mojito_types::origin::Origin>, bool) {
-        use mojito_types::origin::{Mutability, Origin};
-
-        let owned_mutably = |origin: &Origin| {
-            origin
-                .places()
-                .all(|place| self.owner_is_mutable(place.root))
+    pub(super) fn iteration_source(&self, iter: &Expr) -> (Option<OriginKey>, bool) {
+        let owned_mutably = |origin: OriginKey| {
+            (places(self.ctx, origin).into_iter())
+                .filter_map(|place| place_owner(self.ctx, place))
+                .all(|owner| self.owner_is_mutable(owner))
         };
         if matches!(
             iter.kind,
@@ -163,16 +162,14 @@ impl Checker<'_> {
         ) && let Some(reference) =
             self.fact(&iter.source_span(), |facts| facts.reference_result.as_ref())
         {
-            let mutable = match reference.mutability {
-                Mutability::Mutable => true,
-                Mutability::Immutable => false,
-                Mutability::Param(_) | Mutability::Expr(_) => owned_mutably(&reference.origin),
-            };
+            let origin = reference.origin.origin;
+            let mutable = (self.reference_mutability(&reference).known())
+                .unwrap_or_else(|| owned_mutably(origin));
             self.record_at(iter.source_span()).reference_value_use = Some(mutable);
-            return (Some(reference.origin), mutable);
+            return (Some(origin), mutable);
         }
-        let source = self.held_place_origin(iter).ok();
-        let mutable = source.as_ref().is_none_or(owned_mutably);
+        let source = self.place_origin(iter).ok();
+        let mutable = source.is_none_or(owned_mutably);
         (source, mutable)
     }
 
@@ -184,42 +181,35 @@ impl Checker<'_> {
         &self,
         mode: mojito_ast::ast::BindingMode,
         yielded_ty: &Ty,
-        reference: Option<&mojito_types::origin::RefTy>,
+        reference: Option<&RefType>,
     ) -> Result<mojito_checked::checked::CheckedIterationBinding, TypeError> {
         use mojito_ast::ast::BindingMode;
         use mojito_checked::checked::{CheckedIterationBinding, IterationBindingAction};
-        use mojito_types::origin::Mutability;
 
         if let Some(reference) = reference {
+            let referent = AstType(reference.referent);
             return match mode {
-                BindingMode::Immutable => {
-                    let mut binding = reference.clone();
-                    binding.mutability = Mutability::Immutable;
-                    Ok(CheckedIterationBinding {
-                        mode,
-                        action: IterationBindingAction::BorrowReference,
-                        yielded_ty: self.type_handle(yielded_ty)?,
-                        binding_ty: self.type_handle(&Ty::lit_ref(binding))?,
-                        mutable: false,
-                    })
-                }
+                BindingMode::Immutable => Ok(CheckedIterationBinding {
+                    mode,
+                    action: IterationBindingAction::BorrowReference,
+                    yielded_ty: self.type_handle(yielded_ty)?,
+                    binding_ty: AstType(reference.immutable(self.ctx)),
+                    mutable: false,
+                }),
                 BindingMode::Var => {
-                    if !self.is_implicitly_copyable(self.asked(&reference.referent)) {
+                    if !self.is_implicitly_copyable(referent) {
                         return Err(TypeError::TraitNotSatisfied {
                             param: "loop item".to_string(),
-                            ty: reference.referent.to_string(),
+                            ty: referent.display(self.printer()).to_string(),
                             trait_name: "ImplicitlyCopyable".to_string(),
-                            reason: self.trait_failure_reason(
-                                self.asked(&reference.referent),
-                                "ImplicitlyCopyable",
-                            ),
+                            reason: self.trait_failure_reason(referent, "ImplicitlyCopyable"),
                         });
                     }
                     Ok(CheckedIterationBinding {
                         mode,
                         action: IterationBindingAction::CopyReference,
                         yielded_ty: self.type_handle(yielded_ty)?,
-                        binding_ty: self.type_handle(&reference.referent)?,
+                        binding_ty: referent,
                         mutable: true,
                     })
                 }
@@ -228,7 +218,7 @@ impl Checker<'_> {
                     action: IterationBindingAction::BorrowReference,
                     yielded_ty: self.type_handle(yielded_ty)?,
                     binding_ty: self.type_handle(yielded_ty)?,
-                    mutable: reference.mutability == Mutability::Mutable,
+                    mutable: reference.is_mutable(self.ctx),
                 }),
             };
         }
@@ -296,13 +286,12 @@ impl Checker<'_> {
     /// errs) and keeps the owned value copy.
     pub(super) fn attach_borrowed_iteration_origin(
         &self,
-        source: Option<&mojito_types::origin::Origin>,
+        source: Option<OriginKey>,
         iter_ty: &Ty,
         source_mode: mojito_checked::checked::IterationMode,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
-        use mojito_types::origin::Origin;
-
+        let ctx = self.ctx;
         if source_mode != mojito_checked::checked::IterationMode::Borrowed {
             return;
         }
@@ -314,23 +303,22 @@ impl Checker<'_> {
                 .next
                 .reference_result
                 .as_ref()
-                .map(|reference| &reference.origin);
-            let attach = |source: &Origin| {
-                let within = |place: &&mojito_types::origin::OriginPlace| {
-                    source.places().any(|source| {
-                        place.root == source.root && place.path.starts_with(&source.path)
-                    })
+                .map(|reference| reference.origin.origin);
+            let attach = |source: OriginKey| {
+                let sources = places(ctx, source);
+                let within = |place: &OriginKey| {
+                    (sources.iter()).any(|source| lies_within(ctx, *place, *source))
                 };
                 yielded
-                    .and_then(|origin| origin.places().find(within))
-                    .map_or_else(
-                        || source.clone().reprojected(&protocol.yield_interior),
-                        |place| Origin::Place(place.clone()),
-                    )
+                    .and_then(|origin| places(ctx, origin).into_iter().find(within))
+                    .unwrap_or_else(|| reprojected(ctx, source, &protocol.yield_interior))
             };
-            protocol.borrowed_origin = Some(match source.uncast() {
-                Origin::Union(members) => Origin::union(members.iter().map(attach)),
-                single => attach(single),
+            let source = uncast(ctx, source);
+            protocol.borrowed_origin = Some(match source.get(ctx) {
+                OriginPayload::Union(members) => {
+                    union(ctx, members.iter().map(|member| attach(*member)))
+                }
+                _ => attach(source),
             });
         }
     }
@@ -350,7 +338,7 @@ impl Checker<'_> {
     /// loop site. A conformer's `__iter__(ref self)` iterator binds
     /// `origin_of(source)` when `__iter__` is instantiated
     /// ([`Self::struct_iteration_protocol`]); this resolves only what that
-    /// leaves symbolic: a `Mutability::Param` yielded reference (a generic
+    /// leaves symbolic: a yielded reference of a parametric mutability (a generic
     /// body's, or a temporary source's) takes the source's mutability (an
     /// owned temporary is loop-owned and therefore mutable), and an abstract
     /// origin takes the attached borrowed origin. An origin the iterable's own
@@ -363,8 +351,7 @@ impl Checker<'_> {
         iter_ty: &Ty,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) -> Result<Option<Ty>, TypeError> {
-        use mojito_types::origin::{Mutability, Origin};
-
+        let ctx = self.ctx;
         if protocol.mode != mojito_checked::checked::IterationMode::Borrowed {
             return Ok(None);
         }
@@ -372,29 +359,32 @@ impl Checker<'_> {
         let Some(reference) = next.reference_result.as_mut() else {
             return Ok(None);
         };
-        let mut resolved = reference.mutability.known().is_none();
+        let origin = reference.origin.origin;
+        let mut mutability = self.reference_mutability(reference);
+        let mut resolved = mutability.known().is_none();
         if resolved {
-            reference.mutability = if source_mutable {
-                Mutability::Mutable
-            } else {
-                Mutability::Immutable
-            };
+            mutability = OriginMutSlot::Known(source_mutable);
         }
-        if matches!(reference.origin, Origin::Param(_) | Origin::SelfParam)
-            && !mojito_types::types::named_origins(iter_ty)
-                .iter()
-                .any(|origin| origin.uncast().projection_base() == &reference.origin)
-            && let Some(borrowed) = protocol.borrowed_origin.clone()
-        {
-            reference.origin = borrowed;
-            resolved = true;
-        }
+        let named = |at: OriginKey| root_and_path(ctx, uncast(ctx, at)).0;
+        let source = protocol
+            .borrowed_origin
+            .filter(|_| {
+                matches!(
+                    origin.get(ctx),
+                    OriginPayload::Binder(_) | OriginPayload::SelfRef
+                )
+            })
+            .filter(|_| {
+                !(self.asked(iter_ty).named_origins(ctx).into_iter())
+                    .any(|at| same_origin(ctx, named(at), origin))
+            });
+        resolved |= source.is_some();
         if !resolved {
             return Ok(None);
         }
-        let yielded = Ty::lit_ref(reference.clone());
-        next.result_ty = self.type_handle(&yielded)?;
-        Ok(Some(yielded))
+        reference.origin = TypedOrigin::new(ctx, source.unwrap_or(origin), mutability);
+        next.result_ty = AstType(reference.handle(ctx));
+        self.held_type(next.result_ty).map(Some)
     }
 
     /// Materialize a `StringLiteral` iterable as its nominal `String`
@@ -493,7 +483,7 @@ impl Checker<'_> {
                         prepare: method_lowered_name(TRAIT_DISPATCH, "__iter__", &iter, None),
                         prepare_raises: None,
                         prepare_receiver: (!owned && self.memory_only(self.asked(ty)))
-                            .then_some(mojito_types::origin::Mutability::Immutable),
+                            .then_some(OriginMutSlot::Known(false)),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
                         prepare_instantiated_args: self.argument_handles(&iter_arguments)?,
@@ -715,21 +705,16 @@ impl Checker<'_> {
         // that to the source place and appends this granularity); a
         // projection applied onto a concrete origin already carries its
         // segments.
-        let yield_interior = match (next_sig.ref_result(), reference_result) {
-            (Some(declared), Some(reference))
-                if matches!(
-                    reference.origin.uncast(),
-                    mojito_types::origin::Origin::Param(_)
-                        | mojito_types::origin::Origin::SelfParam
-                ) =>
-            {
-                match &declared.origin {
-                    mojito_types::origin::Origin::Projected(_, path) => path.clone(),
-                    _ => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
+        let abstract_result = |reference: &RefType| {
+            matches!(
+                uncast(self.ctx, reference.origin.origin).get(self.ctx),
+                OriginPayload::Binder(_) | OriginPayload::SelfRef
+            )
         };
+        let yield_interior = next_sig
+            .ref_result(self.ctx)
+            .filter(|_| reference_result.as_ref().is_some_and(abstract_result))
+            .map_or_default(|declared| root_and_path(self.ctx, declared.origin.origin).1);
         let exhaustion = next_error.clone().unwrap_or_else(Ty::error);
         self.require_owned_iteration_element(mode, element)?;
         Ok((
@@ -746,11 +731,11 @@ impl Checker<'_> {
                 prepare_receiver: match iter_sig.self_convention {
                     Some(
                         mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref,
-                    ) => Some(mojito_types::origin::Mutability::Mutable),
+                    ) => Some(OriginMutSlot::Known(true)),
                     None | Some(mojito_ast::ast::ArgConvention::Imm)
                         if self.memory_only(self.asked(c_ty)) =>
                     {
-                        Some(mojito_types::origin::Mutability::Immutable)
+                        Some(OriginMutSlot::Known(false))
                     }
                     _ => None,
                 },
@@ -890,22 +875,19 @@ impl Checker<'_> {
             instantiate_iterator_reference(
                 &self.seam,
                 &reference,
-                referent.clone(),
+                self.asked(&referent),
                 (info.params.decls(), &semantic_arguments),
                 &info.instance_origin_bindings(&self.seam, receiver_arguments)?,
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                &|origin| {
-                    let slot = self.rooted_binder_mutability(self.origin_key(origin).ok()?)?;
-                    self.held_mutability(&slot).ok()
-                },
+                &|origin| self.rooted_binder_mutability(origin),
             )
         })
         .transpose()
         .ok()?;
-        let result = reference_result.as_ref().map_or_else(
-            || referent.clone(),
-            |reference| Ty::lit_ref(reference.clone()),
-        );
+        let result = match &reference_result {
+            Some(reference) => self.held_type(reference.handle(self.ctx)).ok()?,
+            None => referent,
+        };
         Some(IterationMethod {
             result,
             reference: reference_result,
@@ -980,50 +962,41 @@ impl Checker<'_> {
     /// ([`Self::settle_member_mutabilities`]).
     fn resolve_iterator_origin(
         &self,
-        source: Option<&mojito_types::origin::Origin>,
+        source: Option<OriginKey>,
         protocol: &mut mojito_checked::checked::IterationProtocol,
-    ) -> Result<(), TypeError> {
-        use mojito_types::origin::Origin;
-
+    ) {
         let (mojito_checked::checked::IterationMode::Borrowed, Some(source)) =
             (protocol.mode, source)
         else {
-            return Ok(());
+            return;
         };
-        let place = source.clone();
-        let key = self.origin_key(source)?;
+        let ctx = self.ctx;
         let bound = crate::checker::origins::bind_self_origin_arguments(
-            self.ctx,
+            ctx,
             protocol.iterator_ty,
-            key,
-            key,
+            source,
+            source,
         );
         let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = bound
             .dyn_cast::<ParamType>(self.ctx)
             .map(|held| held.clone())
         else {
-            return Ok(());
+            return;
         };
         let resolve = |argument| match argument {
             PayloadTyArg::Origin { origin, kind } => {
-                let resolved = match self.seam.origin(origin)? {
-                    Origin::Param(_) => place.clone(),
-                    Origin::Projected(base, path) if matches!(*base, Origin::Param(_)) => {
-                        place.clone().reprojected(&path)
-                    }
-                    other => other,
+                let (root, path) = root_and_path(ctx, origin);
+                let origin = match root.get(ctx) {
+                    OriginPayload::Binder(_) => reprojected(ctx, source, &path),
+                    _ => origin,
                 };
-                Ok(PayloadTyArg::Origin {
-                    origin: self.seam.origin_key(&resolved)?,
-                    kind,
-                })
+                PayloadTyArg::Origin { origin, kind }
             }
-            other => Ok(other),
+            other => other,
         };
-        let args = held(args.into_iter().map(resolve).collect())?;
+        let args = args.into_iter().map(resolve).collect();
         let resolved = ParamTypeBody::Assoc { base, name, args };
         protocol.iterator_ty = AstType(ParamType::get(self.ctx, resolved).into());
-        Ok(())
     }
 
     /// Whether the struct `ty` declares a consuming `__iter__(var self)`.
@@ -1189,45 +1162,39 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
 fn instantiate_iterator_reference(
     seam: &Seam<'_>,
     declared: &RefType,
-    referent: Ty,
+    referent: AstType,
     (decls, arguments): (&[ParamDecl], &[TyArg]),
-    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    receiver_tail: &HashMap<OriginParamId, OriginKey>,
     mutable_receiver: bool,
-    rooted_mutability: &dyn Fn(
-        &mojito_types::origin::Origin,
-    ) -> Option<mojito_types::origin::Mutability>,
-) -> Result<mojito_types::origin::RefTy, String> {
-    use mojito_types::origin::{Mutability, RefTy};
-
-    let origin = iterator_result_origin(seam.ctx(), declared.origin.origin, receiver_tail);
-    let origin = seam.origin(origin)?;
-    let declared = seam.reference_record(declared)?;
-    let mutability = match &declared.mutability {
-        Mutability::Immutable => Mutability::Immutable,
-        Mutability::Mutable => Mutability::Mutable,
-        Mutability::Param(binder) => iterator_mutability_argument(decls, arguments, binder)
-            .or_else(|| rooted_mutability(&origin))
-            .unwrap_or(Mutability::Immutable),
-        Mutability::Expr(_) => match &origin {
-            mojito_types::origin::Origin::Static => Mutability::Immutable,
-            mojito_types::origin::Origin::Untracked { mutable: true }
-            | mojito_types::origin::Origin::UnsafeAny { mutable: true } => Mutability::Mutable,
-            mojito_types::origin::Origin::Untracked { mutable: false }
-            | mojito_types::origin::Origin::UnsafeAny { mutable: false } => Mutability::Immutable,
-            parameter @ mojito_types::origin::Origin::Param(_)
-                if let Some(mutability) = rooted_mutability(parameter) =>
-            {
+    rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
+) -> Result<RefType, String> {
+    let ctx = seam.ctx();
+    let origin = iterator_result_origin(ctx, declared.origin.origin, receiver_tail);
+    let slot = (declared.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+    let mutability = if slot.known().is_some() {
+        slot
+    } else if let Some(binder) = mutability_binder(seam, &slot) {
+        match iterator_mutability_argument(seam, decls, arguments, &binder)? {
+            Some(mutability) => mutability,
+            None => rooted_mutability(origin).unwrap_or(OriginMutSlot::Known(false)),
+        }
+    } else {
+        match origin.get(ctx) {
+            _ if is_static_storage(ctx, origin) => OriginMutSlot::Known(false),
+            OriginPayload::Untracked(ty) | OriginPayload::Any(ty) => {
+                let typed = TypedOrigin { origin, ty: *ty };
+                OriginMutSlot::Known(typed.is_mutable(ctx))
+            }
+            OriginPayload::Binder(_) if let Some(mutability) = rooted_mutability(origin) => {
                 mutability
             }
-            _ if mutable_receiver => Mutability::Mutable,
-            _ => Mutability::Immutable,
-        },
+            _ => OriginMutSlot::Known(mutable_receiver),
+        }
     };
-    Ok(RefTy {
-        referent,
-        origin,
-        mutability,
-        address_space: declared.address_space,
+    Ok(RefType {
+        referent: referent.0,
+        origin: TypedOrigin::new(ctx, origin, mutability),
+        address_space: declared.address_space.clone(),
     })
 }
 
@@ -1238,7 +1205,7 @@ fn instantiate_iterator_reference(
 fn iterator_result_origin(
     ctx: &Context,
     declared: OriginKey,
-    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    receiver_tail: &HashMap<OriginParamId, OriginKey>,
 ) -> OriginKey {
     use crate::checker::origins::{instantiate_bound_origin, project_origin};
 
@@ -1259,26 +1226,39 @@ fn iterator_result_origin(
 /// The mutability the iterator's `Bool` binder `binder`, of its list `decls`,
 /// takes: its argument's, a `Bool` or a caller binder's read, else the only
 /// closed `Bool` among `arguments`.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 fn iterator_mutability_argument(
+    seam: &Seam<'_>,
     decls: &[ParamDecl],
     arguments: &[TyArg],
     binder: &ParamRef,
-) -> Option<mojito_types::origin::Mutability> {
-    if let Some(mutability) = decls
+) -> Result<Option<OriginMutSlot>, String> {
+    if let Some(argument) = decls
         .iter()
         .position(|decl| *decl.id() == binder.id)
         .and_then(|index| arguments.get(index))
         .and_then(TyArg::as_expr)
-        .and_then(mojito_types::origin::Mutability::of_mut_argument)
+        && let Some(mutability) = reference_mutability(seam.ctx(), seam.key(argument)?)
     {
-        return Some(mutability);
+        return Ok(Some(mutability));
     }
     let mut values = arguments.iter().filter_map(TyArg::as_bool);
-    let only = values.next()?;
-    values
-        .next()
-        .is_none()
-        .then_some(mojito_types::origin::Mutability::of(only))
+    let only = values.next().filter(|_| values.next().is_none());
+    Ok(only.map(OriginMutSlot::Known))
+}
+
+/// Whether the place `place` is `source` or storage below it.
+fn lies_within(ctx: &Context, place: OriginKey, source: OriginKey) -> bool {
+    (place_parts(ctx, place).zip(place_parts(ctx, source))).is_some_and(
+        |((owner, path), (root, outer))| {
+            owner == root
+                && path.len() >= outer.len()
+                && (path.iter().zip(&outer)).all(|(step, above)| same_step(ctx, step, above))
+        },
+    )
 }
 
 /// The declared compile-time parameter list an iterator-protocol call

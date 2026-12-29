@@ -5,7 +5,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, union};
+use mojito_dialect::lit::origin::{OriginParamId, PayloadSeg, PayloadTag, root_and_path, union};
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value
@@ -440,12 +440,11 @@ impl Checker<'_> {
         clauses: &SignatureClauses<'_>,
         self_convention: Option<ArgConvention>,
     ) -> Vec<ViewReturnOrigin> {
-        use mojito_types::origin::{Mutability, Origin, OriginParamId};
         // The capability the callee itself holds over an argument's place.
         let held = |convention| match convention {
-            Some(ArgConvention::Mut) => Mutability::Mutable,
-            Some(ArgConvention::Ref) => Mutability::unsolved(),
-            _ => Mutability::Immutable,
+            Some(ArgConvention::Mut) => OriginMutSlot::Known(true),
+            Some(ArgConvention::Ref) => OriginMutSlot::unsolved(self.ctx),
+            _ => OriginMutSlot::Known(false),
         };
         let conventions: Vec<_> = std::iter::once(self_convention)
             .chain(
@@ -454,8 +453,8 @@ impl Checker<'_> {
                     .map(|param| param.convention),
             )
             .collect();
-        let place_mutability = |origin: &Origin| match origin.projection_base() {
-            Origin::Implicit { index, .. } => {
+        let place_mutability = |origin| match root_and_path(self.ctx, origin).0.get(self.ctx) {
+            OriginPayload::Implicit { index, .. } => {
                 conventions.get(*index as usize).map(|own| held(*own))
             }
             _ => None,
@@ -477,13 +476,10 @@ impl Checker<'_> {
                 && let Some((_, id)) =
                     origin_binder_name(operand).and_then(|name| origin_decl(clauses.decls, name))
             {
-                (bound.entry(id).or_default()).push(Uniqued::new(
-                    self.ctx,
-                    OriginPayload::Implicit { depth: 0, index },
-                ));
+                (bound.entry(id).or_default()).push(super::implicit_origin(self.ctx, index));
             }
         }
-        let scope = ClauseScope::of_view_result(clauses, &held, self_convention);
+        let scope = ClauseScope::of_view_result(self.ctx, clauses, &held, self_convention);
         // A slot's argument as a contract. A struct's own origin binder
         // (`Self.origin`) names no place of the callee, so it is no view
         // slot.
@@ -494,21 +490,29 @@ impl Checker<'_> {
                 return None;
             }
             let reference = self
-                .lower_ref_clause(std::slice::from_ref(expression), Ty::none(), &scope)
+                .lower_ref_clause(
+                    std::slice::from_ref(expression),
+                    AstType::none(self.ctx),
+                    &scope,
+                )
                 .ok()?;
-            let origin = self.origin_key(&reference.origin).ok()?;
+            let origin = reference.origin.origin;
             let origin = super::substitute_origin_params(self.ctx, origin, &|id| {
                 (bound.get(&id)).map(|origins| union(self.ctx, origins.iter().copied()))
             });
-            let origin = self.held_origin(origin).ok()?;
-            let mutability = Some(reference.mutability)
-                .filter(|mutability| !mutability.is_unsolved())
-                .or_else(|| place_mutability(&origin))
-                .unwrap_or_else(Mutability::unsolved);
+            let mutability = (reference.origin.mutability(self.ctx))
+                .filter(|mutability| !mutability.is_unsolved(self.ctx))
+                .or_else(|| place_mutability(origin))
+                .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
+            let reference = RefType {
+                origin: TypedOrigin::new(self.ctx, origin, mutability),
+                ..reference
+            };
+            let record = self.seam.reference_record(&reference).ok()?;
             Some(mojito_types::origin::RefSig {
-                origin: view_slot_origin(&origin),
-                mutability,
-                address_space: reference.address_space,
+                origin: view_slot_origin(&record.origin),
+                mutability: record.mutability,
+                address_space: record.address_space,
             })
         };
         // An associated application (`-> C.IteratorType[origin_of(items)]`):
@@ -718,12 +722,12 @@ pub(in crate::checker) fn names_pack_origin(member: &Expr, collector: &str) -> b
 
 /// The `Origin` binder `name` declares in the classified list `decls`
 /// (never an `OriginSet` one), with the
-/// [`OriginParamId`](mojito_types::origin::OriginParamId) it was classified
+/// [`OriginParamId`](OriginParamId) it was classified
 /// at.
 pub(in crate::checker) fn origin_decl<'a>(
     decls: &'a [ParamDecl],
     name: &str,
-) -> Option<(&'a ParamDecl, mojito_types::origin::OriginParamId)> {
+) -> Option<(&'a ParamDecl, OriginParamId)> {
     decls.iter().find_map(|decl| match decl {
         ParamDecl::Origin { origin, .. } if decl.name() == name && !is_origin_set(decl) => {
             Some((decl, *origin))

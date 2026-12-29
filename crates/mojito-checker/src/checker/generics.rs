@@ -23,7 +23,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
 pub(super) use replace::{
     SolvedTypes, StructArguments, holds_instances, replaced, replaced_types, resolve_values,
-    rewritten, rewritten_origin,
+    rewritten,
 };
 use replace::{bind_packs, spread_bounded_by, substitute_values};
 use unify::ValueSolver;
@@ -187,7 +187,7 @@ pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: AstType, bindings: &AssocBin
 pub(super) fn bind_struct_origins(
     seam: &Seam<'_>,
     ty: AstType,
-    tails: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    tails: &HashMap<OriginParamId, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> AstType {
     let ctx = seam.ctx();
@@ -343,13 +343,13 @@ impl Checker<'_> {
     /// The origin binder `name` names in the declared list `params`,
     /// classified by its annotation's resolved type as the check classifies
     /// the list ([`Self::origin_binder_at`]): its [`ParamDecl::Origin`] and
-    /// the [`OriginParamId`](mojito_types::origin::OriginParamId) its
+    /// the [`OriginParamId`](OriginParamId) its
     /// position in `params` is. An `OriginSet` binder is one too.
     pub(super) fn origin_binder(
         &self,
         params: &[mojito_ast::ast::TypeParam],
         name: &str,
-    ) -> Option<(ParamDecl, mojito_types::origin::OriginParamId)> {
+    ) -> Option<(ParamDecl, OriginParamId)> {
         params
             .iter()
             .enumerate()
@@ -358,9 +358,7 @@ impl Checker<'_> {
                 self.origin_binder_at(params, index).map(|decl| {
                     (
                         decl,
-                        mojito_types::origin::OriginParamId(
-                            u32::try_from(index).unwrap_or(u32::MAX),
-                        ),
+                        OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
                     )
                 })
             })
@@ -643,7 +641,7 @@ impl Checker<'_> {
             let value = own.or_else(|| {
                 let governed = ParamDecl::governing_origin(params, decl.id())?;
                 let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
-                let origin = self.origin_key(origin).ok()?;
+                let origin = self.seam.origin_key(origin).ok()?;
                 self.slot_mutability(origin, None).map(TyArg::expr)
             });
             let read = value.and_then(|value| value.value_expr());
@@ -739,10 +737,10 @@ impl Checker<'_> {
     /// upstream's cast of an `Origin[mut=m]` value to `m` is that value: a
     /// struct type converts between the two slots only then.
     pub(super) fn fold_origin_mut_casts(&self, ty: &Ty) -> Ty {
-        mojito_types::types::map_origins(ty, &|origin| {
-            rewritten_origin(&self.seam, origin, |origin| {
-                Ok(self.fold_origin_mut_cast(origin))
-            })
+        rewritten(&self.seam, ty, |ty| {
+            Ok(super::origins::map_type_origins(self.ctx, ty, &|origin| {
+                Some(self.fold_origin_mut_cast(origin))
+            }))
         })
     }
 
@@ -844,8 +842,10 @@ impl Checker<'_> {
 
     /// The type of the method of `sig`, a member of `owner`, as a function
     /// value: its receiver the first parameter, an initializer's the result.
-    fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
-        let receiver = sig.receiver_ty(owner);
+    fn method_value_ty(&self, sig: &MethodSig, owner: &Ty) -> Result<Ty, TypeError> {
+        let receiver = (sig.receiver_type(self.ctx, self.type_handle(owner)?))
+            .map(|receiver| self.held_type(receiver))
+            .transpose()?;
         let mut func = method_func_ty(sig, mojito_types::origin::CallableEnvironment::Thin);
         if is_initializer_sig(sig) {
             func.ret = sig
@@ -857,12 +857,12 @@ impl Checker<'_> {
             func = with_receiver_parameter(func, sig.self_convention, receiver);
         }
         if sig.declared.decls().is_empty() {
-            return Ty::func(func);
+            return Ok(Ty::func(func));
         }
-        Ty::func_generator(GenericFuncTy {
+        Ok(Ty::func_generator(GenericFuncTy {
             decls: sig.declared.decls().to_vec(),
             func,
-        })
+        }))
     }
 
     /// `callable` with the origins its bracket bound substituted into its
@@ -1559,13 +1559,12 @@ impl Checker<'_> {
         if let (Some(reference), Some((receiver_ty, receiver))) =
             (signature.receiver_clause(), receiver)
         {
-            let held = self.held_type(receiver_ty)?;
-            let receiver_pattern = mojito_types::types::map_every_origin(&held, &|_| {
-                mojito_types::origin::Origin::Unbound
+            let receiver_pattern = super::origins::map_every_origin(self.ctx, receiver_ty, &|_| {
+                Some(self.unbound_origin())
             });
             let (pattern, actual) = self.reference_solve_pair(
                 Some(("self", reference)),
-                (self.type_handle(&receiver_pattern)?, receiver_ty),
+                (receiver_pattern, receiver_ty),
                 receiver,
                 signature.declared.decls(),
             )?;
@@ -1612,8 +1611,9 @@ impl Checker<'_> {
                 actual,
                 parameter,
             )?;
+            let clause = signature.named_clause(self.ctx, index);
             let (pattern, actual) = self.reference_solve_pair(
-                signature.named_clause(index),
+                clause.as_ref().map(|(name, clause)| (*name, clause)),
                 (parameter, actual),
                 expression,
                 signature.declared.decls(),
@@ -2084,7 +2084,7 @@ impl Checker<'_> {
         let mut types = statics
             .iter()
             .map(|sig| {
-                let ty = Self::method_value_ty(sig, &instance);
+                let ty = self.method_value_ty(sig, &instance)?;
                 Ok(match info {
                     Some(info) if !receiver.is_empty() => rewritten(&self.seam, &ty, |ty| {
                         Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, receiver)))
@@ -2183,7 +2183,7 @@ impl Checker<'_> {
     fn bound_bracket_origin(
         &self,
         (name, decls): (&str, &[ParamDecl]),
-        (index, decl, id): (usize, &ParamDecl, mojito_types::origin::OriginParamId),
+        (index, decl, id): (usize, &ParamDecl, OriginParamId),
         (position, argument): (usize, &mojito_ast::ast::ParamArg),
         use_: BracketUse,
     ) -> Result<BoundOrigin, TypeError> {
@@ -2215,7 +2215,7 @@ impl Checker<'_> {
                 // is no attribute of the annotation's application.
                 let attribute = (strictness == super::StorageStrictness::Off
                     || !matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                .then(|| self.held_origin(origin).map(TyArg::origin))
+                .then(|| self.origin_attribute(origin))
                 .transpose()?;
                 (origin, mutability, attribute)
             }
@@ -2244,8 +2244,7 @@ impl Checker<'_> {
                     }
                     _ => origin,
                 };
-                let attribute =
-                    bracket_attribute(argument, &TyArg::origin(self.held_origin(origin)?));
+                let attribute = bracket_attribute(argument, &self.origin_attribute(origin)?);
                 (origin, own, attribute)
             }
         };
@@ -2265,7 +2264,7 @@ impl Checker<'_> {
     /// ([`Self::origin_set_argument`]), which carries no mutability.
     fn bound_bracket_origin_set(
         &self,
-        (name, decl, id): (&str, &ParamDecl, mojito_types::origin::OriginParamId),
+        (name, decl, id): (&str, &ParamDecl, OriginParamId),
         (index, position, argument): (usize, usize, &mojito_ast::ast::ParamArg),
         use_: BracketUse,
     ) -> Result<BoundOrigin, TypeError> {
@@ -2276,7 +2275,7 @@ impl Checker<'_> {
         let origin = self
             .origin_set_argument(value)
             .ok_or_else(|| self.origin_set_argument_error(name, decl, value, use_))??;
-        let set = TyArg::origin_set(self.held_origin(origin)?);
+        let set = held(self.seam.origin(origin)).map(TyArg::origin_set)?;
         let attribute = match use_ {
             BracketUse::Type(_) => Some(set),
             BracketUse::Call => bracket_attribute(argument, &set),
@@ -2359,7 +2358,7 @@ impl Checker<'_> {
                     bound.origin = mut_cast(self.ctx, bound.origin, OriginMutSlot::Known(false));
                     bound.mutability = Some(OriginMutSlot::Known(false));
                     if let Some(attribute) = &mut bound.attribute {
-                        *attribute = TyArg::origin(self.held_origin(bound.origin)?);
+                        *attribute = self.origin_attribute(bound.origin)?;
                     }
                 }
             }
@@ -2721,7 +2720,7 @@ fn reject_unspelled_origins(
 fn bind_callable_origins(
     seam: &Seam<'_>,
     mut callable: Ty,
-    tails: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    tails: &HashMap<OriginParamId, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> Ty {
     if tails.is_empty() {

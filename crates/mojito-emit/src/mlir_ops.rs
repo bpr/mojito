@@ -6,6 +6,7 @@
 //! through a value, and `external_call` are the same node.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::place::place_handle_ty;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -43,7 +44,6 @@ use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
-use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamExpr;
 
 use crate::emitter::{EmitError, Emitter};
@@ -574,7 +574,8 @@ impl Emitter<'_> {
         (location, ty): (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let place = self.slot_root(slot);
-        let Some(handle) = self.handle_ty(ctx, &place, false, Some(&Mutability::Immutable))? else {
+        let Some(handle) = place_handle_ty(ctx, &place, false, Some(OriginMutSlot::Known(false)))
+        else {
             return self.refuse("expr.untyped");
         };
         let handle = self.place_reference(ctx, &place, handle, (location, slot))?;

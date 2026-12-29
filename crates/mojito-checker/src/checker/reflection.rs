@@ -17,6 +17,7 @@ use mojito_dialect::kgen::param::PayloadReflect;
 use mojito_dialect::kgen::param::type_value::reflection_value;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::lit::origin::static_at;
 use mojito_dialect::lit::types::{StructType, TraitType};
 use mojito_dialect::reflected_names::reflected_type_name;
 use mojito_types::param_expr::{ParamKind, ReflectQuery, TypeNameForm};
@@ -428,10 +429,11 @@ impl Checker<'_> {
             .structs
             .get(LangItem::StringSpan.linked())
             .map_or(&[][..], |info| info.params.decls());
+        let storage = held(self.seam.origin(static_at(self.ctx, false).origin))?;
         let origins = params
             .iter()
             .filter(|decl| decl.is_origin())
-            .map(|_| mojito_types::origin::Origin::Static);
+            .map(|_| storage.clone());
         let arguments = ParamDecl::place_origins(params, Vec::new(), origins);
         let applied = self.seam.applied(LangItem::StringSpan.linked(), &arguments);
         held(applied)
@@ -524,10 +526,7 @@ impl Checker<'_> {
                 ),
             });
         }
-        let reference = self.reference_record(&RefType {
-            referent: field_ty.0,
-            ..actual
-        })?;
+        let reference = over(actual, field_ty);
         let mut record = self.record_at(expr.source_span());
         record.reference_result = Some(reference);
         record.reflected_field = Some(step);

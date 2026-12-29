@@ -1,5 +1,8 @@
 use mojito::ast_type::{AstType, Seam};
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect::lit::origin::{
+    OriginPayload, PayloadSeg, PayloadTag, place_parts, places, uncast,
+};
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadTyArg;
@@ -6993,14 +6996,8 @@ fn augmented_subscript_mutable_reference_getter_writes_without_a_setter() {
         .iter()
         .find_map(subscript_store)
         .expect("augmented pair");
-    assert_eq!(
-        pair.getter
-            .reference_result
-            .as_ref()
-            .expect("reference getter")
-            .mutability,
-        mojito::origin::Mutability::Mutable
-    );
+    let reference = (pair.getter.reference_result.as_ref()).expect("reference getter");
+    assert!(reference.is_mutable(program.context()));
     assert!(pair.setter.is_none());
 }
 
@@ -7149,8 +7146,8 @@ fn own_iteration_protocols(
 
 #[test]
 fn borrowed_loop_element_reference_names_the_source_place() {
-    use mojito::origin::{Origin, OriginSeg};
-    let element = OriginSeg::Interior("element".into());
+    use mojito::origin::Origin;
+    let element = PayloadSeg::Interior(PayloadTag::Known("element".to_string()));
     for (source, owner) in [
         (
             "def main():\n    var xs: List[String] = [\"a\", \"b\"]\n    var out = String(\"\")\n    for k in xs:\n        out += k\n    print(out)\n",
@@ -7174,9 +7171,12 @@ fn borrowed_loop_element_reference_names_the_source_place() {
             .reference_result
             .as_ref()
             .expect("reference-yielding __next__");
+        let is_element = |origin| {
+            place_parts(ctx, origin)
+                .is_some_and(|(owner, path)| owner == root && path.contains(&element))
+        };
         assert!(
-            matches!(reference.origin.uncast(), Origin::Place(place)
-                if place.root == root && place.path.contains(&element)),
+            is_element(uncast(ctx, reference.origin.origin)),
             "{owner}: element origin {:?}",
             reference.origin
         );
@@ -7197,10 +7197,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
             assert!(
                 protocol
                     .borrowed_origin
-                    .as_ref()
-                    .is_some_and(|origin| origin
-                        .places()
-                        .any(|place| place.root == root && place.path.contains(&element))),
+                    .is_some_and(|origin| places(ctx, origin).into_iter().any(is_element)),
                 "loan {:?}",
                 protocol.borrowed_origin
             );
@@ -7213,7 +7210,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         "def join[o: ImmOrigin](xs: Span[String, o]) -> String:\n    var out = String(\"\")\n    for k in xs:\n        out += k\n    return out\n",
     )
     .expect("check generic borrowed loop");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let [protocol] = own_iteration_protocols(checked)
         .try_into()
         .expect("one loop protocol");
@@ -7223,7 +7220,10 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         .as_ref()
         .expect("reference-yielding __next__");
     assert!(
-        matches!(reference.origin.uncast(), Origin::Param(_)),
+        matches!(
+            uncast(ctx, reference.origin.origin).get(ctx),
+            OriginPayload::Binder(_)
+        ),
         "generic element origin {:?}",
         reference.origin
     );

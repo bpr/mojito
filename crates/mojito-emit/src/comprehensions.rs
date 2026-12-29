@@ -9,6 +9,7 @@
 //! ([`crate::iteration`]); a filter is an `hlcf.if` around them.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::types::OriginMutSlot;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::value::Value;
@@ -21,7 +22,7 @@ use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{ContinueOp, IfOp, LoopOp, YieldOp, loop_label_name, set_label};
 use mojito_dialect::place::Place;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, OwnerId};
+use mojito_types::origin::OwnerId;
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
@@ -188,8 +189,7 @@ impl Emitter<'_> {
         body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
         let source = self.intern_slot(ctx, &format!("$compiter{}", self.vars.len()))?;
-        if let Some(origin) = &protocol.borrowed_origin {
-            let origin = self.imported_origin(ctx, origin)?;
+        if let Some(origin) = protocol.borrowed_origin {
             self.borrow_iteration_source(ctx, (source, iterable), origin, false)?;
         } else {
             let Some(ty) = self
@@ -281,7 +281,7 @@ impl Emitter<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let CollectionConstruction { target, insert, .. } = collection.construction;
         let place = Place::root(collection.slot, Some(target.0));
-        let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
+        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
         let receiver =
             self.place_reference(ctx, &place, handle_ty, (&location, collection.slot))?;
         let callee = self.applied_symbol(ctx, insert, Vec::new())?;

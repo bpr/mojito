@@ -94,12 +94,12 @@ impl Checker<'_> {
             ));
         };
         let (declared, base, _) = scope
-            .argument_at(name)
+            .argument_at(&self.seam, name)
             .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))??;
         let mut receiver_ty = if name == "self" {
-            self.self_type().unwrap_or(declared).clone()
+            (self.self_type()).map_or_else(|| self.held_type(declared), |ty| Ok(ty.clone()))?
         } else {
-            declared.clone()
+            self.held_type(declared)?
         };
         // Walk the receiver's fields to the delegating struct type.
         for field in &fields {
@@ -148,7 +148,7 @@ impl Checker<'_> {
         let path: Vec<_> = (fields.iter())
             .map(|field| PayloadSeg::Field((*field).clone()))
             .collect();
-        let receiver = reprojected(self.ctx, self.origin_key(&base)?, &path);
+        let receiver = reprojected(self.ctx, base, &path);
         // Origin arguments are validated then erased from struct type
         // identity, so the receiver's type args usually cannot name the
         // binding. The adapter pattern's unambiguous case remains resolvable:
@@ -202,9 +202,7 @@ impl Checker<'_> {
         .filter(|mutability| !mutability.is_unsolved(self.ctx));
         let mutability = match decided {
             Some(mutability) => mutability,
-            None => (self.clause_origin_mutability(&self.held_origin(origin)?, scope))
-                .map(|mutability| self.mutability_slot(&mutability))
-                .transpose()?
+            None => (self.clause_origin_mutability(origin, scope))
                 .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx)),
         };
         Ok(Some((origin, mutability)))
@@ -312,7 +310,7 @@ impl Checker<'_> {
             return None;
         }
         let origin = arguments.iter().find_map(TyArg::as_origin)?;
-        let (root, path) = root_and_path(self.ctx, self.origin_key(origin).ok()?);
+        let (root, path) = root_and_path(self.ctx, self.seam.origin_key(origin).ok()?);
         if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if *id == own.0) {
             return None;
         }
@@ -365,7 +363,7 @@ impl Checker<'_> {
         let (decls, body) = self.origin_generator(expr)?;
         let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
         let (binder, path) = arguments.iter().find_map(|argument| {
-            let origin = self.origin_key(argument.as_origin()?).ok()?;
+            let origin = self.argument_origin(argument)?;
             let (root, path) = root_and_path(self.ctx, origin);
             match root.get(self.ctx) {
                 OriginPayload::Binder(id) => Some((OriginParamId(*id), path)),
@@ -448,7 +446,7 @@ impl Checker<'_> {
             .and_then(|ty| ty.kind().as_non_pointer_struct())
             .filter(|(head, _)| self.is_library_origin(head))
             .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin))
-            .map(|origin| self.origin_key(origin));
+            .map(|origin| held(self.seam.origin_key(origin)));
         let unbound = || TypeError::TypeMismatch {
             expected: "an applied 'Origin' value".to_string(),
             found: format!("'{value}', whose origin the application leaves unbound"),
@@ -531,7 +529,7 @@ impl Checker<'_> {
                 return Err(crate::checker::declarations::no_constructor_match(head));
             }
             let (base, _) = self.resolve_origin_param_arg(&ParamArg::Value(operand.clone()))?;
-            let declared = self.origin_key(template)?;
+            let declared = held(self.seam.origin_key(template))?;
             let origin = instantiate_origin_method(&self.seam, declared, &own, base, &[])
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
@@ -797,7 +795,7 @@ impl Checker<'_> {
             .iter()
             .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
         let origin = ParamDecl::source_argument(params, arguments, slot)?.as_origin()?;
-        let origin = self.origin_key(origin).ok()?;
+        let origin = self.seam.origin_key(origin).ok()?;
         Some((origin, self.bound_origin_mutability(origin)))
     }
 
@@ -1111,9 +1109,9 @@ impl Checker<'_> {
     ) -> Result<Expr, TypeError> {
         use mojito_ast::ast::ParamArg;
         let Some(attribute) = attribute(self.ctx, origin, mutable) else {
-            let origin = self.held_origin(origin)?;
             return Err(TypeError::Unsupported(format!(
-                "the origin '{origin}' as an origin value"
+                "the origin '{}' as an origin value",
+                self.printed_origin_key(origin)
             )));
         };
         let node = |kind| Expr {
@@ -1320,7 +1318,7 @@ impl Checker<'_> {
         let template = nominal_parts(sig.result_ty())
             .filter(|(name, _)| *name == LangItem::Origin.linked())
             .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin).cloned())?;
-        let declared = self.origin_key(&template).ok()?;
+        let declared = self.seam.origin_key(&template).ok()?;
         let own = info.params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
             _ => None,

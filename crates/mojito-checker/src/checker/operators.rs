@@ -1284,7 +1284,7 @@ impl Checker<'_> {
         {
             let referent = self
                 .lookup_reference_parameter(name)
-                .map_or_else(&infer, |reference| self.type_handle(&reference.referent))?;
+                .map_or_else(&infer, |reference| Ok(AstType(reference.referent)))?;
             return address(referent, binder_origin(ctx, binder), mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
@@ -1313,7 +1313,7 @@ impl Checker<'_> {
                     base
                 }
                 _ => {
-                    let other = self.held_origin(origin)?;
+                    let other = self.printed_origin_key(origin);
                     return Err(TypeError::Unsupported(format!(
                         "__get_mvalue_as_litref through a 'ref' binding requires a place or \
                          origin-parameter referent; a {other} origin is not supported"
@@ -1394,7 +1394,6 @@ impl Checker<'_> {
             TypeError::InvariantViolation(format!("'{spelled}' refers to no place"))
         })?;
         let element = AstType(reference.referent);
-        let reference = self.reference_record(&reference)?;
         self.record_address_op(call.source_span(), AddressOp::LitRefAsMvalue);
         self.record_at(call.source_span()).reference_result = Some(reference);
         Ok(element)

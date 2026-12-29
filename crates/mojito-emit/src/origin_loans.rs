@@ -14,8 +14,8 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::order::compare_paths;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadSeg, PayloadTag, is_static_storage, place_owner, place_parts,
-    places, static_mutability, uncast,
+    OriginKey, OriginPayload, PayloadSeg, PayloadTag, compare_members, is_static_storage,
+    place_owner, place_parts, places, static_mutability, uncast,
 };
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
@@ -216,6 +216,22 @@ pub fn origin_place_roots(ctx: &Context, origin: OriginKey) -> Vec<OwnerId> {
         .into_iter()
         .filter_map(|place| place_owner(ctx, place))
         .collect()
+}
+
+/// The place a check recorded as `interior` and those the origin `read`
+/// names, in canonical order, each once.
+pub fn named_places(
+    ctx: &Context,
+    interior: Option<OriginKey>,
+    read: Option<OriginKey>,
+) -> Vec<OriginKey> {
+    let mut named: Vec<OriginKey> = interior
+        .into_iter()
+        .chain(read.map_or_default(|origin| places(ctx, origin)))
+        .collect();
+    named.sort_by(|left, right| compare_members(ctx, *left, *right));
+    named.dedup();
+    named
 }
 
 /// The places the origins construction result type `ty` names.

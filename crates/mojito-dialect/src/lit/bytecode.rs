@@ -55,6 +55,7 @@ bytecode! {
 
 bytecode! {
     struct TypedOrigin { origin, ty }
+    struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }
     struct PayloadCapture { origin, write }
     struct StructForm {

@@ -12,7 +12,10 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::declared_application;
-use mojito_dialect::lit::origin::{OriginKey, OriginPayload, TypedOrigin, untracked};
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginPayload, TypedOrigin, binder_projection, owner_origin, root_and_path,
+    untracked,
+};
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
 };
@@ -494,14 +497,12 @@ pub(in crate::checker) fn no_constructor_match(name: &str) -> TypeError {
 /// Int)`), and that binder: the source of a conversion through `sig` lends
 /// that binder its place.
 pub(super) fn own_reference_binder(
+    ctx: &Context,
     sig: &MethodSig,
-) -> Option<(
-    &mojito_types::origin::RefTy,
-    mojito_types::origin::OriginParamId,
-)> {
-    let clause = sig.named_clause(0)?;
-    super::call_inference::own_origin_parameter(clause, sig.declared.decls())
-        .map(|id| (clause.1, id))
+) -> Option<(RefType, OriginParamId)> {
+    let (name, clause) = sig.named_clause(ctx, 0)?;
+    super::call_inference::own_origin_parameter(ctx, (name, &clause), sig.declared.decls())
+        .map(|id| (clause, id))
 }
 
 /// Whether `target`, the arguments of the instance a conversion through
@@ -510,11 +511,12 @@ pub(super) fn own_reference_binder(
 /// `mut=` is the struct's own (`o: Origin[mut=Self.mut]`), or one the
 /// refined `out self` puts in the struct's slot.
 pub(super) fn own_reference_binder_is_mutable(
+    ctx: &Context,
     sig: &MethodSig,
     params: &[ParamDecl],
     target: &[TyArg],
 ) -> bool {
-    let Some(mutability) = own_reference_binder(sig).and_then(|(_, id)| {
+    let Some(mutability) = own_reference_binder(ctx, sig).and_then(|(_, id)| {
         sig.declared.decls().iter().find_map(|decl| match decl {
             ParamDecl::Origin {
                 origin,
@@ -639,10 +641,7 @@ fn origin_mut_source(args: &[mojito_ast::ast::ParamArg]) -> Option<&mojito_ast::
 /// names, if any, or the raw `!lit.origin<m>` attribute upstream's `Origin`
 /// holds as `_mlir_origin`.
 enum OriginBinderType {
-    Origin(
-        OriginMutability,
-        Option<mojito_types::origin::OriginParamId>,
-    ),
+    Origin(OriginMutability, Option<OriginParamId>),
     Lit(OriginMutability),
 }
 
@@ -1401,7 +1400,7 @@ impl Checker<'_> {
         Ok(Some(ParamDecl::Origin {
             id,
             name: tp.name.clone(),
-            origin: mojito_types::origin::OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
+            origin: OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
             mutability,
             infer_only: tp.infer_only,
             keyword_only: tp.keyword_only,
@@ -1450,9 +1449,7 @@ impl Checker<'_> {
                 let argument = |name: &str| applied.args.get(self.origin_struct_slot(name)?);
                 let mlir_origin = argument("_mlir_origin").and_then(|argument| match argument {
                     PayloadTyArg::Origin { origin, .. } => match origin.get(ctx) {
-                        OriginPayload::Binder(raw) => {
-                            Some(mojito_types::origin::OriginParamId(*raw))
-                        }
+                        OriginPayload::Binder(raw) => Some(OriginParamId(*raw)),
                         _ => None,
                     },
                     _ => None,
@@ -1685,17 +1682,11 @@ impl Checker<'_> {
 
     /// Whether `ty` itself names one of the origin binders `among`: a pointer
     /// or a reference over it, or a struct one of whose origins it is.
-    fn names_origin_among(
-        &self,
-        ty: AstType,
-        among: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-    ) -> bool {
-        use mojito_types::origin::{Origin, OriginParamId};
+    fn names_origin_among(&self, ty: AstType, among: &dyn Fn(OriginParamId) -> bool) -> bool {
         let ctx = self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
-            return self.seam.reference(&reference.origin).is_ok_and(|(origin, _)| {
-                matches!(origin.uncast().projection_base(), Origin::Param(id) if among(*id))
-            });
+            return binder_projection(ctx, reference.origin.origin)
+                .is_some_and(|(id, _)| among(id));
         }
         let is_among = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Binder(id) if among(OriginParamId(*id)));
         if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
@@ -1799,7 +1790,7 @@ impl Checker<'_> {
                 } = &mut decl
                 {
                     let shifted = |slot: u32| {
-                        mojito_types::origin::OriginParamId(
+                        OriginParamId(
                             u32::try_from(type_params.len())
                                 .ok()
                                 .and_then(|own| own.checked_add(slot))
@@ -2550,9 +2541,7 @@ impl Checker<'_> {
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
         self.declare_value_parameters(&declared)?;
         let self_writable = parameter_is_writable(&m.self_convention)
-            || (signature.receiver_clause()).is_some_and(|clause| {
-                clause.mutability == mojito_types::origin::Mutability::Mutable
-            });
+            || (signature.receiver_clause()).is_some_and(|clause| clause.is_mutable(self.ctx));
         let mut position = 0;
         // An initializer's `out self` follows the arguments its refined
         // annotation may read (`origin_of(iterable)`).
@@ -2600,10 +2589,10 @@ impl Checker<'_> {
             let clause = super::origins::is_regular_argument(p)
                 .then(|| {
                     position += 1;
-                    signature.ref_clause(position - 1)
+                    signature.ref_clause(self.ctx, position - 1)
                 })
                 .flatten();
-            let writable = self.parameter_binding_is_writable(p, clause);
+            let writable = self.parameter_binding_is_writable(p, clause.as_ref());
             self.bind_parameter(
                 BodyParam {
                     name: &p.name,
@@ -2673,15 +2662,7 @@ impl Checker<'_> {
         if self.type_carries_loans(self.asked(self_ty))
             && let Some(owner) = self.lookup_owner("self")
         {
-            self.set_aggregate_origins(
-                "self",
-                vec![mojito_types::origin::Origin::Place(
-                    mojito_types::origin::OriginPlace {
-                        root: owner,
-                        path: Vec::new(),
-                    },
-                )],
-            );
+            self.set_aggregate_origins("self", vec![owner_origin(self.ctx, owner)]);
         }
         Ok(())
     }
@@ -2695,7 +2676,7 @@ impl Checker<'_> {
         param: BodyParam<'_>,
         pty: &Ty,
         writable: bool,
-        binder: Option<(mojito_types::origin::OriginParamId, OriginMutSlot)>,
+        binder: Option<(OriginParamId, OriginMutSlot)>,
     ) -> Result<(), TypeError> {
         let BodyParam {
             name,
@@ -2709,20 +2690,12 @@ impl Checker<'_> {
         )?;
         self.record_owned_pack(name, kind, convention);
         if matches!(convention, Some(mojito_ast::ast::ArgConvention::Ref)) {
-            self.register_reference_parameter(name, pty.clone(), writable, binder);
+            self.register_reference_parameter(name, self.type_handle(pty)?, writable, binder);
         }
         if self.type_may_carry_loans(self.asked(pty))
             && let Some(owner) = self.lookup_owner(name)
         {
-            self.set_aggregate_origins(
-                name,
-                vec![mojito_types::origin::Origin::Place(
-                    mojito_types::origin::OriginPlace {
-                        root: owner,
-                        path: Vec::new(),
-                    },
-                )],
-            );
+            self.set_aggregate_origins(name, vec![owner_origin(self.ctx, owner)]);
         }
         Ok(())
     }
@@ -2967,7 +2940,12 @@ impl Checker<'_> {
         self.bind_receiver(&receiver, writable)?;
         if m.self_convention == Some(ArgConvention::Ref) {
             let binder = self.reference_parameter_clause_binder(m.self_origin.as_deref());
-            self.register_reference_parameter("self", receiver, writable, binder);
+            self.register_reference_parameter(
+                "self",
+                self.type_handle(&receiver)?,
+                writable,
+                binder,
+            );
         }
         self.register_reference_binder("self", m.self_convention, m.self_origin.as_deref());
         Ok(())
@@ -3615,8 +3593,9 @@ impl Checker<'_> {
                 let Some((index, expression, _)) = slots.get(position) else {
                     return Ok(pair);
                 };
+                let clause = sig.named_clause(self.ctx, *index);
                 let (pattern, actual) = self.reference_solve_pair(
-                    sig.named_clause(*index),
+                    clause.as_ref().map(|(name, clause)| (*name, clause)),
                     pair,
                     expression,
                     sig.declared.decls(),
@@ -3678,16 +3657,19 @@ impl Checker<'_> {
             source
         };
         let pair = (pattern, source);
-        let solved = match (own_reference_binder(sig), argument) {
-            (Some(_), Some(argument)) => {
-                self.reference_solve_pair(sig.named_clause(0), pair, argument, sig.declared.decls())
-            }
+        let solved = match (own_reference_binder(self.ctx, sig), argument) {
+            (Some((reference, _)), Some(argument)) => self.reference_solve_pair(
+                (sig.names.first()).map(|name| (name.as_str(), &reference)),
+                pair,
+                argument,
+                sig.declared.decls(),
+            ),
             (Some((reference, id)), None) => {
-                let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
+                let mutable = reference.is_mutable(self.ctx);
                 let lent = untracked(self.ctx, mutable);
                 super::call_inference::lent_reference_solve_pair(
                     &self.seam,
-                    (reference, sig.declared.decls()),
+                    (&reference, sig.declared.decls()),
                     id,
                     pair,
                     &TypedOrigin::new(self.ctx, lent, OriginMutSlot::Known(mutable)),
@@ -3761,10 +3743,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         constructed: &Ty,
-        (own, own_origins): (
-            &[ParamDecl],
-            &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
-        ),
+        (own, own_origins): (&[ParamDecl], &HashMap<OriginParamId, OriginKey>),
         arguments: &[TyArg],
     ) -> Result<Vec<TyArg>, TypeError> {
         let Some(info) = self.structs.get(name) else {
@@ -3774,7 +3753,7 @@ impl Checker<'_> {
         let mut origins = self.constructed_origins(info, name, constructed)?;
         origins.extend(own_origins);
         let derived = self.declared_call_arguments(&declared, arguments, &origins, None)?;
-        Ok(Self::constructed_prefix(info, name, constructed, derived))
+        Ok(self.constructed_prefix(info, name, constructed, derived))
     }
 
     /// Bind the struct prefix of the arguments the construction at `span`
@@ -3808,7 +3787,7 @@ impl Checker<'_> {
             .filter(|(decl, _)| decl.is_argument_binder(decls))
             .map(|(_, argument)| argument.clone())
             .collect();
-        let bound = self.argument_handles(&Self::constructed_prefix(
+        let bound = self.argument_handles(&self.constructed_prefix(
             info,
             name,
             constructed,
@@ -3829,6 +3808,7 @@ impl Checker<'_> {
     /// it stands when the instance spells no whole list (an erased or
     /// pack-keyed spelling).
     fn constructed_prefix(
+        &self,
         info: &StructInfo,
         name: &str,
         constructed: &Ty,
@@ -3846,10 +3826,7 @@ impl Checker<'_> {
         for ((slot, argument), decl) in derived.iter_mut().zip(instance.iter()).zip(decls) {
             if !argument.is_unsolved()
                 && !argument.leaves_open(decl)
-                && !matches!(
-                    argument,
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
-                )
+                && !self.is_unbound_argument(argument)
             {
                 slot.clone_from(argument);
             }
@@ -3864,7 +3841,7 @@ impl Checker<'_> {
         info: &StructInfo,
         name: &str,
         constructed: &Ty,
-    ) -> Result<HashMap<mojito_types::origin::OriginParamId, OriginKey>, TypeError> {
+    ) -> Result<HashMap<OriginParamId, OriginKey>, TypeError> {
         let Some((_, instance)) =
             nominal_parts(constructed).filter(|(constructed, _)| *constructed == name)
         else {
@@ -5796,7 +5773,7 @@ impl Checker<'_> {
         if !decls.iter().any(ParamDecl::is_origin) {
             return view;
         }
-        let bound_origin = |id: &mojito_types::origin::OriginParamId| {
+        let bound_origin = |id: &OriginParamId| {
             origins
                 .iter()
                 .find(|bound| bound.id == *id)
@@ -6502,15 +6479,15 @@ impl Checker<'_> {
             |id| super::origins::declared_origin_binders(sig.declared.decls()).any(|own| own == id);
         // A parameter naming one of the binders `among`: a pointer or
         // reference over it, or a struct carrying it in its tail.
-        let names_binder =
-            |parameter: AstType, among: &dyn Fn(mojito_types::origin::OriginParamId) -> bool| {
-                parameter.mentions(self.ctx, &|candidate| {
-                    self.names_origin_among(candidate, among)
-                })
-            };
+        let names_binder = |parameter: AstType, among: &dyn Fn(OriginParamId) -> bool| {
+            parameter.mentions(self.ctx, &|candidate| {
+                self.names_origin_among(candidate, among)
+            })
+        };
         let names_origin_binder = |parameter: AstType| names_binder(parameter, &struct_binder);
         if !patterns.iter().copied().any(names_origin_binder)
-            && (0..sig.arguments.len()).all(|index| sig.owner_origin_binder(index).is_none())
+            && (0..sig.arguments.len())
+                .all(|index| sig.owner_origin_binder(self.ctx, index).is_none())
         {
             let mut bindings = ConstructorOriginBindings::default();
             return Ok(self
@@ -6538,7 +6515,7 @@ impl Checker<'_> {
         let mut arg_tys = Vec::new();
         for (index, slot) in matched.slots.iter().enumerate() {
             let Some(_) = patterns.get(index).copied().filter(|&parameter| {
-                names_origin_binder(parameter) || sig.owner_origin_binder(index).is_some()
+                names_origin_binder(parameter) || sig.owner_origin_binder(self.ctx, index).is_some()
             }) else {
                 continue;
             };
@@ -7154,7 +7131,7 @@ impl Checker<'_> {
         refined: &Ty,
         instance: &Ty,
         own: &[ParamDecl],
-        own_origins: &[mojito_types::origin::OriginParamId],
+        own_origins: &[OriginParamId],
         target: &Ty,
     ) -> bool {
         let arguments = |ty| {
@@ -7172,15 +7149,13 @@ impl Checker<'_> {
             .all(|((defined, binder), argument)| {
                 defined == binder
                     || defined == argument
-                    || matches!(
-                        argument,
-                        TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
-                    )
+                    || self.is_unbound_argument(argument)
                     || argument == binder
                     || argument.is_unsolved()
                     || self.mentions_binder(defined, own)
-                    || matches!(defined, TyArg::Origin(origin, ..)
-                        if names_own_origin_binder(origin, own_origins))
+                    || (self.argument_origin(defined)).is_some_and(|origin| {
+                        names_own_origin_binder(self.ctx, origin, own_origins)
+                    })
             })
     }
 
@@ -7274,19 +7249,15 @@ fn collector_takes_bound_pack(
 }
 
 /// Whether `origin` names one of the origin binders `own`.
-fn names_own_origin_binder(
-    origin: &mojito_types::origin::Origin,
-    own: &[mojito_types::origin::OriginParamId],
-) -> bool {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Param(id) | Origin::Of(id) => own.contains(id),
-        Origin::MutCast(inner, _) | Origin::Projected(inner, _) => {
-            names_own_origin_binder(inner, own)
+fn names_own_origin_binder(ctx: &Context, origin: OriginKey, own: &[OriginParamId]) -> bool {
+    match root_and_path(ctx, origin).0.get(ctx) {
+        OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
+            own.contains(&OriginParamId(*id))
         }
-        Origin::Union(members) => members
-            .iter()
-            .any(|member| names_own_origin_binder(member, own)),
+        OriginPayload::MutCast { operand, .. } => names_own_origin_binder(ctx, *operand, own),
+        OriginPayload::Union(members) => {
+            (members.iter()).any(|member| names_own_origin_binder(ctx, *member, own))
+        }
         _ => false,
     }
 }
@@ -8127,7 +8098,7 @@ struct OwnParameters {
     /// their `mut=` binders in place ([`Checker::declared_call_arguments`]).
     declared: Vec<TyArg>,
     /// The own origin binders the explicit `T.__init__[ks]` list bound.
-    bracket: HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    bracket: HashMap<OriginParamId, OriginKey>,
     /// The own origin binders the arguments' places bound.
     origins: Option<ConstructorOriginBindings>,
     /// The own `mut=` binders the construction leaves open
@@ -8286,7 +8257,6 @@ fn bind_instance_origins(
     info: &StructInfo,
     instance: &Ty,
 ) -> Result<(), String> {
-    use mojito_types::origin::Origin;
     let Some((_, arguments)) = nominal_parts(instance) else {
         return Ok(());
     };
@@ -8295,8 +8265,11 @@ fn bind_instance_origins(
         _ => None,
     });
     for (tail, ((id, _), origin)) in info.origin_decls().zip(origins).enumerate() {
-        if matches!(origin, Origin::Unbound | Origin::SelfParam)
-            || bracket.bound.iter().any(|explicit| explicit.id == id)
+        let origin = seam.origin_key(origin)?;
+        if matches!(
+            origin.get(seam.ctx()),
+            OriginPayload::Unbound | OriginPayload::SelfRef
+        ) || bracket.bound.iter().any(|explicit| explicit.id == id)
         {
             continue;
         }
@@ -8306,7 +8279,6 @@ fn bind_instance_origins(
             .iter()
             .position(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
             .unwrap_or_default();
-        let origin = seam.origin_key(origin)?;
         // The instance binds the slot with no bracket argument, so no
         // source position and no attribute.
         bracket.bound.push(BoundOrigin {

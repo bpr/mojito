@@ -116,7 +116,7 @@ pub enum HirInstr {
     BorrowIter {
         dest: VarId,
         expr: HirExpr,
-        origin: mojito_types::origin::Origin,
+        origin: mojito_checked::checked::OriginKey,
         /// Whether the loop binds the yielded references mutably (`for ref x`
         /// over a mutable source): the retained loan is then exclusive against
         /// a whole-place loan of the same source, a value loop's is shared.
@@ -2114,7 +2114,7 @@ impl Lower<'_> {
         let loop_owns_source = !borrowed
             && protocol.source_retained
             && protocol.mode == mojito_checked::checked::IterationMode::Borrowed;
-        if let Some(origin) = protocol.borrowed_origin.clone() {
+        if let Some(origin) = protocol.borrowed_origin {
             self.push(HirInstr::BorrowIter {
                 dest: it_var,
                 expr: checked_iter,

@@ -6,7 +6,8 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
 use mojito_dialect::lit::origin::{
-    binder_origin, origin_of, place_owner, replace_origins, root_and_path, uncast,
+    TypedOrigin, binder_origin, origin_of, place_owner, replace_origins, reprojected,
+    root_and_path, uncast,
 };
 
 impl Checker<'_> {
@@ -28,39 +29,37 @@ impl Checker<'_> {
         receiver: &Expr,
         declared: Option<&Ty>,
     ) -> Ty {
-        use mojito_types::origin::{Mutability, Origin, RefTy};
         // The projection below `origin_of(self)` a pointer's origin argument
         // names, when that is the receiver's.
         let self_place_path = |ty: &Ty| {
-            ty.pointer_lit_ref()
-                .and_then(|pointer| match pointer.origin.uncast() {
-                    Origin::SelfParam => Some(Vec::new()),
-                    Origin::Projected(base, path) if **base == Origin::SelfParam => {
-                        Some(path.clone())
-                    }
-                    _ => None,
-                })
+            let pointer = self.seam.handle(ty).ok()?.pointer_lit_ref(self.ctx)?;
+            let (root, path) = root_and_path(self.ctx, uncast(self.ctx, pointer.origin.origin));
+            matches!(root.get(self.ctx), OriginPayload::SelfRef).then_some((pointer, path))
         };
         if declared.is_some_and(|declared| self_place_path(declared).is_none()) {
             return ty;
         }
-        let (Some(pointer), Some(path)) = (ty.pointer_lit_ref(), self_place_path(&ty)) else {
+        let Some((pointer, path)) = self_place_path(&ty) else {
             return ty;
         };
         let rebased = |origin: OriginKey, actual: OriginMutSlot| {
-            let (Ok(origin), Ok(actual)) =
-                (self.held_origin(origin), self.held_mutability(&actual))
-            else {
-                return ty.clone();
+            let declared = self.reference_mutability(&pointer);
+            let mutability = if declared.reads_binder(self.ctx) {
+                actual
+            } else {
+                declared
             };
-            Ty::pointer_from_lit_ref(&RefTy {
-                origin: origin.reprojected(&path),
-                mutability: match &pointer.mutability {
-                    Mutability::Param(_) => actual,
-                    fixed => fixed.clone(),
-                },
+            let rebased = RefType {
+                origin: TypedOrigin::new(
+                    self.ctx,
+                    reprojected(self.ctx, origin, &path),
+                    mutability,
+                ),
                 ..pointer.clone()
-            })
+            };
+            AstType::pointer_over(self.ctx, &rebased)
+                .and_then(|rebased| self.held_type(rebased).ok())
+                .unwrap_or_else(|| ty.clone())
         };
         // A `ref[Self.o]` parameter receiver reads as the enclosing struct's
         // binder, as `Pointer(to=xs)` does: `array.unsafe_ptr()` in `Span`'s
@@ -140,11 +139,7 @@ impl Checker<'_> {
     /// its argument's `origin_of(x)`.
     pub(in crate::checker) fn origin_of_reference(&self, origin: OriginKey) -> OriginKey {
         match origin.get(self.ctx) {
-            OriginPayload::Binder(id)
-                if self.is_implicit_ref_binder(mojito_types::origin::OriginParamId(*id)) =>
-            {
-                origin
-            }
+            OriginPayload::Binder(id) if self.is_implicit_ref_binder(OriginParamId(*id)) => origin,
             _ => origin_of(self.ctx, origin),
         }
     }
@@ -160,9 +155,7 @@ impl Checker<'_> {
         }
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
             let settled = replace_origins(self.ctx, origin, &|part| match part.get(self.ctx) {
-                OriginPayload::OriginOf(id)
-                    if self.is_implicit_ref_binder(mojito_types::origin::OriginParamId(*id)) =>
-                {
+                OriginPayload::OriginOf(id) if self.is_implicit_ref_binder(OriginParamId(*id)) => {
                     Some(Uniqued::new(self.ctx, OriginPayload::Binder(*id)))
                 }
                 _ => None,
@@ -175,10 +168,7 @@ impl Checker<'_> {
     /// `ref` argument's implicit `x_is_origin`
     /// ([`mojito_ast::ast::ref_binder_names`]), or the callable's pack
     /// origin.
-    pub(in crate::checker) fn is_implicit_ref_binder(
-        &self,
-        id: mojito_types::origin::OriginParamId,
-    ) -> bool {
+    pub(in crate::checker) fn is_implicit_ref_binder(&self, id: OriginParamId) -> bool {
         id.is_pack_binder()
             || self.enclosing_param_decls.iter().any(|decl| {
                 matches!(decl, ParamDecl::Origin { origin, name, .. }
@@ -215,7 +205,7 @@ impl Checker<'_> {
                 else {
                     continue;
                 };
-                let Ok(origin) = self.origin_key(origin) else {
+                let Ok(origin) = self.seam.origin_key(origin) else {
                     continue;
                 };
                 let base = root_and_path(self.ctx, uncast(self.ctx, origin)).0;
@@ -234,7 +224,7 @@ impl Checker<'_> {
                 {
                     arguments[slot] = TyArg::expr(self.origin_mutability_slot(binder, bound, None));
                 }
-                if rebase_origins && let Ok(bound) = self.held_origin(bound) {
+                if rebase_origins && let Ok(bound) = self.seam.origin(bound) {
                     arguments[index] = arguments[index].with_origin(bound);
                 }
             }

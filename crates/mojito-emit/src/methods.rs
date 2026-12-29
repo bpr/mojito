@@ -59,12 +59,12 @@ use mojito_dialect::call_contract::{CalleeSignature, method_witness};
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::NoneType;
-use mojito_dialect::lit::types::{RefType, StructType};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
     CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
 };
-use mojito_dialect::place::{Place, PlaceLoan};
+use mojito_dialect::place::{Place, PlaceLoan, StoredHandle, stored_handle};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::pop::scalar::CastToBuiltinOp;
 use mojito_dialect::slots::VIEW_RECEIVER_SLOT;
@@ -76,7 +76,6 @@ use mojito_symbol::symbol::{
     is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
 };
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
 
 use crate::call_defaults::DefaultBindings;
@@ -407,7 +406,7 @@ impl Emitter<'_> {
         let operands = std::iter::once(receiver_value)
             .chain(filled.operands(&operands, &defaults))
             .collect();
-        let captures = self.call_captures(ctx, node)?;
+        let captures = self.call_captures(ctx, node);
         self.collecting_call_op(
             ctx,
             (target, operands, collector),
@@ -524,7 +523,7 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let operands = std::iter::once(receiver_value).chain(operands).collect();
-        let captures = self.call_captures(ctx, node)?;
+        let captures = self.call_captures(ctx, node);
         let contains = self.call_op(
             ctx,
             target,
@@ -783,7 +782,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         place: &Place,
         (location, node): (&SourceSpan, &CheckedExpr),
-        wanted: Option<Mutability>,
+        wanted: Option<OriginMutSlot>,
     ) -> Result<Value, EmitError> {
         let wanted = wanted.map(|mutability| Address {
             mutability,
@@ -932,7 +931,7 @@ impl Emitter<'_> {
         let by_address = receiver_by_address(contract, by_value);
         let named = match by_address {
             None => self.value_name(ctx, operand),
-            Some(Mutability::Immutable) => self.reached_name(ctx, operand),
+            Some(OriginMutSlot::Known(false)) => self.reached_name(ctx, operand),
             Some(_) => None,
         };
         let receiver = match named {
@@ -1289,8 +1288,10 @@ impl Emitter<'_> {
             return Ok(value);
         };
         if self.holds_reference(ctx, place) {
-            let Some((handle_place, handle)) =
-                self.stored_handle(ctx, place, binds_root, &wanted)?
+            let Some(StoredHandle {
+                place: handle_place,
+                handle,
+            }) = stored_handle(ctx, place, binds_root, wanted)
             else {
                 return self.refuse("arg.untyped_place");
             };
@@ -1455,7 +1456,7 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         match wanted.map(|wanted| wanted.mutability) {
             None => Ok(value),
-            Some(Mutability::Immutable) => {
+            Some(OriginMutSlot::Known(false)) => {
                 let Some(ty) = self.value_or_node_ty(value, expression.node) else {
                     return Ok(value);
                 };
@@ -1771,20 +1772,20 @@ fn declares_parameters(node: &CheckedExpr) -> bool {
 /// immutable, as `call_resolved_methods`' `lend_immutably` retypes it.
 #[derive(Clone)]
 pub struct Address {
-    mutability: Mutability,
+    mutability: OriginMutSlot,
     lend_immutably: bool,
 }
 
 impl Address {
     /// A `read self`'s address.
     pub const IMMUTABLE: Self = Self {
-        mutability: Mutability::Immutable,
+        mutability: OriginMutSlot::Known(false),
         lend_immutably: false,
     };
 
     /// A consumed receiver's address: as mutable as its place allows.
     const MUTABLE: Self = Self {
-        mutability: Mutability::Mutable,
+        mutability: OriginMutSlot::Known(true),
         lend_immutably: false,
     };
 }

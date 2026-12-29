@@ -6,9 +6,10 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::types::DeferredType;
-use mojito_dialect::lit::origin::{binder_origin, binder_projection, place_owner, root_and_path};
+use mojito_dialect::lit::origin::{
+    binder_origin, binder_projection, place_owner, places, root_and_path,
+};
 use mojito_dialect::mojito::IndexType;
-use mojito_types::origin::RefTy;
 
 /// A nominal subscript as an assignment target, as upstream's
 /// `emitGetterSetterAccess` forms it.
@@ -53,14 +54,16 @@ pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
 /// `require_writable_reference` refused: an immutable one, or one over an
 /// `Origin[mut=m]` binder, whose mutability the generic body does not know.
 pub(super) fn unwritable_reference(
-    mutability: &mojito_types::origin::Mutability,
+    ctx: &Context,
+    reference: &RefType,
     accessor: &str,
 ) -> TypeError {
-    TypeError::ImmutableBinding(match mutability {
-        mojito_types::origin::Mutability::Param(_) => {
-            format!("reference returned by '{accessor}' whose origin mutability is not known here")
-        }
-        _ => format!("immutable reference returned by '{accessor}'"),
+    let parametric =
+        (reference.origin.mutability(ctx)).is_some_and(|mutability| mutability.reads_binder(ctx));
+    TypeError::ImmutableBinding(if parametric {
+        format!("reference returned by '{accessor}' whose origin mutability is not known here")
+    } else {
+        format!("immutable reference returned by '{accessor}'")
     })
 }
 
@@ -105,16 +108,16 @@ impl Checker<'_> {
     }
 
     /// The reference a place's storage holds: a named place's when its
-    /// declaration is a `ref` binding ([`Self::lookup_ref_binding`]), an
+    /// declaration is a `ref` binding ([`Self::ref_binding`]), an
     /// element's when its storage type is a reference. A field holds none,
     /// as upstream declares no `ref` field.
-    pub(super) fn place_reference_storage(&self, place: &Expr) -> Option<RefTy> {
+    pub(super) fn place_reference_storage(&self, place: &Expr) -> Option<RefType> {
         match &place.kind {
-            ExprKind::Identifier(name) => self.lookup_ref_binding(name),
+            ExprKind::Identifier(name) => self.ref_binding(name),
             ExprKind::Member { .. } => None,
             _ => self
                 .place_storage_ty(place)
-                .and_then(|ty| self.held_reference(ty)),
+                .and_then(|ty| Some(ty.dyn_cast::<RefType>(self.ctx)?.clone())),
         }
     }
 
@@ -221,7 +224,7 @@ impl Checker<'_> {
                     .and_then(|facts| facts.selected_call.as_deref())
                     .and_then(|contract| contract.reference_result.clone());
                 match reference {
-                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
+                    Some(reference) if self.require_writable_reference(&reference) => {
                         // The place retains the accessor's handle; it is
                         // written through, never read out as a value. Writing
                         // the projected payload replaces it, so references
@@ -231,18 +234,17 @@ impl Checker<'_> {
                         // The handle's own origin names the payload it
                         // replaces (`v["value"]`), whose generation the write
                         // keeps; one naming no place stales the receiver's.
-                        if reference.origin.places().next().is_some() {
-                            self.record_aggregate_origin_invalidation(
-                                place.source_span(),
-                                reference.origin,
-                            );
+                        let origin = reference.origin.origin;
+                        if places(self.ctx, origin).is_empty() {
+                            self.record_interior_invalidation(&place.source_span(), object);
                         } else {
-                            self.record_interior_invalidation(place.source_span(), object);
+                            self.record_aggregate_origin_invalidation(&place.source_span(), origin);
                         }
                         Ok(referent)
                     }
                     Some(reference) => Err(unwritable_reference(
-                        &reference.mutability,
+                        self.ctx,
+                        &reference,
                         "__getitem_param__",
                     )),
                     None => Err(TypeError::InvalidAssignTarget(format!(
@@ -330,7 +332,7 @@ impl Checker<'_> {
                         // during iteration is rejected, not snapshot-tolerated.
                         // Recorded at the written place's site, where the
                         // assignment lowering consumes invalidation facts.
-                        self.record_interior_invalidation(place.source_span(), object);
+                        self.record_interior_invalidation(&place.source_span(), object);
                         return Ok(self.read_through(value));
                     }
                     if obj_ty.tuple_elements(self.ctx).is_some() {
@@ -390,9 +392,9 @@ impl Checker<'_> {
                         .or_else(|| facts.reference_result.clone())
                 });
                 match reference {
-                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
+                    Some(reference) if self.require_writable_reference(&reference) => {
                         self.record_at(span).reference_value_use = Some(true);
-                        self.type_handle(&reference.referent)
+                        Ok(AstType(reference.referent))
                     }
                     Some(_) => Err(TypeError::ImmutableBinding(format!(
                         "immutable reference returned by {callee}"
@@ -409,9 +411,9 @@ impl Checker<'_> {
                 let span = place.source_span();
                 let reference = self.fact(&span, |facts| facts.reference_result.as_ref());
                 match reference {
-                    Some(reference) if Self::require_writable_reference(&reference.mutability) => {
+                    Some(reference) if self.require_writable_reference(&reference) => {
                         self.record_at(span).reference_value_use = Some(true);
-                        self.type_handle(&reference.referent)
+                        Ok(AstType(reference.referent))
                     }
                     _ => Err(TypeError::ImmutableExpression),
                 }
@@ -792,16 +794,15 @@ impl Checker<'_> {
         }
         let referent = self.infer(place)?;
         let span = place.source_span();
-        let mutability = self
+        let reference = self
             .fact(&span, |facts| facts.selected_call.as_deref())
-            .and_then(|contract| contract.reference_result)
-            .map(|reference| reference.mutability);
-        match mutability {
-            Some(mutability) if Self::require_writable_reference(&mutability) => {
+            .and_then(|contract| contract.reference_result);
+        match reference {
+            Some(reference) if self.require_writable_reference(&reference) => {
                 self.record_at(span).reference_value_use = Some(true);
                 Ok(referent)
             }
-            Some(mutability) => Err(unwritable_reference(&mutability, "__getitem__")),
+            Some(reference) => Err(unwritable_reference(self.ctx, &reference, "__getitem__")),
             None => Err(TypeError::ImmutableBinding(format!(
                 "the value a subscript of '{}' returns",
                 receiver.display(self.printer())
@@ -887,12 +888,11 @@ impl Checker<'_> {
         };
         // A provably immutable reference rejects here, as does one over an
         // `Origin[mut=m]` binder, the struct's or the function's own.
-        if !Self::require_writable_reference(&reference.mutability) {
-            return Err(unwritable_reference(&reference.mutability, "__getitem__"));
+        if !self.require_writable_reference(reference) {
+            return Err(unwritable_reference(self.ctx, reference, "__getitem__"));
         }
-        let found = self.infer_assigned(value, element, || {
-            reference.origin.places().cloned().collect()
-        })?;
+        let found =
+            self.infer_assigned(value, element, || places(self.ctx, reference.origin.origin))?;
         if !self.record_implicit_conversion(value, found, element)? {
             return Err(TypeError::TypeMismatch {
                 expected: element.display(self.printer()).to_string(),

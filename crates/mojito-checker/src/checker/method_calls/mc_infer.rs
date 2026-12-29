@@ -219,10 +219,8 @@ impl Checker<'_> {
         let reference_result = self.method_reference_result(site, resolved, solved_return)?;
         let boundary = self.checked_call_boundary(span, args, kwargs, &boundary_before);
         if let Some(target) = selected_target {
-            let reference_result = reference_result
-                .as_ref()
-                .map(|reference| self.reference_handle(resolved.return_type, reference))
-                .transpose()?;
+            let reference_result =
+                (reference_result.clone()).map(|reference| over(reference, resolved.return_type));
             self.record_selected_method_call(
                 site,
                 resolved,
@@ -237,7 +235,7 @@ impl Checker<'_> {
             )?;
         }
         if let Some(reference) = reference_result {
-            return self.type_handle(&reference.referent);
+            return Ok(AstType(reference.referent));
         }
         let declared_return = resolved
             .declared_return

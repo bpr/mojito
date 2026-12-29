@@ -8,13 +8,13 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use exclusivity::{ArgumentAccess, ExclusivityCallee};
-use mojito_types::origin::OriginPlace;
+use mojito_dialect::lit::origin::{owner_origin, place_parts, places, same_step};
 
 /// The target's storage an assigned call constructs its result in, its type
 /// not being movable.
 pub(in crate::checker) struct ResultSlot {
     call: SourceSpan,
-    places: Vec<OriginPlace>,
+    places: Vec<OriginKey>,
 }
 
 impl Checker<'_> {
@@ -26,7 +26,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         expected: AstType,
-        places: impl FnOnce() -> Vec<OriginPlace>,
+        places: impl FnOnce() -> Vec<OriginKey>,
     ) -> Result<AstType, TypeError> {
         self.with_result_slot(value, expected, places, || {
             self.infer_in_context(value, expected, true)
@@ -40,7 +40,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         assigned: AstType,
-        places: impl FnOnce() -> Vec<OriginPlace>,
+        places: impl FnOnce() -> Vec<OriginKey>,
         infer: impl FnOnce() -> Result<AstType, TypeError>,
     ) -> Result<AstType, TypeError> {
         let slot = (!self.is_movable(assigned)).then(|| ResultSlot {
@@ -55,15 +55,12 @@ impl Checker<'_> {
 
     /// The storage an assignment to the variable `name` writes: a `ref`
     /// binding's referents, else the variable's own.
-    pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<OriginPlace> {
-        match self.lookup_ref_binding(name) {
-            Some(reference) => reference.origin.places().cloned().collect(),
+    pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<OriginKey> {
+        match self.ref_binding(name) {
+            Some(reference) => places(self.ctx, reference.origin.origin),
             None => self
                 .lookup_owner(name)
-                .map(|root| OriginPlace {
-                    root,
-                    path: Vec::new(),
-                })
+                .map(|owner| owner_origin(self.ctx, owner))
                 .into_iter()
                 .collect(),
         }
@@ -89,7 +86,7 @@ impl Checker<'_> {
                     .find(|(place, _)| {
                         slot.places
                             .iter()
-                            .any(|target| self.may_alias(place, target))
+                            .any(|target| self.may_alias(*place, *target))
                     })
                     .map(|(_, mutable)| TypeError::AliasingResultArgument {
                         parameter: access.name.clone(),
@@ -134,7 +131,7 @@ impl Checker<'_> {
                     .any(|origin| {
                         receivers
                             .iter()
-                            .any(|receiver| origin_overlaps_place(origin, receiver))
+                            .any(|receiver| origin_overlaps_place(self.ctx, *origin, *receiver))
                     })
                 {
                     return None;
@@ -154,10 +151,7 @@ impl Checker<'_> {
     /// on an element place (`xs[1].rstrip()`) borrows the owned interior below
     /// that element; a loan-free value (`self.count`) carries none, whatever
     /// its place's binding carries.
-    pub(in crate::checker) fn carried_argument_origins(
-        &self,
-        expression: &Expr,
-    ) -> Vec<mojito_types::origin::Origin> {
+    pub(in crate::checker) fn carried_argument_origins(&self, expression: &Expr) -> Vec<OriginKey> {
         let checked = self.fact(&expression.source_span(), |facts| facts.ty.as_ref());
         if checked.is_some_and(|ty| {
             !ty.is_pointer(self.ctx)
@@ -172,23 +166,14 @@ impl Checker<'_> {
 
 /// Whether `origin` names storage overlapping `place` (either is a prefix of
 /// the other).
-fn origin_overlaps_place(
-    origin: &mojito_types::origin::Origin,
-    place: &mojito_types::origin::OriginPlace,
-) -> bool {
-    use mojito_types::origin::Origin;
-    match origin.uncast() {
-        Origin::Place(borrowed) => {
-            let (shorter, longer) = if borrowed.path.len() <= place.path.len() {
-                (&borrowed.path, &place.path)
-            } else {
-                (&place.path, &borrowed.path)
-            };
-            borrowed.root == place.root && longer.starts_with(shorter)
-        }
-        Origin::Union(members) => members
-            .iter()
-            .any(|member| origin_overlaps_place(member, place)),
-        _ => false,
-    }
+fn origin_overlaps_place(ctx: &Context, origin: OriginKey, place: OriginKey) -> bool {
+    let Some((owner, path)) = place_parts(ctx, place) else {
+        return false;
+    };
+    (places(ctx, origin).into_iter())
+        .filter_map(|borrowed| place_parts(ctx, borrowed))
+        .any(|(borrowed, beside)| {
+            borrowed == owner
+                && (beside.iter().zip(&path)).all(|(left, right)| same_step(ctx, left, right))
+        })
 }

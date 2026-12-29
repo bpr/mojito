@@ -1787,14 +1787,6 @@ impl TyKind {
         })
     }
 
-    /// The reference record of a `!lit.ref`.
-    pub const fn as_lit_ref(&self) -> Option<&crate::origin::RefTy> {
-        match self {
-            Self::Ref(reference) => Some(reference),
-            _ => None,
-        }
-    }
-
     /// The `!lit.ref` records of `self` and of `other` when both are
     /// `Pointer`s or both are `!lit.ref`s ([`TyKind::pointer_or_lit_ref`]).
     pub fn matching_pointer_parts(

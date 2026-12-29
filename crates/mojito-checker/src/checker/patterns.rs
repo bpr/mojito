@@ -79,6 +79,7 @@ use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
 use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::lit::origin::TypedOrigin;
 
 impl Checker<'_> {
     /// Check `match subject:` with its `cases`: anchor the subject, compile
@@ -295,11 +296,15 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         self.set_binding_mutable(name, false);
         self.record_at(value_span).reference_value_use = Some(false);
-        if let Some(mut reference) = self.lookup_ref_binding(name) {
-            reference.mutability = mojito_types::origin::Mutability::Immutable;
-            let ty = Ty::lit_ref(reference);
-            self.set_binding_type(name, self.type_handle(&ty)?)?;
-            self.record_at(declaration.source_span()).binding_ty = Some(self.type_handle(&ty)?);
+        if let Some(mut reference) = self.ref_binding(name) {
+            reference.origin = TypedOrigin::new(
+                self.ctx,
+                reference.origin.origin,
+                OriginMutSlot::Known(false),
+            );
+            let ty = AstType(reference.handle(self.ctx));
+            self.set_binding_type(name, ty)?;
+            self.record_at(declaration.source_span()).binding_ty = Some(ty);
         }
         Ok(())
     }

@@ -7,6 +7,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
+use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at, uncast};
 use mojito_dialect::mojito::VariadicPackType;
 use mojito_dialect::types::PayloadTyArg;
 
@@ -165,14 +166,12 @@ impl Checker<'_> {
         );
         // The iterator borrows the compile-time value, whose storage is
         // static: no binding of the body it is checked in holds it.
-        let iterator_ty =
-            mojito_types::types::map_origins(&self.held_type(self.infer(&call)?)?, &|origin| {
-                match origin.uncast().projection_base() {
-                    mojito_types::origin::Origin::Place(_) => mojito_types::origin::Origin::Static,
-                    _ => origin.clone(),
-                }
-            });
-        let iterator = held(self.seam.handle(&iterator_ty))?;
+        let storage = static_at(self.ctx, false).origin;
+        let iterator = super::origins::map_type_origins(self.ctx, self.infer(&call)?, &|origin| {
+            let (root, _) = root_and_path(self.ctx, uncast(self.ctx, origin));
+            place_owner(self.ctx, root).map(|_| storage)
+        });
+        let iterator_ty = self.held_type(iterator)?;
         let known = self
             .comptime_iterator_elements
             .borrow()

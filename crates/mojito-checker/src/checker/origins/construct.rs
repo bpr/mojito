@@ -702,7 +702,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        self.slot_mutability(self.origin_key(origin).ok()?, None)
+        self.slot_mutability(self.seam.origin_key(origin).ok()?, None)
     }
 
     /// The value each origin `mut=` binder among `decls`, a callee's whole
@@ -910,10 +910,9 @@ impl Checker<'_> {
             // binder lends it the argument's place, which `out self` may
             // refine the struct's own binder over.
             if let Some(id) = (sig.conventions.get(*index) == Some(&Some(ArgConvention::Ref)))
-                .then(|| sig.ref_argument(*index))
+                .then(|| sig.ref_argument(self.ctx, *index))
                 .flatten()
-                .and_then(|reference| self.origin_key(&reference.origin).ok())
-                .and_then(|origin| match origin.get(self.ctx) {
+                .and_then(|reference| match reference.origin.origin.get(self.ctx) {
                     OriginPayload::Binder(id) => Some(OriginParamId(*id)),
                     _ => None,
                 })
@@ -928,7 +927,7 @@ impl Checker<'_> {
             // origin: a reference-valued place (a `ref [o]` parameter of the
             // enclosing signature) carries its declared origin, any other
             // place its own.
-            if let Some((id, _)) = sig.owner_origin_binder(*index)
+            if let Some((id, _)) = sig.owner_origin_binder(self.ctx, *index)
                 && let Some(slot) = super::super::struct_origin_decl(params, id)
                 && let Some((borrowed, lent)) = self.reference_argument(expression)
             {
@@ -1041,7 +1040,7 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            let origin = self.origin_key(origin)?;
+            let origin = held(self.seam.origin_key(origin))?;
             let names_own = |id: u32| own.contains(&OriginParamId(id));
             // A struct binder or `Self` leaves the slot unrefined.
             match origin.get(self.ctx) {
@@ -1496,14 +1495,14 @@ impl Checker<'_> {
         mutability: &dyn Fn(&ParamDecl, OriginKey) -> ParamExpr,
     ) -> Result<Vec<TyArg>, TypeError> {
         let origins = (origins.into_iter())
-            .map(|origin| self.held_origin(origin))
+            .map(|origin| held(self.seam.origin(origin)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(ParamDecl::place_origins_with(
             decls,
             view,
             origins,
             |decl, origin| {
-                (self.origin_key(origin)).map_or_else(
+                (self.seam.origin_key(origin)).map_or_else(
                     |_| TyArg::unsolved(decl),
                     |origin| TyArg::expr(mutability(decl, origin)),
                 )

@@ -22,7 +22,7 @@ use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
-use mojito_dialect::lit::signature::FnOriginMetadata;
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
 use mojito_dialect::pop::types as pop;
@@ -416,6 +416,19 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::handle`].
     pub fn path_steps(&self, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>, String> {
         import_path(self.ctx, path).map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The environment of a `Ty` signature that `environment` is.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn callable_environment(
+        &self,
+        environment: &PayloadEnvironment,
+    ) -> Result<CallableEnvironment, String> {
+        self.environment(environment)
+            .map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// `origin` as a reference of the permission `mutability` holds it.

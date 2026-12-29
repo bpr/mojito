@@ -1,4 +1,4 @@
-# expect: is not concrete, use '[]' to bind missing parameters
+# expect: 'Pointer[Int, origin_of(x), address_space=_]' is not concrete, use '[]' to bind missing parameters
 # An `address_space=_` hole is solved only from an initializer or a call's
 # argument; an uninitialized local has neither (upstream: "'Pointer[Int,
 # origin_of(x), address_space=_]' is not concrete, use '[]' to bind missing

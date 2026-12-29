@@ -23,15 +23,15 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::origin::TypedOrigin;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::origin::{TypedOrigin, static_at};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::constant::StoreToMemOp;
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::Place;
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::{Cfg, HirExpr};
-use mojito_types::origin::{Mutability, Origin, OwnerId};
+use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::ParamExpr;
 
 use crate::binders::EnclosingBinders;
@@ -226,10 +226,9 @@ impl Emitter<'_> {
         location: &SourceSpan,
         var: VarId,
         (value, ty): (Value, TypeHandle),
-        mutability: &Mutability,
+        mutability: &OriginMutSlot,
     ) -> Result<(), EmitError> {
-        let origin = TypedOrigin::import(ctx, &Origin::Static, mutability)
-            .map_err(|error| self.failed(&error))?;
+        let origin = TypedOrigin::new(ctx, static_at(ctx, false).origin, mutability.clone());
         let handle_ty = RefType::get(ctx, ty, origin, PayloadAddressSpace::Known(0)).into();
         let handle = self.fresh(location, Some(var));
         let op = StoreToMemOp::new(ctx, value, handle_ty).get_operation();

@@ -133,7 +133,10 @@ impl Seam<'_> {
         })
     }
 
-    fn environment(&self, environment: &PayloadEnvironment) -> Result<CallableEnvironment> {
+    pub(super) fn environment(
+        &self,
+        environment: &PayloadEnvironment,
+    ) -> Result<CallableEnvironment> {
         Ok(match environment {
             PayloadEnvironment::Default => CallableEnvironment::Default,
             PayloadEnvironment::Thin => CallableEnvironment::Thin,

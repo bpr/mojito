@@ -39,14 +39,15 @@ use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::CALL_REF_SLOT;
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{OwnerId, RefTy};
+use mojito_types::origin::OwnerId;
 
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::op_label;
 use crate::loans::positional_then_keyword;
 use crate::origin_loans::{
-    interior_path, origin_place_roots, reference_binding_loans, reference_loan_mutable,
+    interior_path, named_places, origin_place_roots, reference_binding_loans,
+    reference_loan_mutable,
 };
 
 impl<'a> Emitter<'a> {
@@ -54,7 +55,7 @@ impl<'a> Emitter<'a> {
     /// it, and the node returning it: the reference a call's `ref` result
     /// convention returns, which the check reads through
     /// ([`ImplicitOp::ReadReference`]); `None` for any other expression.
-    pub fn read_reference<'e>(&self, expression: &'e HirExpr) -> Option<(&'e RefTy, &'e HirExpr)>
+    pub fn read_reference<'e>(&self, expression: &'e HirExpr) -> Option<(&'e RefType, &'e HirExpr)>
     where
         'a: 'e,
     {
@@ -92,16 +93,16 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         call: &HirExpr,
-        reference: &RefTy,
+        reference: &RefType,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let referent = self.handle_of(ctx, &reference.referent)?;
+        let referent = reference.referent;
         if node.ty.is_some_and(|ty| ty.0 != referent) && isa::<RefType>(ctx, referent) {
             return self.refuse("reference.nested");
         }
-        let handle_ty = self.imported_reference(ctx, reference)?;
+        let handle_ty = reference.handle(ctx);
         if let CheckedOp::FieldRef { step, .. } = &node.op {
             let place = self.reflected_place(ctx, (call, node), step)?;
             let origin = place.root;
@@ -204,7 +205,7 @@ impl<'a> Emitter<'a> {
         };
         let awaited = !self.calls_function(node) && self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
-        let reference = self.imported_reference(ctx, reference)?;
+        let reference = reference.handle(ctx);
         self.held_reference_place(
             ctx,
             (call, node),
@@ -240,7 +241,7 @@ impl<'a> Emitter<'a> {
         let slot = self.typed_slot(ctx, &format!("{CALL_REF_SLOT}{reg}"), storage_ty)?;
         self.bind_reference(ctx, slot)?;
         self.store_handle(ctx, handle, slot, storage_ty)?;
-        let origins = self.checked_places(ctx, node, reference.origin)?;
+        let origins = checked_places(ctx, node, reference.origin);
         let object = match &node.op {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
@@ -324,7 +325,7 @@ impl<'a> Emitter<'a> {
         let placed = matches!(
             node.op,
             CheckedOp::Call { .. } | CheckedOp::Address { .. } | CheckedOp::IfExpr { .. }
-        ) || self.reference_borrows_argument(ctx, node)?
+        ) || self.reference_borrows_argument(ctx, node)
             || setup
             || self.awaits_setup_read(node.id);
         let (read, ty) = if placed {
@@ -337,7 +338,7 @@ impl<'a> Emitter<'a> {
             let Some((reference, _)) = self.read_reference(expression) else {
                 return self.refuse("expr.reference_result");
             };
-            let ty = self.handle_of(ctx, &reference.referent)?;
+            let ty = reference.referent;
             let handle = self.reference_handle(ctx, call, reference)?;
             let read = self.fresh(&location, None);
             let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
@@ -411,7 +412,7 @@ impl<'a> Emitter<'a> {
         };
         let handle = self.reference_handle(ctx, call, result)?;
         self.bind_reference(ctx, reference)?;
-        let binding_ty = self.imported_reference(ctx, result)?;
+        let binding_ty = result.handle(ctx);
         self.slot_tys.insert(reference, binding_ty);
         self.store_handle(ctx, handle, reference, binding_ty)?;
         let mut candidates = Vec::new();
@@ -434,8 +435,8 @@ impl<'a> Emitter<'a> {
         let named = if let Some(origin) = origin {
             places(ctx, origin)
         } else {
-            let origin = self.imported_origin(ctx, &result.origin)?;
-            self.checked_places(ctx, node, origin)?
+            let origin = result.origin.origin;
+            checked_places(ctx, node, origin)
         };
         for origin in named {
             let named_owner = place_owner(ctx, origin);
@@ -574,25 +575,21 @@ impl<'a> Emitter<'a> {
     /// storage other than its receiver's: an argument's place or the slot a
     /// temporary argument is held in, or storage an argument's type names
     /// through a binder the call bound.
-    fn reference_borrows_argument(
-        &self,
-        ctx: &Context,
-        node: &CheckedExpr,
-    ) -> Result<bool, EmitError> {
+    fn reference_borrows_argument(&self, ctx: &Context, node: &CheckedExpr) -> bool {
         let (Some(object), Some((args, kwargs))) = (
             self.tables.method_receiver(&node.op),
             node.op.call_arguments(),
         ) else {
-            return Ok(false);
+            return false;
         };
         let Some(reference) = node
             .op
             .selected_call()
             .and_then(|contract| contract.reference_result.as_ref())
         else {
-            return Ok(false);
+            return false;
         };
-        let roots = origin_place_roots(ctx, self.imported_origin(ctx, &reference.origin)?);
+        let roots = origin_place_roots(ctx, reference.origin.origin);
         let owner = |id: CheckedNodeId| {
             self.place_root_binding(id).or_else(|| {
                 self.tables
@@ -601,12 +598,11 @@ impl<'a> Emitter<'a> {
             })
         };
         let receiver = owner(object);
-        Ok(args
-            .iter()
+        args.iter()
             .chain(kwargs.iter().map(|keyword| &keyword.value))
             .filter_map(|argument| owner(*argument))
             .any(|owner| roots.contains(&owner))
-            || roots.iter().any(|root| Some(*root) != receiver))
+            || roots.iter().any(|root| Some(*root) != receiver)
     }
 
     /// The binding the place node `place` is rooted at, through every field,
@@ -625,22 +621,17 @@ impl<'a> Emitter<'a> {
             _ => node.binding,
         }
     }
+}
 
-    /// The places call `node`'s reference result may point into: the call's
-    /// interior reference, and the places the result's origin, `origin`,
-    /// names.
-    fn checked_places(
-        &self,
-        ctx: &Context,
-        node: &CheckedExpr,
-        origin: OriginKey,
-    ) -> Result<Vec<OriginKey>, EmitError> {
-        let interior = node
-            .op
-            .callee()
-            .and_then(|callee| callee.interior_reference.as_ref());
-        self.named_places(ctx, interior, Some(origin))
-    }
+/// The places call `node`'s reference result may point into: the call's
+/// interior reference, and the places the result's origin, `origin`,
+/// names.
+fn checked_places(ctx: &Context, node: &CheckedExpr, origin: OriginKey) -> Vec<OriginKey> {
+    let interior = node
+        .op
+        .callee()
+        .and_then(|callee| callee.interior_reference);
+    named_places(ctx, interior, Some(origin))
 }
 
 /// The label a reference no call, accessor, or method call returns is

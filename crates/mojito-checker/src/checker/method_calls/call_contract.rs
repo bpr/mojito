@@ -11,7 +11,7 @@ pub(super) struct SelectedMethodCall {
     pub(super) receiver_convention: Option<ArgConvention>,
     pub(super) conventions: Vec<Option<ArgConvention>>,
     /// The type of the reference it returns, a `!lit.ref`.
-    pub(super) reference_result: Option<AstType>,
+    pub(super) reference_result: Option<RefType>,
     pub(super) boundary: mojito_checked::checked::CheckedCallBoundary,
 }
 
@@ -39,7 +39,7 @@ pub(in crate::checker) struct BoundCall<'a> {
     /// The value it returns, the referent of a reference result.
     pub(in crate::checker) result: AstType,
     /// The type of the reference it returns, a `!lit.ref`.
-    pub(in crate::checker) reference_result: Option<AstType>,
+    pub(in crate::checker) reference_result: Option<RefType>,
     pub(in crate::checker) raises: Option<AstType>,
 }
 
@@ -139,7 +139,7 @@ impl Checker<'_> {
         ),
         (gathered, collector_convention): (Option<Vec<(usize, AstType)>>, Option<ArgConvention>),
         (param_decls, instantiated_args): (&[ParamDecl], &[TyArg]),
-        (result, reference, raises): (&Ty, Option<&mojito_types::origin::RefTy>, Option<&Ty>),
+        (result, reference, raises): (&Ty, Option<&RefType>, Option<&Ty>),
     ) -> Result<(), TypeError> {
         let Some(gathered) = gathered.filter(|_| !self.crosses_to_runtime()) else {
             return Ok(());
@@ -159,9 +159,7 @@ impl Checker<'_> {
                 param_decls: param_decls.to_vec(),
                 instantiated_args: self.argument_handles(instantiated_args)?,
                 result,
-                reference_result: reference
-                    .map(|reference| self.reference_handle(result, reference))
-                    .transpose()?,
+                reference_result: reference.map(|reference| over(reference.clone(), result)),
                 raises: self
                     .optional_handle(raises)?
                     .filter(|error| !self.is_never(*error)),
@@ -549,11 +547,11 @@ impl Checker<'_> {
     fn held_result(
         &self,
         result: AstType,
-        reference: Option<AstType>,
-    ) -> (AstType, Option<mojito_types::origin::RefTy>) {
+        reference: Option<RefType>,
+    ) -> (AstType, Option<RefType>) {
         (
-            reference.unwrap_or(result),
-            reference.and_then(|reference| self.seam.held_reference(reference)),
+            (reference.as_ref()).map_or(result, |reference| AstType(reference.handle(self.ctx))),
+            reference,
         )
     }
 }

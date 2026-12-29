@@ -41,7 +41,10 @@ use mojito_dialect::kgen::types::{
     GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
 };
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, OriginPayload, cast_parts, coerces_to};
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginParamId, OriginPayload, OwnerId, cast_parts, coerces_to,
+};
+use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mangling::contract_target;
 use mojito_dialect::mojito::ComptimeListType;
@@ -56,7 +59,6 @@ use origins::*;
 use overload_support::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use places::*;
-#[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -397,32 +399,28 @@ pub struct Checker<'c> {
     /// Stable identities for value bindings, parallel to `scopes`. Origin and
     /// loan facts use these identities so a shadowing declaration cannot be
     /// confused with the binding of the same source name in an outer scope.
-    owner_scopes: Vec<HashMap<String, mojito_types::origin::OwnerId>>,
+    owner_scopes: Vec<HashMap<String, OwnerId>>,
     /// Origins retained inside reference-bearing aggregate bindings, parallel
     /// to the lexical value scopes.  Unlike a struct's type, this preserves the
     /// use-site owner identity needed for escape checking.
-    aggregate_origin_scopes: Vec<HashMap<String, Vec<mojito_types::origin::Origin>>>,
+    aggregate_origin_scopes: Vec<HashMap<String, Vec<OriginKey>>>,
     /// Field-specific projection of `aggregate_origin_scopes`. Keeping direct
     /// reference fields separate prevents a write through one stored handle
     /// from invalidating interiors reached through an unrelated field.
     /// The explicit origin demands of an annotated local (`var v: Span[Int,
     /// origin_of(xs)]`), parallel to the lexical value scopes, so a later
     /// reassignment is judged against the same demand as the declaration.
-    storage_origin_demand_scopes: Vec<HashMap<String, Vec<(String, mojito_types::origin::Origin)>>>,
-    aggregate_field_origin_scopes:
-        Vec<HashMap<String, HashMap<String, Vec<mojito_types::origin::Origin>>>>,
+    storage_origin_demand_scopes: Vec<HashMap<String, Vec<(String, OriginKey)>>>,
+    aggregate_field_origin_scopes: Vec<HashMap<String, HashMap<String, Vec<OriginKey>>>>,
     /// Reference-parameter handle types. Parameter expression typing still
     /// reads through to the declared referent, while storage contexts can ask
     /// for the handle explicitly.
-    reference_parameter_scopes: Vec<HashMap<String, mojito_types::origin::RefTy>>,
+    reference_parameter_scopes: Vec<HashMap<String, RefType>>,
     /// The enclosing struct's origin binder a `ref[Self.o]` parameter's clause
     /// names, by the parameter's owner: `Pointer(to=param)` mints that binder
     /// (upstream's iterator-storage shape `self.src = Pointer(to=xs)` into a
     /// `Pointer[T, Self.o]` field) instead of the parameter slot's place.
-    reference_parameter_binders: HashMap<
-        mojito_types::origin::OwnerId,
-        (mojito_types::origin::OriginParamId, OriginMutSlot),
-    >,
+    reference_parameter_binders: HashMap<OwnerId, (OriginParamId, OriginMutSlot)>,
     /// Origin-parameter declarations for callable values, parallel to the
     /// lexical value scopes. The outer vector stored per name has one entry per
     /// overload declaration. Each entry also retains the original compile-time
@@ -457,7 +455,7 @@ pub struct Checker<'c> {
     function_bases: Vec<usize>,
     /// Function/method scope base and caller-owned inputs which may legally
     /// appear inside a returned reference-bearing aggregate.
-    aggregate_escape_contexts: Vec<(usize, HashSet<mojito_types::origin::OwnerId>)>,
+    aggregate_escape_contexts: Vec<(usize, HashSet<OwnerId>)>,
     /// Explicit capture policy for each nested function body being checked.
     capture_contexts: RefCell<Vec<CapturePolicy>>,
     /// Defined structs, by name (a separate namespace from value bindings).
@@ -529,7 +527,7 @@ pub struct Checker<'c> {
     constrained_module_constants: HashMap<String, Vec<mojito_ast::ast::Expr>>,
     /// The `where` clauses of each constrained local constant, by its
     /// binding's owner.
-    constrained_local_constants: HashMap<mojito_types::origin::OwnerId, Vec<mojito_ast::ast::Expr>>,
+    constrained_local_constants: HashMap<OwnerId, Vec<mojito_ast::ast::Expr>>,
     /// The object of the field read being inferred: a compile-time value
     /// read there is projected, never materialized whole.
     projected_object: RefCell<Option<SourceSpan>>,
@@ -594,7 +592,7 @@ pub struct Checker<'c> {
     /// The local `comptime` bindings the executable check has declared, each
     /// by its binding: a compile-time expression the elaborator evaluates
     /// per instance may read them.
-    comptime_binding_owners: HashSet<mojito_types::origin::OwnerId>,
+    comptime_binding_owners: HashSet<OwnerId>,
     /// The package interfaces the check resolves its misses from, and the
     /// first of the owners reserved for their module bindings, which bind
     /// below the module scope ([`Self::installed_binding`]).
@@ -672,7 +670,7 @@ pub struct Checker<'c> {
     lifted_applications: RefCell<Vec<comptime_validation::LiftedApplication>>,
     /// The hidden slot each temporary materialized as, by its source span,
     /// kept across probes ([`Self::temporary_owner`]).
-    temporary_owners: RefCell<HashMap<SourceSpan, mojito_types::origin::OwnerId>>,
+    temporary_owners: RefCell<HashMap<SourceSpan, OwnerId>>,
     /// The lowered name of the declaration whose body is being checked,
     /// which owns every function the check lifts from it; `None` at module
     /// scope (`__toplevel__`).
@@ -691,7 +689,7 @@ pub struct Checker<'c> {
     /// The sequence of each local display binding, by its owning
     /// declaration and identity, so that a binding checked again denotes
     /// the function it was first given.
-    lifted_displays: RefCell<HashMap<(String, mojito_types::origin::OwnerId), ParamExpr>>,
+    lifted_displays: RefCell<HashMap<(String, OwnerId), ParamExpr>>,
     /// The application each lifted expression of the executable check
     /// denotes, by the expression: the pass records them on the checked
     /// operations when it ends ([`Self::record_lifted_applications`]), after
@@ -699,16 +697,16 @@ pub struct Checker<'c> {
     lifted_expressions: RefCell<FactMap<SourceSpan, ParamExpr>>,
     /// The positional collectors declared `var *args`: forwarding one as a
     /// whole needs the `^`, and a read one cannot be transferred.
-    owned_packs: HashSet<mojito_types::origin::OwnerId>,
+    owned_packs: HashSet<OwnerId>,
     /// The bindings of executable bodies' value parameters. Each occupies a
     /// runtime slot but denotes a compile-time value, so a nested function
     /// or lambda reads it through an implicit `imm` capture.
-    value_parameter_owners: HashSet<mojito_types::origin::OwnerId>,
+    value_parameter_owners: HashSet<OwnerId>,
     /// The bindings of nested `def` statements: each names its function's
     /// generator over the enclosing parameters, which a compile-time
     /// expression may call when it captures nothing
     /// ([`Self::compile_time_callee`]).
-    nested_function_owners: HashSet<mojito_types::origin::OwnerId>,
+    nested_function_owners: HashSet<OwnerId>,
     /// The bodies being checked, innermost last, each with the symbol and
     /// binder scope a nested `def` it declares is applied under
     /// ([`comptime_validation::NestedScope`]).
@@ -716,12 +714,11 @@ pub struct Checker<'c> {
     /// The nested `def`s a compile-time call applies by name, as the pin
     /// applies a nested function's generator to the enclosing parameters,
     /// by the binding each declares ([`Self::list_nested_application`]).
-    nested_applications:
-        HashMap<mojito_types::origin::OwnerId, Vec<comptime_validation::ApplicableFunction>>,
+    nested_applications: HashMap<OwnerId, Vec<comptime_validation::ApplicableFunction>>,
     /// The symbol each capture-free nested `def` lowers to, applied to the
     /// binders in scope where it is declared, by the binding it declares
     /// ([`Self::record_nested_symbol`]).
-    nested_symbols: HashMap<mojito_types::origin::OwnerId, mojito_types::ct::FuncSymbolRef>,
+    nested_symbols: HashMap<OwnerId, mojito_types::ct::FuncSymbolRef>,
     /// The functions read as values so far whose defaults their types name
     /// ([`Self::shared_defaults`]).
     declared_defaults: RefCell<Vec<comptime_validation::DeclaredDefaults>>,
@@ -729,30 +726,25 @@ pub struct Checker<'c> {
     /// reference (a target not declared `var` over a `ref` `__next__`
     /// result, or one declared `ref`), as upstream, so each is no tracked
     /// root a `^` may move out of.
-    reference_binders: HashSet<mojito_types::origin::OwnerId>,
+    reference_binders: HashSet<OwnerId>,
     /// The loop and comprehension binders neither `var` nor `ref` that hold
     /// a yielded value: as upstream binds such a target like an `imm`
     /// argument in the `__next__` result's own memory, its name cannot be
     /// assigned, but that memory is a tracked root a `^` moves out of.
-    owned_value_binders: HashSet<mojito_types::origin::OwnerId>,
+    owned_value_binders: HashSet<OwnerId>,
     /// The owners whose declaration is a `ref` binding (a `ref` local, a
     /// `ref` or bare destructuring leaf, a loop or comprehension target
     /// that borrows its element): as upstream's `ref` declaration binds a
     /// `!lit.ref` value and makes every use of its name an lvalue of the
     /// referent, a read of such a name reads through. The declaration
     /// decides it, never the binding's `!lit.ref` type
-    /// ([`Self::lookup_ref_binding`]).
-    ref_bindings: HashSet<mojito_types::origin::OwnerId>,
+    /// ([`Self::ref_binding`]).
+    ref_bindings: HashSet<OwnerId>,
     /// While an in-place operator over an element is selected
     /// (`xs[1] += xs[0]`), the temporary standing for the element and the
     /// storage the element is, which exclusivity judges the call against
     /// ([`Self::designated_places`]).
-    inplace_element: RefCell<
-        Option<(
-            mojito_types::origin::OwnerId,
-            Vec<mojito_types::origin::OriginPlace>,
-        )>,
-    >,
+    inplace_element: RefCell<Option<(OwnerId, Vec<OriginKey>)>>,
     /// The storage the assigned call being inferred constructs its result
     /// in, which its exclusivity is judged against.
     result_slot: RefCell<Option<origins::ResultSlot>>,
@@ -773,7 +765,7 @@ pub struct Checker<'c> {
     comptime_positions: std::rc::Rc<std::cell::Cell<usize>>,
     enclosing_type_params: Vec<mojito_ast::ast::TypeParam>,
     /// `enclosing_type_params` classified, list by list, in the same
-    /// [`OriginParamId`](mojito_types::origin::OriginParamId) domain: each
+    /// [`OriginParamId`](OriginParamId) domain: each
     /// origin binder numbered by its position in the concatenation. Origin
     /// signatures read their binders from it, never from the spelling.
     enclosing_param_decls: Vec<ParamDecl>,
@@ -883,8 +875,7 @@ pub struct Checker<'c> {
     /// Origins transferred into a binding by a callee's store (keyed by the
     /// binding's owner) — an interior-mutability overlay over the
     /// aggregate-origin scopes, merged on lookup.
-    transferred_origins:
-        RefCell<FactMap<mojito_types::origin::OwnerId, Vec<mojito_types::origin::Origin>>>,
+    transferred_origins: RefCell<FactMap<OwnerId, Vec<OriginKey>>>,
     /// Innermost-last observation frames recording whether a raising
     /// operation that escapes the bracketed region was checked inside it.
     /// Owned iteration over linear elements pushes one around its body —
@@ -925,7 +916,7 @@ pub struct Checker<'c> {
     /// arguments its outermost struct application supplied (`(slot name,
     /// origin)`), so the binding site can judge the initializer against them
     /// after they are erased from the type. `None` = not collecting.
-    storage_origin_demands: RefCell<Option<Vec<(String, mojito_types::origin::Origin)>>>,
+    storage_origin_demands: RefCell<Option<Vec<(String, OriginKey)>>>,
     /// Per view-returning call, the concrete origin each origin slot of the
     /// returned struct binds (`make(xs)` over `-> P[origin_of(xs)]` binds
     /// `P`'s slot to `xs`), from the callee's [`ViewReturnOrigin`] contract
@@ -945,7 +936,7 @@ pub struct Checker<'c> {
     /// Per nested `def` statement, the bindings of its runtime parameters,
     /// in declaration order. Checker-only: a template keeps them as locals
     /// its statement declares.
-    nested_def_params: RefCell<FactMap<SourceSpan, Vec<mojito_types::origin::OwnerId>>>,
+    nested_def_params: RefCell<FactMap<SourceSpan, Vec<OwnerId>>>,
     /// Per view-returning method call, the owned-interior tags its declared
     /// return origin projects on the receiver (see
     /// [`MethodSig::view_return_interior`]). Checker-only: the emitted loans
@@ -1048,7 +1039,7 @@ pub struct Checker<'c> {
     /// The cleanup `try` statements of `with` desugars, which re-raise
     /// only what their bodies raise ([`Self::check_try`]).
     with_cleanup_tries: RefCell<HashSet<SyntaxId>>,
-    uninitialized: RefCell<HashSet<mojito_types::origin::OwnerId>>,
+    uninitialized: RefCell<HashSet<OwnerId>>,
     /// The compilation's check context. The driver lends it for one check
     /// and takes it back; every other entry point checks in a default one.
     context: RefCell<CheckContext>,
@@ -1097,14 +1088,6 @@ impl<'c> Checker<'c> {
         ty.display(self.printer().eliding_infer_only()).to_string()
     }
 
-    /// [`Self::elided_type`] of a `Ty`. A type no handle stands for shows as
-    /// its `Ty` does.
-    fn printed_type(&self, ty: &Ty) -> String {
-        self.seam
-            .handle(ty)
-            .map_or_else(|_| ty.to_string(), |ty| self.elided_type(ty))
-    }
-
     /// `ty` as a diagnostic about its origins shows it, each by the names in
     /// scope (`P[origin_of(xs)]`).
     fn type_with_origins(&self, ty: AstType) -> String {
@@ -1124,73 +1107,9 @@ impl<'c> Checker<'c> {
         self.printer().naming_origins().source(origin).to_string()
     }
 
-    /// `origin` as the dialects hold it ([`Seam::origin_key`]).
-    fn origin_key(&self, origin: &mojito_types::origin::Origin) -> Result<OriginKey, TypeError> {
-        held(self.seam.origin_key(origin))
-    }
-
-    /// [`Self::origin_key`] of each of `origins`.
-    fn origin_keys<'o>(
-        &self,
-        origins: impl IntoIterator<Item = &'o mojito_types::origin::Origin>,
-    ) -> Result<Vec<OriginKey>, TypeError> {
-        (origins.into_iter())
-            .map(|origin| self.origin_key(origin))
-            .collect()
-    }
-
-    /// `origin` as the check's rules still over an `Origin` read it
-    /// ([`Seam::origin`]).
-    fn held_origin(&self, origin: OriginKey) -> Result<mojito_types::origin::Origin, TypeError> {
-        held(self.seam.origin(origin))
-    }
-
-    /// The origin of the place `expr` ([`Self::place_origin`]) as the check's
-    /// rules still over an `Origin` read it.
-    fn held_place_origin(&self, expr: &Expr) -> Result<mojito_types::origin::Origin, TypeError> {
-        self.held_origin(self.place_origin(expr)?)
-    }
-
-    /// The origin of the storage place `place`.
-    fn place_key(&self, place: &mojito_types::origin::OriginPlace) -> Result<OriginKey, TypeError> {
-        self.origin_key(&mojito_types::origin::Origin::Place(place.clone()))
-    }
-
-    /// The storage place `origin` is, as the check's rules still over an
-    /// `OriginPlace` read it.
-    fn held_place(
-        &self,
-        origin: OriginKey,
-    ) -> Result<mojito_types::origin::OriginPlace, TypeError> {
-        match self.held_origin(origin)? {
-            mojito_types::origin::Origin::Place(place) => Ok(place),
-            origin => Err(TypeError::InvariantViolation(format!(
-                "the origin '{origin}' is no storage place"
-            ))),
-        }
-    }
-
-    /// How mutable `slot` says a reference is, as the check's rules still over
-    /// a `Mutability` read it ([`Seam::mutability`]).
-    fn held_mutability(
-        &self,
-        slot: &OriginMutSlot,
-    ) -> Result<mojito_types::origin::Mutability, TypeError> {
-        held(self.seam.mutability(slot))
-    }
-
-    /// The slot a reference as mutable as `mutability` holds
-    /// ([`Seam::mutability_slot`]).
-    fn mutability_slot(
-        &self,
-        mutability: &mojito_types::origin::Mutability,
-    ) -> Result<OriginMutSlot, TypeError> {
-        held(self.seam.mutability_slot(mutability))
-    }
-
     /// The `mut=` binder that alone decides `slot`.
     fn mutability_binder(&self, slot: &OriginMutSlot) -> Option<ParamRef> {
-        self.held_mutability(slot).ok()?.binder().cloned()
+        mutability_binder(&self.seam, slot)
     }
 
     /// The origin of a slot nothing binds.
@@ -1205,32 +1124,35 @@ impl<'c> Checker<'c> {
 
     /// The mutability the origin binder `id` among `decls` declares
     /// ([`ParamDecl::origin_mutability`]).
-    fn declared_mutability(
-        &self,
-        decls: &[ParamDecl],
-        id: mojito_types::origin::OriginParamId,
-    ) -> Option<OriginMutSlot> {
-        self.mutability_slot(&ParamDecl::origin_mutability(decls, id)?)
+    fn declared_mutability(&self, decls: &[ParamDecl], id: OriginParamId) -> Option<OriginMutSlot> {
+        (self.seam)
+            .mutability_slot(&ParamDecl::origin_mutability(decls, id)?)
             .ok()
+    }
+
+    /// How mutable `reference` is.
+    fn reference_mutability(&self, reference: &RefType) -> OriginMutSlot {
+        (reference.origin.mutability(self.ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx))
+    }
+
+    /// The origin `argument` is, when it is one.
+    fn argument_origin(&self, argument: &TyArg) -> Option<OriginKey> {
+        self.seam.origin_key(argument.as_origin()?).ok()
+    }
+
+    /// `origin` as the attribute a bracket argument binds to.
+    fn origin_attribute(&self, origin: OriginKey) -> Result<TyArg, TypeError> {
+        held(self.seam.origin(origin)).map(TyArg::origin)
+    }
+
+    /// Whether `argument` is the origin of a slot nothing binds.
+    fn is_unbound_argument(&self, argument: &TyArg) -> bool {
+        (self.argument_origin(argument)).is_some_and(|origin| self.is_unbound(origin))
     }
 
     /// The argument the origin binder `decl` takes for `origin`.
     fn origin_argument(&self, decl: &ParamDecl, origin: OriginKey) -> Result<TyArg, TypeError> {
-        Ok(TyArg::origin_for(decl, self.held_origin(origin)?))
-    }
-
-    /// The reference `reference` is, as the check's rules still over a `RefTy`
-    /// read it ([`Seam::reference_record`]).
-    fn reference_record(
-        &self,
-        reference: &RefType,
-    ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        held(self.seam.reference_record(reference))
-    }
-
-    /// The reference `reference` is the record of ([`Seam::held_ref`]).
-    fn held_ref(&self, reference: &mojito_types::origin::RefTy) -> Result<RefType, TypeError> {
-        held(self.seam.held_ref(reference))
+        held(self.seam.origin(origin)).map(|origin| TyArg::origin_for(decl, origin))
     }
 
     /// `ty` as a rule of what a type conforms to is asked of it, by a caller
@@ -1295,20 +1217,6 @@ impl<'c> Checker<'c> {
         held(self.seam.arguments(arguments))
     }
 
-    /// The type a call returning `reference`, whose referent it bound to
-    /// `referent`, has ([`Seam::reference_to`]).
-    fn reference_handle(
-        &self,
-        referent: AstType,
-        reference: &mojito_types::origin::RefTy,
-    ) -> Result<AstType, TypeError> {
-        held(self.seam.reference_to(
-            referent,
-            (&reference.origin, &reference.mutability),
-            &reference.address_space,
-        ))
-    }
-
     /// `ty` as the type argument of an application.
     fn type_argument(&self, ty: AstType) -> Result<TyArg, TypeError> {
         self.held_type(ty).map(TyArg::Ty)
@@ -1354,12 +1262,6 @@ impl<'c> Checker<'c> {
     /// [`Self::held_type`] of each of `types`.
     fn held_types(&self, types: Vec<AstType>) -> Result<Vec<Ty>, TypeError> {
         types.into_iter().map(|ty| self.held_type(ty)).collect()
-    }
-
-    /// The reference `ty` is the type of, as the check's rules still over a
-    /// `RefTy` read it ([`Seam::held_reference`]).
-    fn held_reference(&self, ty: AstType) -> Option<mojito_types::origin::RefTy> {
-        self.seam.held_reference(ty)
     }
 
     /// The type a read of a value of `ty` has: a reference is read through.
@@ -1914,7 +1816,7 @@ impl<'c> Checker<'c> {
     /// The origins a call through a value of `ty` may access: a callable
     /// struct's (a closure's storage) are its fields' at its arguments, a
     /// callable type's its concrete environment's.
-    fn concrete_callable_captures(&self, ty: AstType) -> Vec<mojito_types::origin::CaptureOrigin> {
+    fn concrete_callable_captures(&self, ty: AstType) -> Vec<PayloadCapture> {
         if self.is_callable_struct(ty) || ty.callable(self.ctx).is_some() {
             return self.capture_origins_in_type(ty);
         }
@@ -1936,20 +1838,18 @@ impl<'c> Checker<'c> {
     fn call_capture_effects(
         &self,
         types: impl IntoIterator<Item = AstType>,
-    ) -> Vec<mojito_types::origin::CaptureOrigin> {
-        use mojito_types::origin::CaptureOriginSet;
+    ) -> Vec<PayloadCapture> {
         let captures = types
             .into_iter()
-            .flat_map(|ty| self.concrete_callable_captures(ty))
-            .collect::<Vec<_>>();
-        CaptureOriginSet::concrete(captures).0
+            .flat_map(|ty| self.concrete_callable_captures(ty));
+        PayloadCapture::canonical(self.ctx, captures)
     }
 
     fn record_call_capture_effects(
         &self,
         span: SourceSpan,
         types: impl IntoIterator<Item = AstType>,
-    ) -> Vec<mojito_types::origin::CaptureOrigin> {
+    ) -> Vec<PayloadCapture> {
         let captures = self.call_capture_effects(types);
         if captures.is_empty() {
             return captures;
@@ -1959,11 +1859,7 @@ impl<'c> Checker<'c> {
     }
 
     /// Record a call's environment accesses at `span`.
-    fn record_capture_accesses(
-        &self,
-        span: SourceSpan,
-        captures: &[mojito_types::origin::CaptureOrigin],
-    ) {
+    fn record_capture_accesses(&self, span: SourceSpan, captures: &[PayloadCapture]) {
         self.record_at(span).call_capture_accesses = Some(captures.to_vec());
     }
 
@@ -2659,7 +2555,7 @@ impl<'c> Checker<'c> {
         &self,
         params: &[ParamDecl],
         instance: AstType,
-        (id, origin): (mojito_types::origin::OriginParamId, OriginKey),
+        (id, origin): (OriginParamId, OriginKey),
         mutability: impl Fn(&ParamDecl) -> ParamExpr,
     ) -> Result<AstType, TypeError> {
         let ty = self.held_type(instance)?;
@@ -2680,10 +2576,11 @@ impl<'c> Checker<'c> {
             .iter()
             .zip(arguments.iter())
             .map(|(decl, argument)| match (decl, argument) {
-                (
-                    ParamDecl::Origin { origin: slot, .. },
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
-                ) if *slot == id => self.origin_argument(decl, origin),
+                (ParamDecl::Origin { origin: slot, .. }, TyArg::Origin(..))
+                    if *slot == id && self.is_unbound_argument(argument) =>
+                {
+                    self.origin_argument(decl, origin)
+                }
                 (_, argument) if argument.is_unsolved() && governing == Some(decl.id()) => {
                     Ok(TyArg::expr(mutability(decl)))
                 }
@@ -2731,8 +2628,9 @@ impl<'c> Checker<'c> {
             .map(|((defined, binder), argument)| {
                 Ok(match defined {
                     _ if defined == binder => argument.clone(),
-                    TyArg::Origin(origin, ..) => {
-                        defined.with_origin(self.held_origin(self.solved_origin(origin, origins)?)?)
+                    TyArg::Origin(..) if let Some(origin) = self.argument_origin(defined) => {
+                        let solved = self.solved_origin(origin, origins);
+                        defined.with_origin(held(self.seam.origin(solved))?)
                     }
                     TyArg::Val(_) if defined.as_bool().is_some() => defined.clone(),
                     _ => argument.clone(),
@@ -2741,7 +2639,7 @@ impl<'c> Checker<'c> {
             .collect::<Result<_, TypeError>>()?;
         // A `mut=` slot the target leaves open takes the mutability the
         // source lends the initializer's own `ref` binder.
-        if let Some((_, id)) = declarations::own_reference_binder(sig)
+        if let Some((_, id)) = declarations::own_reference_binder(self.ctx, sig)
             && let Some(lent) = origins.bound_mutability(id, self)
             && let Some(origin) = origins.tail(self.ctx, id)
         {
@@ -2762,13 +2660,10 @@ impl<'c> Checker<'c> {
     /// constructed value's tail names there.
     fn solved_origin(
         &self,
-        origin: &mojito_types::origin::Origin,
+        origin: OriginKey,
         origins: &crate::checker::origins::ConstructorOriginBindings,
-    ) -> Result<OriginKey, TypeError> {
-        let origin = self.origin_key(origin)?;
-        Ok(origins::substitute_origin_params(self.ctx, origin, &|id| {
-            origins.tail(self.ctx, id)
-        }))
+    ) -> OriginKey {
+        origins::substitute_origin_params(self.ctx, origin, &|id| origins.tail(self.ctx, id))
     }
 
     /// Whether `sig`'s refined `out self`, with the own origin binders
@@ -2780,10 +2675,10 @@ impl<'c> Checker<'c> {
         sig: &MethodSig,
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: &Ty,
-    ) -> Result<bool, TypeError> {
+    ) -> bool {
         let (Some(refined), Some(instance)) = (&sig.refined_self, self.held_self_instance(name))
         else {
-            return Ok(true);
+            return true;
         };
         let arguments = |ty| {
             mojito_types::types::nominal_parts(ty).map(|(_, arguments)| arguments.into_owned())
@@ -2791,7 +2686,7 @@ impl<'c> Checker<'c> {
         let (Some(refinement), Some(binders), Some(target)) =
             (arguments(refined.ty()), arguments(&instance), arguments(to))
         else {
-            return Ok(false);
+            return false;
         };
         let decls = self
             .structs
@@ -2811,14 +2706,16 @@ impl<'c> Checker<'c> {
         };
         let slots = refinement.iter().zip(&binders).zip(&target).enumerate();
         for (index, ((defined, binder), argument)) in slots {
-            let (TyArg::Origin(origin, ..), TyArg::Origin(target, ..)) = (defined, argument) else {
+            let (Some(origin), Some(target)) = (
+                self.argument_origin(defined),
+                self.argument_origin(argument),
+            ) else {
                 continue;
             };
             if defined == binder {
                 continue;
             }
-            let solved = self.solved_origin(origin, origins)?;
-            let target = self.origin_key(target)?;
+            let solved = self.solved_origin(origin, origins);
             let named = coerces_to(self.ctx, solved, target)
                 || origins::is_immutable_cast_of(self.ctx, target, solved)
                 || slot_mutability(index).is_some_and(|mutable| {
@@ -2829,10 +2726,10 @@ impl<'c> Checker<'c> {
                     )
                 });
             if !named {
-                return Ok(false);
+                return false;
             }
         }
-        Ok(true)
+        true
     }
 
     /// The `@implicit` constructor of `to` that takes a `from` value itself,
@@ -2925,12 +2822,9 @@ impl<'c> Checker<'c> {
                 let parameter = origins.bind(&self.seam, parameter);
                 // Selected from the type alone, the source lends no place an
                 // own binder's refinement could be judged at.
-                let judged = source.is_some() || declarations::own_reference_binder(sig).is_none();
-                if judged
-                    && !self
-                        .solved_refinement_is(name, sig, &origins, &target)
-                        .ok()?
-                {
+                let judged =
+                    source.is_some() || declarations::own_reference_binder(self.ctx, sig).is_none();
+                if judged && !self.solved_refinement_is(name, sig, &origins, &target) {
                     return None;
                 }
                 let own_mutabilities = self.own_origin_mutabilities(sig.declared.decls(), &origins);
@@ -2941,12 +2835,16 @@ impl<'c> Checker<'c> {
                 // The capability a source place lends a `ref[o]` parameter
                 // over an own binder, which the borrow takes.
                 let lent_mutable = source
-                    .and_then(|_| declarations::own_reference_binder(sig))
+                    .and_then(|_| declarations::own_reference_binder(self.ctx, sig))
                     .and_then(|(_, id)| origins.bound_mutability(id, self)?.known());
                 // An own binder at a `mut=` the target fixes at `True` takes
                 // no place that lends less than a mutable reference.
-                let own_mutable =
-                    declarations::own_reference_binder_is_mutable(sig, info.params.decls(), args);
+                let own_mutable = declarations::own_reference_binder_is_mutable(
+                    self.ctx,
+                    sig,
+                    info.params.decls(),
+                    args,
+                );
                 if own_mutable && lent_mutable == Some(false) {
                     return None;
                 }
@@ -3024,10 +2922,8 @@ impl<'c> Checker<'c> {
                     sig,
                     self.held_self_instance(name).as_ref(),
                 );
-                let source_borrow = sig.ref_clause(0).map(|reference| {
-                    lent_mutable.unwrap_or(
-                        reference.mutability == mojito_types::origin::Mutability::Mutable,
-                    )
+                let source_borrow = (sig.ref_clause(self.ctx, 0)).map(|reference| {
+                    lent_mutable.unwrap_or_else(|| reference.is_mutable(self.ctx))
                 });
                 let consumes_source = matches!(
                     sig.conventions.first().copied().flatten(),
@@ -3055,7 +2951,7 @@ impl<'c> Checker<'c> {
                     own_origins: own_origins.clone(),
                     constructed: *constructed,
                     borrowed_origin: source_borrow
-                        .and_then(|_| sig.owner_origin_binder(0))
+                        .and_then(|_| sig.owner_origin_binder(self.ctx, 0))
                         .map(|(id, _)| id)
                         .filter(|id| struct_origin_decl(info.params.decls(), *id).is_some()),
                     materialization: None,
@@ -3476,7 +3372,7 @@ impl<'c> Checker<'c> {
     /// the whole tree has been checked so a later enclosing context can mark a
     /// nested result as a retained handle before this distinction is enforced.
     fn check_reference_result_reads(&self) -> Result<(), TypeError> {
-        let read_referents: Vec<Ty> = {
+        let read_referents: Vec<AstType> = {
             let records = self.emitter.borrow();
             let copyable_reads = self.copyable_reference_result_reads.borrow();
             let discarded = self.discarded_reference_results.borrow();
@@ -3492,25 +3388,25 @@ impl<'c> Checker<'c> {
                             && !discarded.contains(span)
                             && !borrowed_receivers.contains(span) =>
                     {
-                        Some(reference.referent.clone())
+                        Some(AstType(reference.referent))
                     }
                     _ => None,
                 })
                 .collect()
         };
         for referent in read_referents {
-            if self.is_implicitly_copyable(self.asked(&referent)) {
+            if self.is_implicitly_copyable(referent) {
                 continue;
             }
             let context = "ordinary value read through a reference result".to_string();
-            if !self.is_copyable(self.asked(&referent)) {
+            if !self.is_copyable(referent) {
                 return Err(TypeError::NonCopyable {
-                    ty: self.printed_type(&referent),
+                    ty: self.elided_type(referent),
                     context,
                 });
             }
             return Err(TypeError::ImplicitCopy {
-                ty: referent.to_string(),
+                ty: referent.display(self.printer()).to_string(),
                 context,
                 transferable: false,
                 copyable: true,
@@ -3705,8 +3601,7 @@ impl PrinterDeclarations for Checker<'_> {
     }
 
     fn place_name(&self, owner: u32) -> Option<String> {
-        self.owner_name(mojito_types::origin::OwnerId(owner))
-            .map(str::to_string)
+        self.owner_name(OwnerId(owner)).map(str::to_string)
     }
 
     /// A `ref` argument's implicit binder shows as the argument's origin
@@ -3726,7 +3621,7 @@ impl PrinterDeclarations for Checker<'_> {
         }
         let (owner, _) = self.self_type()?.kind().as_non_pointer_struct()?;
         let info = self.structs.get(owner)?;
-        let decl = info.origin_decl(mojito_types::origin::OriginParamId(binder))?;
+        let decl = info.origin_decl(OriginParamId(binder))?;
         Some(OriginBinderName::Declared(decl.name().to_string()))
     }
 }
@@ -3830,7 +3725,8 @@ struct MethodSig {
     /// The receiver's `!lit.ref` type over `Self`, as upstream types argument
     /// 0, when the method takes it by address. `None` for one it takes by
     /// value, and for an initializer's `out self`.
-    receiver_ref: Option<mojito_types::origin::RefTy>,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    receiver_ref: Option<RefType>,
     /// The owned-interior tags a struct-typed view return projects on the
     /// receiver's origin (`-> StringSpan[origin_of(self)._get_owned_interior["bytes"]]`
     /// is `["bytes"]`), innermost first. Empty for every other return.
@@ -3882,39 +3778,38 @@ impl MethodSig {
     }
 
     /// The type of the regular argument at `index` when it is a `ref` one.
-    fn ref_clause(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
-        self.ref_argument(index)
+    fn ref_clause(&self, ctx: &Context, index: usize) -> Option<RefType> {
+        self.ref_argument(ctx, index)
             .filter(|_| self.conventions[index] == Some(ArgConvention::Ref))
     }
 
     /// [`Self::ref_clause`], beside the argument's name.
-    fn named_clause(&self, index: usize) -> Option<(&str, &mojito_types::origin::RefTy)> {
-        Some((self.names.get(index)?.as_str(), self.ref_clause(index)?))
+    fn named_clause(&self, ctx: &Context, index: usize) -> Option<(&str, RefType)> {
+        Some((
+            self.names.get(index)?.as_str(),
+            self.ref_clause(ctx, index)?,
+        ))
     }
 
     /// The type of the receiver when it is a `ref` one.
-    fn receiver_clause(&self) -> Option<&mojito_types::origin::RefTy> {
+    fn receiver_clause(&self) -> Option<&RefType> {
         (self.receiver_ref.as_ref()).filter(|_| self.self_convention == Some(ArgConvention::Ref))
     }
 
     /// The `!lit.ref` type of the regular argument at `index` when the method
     /// takes it by address ([`Ty::argument_reference`]).
-    fn ref_argument(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
+    fn ref_argument(&self, ctx: &Context, index: usize) -> Option<RefType> {
         let convention = self.conventions.get(index).copied().flatten();
-        self.arguments
-            .get(index)?
-            .ty()
-            .argument_reference(convention)
+        let argument = self.arguments.get(index)?;
+        argument.ty().argument_reference(convention)?;
+        held_reference(ctx, argument)
     }
 
     /// The `!lit.ref` type of a `ref` result.
-    fn ref_result(&self) -> Option<&mojito_types::origin::RefTy> {
-        match self.result.ty().kind() {
-            mojito_types::types::TyKind::Ref(reference) if self.returns_reference => {
-                Some(reference)
-            }
-            _ => None,
-        }
+    fn ref_result(&self, ctx: &Context) -> Option<RefType> {
+        (self.returns_reference)
+            .then(|| held_reference(ctx, &self.result))
+            .flatten()
     }
 
     /// The enclosing struct's origin binder the `ref` argument at `index` is
@@ -3923,17 +3818,17 @@ impl MethodSig {
     /// argument filling that slot.
     fn owner_origin_binder(
         &self,
+        ctx: &Context,
         index: usize,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        &mojito_types::origin::Mutability,
-    )> {
-        let reference = self.ref_argument(index)?;
-        let mojito_types::origin::Origin::Param(id) = reference.origin else {
+    ) -> Option<(OriginParamId, OriginMutSlot)> {
+        let reference = self.ref_argument(ctx, index)?;
+        let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
             return None;
         };
+        let id = OriginParamId(*id);
         (!origins::declared_origin_binders(self.declared.decls()).any(|own| own == id))
-            .then_some((id, &reference.mutability))
+            .then(|| Some((id, reference.origin.mutability(ctx)?)))
+            .flatten()
     }
 
     /// The parameters a call binds by position, in declared order
@@ -3946,18 +3841,17 @@ impl MethodSig {
     /// The type of the value the regular argument at `index` passes: the
     /// referent of one taken by address.
     fn value_ty(&self, index: usize) -> &Ty {
-        self.ref_argument(index).map_or_else(
-            || self.arguments[index].ty(),
-            |reference| &reference.referent,
-        )
+        let convention = self.conventions.get(index).copied().flatten();
+        let declared = self.arguments[index].ty();
+        (declared.argument_reference(convention)).map_or(declared, |reference| &reference.referent)
     }
 
     /// [`Self::value_ty`], as the dialects hold it.
     fn value_handle(&self, ctx: &Context, index: usize) -> AstType {
-        let declared = self.arguments[index].handle();
-        self.ref_argument(index)
-            .and_then(|_| declared.referent(ctx))
-            .unwrap_or(declared)
+        self.ref_argument(ctx, index).map_or_else(
+            || self.arguments[index].handle(),
+            |held| AstType(held.referent),
+        )
     }
 
     /// [`Self::value_ty`] of every regular argument, in order.
@@ -3979,15 +3873,18 @@ impl MethodSig {
 
     /// The type of the value the method returns: a `ref` result's referent.
     fn result_ty(&self) -> &Ty {
-        self.ref_result()
-            .map_or_else(|| self.result.ty(), |reference| &reference.referent)
+        match self.result.ty().kind() {
+            mojito_types::types::TyKind::Ref(reference) if self.returns_reference => {
+                &reference.referent
+            }
+            _ => self.result.ty(),
+        }
     }
 
     /// [`Self::result_ty`], as the dialects hold it.
     fn result_handle(&self, ctx: &Context) -> AstType {
-        self.ref_result()
-            .and_then(|_| self.result.handle().referent(ctx))
-            .unwrap_or_else(|| self.result.handle())
+        self.ref_result(ctx)
+            .map_or_else(|| self.result.handle(), |held| AstType(held.referent))
     }
 
     /// The types the signature spells, by the value each types.
@@ -4011,20 +3908,21 @@ impl MethodSig {
     /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
     fn with_types(
         mut self,
-        ctx: &Context,
-        mut rewrite: impl FnMut(&Ty) -> Ty,
+        seam: &Seam<'_>,
+        mut rewrite: impl FnMut(AstType) -> AstType,
     ) -> Result<Self, TypeError> {
+        let ctx = seam.ctx();
         for index in 0..self.arguments.len() {
-            let value = rewrite(self.value_ty(index));
-            self.set_argument_value(ctx, index, value)?;
+            let value = rewrite(self.value_handle(ctx, index));
+            self.set_argument_value(seam, index, value)?;
         }
-        let result = rewrite(self.result_ty());
-        self.set_result_value(ctx, result)?;
+        let result = rewrite(self.result_handle(ctx));
+        self.set_result_value(seam, result)?;
         for ty in (self.variadic.iter_mut())
             .chain(&mut self.kw_variadic)
             .chain(&mut self.error)
         {
-            *ty = table_type(ctx, rewrite(ty.ty()))?;
+            *ty = held(seam.table(rewrite(ty.handle())))?;
         }
         Ok(self)
     }
@@ -4032,21 +3930,23 @@ impl MethodSig {
     /// Type the value the regular argument at `index` passes as `value`.
     fn set_argument_value(
         &mut self,
-        ctx: &Context,
+        seam: &Seam<'_>,
         index: usize,
-        value: Ty,
+        value: AstType,
     ) -> Result<(), TypeError> {
-        let declared = self
-            .ref_argument(index)
-            .map(|reference| over(reference, &value));
-        self.arguments[index] = table_type(ctx, declared.unwrap_or(value))?;
+        self.arguments[index] = match self.ref_argument(seam.ctx(), index) {
+            Some(reference) => table_reference(seam, &over(reference, value))?,
+            None => held(seam.table(value))?,
+        };
         Ok(())
     }
 
     /// Type the value the method returns as `value`.
-    fn set_result_value(&mut self, ctx: &Context, value: Ty) -> Result<(), TypeError> {
-        let declared = self.ref_result().map(|reference| over(reference, &value));
-        self.result = table_type(ctx, declared.unwrap_or(value))?;
+    fn set_result_value(&mut self, seam: &Seam<'_>, value: AstType) -> Result<(), TypeError> {
+        self.result = match self.ref_result(seam.ctx()) {
+            Some(reference) => table_reference(seam, &over(reference, value))?,
+            None => held(seam.table(value))?,
+        };
         Ok(())
     }
 
@@ -4058,36 +3958,37 @@ impl MethodSig {
     /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
     fn with_references(
         mut self,
-        ctx: &Context,
-        rewrite: impl Fn(&mojito_types::origin::RefTy) -> mojito_types::origin::RefTy,
+        seam: &Seam<'_>,
+        rewrite: impl Fn(RefType) -> RefType,
     ) -> Result<Self, TypeError> {
-        self.receiver_ref = self.receiver_ref.as_ref().map(&rewrite);
+        self.receiver_ref = self.receiver_ref.map(&rewrite);
         for index in 0..self.arguments.len() {
-            if let Some(reference) = self.ref_argument(index).map(&rewrite) {
-                self.arguments[index] = table_type(ctx, Ty::lit_ref(reference))?;
+            if let Some(reference) = self.ref_argument(seam.ctx(), index).map(&rewrite) {
+                self.arguments[index] = table_reference(seam, &reference)?;
             }
         }
-        if let Some(reference) = self.ref_result().map(&rewrite) {
-            self.result = table_type(ctx, Ty::lit_ref(reference))?;
+        if let Some(reference) = self.ref_result(seam.ctx()).map(&rewrite) {
+            self.result = table_reference(seam, &reference)?;
         }
         Ok(self)
     }
 
     /// The type of argument 0 of a method of `owner`, as upstream's signature
     /// types it. `None` for a static method's.
-    fn receiver_ty(&self, owner: &Ty) -> Option<Ty> {
+    fn receiver_type(&self, ctx: &Context, owner: AstType) -> Option<AstType> {
         self.has_self.then(|| {
-            (self.receiver_ref.as_ref())
-                .map_or_else(|| owner.clone(), |reference| over(reference, owner))
+            (self.receiver_ref.clone()).map_or(owner, |reference| {
+                AstType(over(reference, owner).handle(ctx))
+            })
         })
     }
 
     /// The `!lit.ref` type of each argument, the receiver's first when the
     /// method takes one, `None` for one typed by its value.
-    fn addresses(&self) -> impl Iterator<Item = Option<mojito_types::origin::RefTy>> + '_ {
+    fn addresses<'s>(&'s self, ctx: &'s Context) -> impl Iterator<Item = Option<RefType>> + 's {
         (self.has_self.then(|| self.receiver_ref.clone()))
             .into_iter()
-            .chain((0..self.arguments.len()).map(|index| self.ref_argument(index).cloned()))
+            .chain((0..self.arguments.len()).map(|index| self.ref_argument(ctx, index)))
     }
 
     /// The signature with every type it holds a value's.
@@ -4113,19 +4014,19 @@ impl MethodSig {
     /// A type a table cannot hold ([`table_type`]).
     fn typed_over(
         mut self,
-        ctx: &Context,
+        seam: &Seam<'_>,
         references: origins::ReferenceTypes,
     ) -> Result<Self, TypeError> {
         let mut addresses = references.arguments.into_iter();
         self.receiver_ref = self.has_self.then(|| addresses.next()).flatten().flatten();
         for (argument, address) in self.arguments.iter_mut().zip(addresses) {
             if let Some(address) = address {
-                *argument = table_type(ctx, Ty::lit_ref(address))?;
+                *argument = table_reference(seam, &address)?;
             }
         }
         self.returns_reference = references.result.is_some();
         if let Some(result) = references.result {
-            self.result = table_type(ctx, Ty::lit_ref(result))?;
+            self.result = table_reference(seam, &result)?;
         }
         self.implicit_origins = references.implicit_origins;
         Ok(self)
@@ -4178,12 +4079,27 @@ impl MethodSig {
     }
 }
 
+/// The `mut=` binder that alone decides `slot`.
+fn mutability_binder(seam: &Seam<'_>, slot: &OriginMutSlot) -> Option<ParamRef> {
+    seam.mutability(slot).ok()?.binder().cloned()
+}
+
 /// The `!lit.ref` type `reference` is, to `referent`.
-fn over(reference: &mojito_types::origin::RefTy, referent: &Ty) -> Ty {
-    Ty::lit_ref(mojito_types::origin::RefTy {
-        referent: referent.clone(),
-        ..reference.clone()
-    })
+const fn over(reference: RefType, referent: AstType) -> RefType {
+    RefType {
+        referent: referent.0,
+        ..reference
+    }
+}
+
+/// The `!lit.ref` the type `row` of a signature is.
+fn held_reference(ctx: &Context, row: &TableType) -> Option<RefType> {
+    (row.handle().dyn_cast::<RefType>(ctx)).map(|held| held.clone())
+}
+
+/// The `!lit.ref` type `reference` as a declaration table holds it.
+fn table_reference(seam: &Seam<'_>, reference: &RefType) -> Result<TableType, TypeError> {
+    held(seam.table(AstType(reference.handle(seam.ctx()))))
 }
 
 /// A regular parameter's declared default, as a checked signature holds it:
@@ -4360,14 +4276,12 @@ impl StructInfo {
     /// `OriginParamId`, in declared order, as upstream binds every declared
     /// origin. A struct instance's arguments carry one
     /// `TyArg::Origin` per binder, at its declared position.
-    fn origin_decls(
-        &self,
-    ) -> impl Iterator<Item = (mojito_types::origin::OriginParamId, &ParamDecl)> {
+    fn origin_decls(&self) -> impl Iterator<Item = (OriginParamId, &ParamDecl)> {
         struct_origin_decls(self.params.decls())
     }
 
     /// The origin binder the struct declares as `id`.
-    fn origin_decl(&self, id: mojito_types::origin::OriginParamId) -> Option<&ParamDecl> {
+    fn origin_decl(&self, id: OriginParamId) -> Option<&ParamDecl> {
         struct_origin_decl(self.params.decls(), id)
     }
 
@@ -4398,7 +4312,7 @@ impl StructInfo {
         &self,
         seam: &Seam<'_>,
         arguments: &[TyArg],
-    ) -> Result<HashMap<mojito_types::origin::OriginParamId, OriginKey>, String> {
+    ) -> Result<HashMap<OriginParamId, OriginKey>, String> {
         ParamDecl::instance_origins(self.params.decls(), arguments)
             .map(|(id, origin)| Ok((id, seam.origin_key(origin)?)))
             .collect()
@@ -4665,9 +4579,7 @@ fn converts_one_argument(sig: &MethodSig) -> bool {
 
 /// The origin binders of `params`, a struct's checked list, with their
 /// `OriginParamId`s ([`StructInfo::origin_decls`]).
-fn struct_origin_decls(
-    params: &[ParamDecl],
-) -> impl Iterator<Item = (mojito_types::origin::OriginParamId, &ParamDecl)> {
+fn struct_origin_decls(params: &[ParamDecl]) -> impl Iterator<Item = (OriginParamId, &ParamDecl)> {
     params.iter().filter_map(|decl| match decl {
         ParamDecl::Origin { origin, .. } => Some((*origin, decl)),
         _ => None,
@@ -4687,10 +4599,7 @@ const fn is_origin_set(decl: &ParamDecl) -> bool {
 }
 
 /// The origin binder `params`, a struct's checked list, declares as `id`.
-fn struct_origin_decl(
-    params: &[ParamDecl],
-    id: mojito_types::origin::OriginParamId,
-) -> Option<&ParamDecl> {
+fn struct_origin_decl(params: &[ParamDecl], id: OriginParamId) -> Option<&ParamDecl> {
     struct_origin_decls(params).find_map(|(origin, decl)| (origin == id).then_some(decl))
 }
 
@@ -4700,7 +4609,7 @@ fn struct_origin_decl(
 fn governing_mutability_argument(
     params: &[ParamDecl],
     instance: &Ty,
-    id: mojito_types::origin::OriginParamId,
+    id: OriginParamId,
 ) -> Option<TyArg> {
     let Some(ParamDecl::Origin {
         mutability: mojito_types::types::OriginMutability::Binder(binder),
@@ -4879,13 +4788,13 @@ struct SelectedConversion {
     own_mutabilities: Vec<(ParamId, ParamExpr)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
-    own_origins: HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    own_origins: HashMap<OriginParamId, OriginKey>,
     /// The instance the constructor builds
     /// ([`Checker::conversion_constructed`]).
     constructed: AstType,
     /// The struct origin binder the source's `ref [Self.origin]` clause
     /// binds to the source's place, for a view constructor.
-    borrowed_origin: Option<mojito_types::origin::OriginParamId>,
+    borrowed_origin: Option<OriginParamId>,
     /// The materialization of a `@__nonmaterializable` source the
     /// constructor converts the target of.
     materialization: Option<mojito_checked::checked::ConversionMaterialization>,
@@ -5008,9 +4917,7 @@ impl ParameterizedMember {
             .enumerate()
             .map(|(index, param)| {
                 if is_origin(&self.params, index) {
-                    AssociatedParameter::Origin(mojito_types::origin::OriginParamId(
-                        (self.param_base + index) as u32,
-                    ))
+                    AssociatedParameter::Origin(OriginParamId((self.param_base + index) as u32))
                 } else if is_value(param) {
                     AssociatedParameter::Value(member_binder(
                         &self.binder_owner,
@@ -5088,11 +4995,11 @@ struct TraitInfo {
 /// signature-relative effects.
 struct TransferFrame {
     callable: String,
-    param_owners: Vec<mojito_types::origin::OwnerId>,
+    param_owners: Vec<OwnerId>,
     /// Whether each parameter's convention borrows caller storage
     /// (`mut`/`ref`) rather than owning a moved value.
     param_borrowed: Vec<bool>,
-    self_owner: Option<mojito_types::origin::OwnerId>,
+    self_owner: Option<OwnerId>,
     /// Compile-time callable value parameters (decl names) in scope in this
     /// body — call-through recording keys on them.
     value_callables: Vec<String>,
@@ -5263,7 +5170,7 @@ type SpelledInitializerArgs = (
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ResultOriginSlot {
     path: Vec<usize>,
-    slot: mojito_types::origin::OriginParamId,
+    slot: OriginParamId,
 }
 
 /// One resolved origin slot of a view-returning call's result: the slot, the
@@ -5380,8 +5287,8 @@ struct ReturnRefContract {
     /// The signature's `ref` result, its origin in the body's own places.
     result: RefType,
     /// The body's regular arguments, in order.
-    parameters: Vec<mojito_types::origin::OwnerId>,
-    receiver: Option<mojito_types::origin::OwnerId>,
+    parameters: Vec<OwnerId>,
+    receiver: Option<OwnerId>,
 }
 
 impl ReturnRefContract {
@@ -5390,8 +5297,8 @@ impl ReturnRefContract {
     fn of(
         ctx: &Context,
         references: &origins::CallReferences,
-        parameters: Vec<mojito_types::origin::OwnerId>,
-        receiver: Option<mojito_types::origin::OwnerId>,
+        parameters: Vec<OwnerId>,
+        receiver: Option<OwnerId>,
     ) -> Option<Self> {
         Some(Self {
             result: references.body_result(ctx, &parameters, receiver)?,
@@ -5445,7 +5352,7 @@ impl CallableOriginSignature {
     fn bound_accesses(
         &self,
         seam: &Seam<'_>,
-        bracket: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+        bracket: &HashMap<OriginParamId, OriginKey>,
         solved: Option<&origins::ConstructorOriginBindings>,
     ) -> Result<mojito_types::origin::AccessContract, TypeError> {
         origins::bind_access_contract(seam, &self.accesses, &|id| {
@@ -5520,10 +5427,10 @@ struct MethodInstantiation {
     /// The method's own origin binders, bound from the arguments' types.
     origin_bindings: Option<origins::ConstructorOriginBindings>,
     /// The method's own origin binders its bracket bound, by binder.
-    bracket_origins: HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+    bracket_origins: HashMap<OriginParamId, OriginKey>,
     /// The method's own bare-`ref` binders, its receiver's `self_is_origin`
     /// among them ([`origins::implicit_ref_origins`]).
-    implicit_origins: Vec<mojito_types::origin::OriginParamId>,
+    implicit_origins: Vec<OriginParamId>,
 }
 
 impl MethodInstantiation {
@@ -5634,7 +5541,7 @@ struct ValueAdjustmentSnapshot {
     construction: Option<Box<mojito_checked::checked::CheckedConstruction>>,
     spelled: Option<mojito_checked::checked::CheckedNodeId>,
     decided: Option<Box<mojito_checked::checked::DecidedOp>>,
-    reference_result: Option<mojito_types::origin::RefTy>,
+    reference_result: Option<RefType>,
 }
 
 /// One raise in a handling `try` body: the type it raises and where, as

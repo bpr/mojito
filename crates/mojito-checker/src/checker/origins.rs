@@ -37,7 +37,8 @@ pub(in crate::checker) use exclusivity::{
     CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver,
 };
 pub(in crate::checker) use references::{
-    CallReferences, CalleeArgument, OriginOperand, infer_bare_references,
+    CallReferences, CalleeArgument, OriginOperand, at_origin, implicit_origin,
+    infer_bare_references,
 };
 pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;

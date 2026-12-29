@@ -374,13 +374,12 @@ fn nested_declaration(
                 .effect
                 .as_ref()
                 .and_then(|effect| effect.ref_arguments.get(position).cloned().flatten());
-            let ty = checked_or_record(
+            checked_or_record(
                 seam,
-                signature.param(*index).copied(),
+                (signature.param(*index)).map(|ty| declared_ty(seam.ctx(), *ty, reference)),
                 &format!("parameter '{}' of nested function '{name}'", parameter.name),
                 invariant_errors,
-            );
-            declared_ty(ty, reference)
+            )
         })
         .collect();
     let mut collector = |kind: ParamKind| {
@@ -404,9 +403,9 @@ fn nested_declaration(
     let error_ty = error_or_record(seam, &effect, &description, invariant_errors);
     let ret_ty = signature.result.map_or_else(Ty::none, |result| {
         let description = format!("return type of {description}");
+        let result = declared_ty(seam.ctx(), result, effect.ref_result.clone());
         checked_or_record(seam, Some(result), &description, invariant_errors)
     });
-    let ret_ty = declared_ty(ret_ty, effect.ref_result.clone());
     FunctionDeclaration {
         lowered_name: symbol.to_string(),
         param_names: captures

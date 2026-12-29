@@ -16,12 +16,12 @@ use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, StringType, StructType as LiteralStructType, TargetType, TypeType,
 };
-use mojito_dialect::lit::origin::static_at;
+use mojito_dialect::lit::origin::{root_and_path, static_at, uncast};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
-use mojito_dialect::types::{PayloadDtype, PayloadTyArg};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use mojito_types::conformance::Conformance;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::types::{ConstraintOperand, GenericConstraint};
@@ -77,7 +77,7 @@ pub(in crate::checker) struct LiftedApplication {
     owner: String,
     expression: Expr,
     binders: Vec<ParamExpr>,
-    bindings: Vec<Option<mojito_types::origin::OwnerId>>,
+    bindings: Vec<Option<OwnerId>>,
     application: ParamExpr,
 }
 
@@ -3329,19 +3329,13 @@ impl Checker<'_> {
         // result whose origin names a place of the call site (a slice's
         // `Span` of its receiver) names that memory's instead, as the pin's
         // application of a `store_to_mem` argument does.
-        let result = mojito_types::types::map_origins(
-            contract
-                .reference_result
-                .as_ref()
-                .map_or(&result_ty, |reference| &reference.referent),
-            &|origin| {
-                if names_place(origin) {
-                    mojito_types::origin::Origin::Static
-                } else {
-                    origin.clone()
-                }
-            },
-        );
+        let result = (contract.reference_result.as_ref())
+            .map_or(contract.result_ty, |reference| AstType(reference.referent));
+        let in_memory = static_at(self.ctx, false).origin;
+        let result = super::origins::map_type_origins(self.ctx, result, &|origin| {
+            names_place(self.ctx, origin).then_some(in_memory)
+        });
+        let result = self.held_type(result).ok()?;
         Some(Selected {
             function,
             instance: instance.cloned(),
@@ -3765,15 +3759,12 @@ impl Checker<'_> {
         // A reference result is applied at an immutable reference into
         // compile-time memory, the call its `load_from_mem`.
         if function.returns == ResultConvention::Reference {
-            let reference = self
-                .seam
-                .reference_ty(&mojito_types::origin::RefTy {
-                    referent: result,
-                    origin: mojito_types::origin::Origin::Static,
-                    mutability: mojito_types::origin::Mutability::Immutable,
-                    address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                })
-                .ok()?;
+            let reference = RefType {
+                referent: self.type_handle(&result).ok()?.0,
+                origin: static_at(self.ctx, false),
+                address_space: PayloadAddressSpace::Known(0),
+            };
+            let reference = self.held_type(AstType(reference.handle(self.ctx))).ok()?;
             let application = self.param_context.apply(
                 function.symbol()?,
                 &applied,
@@ -5416,7 +5407,7 @@ impl Checker<'_> {
     /// The sequence the display binding `identity` denotes, a list of
     /// `element`s: the application of a function its declaration lifts to
     /// every binder in scope, the one the binding was first given.
-    fn display_sequence(&self, identity: mojito_types::origin::OwnerId, element: &Ty) -> ParamExpr {
+    fn display_sequence(&self, identity: OwnerId, element: &Ty) -> ParamExpr {
         use mojito_types::param_expr::MetaTy;
         let owner = self.lifted_function_owner();
         let key = (owner, identity);
@@ -7658,10 +7649,10 @@ fn applies_name_or_member(object: &Expr, args: &[ParamArg]) -> bool {
 
 /// Whether `origin` names a place of the frame it is written in, under a
 /// mutability cast or a projection, or as a member of a union.
-fn names_place(origin: &mojito_types::origin::Origin) -> bool {
-    match origin.uncast().projection_base() {
-        mojito_types::origin::Origin::Place(_) => true,
-        mojito_types::origin::Origin::Union(members) => members.iter().any(names_place),
+fn names_place(ctx: &Context, origin: OriginKey) -> bool {
+    match root_and_path(ctx, uncast(ctx, origin)).0.get(ctx) {
+        OriginPayload::Local(_) => true,
+        OriginPayload::Union(members) => members.iter().any(|member| names_place(ctx, *member)),
         _ => false,
     }
 }

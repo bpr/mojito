@@ -7,13 +7,16 @@
 //! body is emitted. The declaration pass declares what it finds
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
-use mojito_dialect::lit::origin::TypedOrigin;
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
-use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
+use mojito_dialect::types::{
+    PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_ty_args,
+};
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
@@ -27,7 +30,7 @@ use mojito_checked::checked::{
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId};
+use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::types::{ParamDecl, TyArg};
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
@@ -183,7 +186,7 @@ impl ClosureStorage {
         if self.declared.register_passable() {
             ForwardedArgument::Value
         } else {
-            ForwardedArgument::Address(Mutability::Immutable)
+            ForwardedArgument::Address(OriginMutSlot::Known(false))
         }
     }
 
@@ -199,8 +202,8 @@ impl ClosureStorage {
             Some(ArgConvention::Var) => ForwardedArgument::Owned,
             Some(ArgConvention::Ref) => ForwardedArgument::Value,
             _ if !by_address => ForwardedArgument::Value,
-            Some(ArgConvention::Mut) => ForwardedArgument::Address(Mutability::Mutable),
-            _ => ForwardedArgument::Address(Mutability::Immutable),
+            Some(ArgConvention::Mut) => ForwardedArgument::Address(OriginMutSlot::Known(true)),
+            _ => ForwardedArgument::Address(OriginMutSlot::Known(false)),
         }
     }
 }
@@ -214,7 +217,7 @@ pub enum ForwardedArgument {
     Owned,
     /// The slot's address, as mutable as this, as upstream's witness passes
     /// the `!lit.ref` it received.
-    Address(Mutability),
+    Address(OriginMutSlot),
     /// A register-passable `read` parameter's value, the forwarded
     /// collector's among them.
     Value,
@@ -694,8 +697,8 @@ fn closure_storage<S: BuildHasher>(
                 Some(reference) => {
                     let referent = captured_storage(registry, capture)
                         .map_or(field.ty, |storage| storage.instance_ty);
-                    let origin = Origin::Param(origin_param(reference.origin));
-                    reference_to(ctx, referent, &origin, &reference.mutability).ok()?
+                    let origin = binder_origin(ctx, origin_param(reference.origin));
+                    reference_to(ctx, referent, origin, &reference.mutability)
                 }
             };
             Some((field.name.clone(), ty))
@@ -707,12 +710,21 @@ fn closure_storage<S: BuildHasher>(
         .chain(&uses.parameters[uses.binders.len()..])
         .cloned()
         .collect();
-    let applied = |arguments: Vec<TyArg>| Seam::new(ctx).applied(&declared.name, &arguments).ok();
-    let origins = declared.origin_arguments.iter().cloned().map(TyArg::origin);
-    let binders = uses.binders.iter().map(ParamDecl::own_argument);
+    let own = |decls: &[ParamDecl]| -> Option<Vec<PayloadTyArg>> {
+        let arguments: Vec<TyArg> = decls.iter().map(ParamDecl::own_argument).collect();
+        import_ty_args(ctx, &arguments).ok()
+    };
+    let applied = |arguments| AstType(application(ctx, &declared.name, arguments));
+    let mut arguments = own(&uses.binders)?;
+    arguments.extend(
+        (declared.origin_arguments.iter()).map(|origin| PayloadTyArg::Origin {
+            origin: *origin,
+            kind: PayloadOriginKind::Origin,
+        }),
+    );
     Some(ClosureStorage {
-        ty: applied(param_decls.iter().map(ParamDecl::own_argument).collect())?,
-        instance_ty: applied(binders.chain(origins).collect())?,
+        ty: applied(own(&param_decls)?),
+        instance_ty: applied(arguments),
         fields,
         param_decls,
         parameters: uses.parameters.clone(),
@@ -746,10 +758,10 @@ fn capture_referent(ctx: &Context, capture: &NestedCapture) -> AstType {
 fn reference_to(
     ctx: &Context,
     referent: AstType,
-    origin: &Origin,
-    mutability: &Mutability,
-) -> pliron::result::Result<AstType> {
-    let origin = TypedOrigin::import(ctx, origin, mutability)?;
+    origin: OriginKey,
+    mutability: &OriginMutSlot,
+) -> AstType {
+    let origin = TypedOrigin::new(ctx, origin, mutability.clone());
     let space = PayloadAddressSpace::Known(0);
-    Ok(AstType(RefType::get(ctx, referent.0, origin, space).into()))
+    AstType(RefType::get(ctx, referent.0, origin, space).into())
 }
