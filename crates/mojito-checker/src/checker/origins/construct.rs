@@ -331,18 +331,13 @@ impl ConstructorOriginBindings {
         signature: &mojito_types::origin::RefSig,
         owner_mutability: &dyn Fn(mojito_types::origin::OwnerId) -> Mutability,
     ) -> mojito_types::origin::RefSig {
-        use mojito_types::origin::{SigMutability, SigOrigin};
+        use mojito_types::origin::SigOrigin;
         let mutability = match (&signature.mutability, &signature.origin) {
-            (
-                SigMutability::Infer | SigMutability::BoolParam(_),
-                SigOrigin::Bound(Origin::Param(id)),
-            ) => match self.bound_mutability(*id, owner_mutability) {
-                Some(Mutability::Mutable) => SigMutability::Mutable,
-                Some(Mutability::Immutable) => SigMutability::Immutable,
-                Some(Mutability::Param(_) | Mutability::Expr(_)) | None => {
-                    signature.mutability.clone()
-                }
-            },
+            (Mutability::Param(_) | Mutability::Expr(_), SigOrigin::Bound(Origin::Param(id))) => {
+                self.bound_mutability(*id, owner_mutability)
+                    .filter(|bound| bound.known().is_some())
+                    .unwrap_or_else(|| signature.mutability.clone())
+            }
             _ => signature.mutability.clone(),
         };
         mojito_types::origin::RefSig {
@@ -944,12 +939,11 @@ impl Checker<'_> {
             // A `ref[o]` parameter naming the initializer's own origin
             // binder lends it the argument's place, which `out self` may
             // refine the struct's own binder over.
-            if let Some(id) = sig
-                .ref_params
-                .get(*index)
-                .and_then(Option::as_ref)
-                .and_then(|signature| match signature.origin {
-                    mojito_types::origin::SigOrigin::Bound(Origin::Param(id)) => Some(id),
+            if let Some(id) = (sig.conventions.get(*index) == Some(&Some(ArgConvention::Ref)))
+                .then(|| sig.ref_argument(*index))
+                .flatten()
+                .and_then(|reference| match reference.origin {
+                    Origin::Param(id) => Some(id),
                     _ => None,
                 })
                 .filter(|id| declared_origin_binders(sig.declared.decls()).any(|own| own == *id))
@@ -962,11 +956,11 @@ impl Checker<'_> {
             // origin: a reference-valued place (a `ref [o]` parameter of the
             // enclosing signature) carries its declared origin, any other
             // place its own.
-            if let Some(Some((id, _))) = sig.origin_binders.get(*index)
-                && let Some(slot) = super::super::struct_origin_decl(params, *id)
+            if let Some((id, _)) = sig.owner_origin_binder(*index)
+                && let Some(slot) = super::super::struct_origin_decl(params, id)
                 && let Some((actual, lent)) = self.reference_argument(expression)
             {
-                if let Some(supplied) = explicit.find(*id)
+                if let Some(supplied) = explicit.find(id)
                     && !explicit.admits(&actual, &supplied.origin)
                 {
                     return Err(TypeError::TypeMismatch {
@@ -978,7 +972,7 @@ impl Checker<'_> {
                         context: context(),
                     });
                 }
-                bindings.bind_origin(*id, &actual, || {
+                bindings.bind_origin(id, &actual, || {
                     conflicting_binding(struct_name, slot.name())
                 })?;
                 // A `Pointer`'s place origin folds with a decided `mut`
@@ -997,9 +991,9 @@ impl Checker<'_> {
                     concrete => concrete,
                 };
                 if let Some(lent) = lent
-                    && bindings.binders.binds(*id)
+                    && bindings.binders.binds(id)
                 {
-                    bindings.references.entry(*id).or_insert(lent);
+                    bindings.references.entry(id).or_insert(lent);
                 }
             }
         }

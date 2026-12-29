@@ -479,7 +479,7 @@ impl Checker<'_> {
                     sname,
                     method,
                     bracket,
-                    (&sig.signature_types().arguments, sig),
+                    (&sig.param_handles(self.ctx), sig),
                 )
             }) {
                 if single_candidate {
@@ -490,7 +490,7 @@ impl Checker<'_> {
             let instantiated = match self.instantiate_method_generics(
                 &format!("{sname}.{method}"),
                 sig,
-                &sig.param_handles(),
+                &sig.param_handles(self.ctx),
                 sig.variadic.as_ref().map(TableType::handle),
                 sig.kw_variadic.as_ref().map(TableType::handle),
                 param_args,
@@ -510,7 +510,7 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let declared_ret = instantiated.bound_result(self, sig.ret.handle());
+            let declared_ret = instantiated.bound_result(self, sig.result_handle(self.ctx));
             let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
@@ -589,7 +589,7 @@ impl Checker<'_> {
                     },
                     self_ref: None,
                     declared_self_ref: None,
-                    ref_params: sig.ref_params.clone(),
+                    ref_params: sig.contracts().params,
                     ref_return,
                     param_types: params,
                     param_decls: sig.declared.clone(),
@@ -600,7 +600,7 @@ impl Checker<'_> {
                     view_return_interior: Vec::new(),
                     view_return: Vec::new(),
                     declared_return: None,
-                    declared_params: sig.param_handles(),
+                    declared_params: sig.param_handles(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,

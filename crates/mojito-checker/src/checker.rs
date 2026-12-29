@@ -1951,7 +1951,7 @@ impl<'c> Checker<'c> {
         decls: &[ParamDecl],
         params: &[&FnParam],
     ) -> Result<mojito_types::origin::RefSig, TypeError> {
-        use mojito_types::origin::{Mutability, RefSig, SigMutability, SigOrigin};
+        use mojito_types::origin::{Mutability, RefSig, SigOrigin};
 
         if let Ok(signature) = lower_ref_sig(spec, decls, params, 0, self) {
             return Ok(signature);
@@ -2000,14 +2000,14 @@ impl<'c> Checker<'c> {
             _ => SigOrigin::union(members),
         };
         let mutability = if bound_mutability.is_empty() {
-            SigMutability::Infer
+            Mutability::unsolved()
         } else if bound_mutability
             .iter()
             .all(|mutability| *mutability == Mutability::Immutable)
         {
-            SigMutability::Immutable
+            Mutability::Immutable
         } else {
-            SigMutability::Mutable
+            Mutability::Mutable
         };
         Ok(RefSig {
             origin,
@@ -2031,7 +2031,7 @@ impl<'c> Checker<'c> {
                     Some(spec) => self.lower_callable_ref_sig(spec, decls, params).map(Some),
                     None => Ok(Some(mojito_types::origin::RefSig {
                         origin: mojito_types::origin::SigOrigin::Infer,
-                        mutability: mojito_types::origin::SigMutability::Infer,
+                        mutability: mojito_types::origin::Mutability::unsolved(),
                         address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                     })),
                 }
@@ -3011,13 +3011,11 @@ impl<'c> Checker<'c> {
                     sig,
                     self.held_self_instance(name).as_ref(),
                 );
-                let source_borrow = sig
-                    .ref_params
-                    .first()
+                let source_borrow = (sig.contracts().params.first())
                     .and_then(|signature| signature.as_ref())
                     .map(|signature| {
                         lent_mutable.unwrap_or(
-                            signature.mutability == mojito_types::origin::SigMutability::Mutable,
+                            signature.mutability == mojito_types::origin::Mutability::Mutable,
                         )
                     });
                 let consumes_source = matches!(
@@ -3030,11 +3028,8 @@ impl<'c> Checker<'c> {
                 let error = sig
                     .raises
                     .then(|| self.raised_type(sig.error.as_ref().map(TableType::handle)));
-                let declared_by_address = sig.params.first().map(|declared| {
-                    self.declared_by_address(
-                        sig.conventions.first().copied().flatten(),
-                        declared.handle(),
-                    )
+                let declared_by_address = sig.param_handles(self.ctx).first().map(|declared| {
+                    self.declared_by_address(sig.conventions.first().copied().flatten(), *declared)
                 });
                 Ok(Some(SelectedConversion {
                     target,
@@ -3049,9 +3044,8 @@ impl<'c> Checker<'c> {
                     own_origins: own_origins.clone(),
                     constructed: *constructed,
                     borrowed_origin: source_borrow
-                        .and_then(|_| sig.origin_binders.first())
-                        .and_then(Option::as_ref)
-                        .map(|(id, _)| *id)
+                        .and_then(|_| sig.owner_origin_binder(0))
+                        .map(|(id, _)| id)
                         .filter(|id| struct_origin_decl(info.params.decls(), *id).is_some()),
                     materialization: None,
                 }))
@@ -3764,8 +3758,12 @@ struct MethodSig {
     declared: TableParams,
     availability: Vec<GenericConstraint>,
     has_self: bool,
-    /// Regular parameters only; variadic element type is stored separately.
-    params: Vec<TableType>,
+    /// The type of each regular argument, as upstream's signature types it:
+    /// a `ref` one's is the `!lit.ref<T, o>` over the origin its clause
+    /// names, and a `mut` one's and a memory-only `read` one's is a
+    /// `!lit.ref<T, *[0,k]>` over its implicit origin. The collectors' types
+    /// are stored separately. [`Self::values`] reads each `T`.
+    arguments: Vec<TableType>,
     names: Vec<String>,
     required: Vec<bool>,
     /// Per regular parameter, its declared default attribute. A conforming
@@ -3789,7 +3787,15 @@ struct MethodSig {
     positional_only: Option<usize>,
     keyword_only: Option<usize>,
     conventions: Vec<Option<ArgConvention>>,
-    ret: TableType,
+    /// The result's type: a `ref` result's is its `!lit.ref<T, o>`.
+    /// [`Self::result_ty`] reads `T`.
+    result: TableType,
+    /// Upstream's `refresult` effect: whether a `ref` clause makes `result` a
+    /// `!lit.ref`.
+    returns_reference: bool,
+    /// How many implicit origins the signature declares, upstream's
+    /// `numImplicitOriginDecls`: `*[0,k]` names the `k`-th.
+    implicit_origins: u32,
     raises: bool,
     error: Option<TableType>,
     /// Receiver convention. `None` means plain read-only `self`; explicit
@@ -3809,13 +3815,10 @@ struct MethodSig {
     /// receiver as from any argument, and the receiver must match it
     /// exactly. `None` when the receiver is `Self`.
     custom_self: Option<TableType>,
-    /// The receiver's `ref` contract, as upstream types argument 0: a
-    /// `ref[...] self` clause lowered as a `ref` parameter's, a bare `ref
-    /// self` inferring its origin and mutability in `AddressSpace.generic`.
-    /// `None` for every other convention.
-    self_ref: Option<mojito_types::origin::RefSig>,
-    ref_params: Vec<Option<mojito_types::origin::RefSig>>,
-    ref_return: Option<mojito_types::origin::RefSig>,
+    /// The receiver's `!lit.ref` type over `Self`, as upstream types argument
+    /// 0, when the method takes it by address. `None` for one it takes by
+    /// value, and for an initializer's `out self`.
+    receiver_ref: Option<mojito_types::origin::RefTy>,
     /// The owned-interior tags a struct-typed view return projects on the
     /// receiver's origin (`-> StringSpan[origin_of(self)._get_owned_interior["bytes"]]`
     /// is `["bytes"]`), innermost first. Empty for every other return.
@@ -3824,16 +3827,6 @@ struct MethodSig {
     /// places (`-> P[origin_of(self.xs)]`); see [`ViewReturnOrigin`].
     view_return: Vec<ViewReturnOrigin>,
     implicit: bool,
-    /// Per regular parameter, the enclosing struct's origin binder its `ref`
-    /// clause names (`ref [Self.origin] list`), so a constructor call can
-    /// check an explicitly applied origin against the argument filling that
-    /// slot. `None` for every other parameter.
-    origin_binders: Vec<
-        Option<(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        )>,
-    >,
     /// A synthesized trait default ([`mojito_ast::ast::MethodProvenance::SynthesizedDefault`]):
     /// the elaborator mints no per-instance clone of it.
     synthesized_default: bool,
@@ -3855,13 +3848,59 @@ impl MethodSig {
     /// binders the contract names bound from the `ref` arguments naming it,
     /// the receiver among them ([`origins::bind_ref_binders_with_receiver`]).
     fn call_ref_return(&self) -> Option<mojito_types::origin::RefSig> {
+        let contracts = self.contracts();
         origins::bind_ref_binders_with_receiver(
-            self.self_ref.as_ref(),
-            &self.ref_params,
-            self.ref_return.as_ref(),
+            contracts.receiver.as_ref(),
+            &contracts.params,
+            contracts.result.as_ref(),
             &|_| true,
         )
         .1
+    }
+
+    /// Its `ref` contracts as a call's solve names their origins, by argument
+    /// slot.
+    fn contracts(&self) -> origins::CallableContracts {
+        origins::CallableContracts::of_method(self)
+    }
+
+    /// The `!lit.ref` type of the regular argument at `index` when the method
+    /// takes it by address ([`Ty::argument_reference`]).
+    fn ref_argument(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
+        let convention = self.conventions.get(index).copied().flatten();
+        self.arguments
+            .get(index)?
+            .ty()
+            .argument_reference(convention)
+    }
+
+    /// The `!lit.ref` type of a `ref` result.
+    fn ref_result(&self) -> Option<&mojito_types::origin::RefTy> {
+        match self.result.ty().kind() {
+            mojito_types::types::TyKind::Ref(reference) if self.returns_reference => {
+                Some(reference)
+            }
+            _ => None,
+        }
+    }
+
+    /// The enclosing struct's origin binder the `ref` argument at `index` is
+    /// typed over (`ref [Self.origin] list`), and its mutability: a
+    /// constructor call checks an explicitly applied origin against the
+    /// argument filling that slot.
+    fn owner_origin_binder(
+        &self,
+        index: usize,
+    ) -> Option<(
+        mojito_types::origin::OriginParamId,
+        &mojito_types::origin::Mutability,
+    )> {
+        let reference = self.ref_argument(index)?;
+        let mojito_types::origin::Origin::Param(id) = reference.origin else {
+            return None;
+        };
+        (!origins::declared_origin_binders(self.declared.decls()).any(|own| own == id))
+            .then_some((id, &reference.mutability))
     }
 
     /// The parameters a call binds by position, in declared order
@@ -3871,30 +3910,68 @@ impl MethodSig {
         ParamDecl::argument_view(self.declared.decls())
     }
 
-    /// The type of each regular parameter.
+    /// The type of the value the regular argument at `index` passes: the
+    /// referent of one taken by address.
+    fn value_ty(&self, index: usize) -> &Ty {
+        self.ref_argument(index).map_or_else(
+            || self.arguments[index].ty(),
+            |reference| &reference.referent,
+        )
+    }
+
+    /// [`Self::value_ty`], as the dialects hold it.
+    fn value_handle(&self, ctx: &Context, index: usize) -> AstType {
+        let declared = self.arguments[index].handle();
+        self.ref_argument(index)
+            .and_then(|_| declared.referent(ctx))
+            .unwrap_or(declared)
+    }
+
+    /// [`Self::value_ty`] of every regular argument, in order.
+    fn value_types(&self) -> impl ExactSizeIterator<Item = &Ty> {
+        (0..self.arguments.len()).map(|index| self.value_ty(index))
+    }
+
+    /// [`Self::value_types`], owned.
     fn param_tys(&self) -> Vec<Ty> {
-        self.params.iter().map(|ty| ty.ty().clone()).collect()
+        self.value_types().cloned().collect()
     }
 
-    /// The type of each regular parameter, as the dialects hold it.
-    fn param_handles(&self) -> Vec<AstType> {
-        self.params.iter().map(TableType::handle).collect()
+    /// [`Self::value_types`], as the dialects hold them.
+    fn param_handles(&self, ctx: &Context) -> Vec<AstType> {
+        (0..self.arguments.len())
+            .map(|index| self.value_handle(ctx, index))
+            .collect()
     }
 
-    /// The types the signature spells, by what each types.
-    fn signature_types(&self) -> SignatureTypes {
+    /// The type of the value the method returns: a `ref` result's referent.
+    fn result_ty(&self) -> &Ty {
+        self.ref_result()
+            .map_or_else(|| self.result.ty(), |reference| &reference.referent)
+    }
+
+    /// [`Self::result_ty`], as the dialects hold it.
+    fn result_handle(&self, ctx: &Context) -> AstType {
+        self.ref_result()
+            .and_then(|_| self.result.handle().referent(ctx))
+            .unwrap_or_else(|| self.result.handle())
+    }
+
+    /// The types the signature spells, by the value each types.
+    fn signature_types(&self, ctx: &Context) -> SignatureTypes {
         let handle = |ty: &Option<TableType>| ty.as_ref().map(TableType::handle);
         SignatureTypes {
-            arguments: self.param_handles(),
+            arguments: self.param_handles(ctx),
             collector: handle(&self.variadic),
             keywords: handle(&self.kw_variadic),
             error: handle(&self.error),
-            result: Some(self.ret.handle()),
+            result: Some(self.result_handle(ctx)),
         }
     }
 
-    /// The signature with each type it spells ([`Self::signature_types`]) what
-    /// `rewrite` makes of it.
+    /// The signature with each value type it spells
+    /// ([`Self::signature_types`]) what `rewrite` makes of it, an argument
+    /// taken by address keeping its origin.
     ///
     /// # Errors
     ///
@@ -3904,16 +3981,120 @@ impl MethodSig {
         ctx: &Context,
         mut rewrite: impl FnMut(&Ty) -> Ty,
     ) -> Result<Self, TypeError> {
-        for ty in self
-            .params
-            .iter_mut()
-            .chain([&mut self.ret])
-            .chain(&mut self.variadic)
+        for index in 0..self.arguments.len() {
+            let value = rewrite(self.value_ty(index));
+            self.set_argument_value(ctx, index, value)?;
+        }
+        let result = rewrite(self.result_ty());
+        self.set_result_value(ctx, result)?;
+        for ty in (self.variadic.iter_mut())
             .chain(&mut self.kw_variadic)
             .chain(&mut self.error)
         {
             *ty = table_type(ctx, rewrite(ty.ty()))?;
         }
+        Ok(self)
+    }
+
+    /// Type the value the regular argument at `index` passes as `value`.
+    fn set_argument_value(
+        &mut self,
+        ctx: &Context,
+        index: usize,
+        value: Ty,
+    ) -> Result<(), TypeError> {
+        let declared = self
+            .ref_argument(index)
+            .map(|reference| over(reference, &value));
+        self.arguments[index] = table_type(ctx, declared.unwrap_or(value))?;
+        Ok(())
+    }
+
+    /// Type the value the method returns as `value`.
+    fn set_result_value(&mut self, ctx: &Context, value: Ty) -> Result<(), TypeError> {
+        let declared = self.ref_result().map(|reference| over(reference, &value));
+        self.result = table_type(ctx, declared.unwrap_or(value))?;
+        Ok(())
+    }
+
+    /// The signature with each `!lit.ref` type it holds, its receiver's among
+    /// them, what `rewrite` makes of it.
+    ///
+    /// # Errors
+    ///
+    /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
+    fn with_references(
+        mut self,
+        ctx: &Context,
+        rewrite: impl Fn(&mojito_types::origin::RefTy) -> mojito_types::origin::RefTy,
+    ) -> Result<Self, TypeError> {
+        self.receiver_ref = self.receiver_ref.as_ref().map(&rewrite);
+        for index in 0..self.arguments.len() {
+            if let Some(reference) = self.ref_argument(index).map(&rewrite) {
+                self.arguments[index] = table_type(ctx, Ty::lit_ref(reference))?;
+            }
+        }
+        if let Some(reference) = self.ref_result().map(&rewrite) {
+            self.result = table_type(ctx, Ty::lit_ref(reference))?;
+        }
+        Ok(self)
+    }
+
+    /// The type of argument 0 of a method of `owner`, as upstream's signature
+    /// types it. `None` for a static method's.
+    fn receiver_ty(&self, owner: &Ty) -> Option<Ty> {
+        self.has_self.then(|| {
+            (self.receiver_ref.as_ref())
+                .map_or_else(|| owner.clone(), |reference| over(reference, owner))
+        })
+    }
+
+    /// The `!lit.ref` type of each argument, the receiver's first when the
+    /// method takes one, `None` for one typed by its value.
+    fn addresses(&self) -> impl Iterator<Item = Option<mojito_types::origin::RefTy>> + '_ {
+        (self.has_self.then(|| self.receiver_ref.clone()))
+            .into_iter()
+            .chain((0..self.arguments.len()).map(|index| self.ref_argument(index).cloned()))
+    }
+
+    /// The signature with every type it holds a value's.
+    ///
+    /// # Errors
+    ///
+    /// A type a table cannot hold ([`table_type`]).
+    fn by_value(mut self, ctx: &Context) -> Result<Self, TypeError> {
+        let result = self.result_ty().clone();
+        self.arguments = table_types(ctx, self.param_tys())?;
+        self.result = table_type(ctx, result)?;
+        self.receiver_ref = None;
+        self.returns_reference = false;
+        self.implicit_origins = 0;
+        Ok(self)
+    }
+
+    /// The signature, each of its types a value's, with the arguments it takes
+    /// by address and its `ref` result typed as `references` types them.
+    ///
+    /// # Errors
+    ///
+    /// A type a table cannot hold ([`table_type`]).
+    fn typed_over(
+        mut self,
+        ctx: &Context,
+        references: origins::ReferenceTypes,
+    ) -> Result<Self, TypeError> {
+        let mut addresses = references.arguments.into_iter();
+        self.receiver_ref = self.has_self.then(|| addresses.next()).flatten().flatten();
+        for (argument, address) in self.arguments.iter_mut().zip(addresses) {
+            if let Some(address) = address {
+                *argument = table_type(ctx, Ty::lit_ref(address))?;
+            }
+        }
+        self.returns_reference = references.result.is_some();
+        if let Some(result) = references.result {
+            self.result = table_type(ctx, Ty::lit_ref(result))?;
+        }
+        self.implicit_origins = references.implicit_origins;
         Ok(self)
     }
 
@@ -3924,14 +4105,14 @@ impl MethodSig {
     ///
     /// A type a table cannot hold ([`table_type`]).
     fn intrinsic(ctx: &Context, params: Vec<Ty>, ret: Ty) -> Result<Self, TypeError> {
-        let params: Vec<TableType> = table_types(ctx, params)?;
-        let ret = table_type(ctx, ret)?;
-        let len = params.len();
+        let arguments: Vec<TableType> = table_types(ctx, params)?;
+        let result = table_type(ctx, ret)?;
+        let len = arguments.len();
         Ok(Self {
             declared: table_params(ctx, Vec::new())?,
             availability: Vec::new(),
             has_self: true,
-            params,
+            arguments,
             names: (0..len).map(|i| format!("arg{i}")).collect(),
             required: vec![true; len],
             defaults: vec![None; len],
@@ -3944,25 +4125,32 @@ impl MethodSig {
             positional_only: None,
             keyword_only: None,
             conventions: vec![None; len],
-            ret,
+            result,
+            returns_reference: false,
+            implicit_origins: 0,
             raises: false,
             error: None,
             self_convention: None,
             refined_self: None,
             custom_self: None,
-            self_ref: None,
-            ref_params: vec![None; len],
-            ref_return: None,
+            receiver_ref: None,
             view_return_interior: Vec::new(),
             view_return: Vec::new(),
             implicit: false,
-            origin_binders: vec![None; len],
             synthesized_default: false,
             accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
         })
     }
+}
+
+/// The `!lit.ref` type `reference` is, to `referent`.
+fn over(reference: &mojito_types::origin::RefTy, referent: &Ty) -> Ty {
+    Ty::lit_ref(mojito_types::origin::RefTy {
+        referent: referent.clone(),
+        ..reference.clone()
+    })
 }
 
 /// A regular parameter's declared default, as a checked signature holds it:
@@ -4417,7 +4605,7 @@ fn converts_one_argument(sig: &MethodSig) -> bool {
                 && sig.required[1..].iter().all(|required| !required)
         }
         Some(_) => {
-            sig.params.is_empty()
+            sig.arguments.is_empty()
                 && !matches!(
                     sig.variadic_convention,
                     Some(
@@ -4918,10 +5106,10 @@ struct MethodCallResolution {
     mutates_receiver: bool,
     consumes_receiver: bool,
     lowered_name: Option<String>,
-    /// See [`MethodSig::self_ref`], with the binders the call bound
+    /// See [`origins::CallableContracts::receiver`], with the binders the call bound
     /// substituted.
     self_ref: Option<mojito_types::origin::RefSig>,
-    /// See [`MethodSig::self_ref`], as declared
+    /// See [`origins::CallableContracts::receiver`], as declared
     /// ([`origins::exclusivity::RefContracts`]).
     declared_self_ref: Option<mojito_types::origin::RefSig>,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,

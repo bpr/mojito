@@ -345,7 +345,7 @@ impl Checker<'_> {
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
         let mutable = matches!(
             signature.mutability,
-            mojito_types::origin::SigMutability::Mutable
+            mojito_types::origin::Mutability::Mutable
         );
         self.reference_actual_lending(object, mutable, mojito_types::origin::Mutability::Immutable)
     }
@@ -592,7 +592,7 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
         receiver: Option<&Expr>,
     ) {
-        use mojito_types::origin::{Mutability, Origin, SigMutability};
+        use mojito_types::origin::{Mutability, Origin};
         if contract.is_empty() {
             return;
         }
@@ -635,11 +635,7 @@ impl Checker<'_> {
             if mentions_origin_param_but(&origin, &lent) {
                 continue;
             }
-            let mutability = match sig.mutability {
-                SigMutability::Mutable => Some(Mutability::Mutable),
-                SigMutability::Immutable => Some(Mutability::Immutable),
-                SigMutability::BoolParam(_) | SigMutability::Infer => None,
-            };
+            let mutability = sig.mutability.known().map(Mutability::of);
             // A slot the callee binds over a read parameter or receiver is
             // an `Origin[mut=False]` value, whatever the caller's place
             // allows.
@@ -899,7 +895,7 @@ impl Checker<'_> {
                     .methods
                     .get(method)?
                     .iter()
-                    .find(|signature| signature.ref_return.is_some())?;
+                    .find(|signature| signature.returns_reference)?;
                 let declared = &signature.call_ref_return()?;
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
@@ -1177,7 +1173,7 @@ impl Checker<'_> {
         struct_params: usize,
         collector: Option<&str>,
     ) -> Result<mojito_types::origin::RefSig, TypeError> {
-        use mojito_types::origin::{Origin, OriginParamId, RefSig, SigMutability, SigOrigin};
+        use mojito_types::origin::{Mutability, Origin, OriginParamId, RefSig, SigOrigin};
         let (origins, address_space) = super::sig::split_ref_clause(spec, decls, self)?;
         let (pack, rest): (Vec<&Expr>, Vec<&Expr>) = origins.iter().partition(|member| {
             collector.is_some_and(|collector| super::sig::names_pack_origin(member, collector))
@@ -1198,7 +1194,7 @@ impl Checker<'_> {
             };
             return Ok(RefSig {
                 origin,
-                mutability: SigMutability::Immutable,
+                mutability: Mutability::Immutable,
                 address_space,
             });
         }

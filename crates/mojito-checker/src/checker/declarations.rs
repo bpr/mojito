@@ -488,17 +488,17 @@ pub(in crate::checker) fn no_constructor_match(name: &str) -> TypeError {
     constructor_miss(name, OverloadSelect::NoMatch, None, None)
 }
 
-/// The `ref` clause of `sig`'s first parameter and the own origin binder it
+/// The `ref` contract of `sig`'s first parameter and the own origin binder it
 /// names (`ref[o] x` of `__init__[o: Origin](out self, ref[o] x: Int)`),
 /// when it names one: the source of a conversion through `sig` lends that
 /// binder its place.
 pub(super) fn own_reference_binder(
     sig: &MethodSig,
 ) -> Option<(
-    &mojito_types::origin::RefSig,
+    mojito_types::origin::RefSig,
     mojito_types::origin::OriginParamId,
 )> {
-    let signature = sig.ref_params.first()?.as_ref()?;
+    let signature = sig.contracts().params.into_iter().next()??;
     match signature.origin {
         mojito_types::origin::SigOrigin::Bound(mojito_types::origin::Origin::Param(id))
             if super::origins::declared_origin_binders(sig.declared.decls())
@@ -720,7 +720,8 @@ impl Checker<'_> {
             availability,
             declared: self.table_params(decls)?,
             has_self: method.has_self,
-            params: self.table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
+            arguments: self
+                .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
             names: regular.iter().map(|(_, p)| p.name.clone()).collect(),
             required: required_mask(
                 &regular.iter().map(|(_, p)| *p).collect::<Vec<_>>(),
@@ -744,7 +745,9 @@ impl Checker<'_> {
             positional_only: regular_marker_index(&method.params, method.positional_only),
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, p)| p.convention).collect(),
-            ret,
+            result: ret,
+            returns_reference: false,
+            implicit_origins: 0,
             raises: error
                 .as_ref()
                 .is_some_and(|ty| !self.is_never(self.asked(ty))),
@@ -752,25 +755,7 @@ impl Checker<'_> {
             self_convention: method.self_convention,
             refined_self: self.refined_receiver(method)?,
             custom_self: self.custom_receiver(method)?,
-            ref_params: lower_ref_param_sigs(
-                &self.enclosing_param_decls,
-                &regular_params,
-                self.enclosing_struct_type_params.get(),
-                self,
-            )?,
-            ref_return: method
-                .ret_reference
-                .as_ref()
-                .map(|origin| {
-                    self.lower_ref_sig_resolved(
-                        origin,
-                        &self.enclosing_param_decls,
-                        &regular_params,
-                        self.enclosing_struct_type_params.get(),
-                        super::origins::pack_collector(&method.params),
-                    )
-                })
-                .transpose()?,
+            receiver_ref: None,
             view_return_interior: view_return_interior_tags(
                 value_result(method.ret.as_ref(), method.ret_reference.as_ref()),
                 self,
@@ -787,12 +772,6 @@ impl Checker<'_> {
                 .decorators
                 .iter()
                 .any(|decorator| decorator.path.len() == 1 && decorator.path[0] == "implicit"),
-            // Populated by struct signature registration, which has the
-            // enclosing struct's resolved field types in hand.
-            origin_binders: regular_params
-                .iter()
-                .map(|param| self.reference_parameter_struct_binder(param.origin.as_deref()))
-                .collect(),
             synthesized_default: matches!(
                 method.provenance,
                 mojito_ast::ast::MethodProvenance::SynthesizedDefault(_)
@@ -800,15 +779,41 @@ impl Checker<'_> {
             accesses,
             overload: None,
             generated: false,
-            self_ref,
         };
         super::origins::check_member_view_return(
             self.ctx,
             &sig.view_return,
-            sig.ret.handle(),
+            sig.result.handle(),
             true,
         )?;
-        Ok(sig)
+        let contracts = CallableContracts {
+            receiver: self_ref,
+            params: lower_ref_param_sigs(
+                &self.enclosing_param_decls,
+                &regular_params,
+                self.enclosing_struct_type_params.get(),
+                self,
+            )?,
+            result: method
+                .ret_reference
+                .as_ref()
+                .map(|origin| {
+                    self.lower_ref_sig_resolved(
+                        origin,
+                        &self.enclosing_param_decls,
+                        &regular_params,
+                        self.enclosing_struct_type_params.get(),
+                        super::origins::pack_collector(&method.params),
+                    )
+                })
+                .transpose()?,
+        };
+        let binders: Vec<_> = regular_params
+            .iter()
+            .map(|param| self.reference_parameter_struct_binder(param.origin.as_deref()))
+            .collect();
+        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
+        self.with_reference_types(sig, &contracts, &binders, &self_ty)
     }
 
     /// The refined result type an initializer's `out self` annotation
@@ -3000,7 +3005,7 @@ impl Checker<'_> {
             };
             arguments.push((
                 source,
-                signature.mutability == mojito_types::origin::SigMutability::Mutable,
+                signature.mutability == mojito_types::origin::Mutability::Mutable,
             ));
         }
         if !arguments.is_empty() {
@@ -3082,7 +3087,7 @@ impl Checker<'_> {
         let (effective, _) = self.solve_call_origins(
             binding.slots,
             binding.conventions,
-            (binding.ref_params, None),
+            (&binding.ref_params, None),
             args,
             kwargs,
             super::origins::CalleeArguments {
@@ -3100,7 +3105,7 @@ impl Checker<'_> {
                 parameter_names: exclusivity.parameter_names,
                 declared: &exclusivity.declared,
                 bound: &exclusivity.bound,
-                references: RefContracts::of_parameters(binding.ref_params),
+                references: RefContracts::of_parameters(&binding.ref_params),
                 accesses: std::borrow::Cow::Borrowed(&exclusivity.accesses),
                 collected: Some(&exclusivity.gathered),
                 initializer: true,
@@ -3129,7 +3134,7 @@ impl Checker<'_> {
             kwargs,
             None,
         );
-        self.record_constructor_reference_borrows(span, binding.ref_params, binding.slots);
+        self.record_constructor_reference_borrows(span, &binding.ref_params, binding.slots);
         if let Some(constructed) = constructed {
             self.record_construction_contract(span, binding, &effective, constructed, args)?;
         }
@@ -3704,6 +3709,7 @@ impl Checker<'_> {
         patterns: &[AstType],
         actuals: &[AstType],
     ) -> Result<(Vec<AstType>, Vec<AstType>), TypeError> {
+        let contracts = sig.contracts();
         patterns
             .iter()
             .zip(actuals)
@@ -3714,7 +3720,7 @@ impl Checker<'_> {
                     return Ok(pair);
                 };
                 let (pattern, actual) = self.reference_solve_pair(
-                    sig.ref_params.get(*index).and_then(Option::as_ref),
+                    contracts.params.get(*index).and_then(Option::as_ref),
                     pair,
                     expression,
                     sig.declared.decls(),
@@ -3756,14 +3762,15 @@ impl Checker<'_> {
         (struct_subst, struct_values): (&SolvedTypes, &mojito_types::param_expr::ParamBindings),
         (source, argument): (AstType, Option<&Expr>),
     ) -> Option<(AstType, Vec<TyArg>, Option<ConstructorOriginBindings>)> {
-        let collected = sig.params.is_empty() && sig.variadic.is_some();
-        let parameter = match (sig.params.first(), &sig.variadic) {
-            (None, Some(element)) => element,
-            (parameter, _) => parameter?,
+        let collected = sig.arguments.is_empty() && sig.variadic.is_some();
+        let parameter = if collected {
+            sig.variadic.as_ref().map(TableType::handle)?
+        } else {
+            *sig.param_handles(self.ctx).first()?
         };
         let pattern = resolve_values(
             &self.seam,
-            self.resolve_assoc_ty(struct_subst.rebound_type(self.ctx, parameter.handle())),
+            self.resolve_assoc_ty(struct_subst.rebound_type(self.ctx, parameter)),
             struct_values,
         )
         .ok()?;
@@ -3776,17 +3783,14 @@ impl Checker<'_> {
         };
         let pair = (pattern, source);
         let solved = match (own_reference_binder(sig), argument) {
-            (Some(_), Some(argument)) => self.reference_solve_pair(
-                sig.ref_params.first().and_then(Option::as_ref),
-                pair,
-                argument,
-                sig.declared.decls(),
-            ),
+            (Some((signature, _)), Some(argument)) => {
+                self.reference_solve_pair(Some(&signature), pair, argument, sig.declared.decls())
+            }
             (Some((signature, id)), None) => {
-                let mutable = signature.mutability == mojito_types::origin::SigMutability::Mutable;
+                let mutable = signature.mutability == mojito_types::origin::Mutability::Mutable;
                 super::call_inference::lent_reference_solve_pair(
                     &self.seam,
-                    (signature, sig.declared.decls()),
+                    (&signature, sig.declared.decls()),
                     id,
                     pair,
                     (
@@ -4068,7 +4072,7 @@ impl Checker<'_> {
                     }) = self.instantiate_method_generics(
                         &format!("{name}.__init__"),
                         sig,
-                        &sig.param_handles(),
+                        &sig.param_handles(self.ctx),
                         sig.variadic.as_ref().map(TableType::handle),
                         sig.kw_variadic.as_ref().map(TableType::handle),
                         &own_args,
@@ -4102,13 +4106,13 @@ impl Checker<'_> {
                         .is_some()
                     {
                         let Ok(patterns) = sig
-                            .params
-                            .iter()
+                            .param_handles(self.ctx)
+                            .into_iter()
                             .map(|declared| {
                                 self.instantiated_ty(
                                     sig,
                                     (&method_arguments, &subst, &values),
-                                    declared.handle(),
+                                    declared,
                                 )
                             })
                             .collect::<Result<Vec<_>, _>>()
@@ -4205,7 +4209,7 @@ impl Checker<'_> {
                             )),
                             self_ref: None,
                             declared_self_ref: None,
-                            ref_params: sig.ref_params.clone(),
+                            ref_params: sig.contracts().params,
                             ref_return: None,
                             param_types: params,
                             param_decls: sig.declared.clone(),
@@ -4217,7 +4221,7 @@ impl Checker<'_> {
                             view_return_interior: sig.view_return_interior.clone(),
                             view_return: Vec::new(),
                             declared_return: None,
-                            declared_params: sig.param_handles(),
+                            declared_params: sig.param_handles(self.ctx),
                             accesses: bind_access_contract(&sig.accesses, &|id| {
                                 origin_bindings.bound.origins.get(&id).cloned()
                             }),
@@ -4267,7 +4271,7 @@ impl Checker<'_> {
                         &ConstructorBinding {
                             slots: &selected.slots,
                             conventions: &selected.conventions,
-                            ref_params: &selected.ref_params,
+                            ref_params: std::borrow::Cow::Borrowed(&selected.ref_params),
                             collected: selected.gathered_arguments(),
                             raises: selected.raises,
                             error: selected.error,
@@ -4337,7 +4341,7 @@ impl Checker<'_> {
                 && kwargs.is_empty()
                 && sigs[0].variadic.is_none()
                 && sigs[0].refined_self.is_none()
-                && args.len() <= sigs[0].params.len()
+                && args.len() <= sigs[0].arguments.len()
             {
                 let sig = &sigs[0];
                 let params = sig.param_tys();
@@ -4617,11 +4621,11 @@ impl Checker<'_> {
                         ArgSlot::Keyword(position) => &kwargs[*position].value,
                         ArgSlot::Default => continue,
                     };
-                    bound_slots.push((index, expression, sig.params[index].ty()));
+                    bound_slots.push((index, expression, sig.value_ty(index)));
                     bound_names.push(sig.names[index].clone());
                     bound.push((
                         expression,
-                        sig.params[index].ty().clone(),
+                        sig.value_ty(index).clone(),
                         sig.conventions.get(index).copied().flatten(),
                     ));
                 }
@@ -5126,10 +5130,10 @@ impl Checker<'_> {
                     .enumerate()
                     .map(|(index, slot)| {
                         if matches!(slot, ArgSlot::Default) {
-                            return sig.params[index].handle();
+                            return sig.value_handle(self.ctx, index);
                         }
                         packed += 1;
-                        expected_at(packed - 1).unwrap_or_else(|| sig.params[index].handle())
+                        expected_at(packed - 1).unwrap_or_else(|| sig.value_handle(self.ctx, index))
                     })
                     .collect();
                 let gathered = overflow
@@ -5146,9 +5150,9 @@ impl Checker<'_> {
                     callee: self.spelled_type(constructed),
                     parameter_names: &sig.names,
                     declared: sig
-                        .params
-                        .iter()
-                        .map(|parameter| pointer_origins.bind(&self.seam, parameter.handle()))
+                        .param_handles(self.ctx)
+                        .into_iter()
+                        .map(|parameter| pointer_origins.bind(&self.seam, parameter))
                         .collect(),
                     bound,
                     accesses: bind_access_contract(&sig.accesses, &|id| {
@@ -5190,7 +5194,7 @@ impl Checker<'_> {
                     .methods
                     .get("__init__")
                     .and_then(|sigs| sigs.first())
-                    .map_or(0, |sig| sig.params.len()),
+                    .map_or(0, |sig| sig.arguments.len()),
                 got: args.len(),
             });
         }
@@ -6379,7 +6383,7 @@ impl Checker<'_> {
         ),
     ) -> Result<AstType, TypeError> {
         let sigs = info.methods.get("__copyinit__");
-        let sig = sigs.and_then(|sigs| sigs.iter().find(|sig| sig.params.len() == 1));
+        let sig = sigs.and_then(|sigs| sigs.iter().find(|sig| sig.arguments.len() == 1));
         if sig.is_none() {
             if !info
                 .conforms
@@ -6590,7 +6594,7 @@ impl Checker<'_> {
             };
         let names_origin_binder = |parameter: AstType| names_binder(parameter, &struct_binder);
         if !patterns.iter().copied().any(names_origin_binder)
-            && sig.origin_binders.iter().flatten().count() == 0
+            && (0..sig.arguments.len()).all(|index| sig.owner_origin_binder(index).is_none())
         {
             let mut bindings = ConstructorOriginBindings::default();
             return Ok(self
@@ -6618,8 +6622,7 @@ impl Checker<'_> {
         let mut arg_tys = Vec::new();
         for (index, slot) in matched.slots.iter().enumerate() {
             let Some(_) = patterns.get(index).copied().filter(|&parameter| {
-                names_origin_binder(parameter)
-                    || matches!(sig.origin_binders.get(index), Some(Some(_)))
+                names_origin_binder(parameter) || sig.owner_origin_binder(index).is_some()
             }) else {
                 continue;
             };
@@ -8273,7 +8276,7 @@ struct GenericConstructorMatch {
 struct ConstructorBinding<'a> {
     slots: &'a [ArgSlot],
     conventions: &'a [Option<ArgConvention>],
-    ref_params: &'a [Option<mojito_types::origin::RefSig>],
+    ref_params: std::borrow::Cow<'a, [Option<mojito_types::origin::RefSig>]>,
     /// The positions the `*args` collector gathers.
     collected: Gathered<'a>,
     raises: bool,
@@ -8294,7 +8297,7 @@ impl<'a> ConstructorBinding<'a> {
         Self {
             slots,
             conventions: &sig.conventions,
-            ref_params: &sig.ref_params,
+            ref_params: std::borrow::Cow::Owned(sig.contracts().params),
             collected,
             raises: sig.raises,
             error: sig.error.as_ref().map(TableType::handle),
@@ -8314,7 +8317,7 @@ impl<'a> ConstructorBinding<'a> {
         Self {
             slots,
             conventions,
-            ref_params: &[],
+            ref_params: std::borrow::Cow::Borrowed(&[]),
             collected: Gathered::NONE,
             raises: false,
             error: None,

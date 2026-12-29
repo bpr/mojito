@@ -23,15 +23,14 @@ use mojito_types::types::{FuncGeneratorTy, FuncTy};
 /// bare type parameter (`CallableOverloadMatch::simd_erasures`).
 /// A typed call: its result, overload rank, raised error, bool origin
 /// bindings, SIMD erasures, and what each of its bracket arguments bound to.
-/// A checked call: its result, overload score, error type, the `Bool`
-/// binders its origins bound, its SIMD erasures, the attributes its bracket
-/// bound over the callee's declared list, and the callee with what the
-/// bracket bound substituted into its signature.
+/// A checked call: its result, overload score, error type, its SIMD
+/// erasures, the attributes its bracket bound over the callee's declared
+/// list, and the callee with what the bracket bound substituted into its
+/// signature.
 type InferredCall = (
     AstType,
     usize,
     Option<AstType>,
-    HashMap<usize, bool>,
     usize,
     DeclaredAttributes,
     AstType,
@@ -373,7 +372,7 @@ impl Checker<'_> {
             call.args,
             call.kwargs,
         ) {
-            Ok((ret, score, error, _, simd_erasures, ..)) => {
+            Ok((ret, score, error, simd_erasures, ..)) => {
                 let Some(target) = callable_lowered_name(call.name, &declared) else {
                     return CandidateOutcome::Rejected;
                 };
@@ -537,7 +536,7 @@ impl Checker<'_> {
             self.traits
                 .get(bound.as_str())
                 .and_then(|info| info.methods.get("__init__"))
-                .is_some_and(|inits| inits.iter().any(|init| !init.params.is_empty()))
+                .is_some_and(|inits| inits.iter().any(|init| !init.arguments.is_empty()))
         }) {
             return Err(TypeError::Unsupported(format!(
                 "constructing type parameter '{name}' through the `__init__` requirement \
@@ -1211,7 +1210,7 @@ impl Checker<'_> {
         }
         self.reject_trait_callable_call(ty)?;
         self.record_callable_defaults(&span, ty)?;
-        let (ret, _, error, _, _, attributes, ty) = self.infer_callable_ty(
+        let (ret, _, error, _, attributes, ty) = self.infer_callable_ty(
             &span,
             name,
             ty,
@@ -1620,6 +1619,7 @@ impl Checker<'_> {
         let super::origins::CallableContracts {
             params: ref_params,
             result: ref_return,
+            ..
         } = super::origins::CallableContracts::of(func, &[]);
         let params: Vec<Ty> = func.value_types().cloned().collect();
         let ret = func.result_ty().clone();
@@ -1758,8 +1758,8 @@ impl Checker<'_> {
         // Borrow check (mutable-XOR-shared), root-sensitive: within one call a
         // variable borrowed exclusively (`mut`/`ref`) or moved (`^`) may not be
         // borrowed again — mutably, shared, or moved.
-        let (effective_conventions, return_ref, bool_bindings) = self
-            .solve_call_origins_with_bool_bindings(
+        let (effective_conventions, return_ref) = self
+            .solve_open_call_origins(
                 &slots,
                 &conventions,
                 (
@@ -1851,7 +1851,6 @@ impl Checker<'_> {
                 )
                 .rank(),
             self.optional_handle(error.as_ref())?,
-            bool_bindings,
             0,
             DeclaredAttributes::default(),
             ty,
@@ -2098,8 +2097,8 @@ impl Checker<'_> {
             &|ty: &Ty| resolve(ty).unwrap_or_else(|_| ty.clone()),
             &|index| super::origins::declared_projection_operand(binders, &declared, index),
         );
-        let (effective_conventions, return_ref, bool_bindings) = self
-            .solve_call_origins_with_bool_bindings(
+        let (effective_conventions, return_ref) = self
+            .solve_open_call_origins(
                 &slots,
                 conventions,
                 (
@@ -2180,7 +2179,6 @@ impl Checker<'_> {
                 )
                 .rank(),
             self.optional_handle(error.as_ref())?,
-            bool_bindings,
             simd_erasures,
             attributes,
             generic,
@@ -2235,7 +2233,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Ty {
-        use mojito_types::origin::{Origin, SigMutability};
+        use mojito_types::origin::{Mutability, Origin};
         let ctx = self.ctx;
         let Ok(handle) = self.seam.handle(ret) else {
             return ret.clone();
@@ -2294,7 +2292,7 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let origin = if sig.mutability == SigMutability::Immutable {
+            let origin = if sig.mutability == Mutability::Immutable {
                 Origin::immutable(origin)
             } else {
                 origin
@@ -3585,9 +3583,9 @@ pub(super) fn lent_reference_solve_pair(
     ),
     address_space: &mojito_types::types::AddressSpaceSlot,
 ) -> Result<(AstType, AstType), TypeError> {
-    use mojito_types::origin::{Mutability, Origin, SigMutability};
+    use mojito_types::origin::{Mutability, Origin};
     let declared = match signature.mutability {
-        SigMutability::BoolParam(_) => {
+        Mutability::Param(_) => {
             ParamDecl::origin_mutability(decls, id).unwrap_or(Mutability::Immutable)
         }
         _ => Mutability::Immutable,
@@ -3831,16 +3829,8 @@ fn bracket_argument_slots(
 /// callable bound or a struct's `__call__` contract keeps the callee it
 /// named.
 fn with_callee(call: InferredCall, callee: AstType) -> InferredCall {
-    let (ret, score, error, bool_bindings, simd_erasures, attributes, _) = call;
-    (
-        ret,
-        score,
-        error,
-        bool_bindings,
-        simd_erasures,
-        attributes,
-        callee,
-    )
+    let (ret, score, error, simd_erasures, attributes, _) = call;
+    (ret, score, error, simd_erasures, attributes, callee)
 }
 
 /// Record, as the attribute of each `_` a call's bracket `param_args`

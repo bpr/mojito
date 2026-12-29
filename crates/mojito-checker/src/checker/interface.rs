@@ -731,19 +731,10 @@ struct MethodResidue {
     variadic_name: Option<String>,
     refined_self: Option<TableType>,
     custom_self: Option<TableType>,
-    self_ref: Option<mojito_types::origin::RefSig>,
-    ref_params: Vec<Option<mojito_types::origin::RefSig>>,
-    ref_return: Option<mojito_types::origin::RefSig>,
     view_return_interior: Vec<String>,
     view_return: Vec<ViewReturnOrigin>,
     default_solves: Vec<Option<TableType>>,
     implicit: bool,
-    origin_binders: Vec<
-        Option<(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        )>,
-    >,
     synthesized_default: bool,
     accesses: mojito_types::origin::AccessContract,
     generated: bool,
@@ -1570,7 +1561,7 @@ fn method_projection_differs(
         ),
         (
             "parameter types",
-            same_types(&sig.params, &declaration.value_types()),
+            same_types(&sig.arguments, &declaration.param_types),
         ),
         ("parameter names", sig.names == declaration.param_names),
         ("required", sig.required == declaration.required),
@@ -1609,7 +1600,16 @@ fn method_projection_differs(
         ),
         (
             "return",
-            same_bytes(sig.ret.ty(), &checked_result(method, declaration)),
+            same_bytes(sig.result.ty(), &checked_result(method, declaration))
+                && sig.returns_reference == declaration.returns_reference,
+        ),
+        (
+            "implicit origins",
+            sig.implicit_origins == declaration.implicit_origins,
+        ),
+        (
+            "receiver type",
+            sig.receiver_ref == checked_receiver_ref(declaration),
         ),
         ("raises", sig.raises == declaration.raises),
         ("error", same_types(&sig.error, &declaration.error_ty)),
@@ -1635,8 +1635,17 @@ fn checked_result(method: &str, declaration: &FunctionDeclaration) -> Ty {
     if out_self_result(method, declaration) {
         Ty::none()
     } else {
-        declaration.result_ty().clone()
+        declaration.ret_ty.clone()
     }
+}
+
+/// The `!lit.ref` type over `Self` the check gives the receiver of the method
+/// whose lowered declaration is `declaration`, when it takes one by address.
+fn checked_receiver_ref(declaration: &FunctionDeclaration) -> Option<mojito_types::origin::RefTy> {
+    (declaration.receiver_ref.as_ref()).map(|reference| mojito_types::origin::RefTy {
+        referent: Ty::self_type(),
+        ..reference.clone()
+    })
 }
 
 /// The receiver convention the check gives `method`, whose lowered
@@ -1723,14 +1732,10 @@ impl MethodResidue {
             variadic_name: sig.variadic_name.clone(),
             refined_self: sig.refined_self.clone(),
             custom_self: sig.custom_self.clone(),
-            self_ref: sig.self_ref.clone(),
-            ref_params: sig.ref_params.clone(),
-            ref_return: sig.ref_return.clone(),
             view_return_interior: sig.view_return_interior.clone(),
             view_return: sig.view_return.clone(),
             default_solves: sig.default_solves.clone(),
             implicit: sig.implicit,
-            origin_binders: sig.origin_binders.clone(),
             synthesized_default: sig.synthesized_default,
             accesses: sig.accesses.clone(),
             generated: sig.generated,
@@ -1762,8 +1767,8 @@ impl MethodResidue {
             )?,
             availability: declaration.availability.clone(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
-            params: declaration
-                .value_types()
+            arguments: declaration
+                .param_types
                 .iter()
                 .map(ty)
                 .collect::<Result<_, _>>()?,
@@ -1782,20 +1787,19 @@ impl MethodResidue {
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
-            ret: ty(&checked_result(method, declaration))?,
+            result: ty(&checked_result(method, declaration))?,
+            returns_reference: declaration.returns_reference,
+            implicit_origins: declaration.implicit_origins,
             raises: declaration.raises,
             error: declaration.error_ty.as_ref().map(ty).transpose()?,
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
-            self_ref: self.self_ref,
-            ref_params: self.ref_params,
-            ref_return: self.ref_return,
+            receiver_ref: checked_receiver_ref(declaration),
             view_return_interior: self.view_return_interior,
             view_return: self.view_return,
             default_solves: self.default_solves,
             implicit: self.implicit,
-            origin_binders: self.origin_binders,
             synthesized_default: self.synthesized_default,
             accesses: self.accesses,
             overload: qualifier.map(str::to_string),
@@ -2113,14 +2117,10 @@ mod tests {
             variadic_name: None,
             refined_self: None,
             custom_self: None,
-            self_ref: None,
-            ref_params: Vec::new(),
-            ref_return: None,
             view_return_interior: Vec::new(),
             view_return: Vec::new(),
             default_solves: Vec::new(),
             implicit: false,
-            origin_binders: Vec::new(),
             synthesized_default: false,
             accesses: mojito_types::origin::AccessContract::default(),
             generated: false,
@@ -2256,6 +2256,68 @@ mod tests {
             .join(&ctx, &[(Table::Structs, "S")], &lowered)
             .expect("joins");
         assert_eq!(qualifiers(&decoded), expected);
+    }
+
+    #[test]
+    fn a_method_reads_its_reference_contracts_from_its_declared_types() {
+        use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigOrigin};
+        use mojito_types::types::AddressSpaceSlot;
+        let ctx = Context::new();
+        // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
+        let over = |referent: Ty, origin: Origin, mutability: Mutability| RefTy {
+            referent,
+            origin,
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        };
+        let implicit = |index| Origin::Implicit { depth: 0, index };
+        let owner = Origin::Param(mojito_types::origin::OriginParamId(0));
+        let function = FunctionDeclaration {
+            param_names: vec!["x".to_string(), "y".to_string()],
+            param_types: vec![
+                Ty::lit_ref(RefTy::implicit(Ty::float64(), 1, Mutability::Immutable)),
+                Ty::lit_ref(over(Ty::int(), owner.clone(), Mutability::Mutable)),
+            ],
+            param_conventions: vec![None, Some(ArgConvention::Ref)],
+            receiver_convention: Some(ArgConvention::Mut),
+            receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
+            ret_ty: Ty::lit_ref(over(
+                Ty::int(),
+                Origin::union([implicit(0), implicit(1)]),
+                Mutability::Immutable,
+            )),
+            returns_reference: true,
+            implicit_origins: 2,
+            ..method_function("S.f")
+        };
+        let sig = method_sig(&ctx, "f", None, &function);
+        assert_eq!(sig.param_tys(), [Ty::float64(), Ty::int()]);
+        assert_eq!(sig.result_ty(), &Ty::int());
+        assert_eq!(
+            sig.owner_origin_binder(1),
+            Some((mojito_types::origin::OriginParamId(0), &Mutability::Mutable))
+        );
+        let contracts = sig.contracts();
+        assert_eq!(contracts.receiver, None);
+        let contract = |origin, mutability| RefSig {
+            origin,
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        };
+        assert_eq!(
+            contracts.params,
+            [
+                None,
+                Some(contract(SigOrigin::Bound(owner), Mutability::Mutable))
+            ]
+        );
+        assert_eq!(
+            contracts.result,
+            Some(contract(
+                SigOrigin::union([SigOrigin::Self_, SigOrigin::Param(0)]),
+                Mutability::Immutable
+            ))
+        );
     }
 
     #[test]

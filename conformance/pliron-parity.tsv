@@ -1949,6 +1949,7 @@ assets/ok/trait_value_member_comptime_position.mojo	main	exe-differential	saniti
 assets/ok/trait_value_member_through_type_param.mojo	main	exe-differential	sanitized
 assets/ok/trait_valued_parameter.mojo	main	exe-differential	sanitized
 assets/ok/trait_witness_renames_parameter.mojo	main	exe-differential	sanitized
+assets/ok/trait_witness_view_result_past_struct_origin.mojo	main	exe-differential	sanitized
 assets/ok/traits.mojo	main	exe-differential	sanitized
 assets/ok/transfer_after_closing_paren.mojo	main	exe-differential	sanitized
 assets/ok/transfer_into_owned_argument.mojo	main	exe-differential	sanitized

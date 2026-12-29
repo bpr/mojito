@@ -1315,7 +1315,7 @@ package's checked syntax.
 | W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
 | W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14b |
-| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
+| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R3764 and R3765 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
 | W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14e |

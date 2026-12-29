@@ -59,7 +59,7 @@ impl Checker<'_> {
         decls: &[ParamDecl],
         params: &[&FnParam],
     ) -> Result<Option<mojito_types::origin::RefSig>, TypeError> {
-        use mojito_types::origin::{OriginSeg, RefSig, SigMutability, SigOrigin};
+        use mojito_types::origin::{Mutability, OriginSeg, RefSig, SigOrigin};
 
         // Strip trailing field projections down to the delegated call.
         let mut expr = member;
@@ -147,7 +147,7 @@ impl Checker<'_> {
         let candidates: Vec<_> = info
             .methods
             .get(method)
-            .map_or_default(|sigs| sigs.iter().filter(|sig| sig.ref_return.is_some()).collect());
+            .map_or_default(|sigs| sigs.iter().filter(|sig| sig.returns_reference).collect());
         let [callee] = candidates.as_slice() else {
             return Err(TypeError::Unsupported(format!(
                 "a delegated-call origin expression requires exactly one \
@@ -203,22 +203,12 @@ impl Checker<'_> {
             caller_binder.as_ref(),
             receiver_fallback,
         )?;
-        let mutability = match callee_ref.mutability {
-            SigMutability::Immutable => SigMutability::Immutable,
-            SigMutability::Mutable => SigMutability::Mutable,
-            SigMutability::BoolParam(index) => {
-                match receiver_args.get(index).and_then(TyArg::as_bool) {
-                    Some(value) => {
-                        if value {
-                            SigMutability::Mutable
-                        } else {
-                            SigMutability::Immutable
-                        }
-                    }
-                    _ => SigMutability::Infer,
-                }
-            }
-            SigMutability::Infer => SigMutability::Infer,
+        let mutability = match &callee_ref.mutability {
+            Mutability::Param(binder) => (info.params.decls().iter())
+                .position(|decl| *decl.id() == binder.id)
+                .and_then(|index| receiver_args.get(index)?.as_bool())
+                .map_or_else(Mutability::unsolved, Mutability::of),
+            decided => decided.clone(),
         };
         Ok(Some(RefSig {
             origin,
@@ -1382,10 +1372,10 @@ impl Checker<'_> {
         let [sig] = info.methods.get(field)?.as_slice() else {
             return None;
         };
-        if sig.has_self || !sig.params.is_empty() {
+        if sig.has_self || !sig.arguments.is_empty() {
             return None;
         }
-        let template = nominal_parts(sig.ret.ty())
+        let template = nominal_parts(sig.result_ty())
             .filter(|(name, _)| *name == LangItem::Origin.linked())
             .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin).cloned())?;
         let own = info.params.decls().iter().find_map(|decl| match decl {

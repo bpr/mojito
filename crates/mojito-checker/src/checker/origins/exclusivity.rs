@@ -39,7 +39,7 @@ use super::*;
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::lit::types::RefType;
 use mojito_types::origin::{
-    AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace, RefSig, SigMutability,
+    AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace, RefSig,
 };
 
 /// The declared `ref` contracts of a call's callee, which decide the `ref`
@@ -841,9 +841,9 @@ enum CarriedSlots {
 fn writes(convention: Option<ArgConvention>, contract: Option<&RefSig>) -> bool {
     match convention {
         Some(ArgConvention::Mut) => true,
-        Some(ArgConvention::Ref) => {
-            contract.is_some_and(|contract| contract.mutability == SigMutability::Mutable)
-        }
+        Some(ArgConvention::Ref) => contract.is_some_and(|contract| {
+            contract.mutability == mojito_types::origin::Mutability::Mutable
+        }),
         _ => false,
     }
 }

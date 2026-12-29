@@ -739,7 +739,7 @@ impl Checker<'_> {
             sig.declared.decls(),
             &super::annotations::binder_owner(&lowered),
         );
-        sig = sig.with_types(self.ctx, |ty| {
+        let reowned = |ty: &Ty| {
             mojito_types::types::replace_parameters(
                 &mojito_types::param_expr::ParamContext::shared(),
                 ty,
@@ -747,7 +747,15 @@ impl Checker<'_> {
                 0,
             )
             .unwrap_or_else(|_| ty.clone())
-        })?;
+        };
+        sig = sig
+            .with_types(self.ctx, reowned)?
+            .with_references(self.ctx, |reference| {
+                match reowned(&Ty::lit_ref(reference.clone())).kind() {
+                    mojito_types::types::TyKind::Ref(reowned) => reowned.clone(),
+                    _ => reference.clone(),
+                }
+            })?;
         sig.declared = self.table_params(decls)?;
         if let Some(gate) = &wrapper.gate {
             sig.availability
@@ -766,12 +774,14 @@ impl Checker<'_> {
             },
             sig.declared.decls().to_vec(),
         );
-        let mut regular = sig.params.iter();
+        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
+        sig = self.redeclared_at(&sig, &self_ty)?;
+        let mut regular = sig.param_handles(self.ctx).into_iter();
         for (param, declared) in wrapper.shape.params.iter().enumerate() {
             let ty = match declared.kind {
                 ParamKind::Regular => regular.next(),
-                ParamKind::Variadic => sig.variadic.as_ref(),
-                ParamKind::KwVariadic => sig.kw_variadic.as_ref(),
+                ParamKind::Variadic => sig.variadic.as_ref().map(TableType::handle),
+                ParamKind::KwVariadic => sig.kw_variadic.as_ref().map(TableType::handle),
             }
             .ok_or_else(|| {
                 TypeError::InvariantViolation(format!(
@@ -786,7 +796,7 @@ impl Checker<'_> {
                     method: index,
                     param,
                 },
-                ty.handle(),
+                ty,
             );
         }
         let return_site = AnnotationSite::MethodReturn {
@@ -796,9 +806,7 @@ impl Checker<'_> {
         };
         self.declaration_types
             .borrow_mut()
-            .insert(return_site.clone(), sig.ret.handle());
-        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        let references = self.method_reference_types(&sig, &self_ty)?;
+            .insert(return_site.clone(), sig.result_handle(self.ctx));
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {
@@ -808,10 +816,10 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                ref_result: references.result,
+                ref_result: sig.ref_result().cloned(),
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
-                implicit_origins: references.implicit_origins,
+                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses()),
+                implicit_origins: sig.implicit_origins,
             },
         );
         let info = self.structs.get_mut(name).ok_or_else(|| {
@@ -991,10 +999,10 @@ impl Checker<'_> {
             let self_writable =
                 ref_binding_is_writable(signature.self_convention, None, &[], &*self);
             self.bind_receiver(self_ty, self_writable)?;
-            let mut regular = signature.params.iter();
+            let mut regular = signature.value_types();
             for param in &wrapper.shape.params {
                 let pty = match param.kind {
-                    ParamKind::Regular => regular.next().map(|ty| ty.ty().clone()),
+                    ParamKind::Regular => regular.next().cloned(),
                     ParamKind::Variadic => signature.variadic.clone().map(|element| {
                         self.variadic_collector_ty(element.into_ty(), param.convention)
                     }),
@@ -1045,10 +1053,10 @@ impl Checker<'_> {
                 initializing: false,
                 effect_key,
                 method_decls: &signature.decls(),
-                ref_return: signature.ref_return.clone(),
+                ref_return: signature.contracts().result,
                 return_annotation: None,
                 generic: !signature.decls().is_empty(),
-                ret_ty: signature.ret.ty(),
+                ret_ty: signature.result_ty(),
                 body: &wrapper.body,
             })
         })();

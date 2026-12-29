@@ -18,7 +18,7 @@ use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_types::origin::{
     AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginAccess, OriginAccessSet,
-    OriginParamId, OriginPlace, OriginSeg, OwnerId, SigMutability, SigOrigin,
+    OriginParamId, OriginPlace, OriginSeg, OwnerId, SigOrigin,
 };
 
 /// The signature an `__accesses(...)` clause belongs to.
@@ -588,11 +588,7 @@ impl<'a> AccessSignature<'a> {
             ParamDecl::Origin { origin, .. } if origin == id => Some((decl, origin)),
             _ => None,
         })?;
-        match origin_decl_mutability(decl, self.decls) {
-            SigMutability::Mutable => Some(true),
-            SigMutability::Immutable => Some(false),
-            SigMutability::BoolParam(_) | SigMutability::Infer => None,
-        }
+        origin_decl_mutability(decl, self.decls).known()
     }
 }
 

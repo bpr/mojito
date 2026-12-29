@@ -200,7 +200,7 @@ pub(super) fn fold_constraint_conjunction(constraints: &[GenericConstraint]) -> 
 }
 
 pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {
-    (sig.params.len(), sig.params.len())
+    (sig.arguments.len(), sig.arguments.len())
 }
 
 /// Overload identity works at the mangled-symbol level: two parameter lists
@@ -382,7 +382,7 @@ pub(super) fn method_parts_symbol(
 }
 
 /// The lowered symbol of an overloaded method/constructor resolution, likewise
-/// canonical. `sig.params` are the declared parameter types with `Self`
+/// canonical. `sig`'s value types are the declared parameters' with `Self`
 /// substituted to the enclosing struct at declaration time; `self_ty` (the
 /// receiver struct's instance type) canonicalizes those occurrences back to
 /// `Self`, so the key matches the definition side, which mangles the bare
@@ -396,7 +396,7 @@ pub(super) fn method_lowered_name(
 ) -> String {
     // The variadic element participates in overload identity at its declared
     // position (the symbol walks parameters in source order).
-    let mut signature_types: Vec<&Ty> = sig.params.iter().map(TableType::ty).collect();
+    let mut signature_types: Vec<&Ty> = sig.value_types().collect();
     if let Some(element) = sig.variadic.as_ref() {
         let index = sig
             .variadic_index

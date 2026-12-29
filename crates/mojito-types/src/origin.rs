@@ -132,9 +132,9 @@ pub enum ProjectionOperand<K> {
     /// a closed one: [`ProjectionOperand::of`] makes one `Known`.
     Expr(crate::param_expr::ParamExpr),
     /// In a callable contract ([`SigOrigin`]): the declared binder at this
-    /// index, counted as [`SigMutability::BoolParam`] counts, which a call
-    /// substitutes with its argument. A contract names its binder by index
-    /// so contracts compare across independently named declarations.
+    /// index, which no pack's implicit list binder takes a slot in, and which
+    /// a call substitutes with its argument. A contract names its binder by
+    /// index so contracts compare across independently named declarations.
     Binder(usize),
 }
 
@@ -1344,6 +1344,20 @@ impl Mutability {
         }
     }
 
+    /// The mutability a call's argument decides, `!lit.origin<?>`.
+    #[must_use]
+    pub fn unsolved() -> Self {
+        Self::Expr(Box::new(
+            crate::param_expr::ParamContext::shared().unsolved(crate::param_expr::MetaTy::bool()),
+        ))
+    }
+
+    /// Whether a call's argument decides it ([`Self::unsolved`]).
+    #[must_use]
+    pub fn is_unsolved(&self) -> bool {
+        matches!(self, Self::Expr(_)) && *self == Self::unsolved()
+    }
+
     /// Whether this mutability permits writes, when that is statically
     /// known: `None` for a binder's symbolic `mut`.
     #[must_use]
@@ -1524,25 +1538,14 @@ pub enum SigOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-/// Mutability component of a callable reference contract.
-pub enum SigMutability {
-    Immutable,
-    Mutable,
-    /// Position of the compile-time `Bool` binder controlling an Origin's
-    /// mutability. A binder index, rather than its source spelling, makes
-    /// callable contracts alpha-equivalent across independently named
-    /// declarations.
-    BoolParam(usize),
-    Infer,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 /// Reference result or parameter contract retained in a callable signature:
 /// the origins and the one address space a `ref[...]` clause names
 /// (`AddressSpace.generic` when it names none).
 pub struct RefSig {
     pub origin: SigOrigin,
-    pub mutability: SigMutability,
+    /// The clause's own, [`Mutability::unsolved`] where a call's argument
+    /// decides it.
+    pub mutability: Mutability,
     pub address_space: crate::types::AddressSpaceSlot,
 }
 
@@ -1553,7 +1556,7 @@ impl RefSig {
     #[must_use]
     pub const fn mut_binder_origin(&self) -> Option<OriginParamId> {
         match (&self.origin, &self.mutability) {
-            (SigOrigin::Bound(Origin::Param(id)), SigMutability::BoolParam(_)) => Some(*id),
+            (SigOrigin::Bound(Origin::Param(id)), Mutability::Param(_)) => Some(*id),
             _ => None,
         }
     }

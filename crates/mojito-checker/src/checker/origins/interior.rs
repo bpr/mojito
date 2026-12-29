@@ -451,7 +451,7 @@ impl Checker<'_> {
                 let Some(signature) = info.methods.get("__init__").and_then(|signatures| {
                     signatures
                         .iter()
-                        .find(|signature| signature.params.len() >= args.len())
+                        .find(|signature| signature.arguments.len() >= args.len())
                 }) else {
                     return result;
                 };
@@ -487,16 +487,14 @@ impl Checker<'_> {
                             .ok()
                             .map(|reference| vec![reference.origin])
                             .or_else(|| {
-                                signature
-                                    .ref_params
-                                    .get(index)
-                                    .is_some_and(Option::is_some)
-                                    .then(|| {
-                                        self.place_origin(argument)
-                                            .ok()
-                                            .into_iter()
-                                            .collect::<Vec<_>>()
-                                    })
+                                (signature.conventions.get(index)
+                                    == Some(&Some(ArgConvention::Ref)))
+                                .then(|| {
+                                    self.place_origin(argument)
+                                        .ok()
+                                        .into_iter()
+                                        .collect::<Vec<_>>()
+                                })
                             })
                             .unwrap_or_default();
                         if !origins.is_empty() {

@@ -991,10 +991,10 @@ impl Checker<'_> {
         };
         if signature.variadic.is_some()
             || signature.kw_variadic.is_some()
-            || signature.ref_return.is_some()
+            || signature.returns_reference
             || !signature.has_self
             || !passed(signature.self_convention)
-            || params.len() != signature.params.len()
+            || params.len() != signature.arguments.len()
             || params.iter().any(|param| {
                 param.kind != mojito_ast::ast::ParamKind::Regular || !passed(param.convention)
             })
@@ -3572,9 +3572,9 @@ impl Checker<'_> {
                     None => return Ok(None),
                 }
             }
-            let mut arguments = Vec::with_capacity(own.len() + count + signature.params.len());
-            for marker in &signature.params {
-                let marker = self.substitute_at(marker.handle(), info, instance_args);
+            let mut arguments = Vec::with_capacity(own.len() + count + signature.arguments.len());
+            for marker in signature.param_handles(self.ctx) {
+                let marker = self.substitute_at(marker, info, instance_args);
                 let Some(marker) = self.applied_closed(CtValue::None, marker) else {
                     return Ok(None);
                 };

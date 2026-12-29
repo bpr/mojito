@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3764**.
+Next free ID: **R3770**.
 
 ## Ordered Work
 
@@ -1517,7 +1517,8 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `origins/sig.rs` (74).
   - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
   - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R589 (a method's reference contract is its argument types).
+  - Depends on R3764 (a call reads its contracts from the argument types) and
+    R3765 (a clause is lowered to an origin).
   - Model: Opus, Planned.
 
 - [ ] **R3581 A construction's and an argument's origins are Rust values**
@@ -2327,6 +2328,42 @@ the pin of the day before starting.
 Track: `ownership`.
 
 Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3768 A `ref[Self.o]` argument is not checked against the
+  receiver's origin**
+
+  A method argument typed over its struct's origin binder takes a place of any
+  origin, so a pointer to a dead local escapes. The pin rejects the call:
+  "operand origin 'origin_of(y)' doesn't match expected origin
+  'origin_of(x)'".
+  - Probe: `def put(self, ref[Self.o] x: Int) -> Pointer[Int, Self.o]: return
+    Pointer(to=x)` on `struct S[o: ImmOrigin]`. With `s = S(x)`, `q =
+    s.put(y)` over a `y` of an inner scope, then `print(q[])` after it, runs
+    here.
+  - Probe: the same with a result `ref[Self.o] Int`, as `print(s.same(y))`.
+  - A construction does check it (`Checker::bind_constructor_origins`,
+    `checker/origins/construct.rs`), as does a method argument of type
+    `Pointer[Int, Self.o]`.
+  - Lever: `MethodSig::owner_origin_binder` names the binder, and the
+    receiver's instance binds it. The call's argument check compares that
+    origin with the place's.
+  - Found while landing R589 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3769 A reference into an owned argument is usable after the call**
+
+  `ref r = f(xs^)` over `def f(var x: List[Int]) -> ref[x] List[Int]: return
+  x`, then `print(len(r))`, prints the length. The pin reports "use of
+  uninitialized value 'xs'", since the call consumed what `r` refers to.
+  - Probe: `print(len(s.take([1, 2, 3])))` over `def take(self, var other:
+    List[Int]) -> ref[other] List[Int]`, where the pin names
+    '(expression temporary)'.
+  - Lever: the call's result borrows the moved place, so `check-lifetimes`
+    must count its uses as uses of that place.
+  - Found while landing R589 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3683 A comprehension assigned over its own source runs**
 
@@ -11620,10 +11657,10 @@ Track: `divergences`.
   bind to temporary value".
   - The bracket binds `m = True` before the arguments, so `ref[o]` is a
     mutable reference there.
-  - `solve_call_origins_with_bool_bindings` (`origins/solve.rs`) still
-    reads the contract's `SigMutability::BoolParam(m)` as open and takes
-    the argument's mutability.
-  - Lever: close each `RefSig` whose `BoolParam` the bracket fixed before
+  - `solve_open_call_origins` (`origins/solve.rs`) still reads the
+    contract's mutability, the parameter `m`, as open and takes the
+    argument's.
+  - Lever: close each contract whose `mut=` binder the bracket fixed before
     the solve, as `bracket_mutable_binders` (`origins/construct.rs`) does
     for by-value parameters.
   - Probe: the call above inside `def g(imm v: Int)`.
@@ -13966,35 +14003,77 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R589 A method's reference contracts are held as checker `RefSig`s
-  beside the declaration's argument types**
+- [ ] **R3764 A call solves contracts that name an argument by its slot, not
+  by its implicit origin**
 
-  A method's signature keeps each `ref` parameter's origin contract and
-  mutability as a `RefSig` (`MethodSig::self_ref`, `ref_params`,
-  `ref_return`), naming argument slots, while its MIR declaration types
-  each `ref` argument `!lit.ref<T, o>` (R3069).
-  - The package keeps both: the residue's `RefSig`s and the declaration's
-    types.
-  - Probe: a function type holds only the types, so a call through one reads
-    its contracts back as `RefSig`s
-    (`CallableContracts`, `checker/origins/contracts.rs`), which this
-    deletes.
-  - Probe: a clause's `self` in a function type, and a bound receiver's
-    pointer, are `Origin::SelfParam`, where upstream names the enclosing
-    method's receiver origin, an implicit one or `self_is_origin`.
-  - Upstream's parameter type holds the reference contract, and nothing
-    restates it.
-  - The lever: replace `SigOrigin`, `SigMutability`, and `RefSig`
-    (`crates/mojito-types/src/origin.rs`) with `Origin` and `Mutability`
-    over R3168's `Origin::Implicit` in `MethodSig` and the `origins`
-    module (`subst.rs` 98 uses, `sig.rs` 49, `transfer.rs` 34, `solve.rs`
-    32), call substitution becoming upstream's
-    `substituteImplicitOriginsIntoValues`.
-  - This needs its own plan, which splits it into sessions.
-  - Related: R581 drops the mask the directory row restates.
-  - Found while landing R574 (2026-10-10).
-  - Depends on R3171.
-  - Model: Opus, Not Planned.
+  A method's and a function type's arguments and results are `!lit.ref` types
+  over implicit origins, as upstream's are (R3171), but a call reads
+  them back as `RefSig`s, whose `SigOrigin` names an argument's slot, and
+  substitutes those. Upstream substitutes the actuals into the types
+  (`FuncType::substituteImplicitOriginsIntoValues`,
+  `Mojo/lib/LITDialect/LITTypes.cpp`).
+  - Sites: `CallableContracts` (`checker/origins/contracts.rs`), which this
+    deletes; `bind_ref_binders` and `substitute_sig_origin_with_self`
+    (`origins/subst.rs`, 112 uses of `SigOrigin`); `origins/solve.rs` (48);
+    `MethodSig::contracts`; and `MethodCallResolution::{self_ref,
+    ref_params, ref_return}`.
+  - An argument passed at an owned (`var`) convention has an implicit origin
+    that no argument type names (`Checker::implicit_origins`), so the
+    signature must also say which argument each index is.
+  - Probe: `ref[a, b]` over a `mut` and a `ref` argument, a clause naming a
+    `read` receiver's field, and a call through a function value of each.
+  - Found while landing R589 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3765 A `ref` clause is lowered to a `SigOrigin` before it is an
+  `Origin`**
+
+  `lower_ref_sig` (`checker/origins/sig.rs`) makes a clause a `RefSig`, and
+  `Checker::reference_types` then rewrites it as the `!lit.ref` type the
+  signature holds. Upstream's clause is an origin from the start.
+  - Lever: lower the clause to an `Origin`, each argument it names as that
+    argument's implicit origin or binder, and delete
+    `ReferenceScope::origin`.
+  - A body's return check (`ReturnRefContract`) then compares `Origin`s too.
+  - Probe: an interior tag or an element index names its binder by position
+    (`ProjectionOperand::Binder`), where upstream's operand is the parameter
+    itself. This drops that variant.
+  - Found while landing R589 (2026-12-28).
+  - Depends on R3764 (a call reads the types alone).
+  - Model: Opus, Planned.
+
+- [ ] **R3766 A transfer effect, an access contract, and a view result name
+  their origins by argument slot**
+
+  Each keeps `SigOrigin`s, which upstream has no counterpart of, where a
+  signature names an argument's origin as `*[0,k]`.
+  - Sites: `TransferEffect` and `CallThroughArg`
+    (`crates/mojito-dialect/src/declaration.rs`), `AccessContract`
+    (`crates/mojito-types/src/origin.rs`), `ViewReturnOrigin::sig`
+    (`checker.rs`), and their readers `origins/transfer.rs` and
+    `origins/accesses.rs`.
+  - Done when `SigOrigin` and `RefSig` are deleted.
+  - The package holds the first two, so its format changes.
+  - Found while landing R589 (2026-12-28).
+  - Depends on R3765 (no clause is lowered to one).
+  - Model: Opus, Planned.
+
+- [ ] **R3767 A bound receiver's origin is `Origin::SelfParam`, not the
+  method's receiver origin**
+
+  Upstream names the receiver's origin as any argument's, an implicit origin
+  or `self_is_origin`. Mojito has a variant for it that no signature declares.
+  - Probe: a clause's `self` in a function type (`def (ref[self.x] Int)`
+    inside a method).
+  - Probe: a bound receiver's pointer, and the type of a call through it.
+  - Lever: `ReferenceScope::origin` gives a function type inside a method the
+    receiver origin at its depth, `Origin::Implicit { depth: 1, .. }`, and
+    `rebase_self_origin`'s callers substitute that one.
+  - Done when `Origin::SelfParam` is deleted.
+  - Found while landing R589 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
 
 - [ ] **R788 A local compile-time binding of a non-application parameter expression still stores a slot**
 

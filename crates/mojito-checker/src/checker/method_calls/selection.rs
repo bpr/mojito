@@ -607,8 +607,8 @@ impl Checker<'_> {
                 score += self.conversions(actual, params[index]);
             }
             simd_erasures += usize::from(
-                (signature.params.get(index))
-                    .is_some_and(|ty| ty.handle().is_type_parameter(self.ctx))
+                index < signature.arguments.len()
+                    && (signature.value_handle(self.ctx, index)).is_type_parameter(self.ctx)
                     && actual.simd_shape(self.ctx).is_some(),
             );
         }
@@ -729,7 +729,7 @@ impl Checker<'_> {
                     decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()
                 })
                 .count()
-            + inferred_origin_count(self.ctx, signature.params.iter().map(TableType::handle));
+            + inferred_origin_count(self.ctx, signature.param_handles(self.ctx));
         Ok(MethodCallScore {
             rank: overload_rank(
                 score,

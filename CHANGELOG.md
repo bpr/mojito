@@ -14,6 +14,21 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A method's signature in the check holds its reference contracts only in its
+  types (R589), as upstream's does: each argument taken by address and a `ref`
+  result is a `!lit.ref<T, o>`, as its declaration and a function type already
+  were. Before, it kept bare types beside contracts naming argument slots, and
+  the package held both. A contract's mutability is the `mut=` parameter itself,
+  where it was that parameter's position. Fixed with it: a struct with
+  parameters of its own may answer a requirement whose result is a pointer over
+  the requirement's own origin parameter, which was refused
+  (`assets/ok/trait_witness_view_result_past_struct_origin.mojo`).
+  `MethodSig::{arguments, result, receiver_ref, returns_reference,
+  implicit_origins}` replace its `params`, `ret`, `self_ref`, `ref_params`,
+  `ref_return`, and `origin_binders`; `SigMutability` is `Mutability`; and the
+  package format is 372. What a call solves still names argument slots (R3764 to
+  R3766).
+
 - A function type types a `ref` argument and a `ref` result `!lit.ref<T, o>`
   over the origin its clause names, and a `mut` or memory-only `read` argument
   over an implicit origin (R3171), as a declaration does and as upstream does,

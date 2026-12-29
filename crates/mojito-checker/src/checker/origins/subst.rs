@@ -1242,7 +1242,7 @@ pub(in crate::checker) fn ref_parameter_is_writable(
     decls: &[ParamDecl],
     values: &dyn OriginDecls,
 ) -> bool {
-    use mojito_types::origin::{SigMutability, SigOrigin};
+    use mojito_types::origin::SigOrigin;
     fn names_mutable(origin: &SigOrigin, receiver: CalleeReceiver, params: &[FnParam]) -> bool {
         let mutable = |convention| {
             matches!(
@@ -1281,8 +1281,7 @@ pub(in crate::checker) fn ref_parameter_is_writable(
     .ok()
     .flatten()
     .is_some_and(|signature| {
-        signature.mutability == SigMutability::Infer
-            && names_mutable(&signature.origin, receiver, params)
+        signature.mutability.is_unsolved() && names_mutable(&signature.origin, receiver, params)
     })
 }
 
@@ -1311,7 +1310,7 @@ pub(in crate::checker) fn ref_binding_is_writable(
     };
     match origin_decl(decls, origin_name) {
         Some((decl, _)) => {
-            origin_decl_mutability(decl, decls) == mojito_types::origin::SigMutability::Mutable
+            origin_decl_mutability(decl, decls) == mojito_types::origin::Mutability::Mutable
         }
         None => values.value(expression).is_some_and(|(_, mutable)| mutable),
     }

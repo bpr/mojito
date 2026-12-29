@@ -767,19 +767,21 @@ impl Checker<'_> {
                 all_types,
                 ret,
                 error,
-                (self_ref, ref_params, ref_return, view_return),
+                (
+                    CallableContracts {
+                        receiver: self_ref,
+                        params: ref_params,
+                        result: ref_return,
+                    },
+                    view_return,
+                ),
             ))
         });
         self.pop_param_scope();
         self.enclosing_type_params = saved_type_params;
         self.enclosing_param_decls = saved_decls;
-        let (
-            (defaults, default_solves),
-            all_types,
-            ret,
-            error,
-            (self_ref, ref_params, ref_return, view_return),
-        ) = signature?;
+        let ((defaults, default_solves), all_types, ret, error, (contracts, view_return)) =
+            signature?;
         self.check_result_origins(
             m.ret.as_ref(),
             m.ret_reference.as_ref(),
@@ -802,7 +804,8 @@ impl Checker<'_> {
             declared: self.table_params(declared)?,
             availability: Vec::new(),
             has_self: true,
-            params: self.table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
+            arguments: self
+                .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
             names: regular
                 .iter()
                 .map(|(_, param)| param.name.clone())
@@ -824,7 +827,9 @@ impl Checker<'_> {
             positional_only: m.positional_only,
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, param)| param.convention).collect(),
-            ret,
+            result: ret,
+            returns_reference: false,
+            implicit_origins: 0,
             raises: error
                 .as_ref()
                 .is_some_and(|ty| !ty.handle().isa::<NeverType>(self.ctx)),
@@ -832,21 +837,19 @@ impl Checker<'_> {
             self_convention: m.self_convention,
             refined_self: None,
             custom_self: None,
-            self_ref,
-            ref_params,
-            ref_return,
+            receiver_ref: None,
             view_return_interior: view_return_interior_tags(
                 value_result(m.ret.as_ref(), m.ret_reference.as_ref()),
                 self,
             ),
             view_return,
             implicit: false,
-            origin_binders: vec![None; regular_params.len()],
             synthesized_default: false,
             accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
         };
+        let sig = self.with_reference_types(sig, &contracts, &[], &Ty::self_type())?;
         Ok((sig, all_types))
     }
 
@@ -1786,7 +1789,7 @@ impl Checker<'_> {
             declaration: name.to_string(),
             method: method_index,
         };
-        types.insert(result.clone(), sig.ret.handle());
+        types.insert(result.clone(), sig.result_handle(self.ctx));
         // A custom receiver and a refined `out self` are exclusive: only an
         // `out self` refines, and only a non-`out` one is custom.
         if let Some(receiver) = sig.custom_self.as_ref().or(sig.refined_self.as_ref()) {
@@ -1799,8 +1802,6 @@ impl Checker<'_> {
                 receiver.handle(),
             );
         }
-        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
-        let references = self.method_reference_types(sig, &self_ty)?;
         self.declaration_effects.borrow_mut().insert(
             result,
             DeclarationEffect {
@@ -1810,44 +1811,75 @@ impl Checker<'_> {
                     .clone()
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
-                ref_result: references.result,
+                ref_result: sig.ref_result().cloned(),
                 availability: sig.availability.clone(),
-                ref_arguments: DeclarationEffect::ref_arguments(references.arguments),
-                implicit_origins: references.implicit_origins,
+                ref_arguments: DeclarationEffect::ref_arguments(sig.addresses()),
+                implicit_origins: sig.implicit_origins,
             },
         );
         Ok(())
     }
 
-    /// The `!lit.ref` type of each argument a member of `sig`, declared where
-    /// `Self` is `self_ty`, takes by address, its receiver first, and of its
-    /// `ref` result ([`Self::reference_types`]).
-    pub(super) fn method_reference_types(
+    /// Member `sig`, each of its types a value's, declared where `Self` is
+    /// `self_ty`, with the arguments it takes by address and its `ref` result
+    /// typed as its clauses `contracts` say ([`Self::reference_types`]), a
+    /// clause naming one of the struct's origin binders alone over it, as
+    /// `binders` gives each regular argument's.
+    pub(super) fn with_reference_types(
         &self,
-        sig: &MethodSig,
+        sig: MethodSig,
+        contracts: &CallableContracts,
+        binders: &[Option<(
+            mojito_types::origin::OriginParamId,
+            mojito_types::origin::Mutability,
+        )>],
         self_ty: &Ty,
-    ) -> Result<super::origins::ReferenceTypes, TypeError> {
+    ) -> Result<MethodSig, TypeError> {
         let own = self.type_handle(self_ty)?;
         let receiver_ty = sig.custom_self.as_ref().map_or(own, TableType::handle);
         let implicit = self.implicit_origins(
             sig.has_self.then_some((sig.self_convention, receiver_ty)),
             sig.conventions.iter().copied().zip(
-                sig.param_handles()
-                    .into_iter()
-                    .map(|ty| AstType(replace_abstract_self(self.ctx, ty.0, own.0))),
+                (sig.arguments.iter())
+                    .map(|ty| AstType(replace_abstract_self(self.ctx, ty.handle().0, own.0))),
             ),
             sig.variadic_index.filter(|_| sig.variadic.is_some()),
         );
         let self_ty = Ty::self_type();
-        self.reference_types(&super::origins::ReferenceContracts {
-            receiver: sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
-            regular: &sig.ref_params,
-            binders: &sig.origin_binders,
-            referents: &sig.param_tys(),
-            result: sig.ref_return.as_ref().map(|result| (result, sig.ret.ty())),
+        let referents: Vec<Ty> = sig.arguments.iter().map(|ty| ty.ty().clone()).collect();
+        let references = self.reference_types(&super::origins::ReferenceContracts {
+            receiver: sig
+                .has_self
+                .then_some((contracts.receiver.as_ref(), &self_ty)),
+            regular: &contracts.params,
+            binders,
+            referents: &referents,
+            result: (contracts.result.as_ref()).map(|result| (result, sig.result.ty())),
             decls: sig.declared.decls(),
             implicit,
-        })
+        })?;
+        sig.typed_over(self.ctx, references)
+    }
+
+    /// Member `sig` as one declared where `Self` is `self_ty`: which of its
+    /// arguments it takes by address follows from their types there.
+    pub(super) fn redeclared_at(
+        &self,
+        sig: &MethodSig,
+        self_ty: &Ty,
+    ) -> Result<MethodSig, TypeError> {
+        let binders: Vec<_> = (0..sig.arguments.len())
+            .map(|index| {
+                sig.owner_origin_binder(index)
+                    .map(|(id, mutability)| (id, mutability.clone()))
+            })
+            .collect();
+        self.with_reference_types(
+            sig.clone().by_value(self.ctx)?,
+            &sig.contracts(),
+            &binders,
+            self_ty,
+        )
     }
 
     /// Method `m`'s parameter types and signature, the `method_index`-th of
@@ -2510,28 +2542,29 @@ impl Checker<'_> {
         // requirement's, as it accepts that one among any other.
         let mut normalized = got.clone();
         normalized.availability.clone_from(&required.availability);
-        if normalized.params.len() == required.params.len() {
-            normalized.params = (normalized.params.iter().zip(&required.params))
-                .map(|(witness, requirement)| {
-                    self.table_row(self.bind_unbound_tails(witness.handle(), requirement.handle()))
-                })
-                .collect::<Result<_, _>>()?;
+        if normalized.arguments.len() == required.arguments.len() {
+            let requirements = required.param_handles(self.ctx);
+            for (index, witness) in got.param_handles(self.ctx).into_iter().enumerate() {
+                let bound = self.bind_unbound_tails(witness, requirements[index]);
+                normalized.set_argument_value(self.ctx, index, self.held_type(bound)?)?;
+            }
         }
-        if ref_return_within_subtree(&normalized, required) {
-            normalized.ref_return.clone_from(&required.ref_return);
-        } else if !same_ref_return(&normalized, required) {
+        if !ref_return_within_subtree(&normalized, required)
+            && !same_ref_return(&normalized, required)
+        {
+            // The concrete reference ABI is observed as the abstract value ABI
+            // through an explicit checked result adapter.
             let copyable_reference_refinement = allow_copyable_iterator_reference
-                && normalized.ref_return.is_some()
-                && required.ref_return.is_none()
-                && normalized.ret == required.ret
-                && self.is_copyable_under_assumption(required.ret.handle(), conformance_assumption);
+                && normalized.returns_reference
+                && !required.returns_reference
+                && normalized.result_ty() == required.result_ty()
+                && self.is_copyable_under_assumption(
+                    required.result_handle(self.ctx),
+                    conformance_assumption,
+                );
             if !copyable_reference_refinement {
                 return Ok(false);
             }
-            // The concrete reference ABI is observed as the abstract value ABI
-            // through an explicit checked result adapter. Normalize only after
-            // proving that directional refinement is legal.
-            normalized.ref_return = None;
         }
         method_satisfies_requirement(self.ctx, &normalized, required)
     }
@@ -2548,18 +2581,19 @@ impl Checker<'_> {
         let at = |ty: &Ty| rewritten(&self.seam, ty, |ty| Ok(self.requirement_ty_at(ty, subject)));
         // The requirement's result reads its own receiver's mutability, as a
         // conformer's signature does.
-        let ret =
-            self.with_signature_arguments(requirement_receiver(req_sig), || at(req_sig.ret.ty()));
-        Ok(MethodSig {
+        let ret = self
+            .with_signature_arguments(requirement_receiver(req_sig), || at(req_sig.result_ty()));
+        let mut signature = MethodSig {
             has_self: true,
-            ret: self.table_type(ret)?,
             refined_self: None,
             custom_self: None,
             synthesized_default: false,
             overload: None,
             generated: false,
             ..req_sig.clone().with_types(self.ctx, at)?
-        })
+        };
+        signature.set_result_value(self.ctx, ret)?;
+        Ok(signature)
     }
 
     /// One type of a requirement's signature at the conformer `self_ty`:
@@ -3146,7 +3180,6 @@ impl Checker<'_> {
             .own()
             .iter()
             .map(|(name, info)| {
-                let self_ty = mojito_dialect::declaration::TraitDeclaration::self_type(name);
                 Ok(mojito_dialect::declaration::TraitDeclaration {
                     name: name.clone(),
                     param_decls: vec![mojito_dialect::declaration::TraitDeclaration::self_binder(
@@ -3158,20 +3191,15 @@ impl Checker<'_> {
                         .iter()
                         .map(|(name, arity, overload)| {
                             let sig = &info.methods[name][*overload];
-                            let references = self.method_reference_types(sig, &self_ty)?;
-                            let mut addresses = references.arguments.into_iter();
-                            let receiver_ref =
-                                sig.has_self.then(|| addresses.next()).flatten().flatten();
                             Ok(mojito_dialect::declaration::TraitRequirement {
                                 name: name.clone(),
                                 arity: *arity,
                                 dispatch: method_lowered_name("__trait_dispatch", name, sig, None),
                                 param_names: sig.names.clone(),
                                 param_types: sig
-                                    .param_tys()
-                                    .into_iter()
-                                    .zip(addresses)
-                                    .map(|(ty, address)| address.map_or(ty, Ty::lit_ref))
+                                    .arguments
+                                    .iter()
+                                    .map(|ty| ty.ty().clone())
                                     .collect(),
                                 // Lowering gives a requirement without a
                                 // body its parameters' default attributes.
@@ -3185,10 +3213,10 @@ impl Checker<'_> {
                                 kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
-                                receiver_ref,
-                                implicit_origins: references.implicit_origins,
+                                receiver_ref: sig.receiver_ref.clone(),
+                                implicit_origins: sig.implicit_origins,
                                 param_decls: sig.declared.decls().to_vec(),
-                                return_type: sig.ret.ty().clone(),
+                                return_type: sig.result_ty().clone(),
                             })
                         })
                         .collect::<Result<_, TypeError>>()?,
@@ -3721,7 +3749,7 @@ impl Checker<'_> {
             if let Some(init) = info
                 .methods
                 .get("__init__")
-                .and_then(|inits| inits.iter().find(|init| init.params.is_empty()))
+                .and_then(|inits| inits.iter().find(|init| init.arguments.is_empty()))
             {
                 return Some((
                     name.to_string(),
@@ -4934,7 +4962,7 @@ impl Checker<'_> {
             .and_then(|copies| {
                 copies
                     .iter()
-                    .find(|got| got.has_self && got.params.is_empty())
+                    .find(|got| got.has_self && got.arguments.is_empty())
             });
         Ok(own.map(|got| WitnessTable {
             trait_name: "Copyable".to_string(),

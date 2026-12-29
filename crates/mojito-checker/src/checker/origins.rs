@@ -17,7 +17,6 @@ pub(in crate::checker) type CallRefContracts<'a> = (
 type SolvedCallOrigins = (
     Vec<Option<ArgConvention>>,
     Option<mojito_types::origin::RefTy>,
-    HashMap<usize, bool>,
 );
 
 mod accesses;

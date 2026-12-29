@@ -636,7 +636,7 @@ impl Checker<'_> {
                             if !matched.keyword_overflow.is_empty() {
                                 continue;
                             }
-                            let refs = signature.ref_params.clone();
+                            let refs = signature.contracts().params;
                             for (index, slot) in matched.slots.iter().enumerate() {
                                 let argument = match slot {
                                     mojito_ast::call::ArgSlot::Positional(position) => {

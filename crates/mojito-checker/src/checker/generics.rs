@@ -834,14 +834,9 @@ impl Checker<'_> {
 
     /// The type of the method of `sig`, a member of `owner`, as a function
     /// value: its receiver the first parameter, an initializer's the result.
-    fn method_value_ty(&self, sig: &MethodSig, owner: &Ty) -> Result<Ty, TypeError> {
-        let references = self.method_reference_types(sig, owner)?;
-        let receiver = references.receiver(sig, owner);
-        let mut func = method_func_ty(
-            sig,
-            &references,
-            mojito_types::origin::CallableEnvironment::Thin,
-        );
+    fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
+        let receiver = sig.receiver_ty(owner);
+        let mut func = method_func_ty(sig, mojito_types::origin::CallableEnvironment::Thin);
         if is_initializer_sig(sig) {
             func.ret = sig
                 .refined_self
@@ -852,12 +847,12 @@ impl Checker<'_> {
             func = with_receiver_parameter(func, sig.self_convention, receiver);
         }
         if sig.declared.decls().is_empty() {
-            return Ok(Ty::func(func));
+            return Ty::func(func);
         }
-        Ok(Ty::func_generator(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: sig.declared.decls().to_vec(),
             func,
-        }))
+        })
     }
 
     /// `callable` with the origins its bracket bound substituted into its
@@ -1563,7 +1558,8 @@ impl Checker<'_> {
         // which names none of the method's binders: its origins are the
         // caller's, whose ids may coincide with the method's, so its
         // pattern leaves them unbound.
-        if let (Some(self_ref), Some((receiver_ty, receiver))) = (&signature.self_ref, receiver) {
+        let contracts = signature.contracts();
+        if let (Some(self_ref), Some((receiver_ty, receiver))) = (&contracts.receiver, receiver) {
             let held = self.held_type(receiver_ty)?;
             let receiver_pattern = mojito_types::types::map_every_origin(&held, &|_| {
                 mojito_types::origin::Origin::Unbound
@@ -1618,7 +1614,7 @@ impl Checker<'_> {
                 parameter,
             )?;
             let (pattern, actual) = self.reference_solve_pair(
-                signature.ref_params.get(index).and_then(Option::as_ref),
+                contracts.params.get(index).and_then(Option::as_ref),
                 (parameter, actual),
                 expression,
                 signature.declared.decls(),
@@ -2089,7 +2085,7 @@ impl Checker<'_> {
         let mut types = statics
             .iter()
             .map(|sig| {
-                let ty = self.method_value_ty(sig, &instance)?;
+                let ty = Self::method_value_ty(sig, &instance);
                 Ok(match info {
                     Some(info) if !receiver.is_empty() => rewritten(&self.seam, &ty, |ty| {
                         Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, receiver)))

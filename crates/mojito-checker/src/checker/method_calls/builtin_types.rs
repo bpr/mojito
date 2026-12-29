@@ -31,8 +31,10 @@ impl Checker<'_> {
         args: &[AstType],
     ) -> Option<Result<AstType, TypeError>> {
         let (info, sig, targs) = self.struct_dunder_signature_for(recv, name, args)?;
-        let at_receiver = |ty: &TableType| self.substitute_at(ty.handle(), info, &targs);
-        let params: Vec<AstType> = sig.params.iter().map(at_receiver).collect();
+        let at_receiver = |ty: AstType| self.substitute_at(ty, info, &targs);
+        let params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+            .map(at_receiver)
+            .collect();
         if params.len() != args.len() {
             return Some(Err(TypeError::ArityMismatch {
                 name: name.to_string(),
@@ -49,7 +51,7 @@ impl Checker<'_> {
                 }));
             }
         }
-        Some(Ok(at_receiver(&sig.ret)))
+        Some(Ok(at_receiver(sig.result_handle(self.ctx))))
     }
 
     /// The dunder overload implicit dispatch selects for `args`: among the
@@ -71,12 +73,15 @@ impl Checker<'_> {
         let same_arity = || {
             candidates
                 .iter()
-                .filter(|sig| sig.params.len() == args.len())
+                .filter(|sig| sig.arguments.len() == args.len())
         };
         let accepts = |sig: &MethodSig| {
-            sig.params.iter().zip(args).all(|(param, arg)| {
-                self.value_coerces(*arg, self.substitute_at(param.handle(), info, &targs))
-            })
+            sig.param_handles(self.ctx)
+                .into_iter()
+                .zip(args)
+                .all(|(param, arg)| {
+                    self.value_coerces(*arg, self.substitute_at(param, info, &targs))
+                })
         };
         let sig = same_arity()
             .find(|sig| accepts(sig))

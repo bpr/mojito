@@ -875,7 +875,7 @@ impl Checker<'_> {
             return sig
                 .variadic
                 .as_ref()
-                .map(|_| sig.variadic_index.unwrap_or(sig.params.len()));
+                .map(|_| sig.variadic_index.unwrap_or(sig.arguments.len()));
         }
         let name = name?;
         let callee = &match self.lookup_overloads(name) {

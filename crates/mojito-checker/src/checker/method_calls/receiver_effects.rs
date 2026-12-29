@@ -475,7 +475,7 @@ impl Checker<'_> {
                     Ok(reference) => Ok(Some(reference.origin)),
                     // A temporary at a read slot the result borrows lives as
                     // long as the reference, as at a free call (see
-                    // `solve_call_origins_with_bool_bindings`).
+                    // `solve_open_call_origins`).
                     Err(TypeError::Unsupported(message))
                         if message.contains("reference binding to a non-place expression")
                             && reads_slot(resolved, index)
@@ -505,12 +505,10 @@ impl Checker<'_> {
         // abstract parameter the loan machinery would drop.
         let origin = self.resolve_receiver_origin_arguments(origin, object);
         let mutable = match signature.mutability {
-            mojito_types::origin::SigMutability::Immutable => {
+            mojito_types::origin::Mutability::Immutable => {
                 mojito_types::origin::Mutability::Immutable
             }
-            mojito_types::origin::SigMutability::Mutable => {
-                mojito_types::origin::Mutability::Mutable
-            }
+            mojito_types::origin::Mutability::Mutable => mojito_types::origin::Mutability::Mutable,
             // An origin whose `mut=` is decided read-only (`ImmOrigin(o)`, the
             // static origin) makes the reference read-only, as upstream's
             // `ref[o]` takes `o`'s mutability, whatever the receiver is.
@@ -522,9 +520,9 @@ impl Checker<'_> {
             // receiver over a mutable owner binding `m = False`), else what
             // the resolved origin decides (an enclosing binder's `mut`, a
             // place's owner).
-            mojito_types::origin::SigMutability::BoolParam(slot)
+            mojito_types::origin::Mutability::Param(ref binder)
                 if let Some(decided) = self
-                    .receiver_bool_argument(object, slot)
+                    .receiver_bool_argument(object, binder)
                     .map(mojito_types::origin::Mutability::of)
                     .or_else(|| receiver_clause_mutability(&signature.origin, resolved))
                     .or_else(|| self.decided_origin_mutability(&origin)) =>
@@ -577,10 +575,8 @@ impl Checker<'_> {
     }
 
     /// The receiver `object`'s instance argument for the struct's `Bool`
-    /// binder at `slot`, counted as [`super::origins::origin_decl_mutability`]
-    /// counts it (a pack's implicit list binder takes no slot), when the
-    /// instance decides it.
-    fn receiver_bool_argument(&self, object: &Expr, slot: usize) -> Option<bool> {
+    /// binder `binder`, when it is one and the instance decides it.
+    fn receiver_bool_argument(&self, object: &Expr, binder: &ParamRef) -> Option<bool> {
         let applied = self.nominal_struct(self.infer(object).ok()?)?;
         let arguments = self.held_arguments(&applied.args).ok()?;
         let position = self
@@ -589,10 +585,7 @@ impl Checker<'_> {
             .params
             .decls()
             .iter()
-            .enumerate()
-            .filter(|(_, decl)| !decl.is_pack_list())
-            .nth(slot)?
-            .0;
+            .position(|decl| *decl.id() == binder.id)?;
         arguments.get(position)?.as_bool()
     }
 }
@@ -643,13 +636,12 @@ fn receiver_clause_mutability(
     origin: &mojito_types::origin::SigOrigin,
     resolved: &MethodCallResolution,
 ) -> Option<mojito_types::origin::Mutability> {
-    use mojito_types::origin::{Mutability, SigMutability, SigOrigin};
+    use mojito_types::origin::{Mutability, SigOrigin};
     match origin {
-        SigOrigin::Self_ => match resolved.self_ref.as_ref()?.mutability {
-            SigMutability::Immutable => Some(Mutability::Immutable),
-            SigMutability::Mutable => Some(Mutability::Mutable),
-            SigMutability::BoolParam(_) | SigMutability::Infer => None,
-        },
+        SigOrigin::Self_ => {
+            let mutability = &resolved.self_ref.as_ref()?.mutability;
+            mutability.known().map(Mutability::of)
+        }
         SigOrigin::Projected(base, _) => receiver_clause_mutability(base, resolved),
         _ => None,
     }

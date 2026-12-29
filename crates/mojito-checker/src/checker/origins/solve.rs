@@ -363,15 +363,14 @@ impl Checker<'_> {
         ),
         TypeError,
     > {
-        let (conventions, returned, _) = self.solve_call_origins_with_bool_bindings(
+        self.solve_open_call_origins(
             slots,
             conventions,
             (signatures, return_signature, &|_| true),
             args,
             kwargs,
             callee,
-        )?;
-        Ok((conventions, returned))
+        )
     }
 
     /// Check the receiver `object` against its `ref` contract `signature`
@@ -415,7 +414,7 @@ impl Checker<'_> {
     /// are the per-slot and result contracts, with the callee's origin
     /// binders the call binds (those `open` admits) bound from the `ref`
     /// arguments naming them ([`bind_ref_binders`]).
-    pub(in crate::checker) fn solve_call_origins_with_bool_bindings(
+    pub(in crate::checker) fn solve_open_call_origins(
         &self,
         slots: &[ArgSlot],
         conventions: &[Option<ArgConvention>],
@@ -424,7 +423,7 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
         callee: CalleeArguments<'_>,
     ) -> Result<SolvedCallOrigins, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, RefTy, SigMutability};
+        use mojito_types::origin::{Mutability, Origin, RefTy};
         let (signatures, return_signature) = bind_ref_binders(signatures, return_signature, open);
         let (signatures, return_signature) = (&signatures[..], return_signature.as_ref());
         let carrier_slots = callee.receiver == CalleeReceiver::Absent;
@@ -473,18 +472,11 @@ impl Checker<'_> {
             let is_mutable = actual.mutability == Mutability::Mutable;
             origins[index] = Some(actual.origin);
             if let Mutability::Param(parameter) = actual.mutability
-                && matches!(
-                    signature.mutability,
-                    SigMutability::BoolParam(_) | SigMutability::Infer
-                )
+                && signature.mutability.known().is_none()
             {
                 symbolic[index] = Some(Mutability::Param(parameter));
             }
-            mutable[index] = match signature.mutability {
-                SigMutability::Immutable => false,
-                SigMutability::Mutable => true,
-                SigMutability::BoolParam(_) | SigMutability::Infer => is_mutable,
-            };
+            mutable[index] = signature.mutability.known().unwrap_or(is_mutable);
             if !mutable[index] {
                 effective[index] = Some(ArgConvention::Imm);
             }
@@ -673,19 +665,17 @@ impl Checker<'_> {
         }
         let returned = return_signature.map(|signature| {
             let origin = substitute_sig_origin(&signature.origin, &origins);
-            let contributes = |i: usize| {
-                match &signature.mutability {
-                SigMutability::Immutable | SigMutability::Mutable => false,
-                SigMutability::BoolParam(parameter) => signatures[i].as_ref().is_some_and(|sig| {
-                    matches!(sig.mutability, SigMutability::BoolParam(other) if other == *parameter)
-                }),
-                SigMutability::Infer => origins[i].is_some(),
-            }
+            let contributes = |i: usize| match &signature.mutability {
+                Mutability::Immutable | Mutability::Mutable => false,
+                Mutability::Param(_) => signatures[i]
+                    .as_ref()
+                    .is_some_and(|sig| sig.mutability == signature.mutability),
+                Mutability::Expr(_) => origins[i].is_some(),
             };
             let mutability = match &signature.mutability {
-                SigMutability::Immutable => Mutability::Immutable,
-                SigMutability::Mutable => Mutability::Mutable,
-                SigMutability::BoolParam(_) | SigMutability::Infer => {
+                Mutability::Immutable => Mutability::Immutable,
+                Mutability::Mutable => Mutability::Mutable,
+                Mutability::Param(_) | Mutability::Expr(_) => {
                     if (0..slots.len()).any(|i| contributes(i) && mutable[i]) {
                         Mutability::Mutable
                     } else {
@@ -716,7 +706,7 @@ impl Checker<'_> {
         let mut bool_bindings = HashMap::new();
         for (index, signature) in signatures.iter().enumerate() {
             let Some(mojito_types::origin::RefSig {
-                mutability: SigMutability::BoolParam(parameter),
+                mutability: Mutability::Param(parameter),
                 ..
             }) = signature
             else {
@@ -725,7 +715,7 @@ impl Checker<'_> {
             if origins.get(index).and_then(Option::as_ref).is_none() {
                 continue;
             }
-            if let Some(previous) = bool_bindings.insert(*parameter, mutable[index])
+            if let Some(previous) = bool_bindings.insert(&parameter.id, mutable[index])
                 && previous != mutable[index]
             {
                 return Err(TypeError::BadCall {
@@ -736,7 +726,7 @@ impl Checker<'_> {
                 });
             }
         }
-        Ok((effective, returned, bool_bindings))
+        Ok((effective, returned))
     }
 
     /// A callee's ref-return signature with its implicit pack origin
@@ -809,7 +799,7 @@ impl Checker<'_> {
     /// Judge a `var` initializer against the explicit origin arguments its
     /// annotation supplied (erased from the resolved type): an
     /// `ImmStaticOrigin` slot rejects any borrowed local place (the `ref`
-    /// demand's verdict, `solve_call_origins_with_bool_bindings`), and an
+    /// demand's verdict, `solve_open_call_origins`), and an
     /// `origin_of(place)` slot rejects a value borrowing only other roots.
     /// A value borrowing nothing (a literal view) satisfies any demand.
     #[allow(
@@ -883,7 +873,7 @@ fn check_ref_actual(
     }
     if matches!(
         signature.mutability,
-        mojito_types::origin::SigMutability::Mutable
+        mojito_types::origin::Mutability::Mutable
     ) && actual.mutability != mojito_types::origin::Mutability::Mutable
     {
         return Err(TypeError::RefMutabilityMismatch {

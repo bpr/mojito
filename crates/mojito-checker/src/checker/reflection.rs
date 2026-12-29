@@ -399,8 +399,8 @@ impl Checker<'_> {
             .and_then(|overloads| {
                 overloads.iter().find(|sig| {
                     sig.names == ["_kgen"]
-                        && matches!(sig.params.as_slice(), [param]
-                            if param.handle().isa::<StringType>(self.ctx))
+                        && matches!(sig.param_handles(self.ctx).as_slice(), [param]
+                            if param.isa::<StringType>(self.ctx))
                 })
             })
             .ok_or_else(|| {

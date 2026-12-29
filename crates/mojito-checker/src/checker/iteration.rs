@@ -714,7 +714,7 @@ impl Checker<'_> {
         // that to the source place and appends this granularity); a
         // projection applied onto a concrete origin already carries its
         // segments.
-        let yield_interior = match (&next_sig.ref_return, reference_result) {
+        let yield_interior = match (next_sig.contracts().result, reference_result) {
             (Some(signature), Some(reference))
                 if matches!(
                     reference.origin.uncast(),
@@ -722,8 +722,8 @@ impl Checker<'_> {
                         | mojito_types::origin::Origin::SelfParam
                 ) =>
             {
-                match &signature.origin {
-                    mojito_types::origin::SigOrigin::Projected(_, path) => path.clone(),
+                match signature.origin {
+                    mojito_types::origin::SigOrigin::Projected(_, path) => path,
                     _ => Vec::new(),
                 }
             }
@@ -815,13 +815,12 @@ impl Checker<'_> {
         signature: &MethodSig,
         receiver: Option<(&Ty, &Expr)>,
     ) -> Option<IterationMethod> {
-        if !signature.has_self || !signature.params.is_empty() {
+        if !signature.has_self || !signature.arguments.is_empty() {
             return None;
         }
         let receiver_subst =
             SolvedTypes::of_instance(&self.seam, info.params.decls(), receiver_arguments).ok()?;
         let at_receiver = |ty: &TableType| receiver_subst.rebound_type(self.ctx, ty.handle());
-        let params = signature.params.iter().map(at_receiver).collect::<Vec<_>>();
         let receiver_variadic = signature.variadic.as_ref().map(at_receiver);
         let receiver_kw_variadic = signature.kw_variadic.as_ref().map(at_receiver);
         let receiver = receiver
@@ -832,7 +831,7 @@ impl Checker<'_> {
             .instantiate_method_generics(
                 &format!("{owner} iterator protocol"),
                 signature,
-                &params,
+                &[],
                 receiver_variadic,
                 receiver_kw_variadic,
                 &[],
@@ -879,14 +878,14 @@ impl Checker<'_> {
                     .unwrap_or(substituted))
             })
         };
-        let referent = instantiate(signature.ret.ty());
+        let referent = instantiate(signature.result_ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
         let reference_result = signature.call_ref_return().map(|reference| {
             instantiate_iterator_reference(
                 &reference,
                 referent.clone(),
-                &semantic_arguments,
+                (info.params.decls(), &semantic_arguments),
                 &info.instance_origin_bindings(receiver_arguments),
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
                 &|origin| self.rooted_binder_mutability(origin),
@@ -1043,7 +1042,7 @@ impl Checker<'_> {
     ) -> (Ty, Vec<TyArg>) {
         let subject = self.asked(ty);
         let declared = || {
-            rewritten(&self.seam, iter.ret.ty(), |ret| {
+            rewritten(&self.seam, iter.result_ty(), |ret| {
                 Ok(self.resolve_assoc_ty(self.substitute_self(ret, subject)))
             })
         };
@@ -1063,7 +1062,7 @@ impl Checker<'_> {
         ) else {
             return (declared(), Vec::new());
         };
-        let result = rewritten(&self.seam, iter.ret.ty(), |ret| {
+        let result = rewritten(&self.seam, iter.result_ty(), |ret| {
             let result =
                 instantiated.bound_result(self, self.substitute_self_members(ret, subject));
             let result = instantiated.subst.rebound_type(self.ctx, result);
@@ -1172,23 +1171,23 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
 fn instantiate_iterator_reference(
     signature: &mojito_types::origin::RefSig,
     referent: Ty,
-    arguments: &[TyArg],
+    (decls, arguments): (&[ParamDecl], &[TyArg]),
     receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(
         &mojito_types::origin::Origin,
     ) -> Option<mojito_types::origin::Mutability>,
 ) -> mojito_types::origin::RefTy {
-    use mojito_types::origin::{Mutability, RefTy, SigMutability};
+    use mojito_types::origin::{Mutability, RefTy};
 
     let origin = crate::checker::origins::instantiate_sig_origin(&signature.origin, receiver_tail);
-    let mutability = match signature.mutability {
-        SigMutability::Immutable => Mutability::Immutable,
-        SigMutability::Mutable => Mutability::Mutable,
-        SigMutability::BoolParam(index) => iterator_mutability_argument(arguments, index)
+    let mutability = match &signature.mutability {
+        Mutability::Immutable => Mutability::Immutable,
+        Mutability::Mutable => Mutability::Mutable,
+        Mutability::Param(binder) => iterator_mutability_argument(decls, arguments, binder)
             .or_else(|| rooted_mutability(&origin))
             .unwrap_or(Mutability::Immutable),
-        SigMutability::Infer => match &origin {
+        Mutability::Expr(_) => match &origin {
             mojito_types::origin::Origin::Static => Mutability::Immutable,
             mojito_types::origin::Origin::Untracked { mutable: true }
             | mojito_types::origin::Origin::UnsafeAny { mutable: true } => Mutability::Mutable,
@@ -1211,15 +1210,18 @@ fn instantiate_iterator_reference(
     }
 }
 
-/// The mutability the iterator's `Bool` binder at `index` takes: its
-/// argument's, a `Bool` or a caller binder's read, else the only closed
-/// `Bool` among `arguments`.
+/// The mutability the iterator's `Bool` binder `binder`, of its list `decls`,
+/// takes: its argument's, a `Bool` or a caller binder's read, else the only
+/// closed `Bool` among `arguments`.
 fn iterator_mutability_argument(
+    decls: &[ParamDecl],
     arguments: &[TyArg],
-    index: usize,
+    binder: &ParamRef,
 ) -> Option<mojito_types::origin::Mutability> {
-    if let Some(mutability) = arguments
-        .get(index)
+    if let Some(mutability) = decls
+        .iter()
+        .position(|decl| *decl.id() == binder.id)
+        .and_then(|index| arguments.get(index))
         .and_then(TyArg::as_expr)
         .and_then(mojito_types::origin::Mutability::of_mut_argument)
     {

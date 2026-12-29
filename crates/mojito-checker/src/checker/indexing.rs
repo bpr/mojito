@@ -1330,9 +1330,9 @@ impl Checker<'_> {
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
-                        && method.params.is_empty()
+                        && method.arguments.is_empty()
                         && substitution
-                            .rebound_type(self.ctx, method.ret.handle())
+                            .rebound_type(self.ctx, method.result_handle(self.ctx))
                             .isa::<IndexType>(self.ctx)
                 })?;
                 Some(if methods.len() == 1 {
@@ -1343,9 +1343,9 @@ impl Checker<'_> {
             }
             _ if ty.is_type_parameter(self.ctx) => {
                 let methods = self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__");
-                let selected = methods
-                    .iter()
-                    .find(|method| method.params.is_empty() && *method.ret.ty() == Ty::index())?;
+                let selected = methods.iter().find(|method| {
+                    method.arguments.is_empty() && *method.result_ty() == Ty::index()
+                })?;
                 Some(method_lowered_name(
                     "__trait_dispatch",
                     "__mlir_index__",
@@ -2250,10 +2250,10 @@ impl Checker<'_> {
                 continue;
             }
             let parameters: Vec<AstType> = signature
-                .params
-                .iter()
+                .param_handles(self.ctx)
+                .into_iter()
                 .take(3)
-                .map(|parameter| substitution.rebound_type(self.ctx, parameter.handle()))
+                .map(|parameter| substitution.rebound_type(self.ctx, parameter))
                 .collect();
             let mut cost = Some(0);
             for (operand, parameter) in operands.iter().zip(parameters) {

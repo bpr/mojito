@@ -355,7 +355,7 @@ impl Checker<'_> {
                         match self.instantiate_method_generics(
                             &format!("{sname}.{method}"),
                             sig,
-                            &sig.param_handles(),
+                            &sig.param_handles(self.ctx),
                             sig.variadic.as_ref().map(TableType::handle),
                             sig.kw_variadic.as_ref().map(TableType::handle),
                             param_args,
@@ -377,17 +377,20 @@ impl Checker<'_> {
             // Self.o]`).
             let instance: Vec<TyArg> =
                 self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket)?;
-            let at_instance = |ty: &TableType| {
-                self.resolve_assoc_ty(self.substitute_at_instance(ty.handle(), info, &instance))
+            let at_instance = |ty: AstType| {
+                self.resolve_assoc_ty(self.substitute_at_instance(ty, info, &instance))
             };
-            let receiver_params: Vec<AstType> = sig.params.iter().map(at_instance).collect();
+            let receiver_params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+                .map(at_instance)
+                .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
                 .map(|ty| self.substitute_variadic_at(ty.handle(), info, tyargs))
                 .transpose()?
                 .map(|ty| self.resolve_assoc_ty(ty));
-            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_instance);
+            let receiver_kw_variadic =
+                (sig.kw_variadic.as_ref()).map(|ty| at_instance(ty.handle()));
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
@@ -415,7 +418,7 @@ impl Checker<'_> {
             });
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.ret.handle(), info, &instance),
+                self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
             );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(&instance));
@@ -496,7 +499,7 @@ impl Checker<'_> {
                     },
                     self_ref: None,
                     declared_self_ref: None,
-                    ref_params: sig.ref_params.clone(),
+                    ref_params: sig.contracts().params,
                     ref_return,
                     param_types: params,
                     param_decls: sig.declared.clone(),
@@ -507,7 +510,7 @@ impl Checker<'_> {
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
                     declared_return: None,
-                    declared_params: sig.param_handles(),
+                    declared_params: sig.param_handles(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -600,7 +603,9 @@ impl Checker<'_> {
         let param_types = self.held_types(selected.param_types.clone())?;
         let mut declared = selected.declared_params.clone();
         let mut accesses = selected.accesses.clone();
-        if sig.origin_binders.iter().any(Option::is_some) || !explicit_origins.is_empty() {
+        if (0..sig.arguments.len()).any(|index| sig.owner_origin_binder(index).is_some())
+            || !explicit_origins.is_empty()
+        {
             let mut bound_slots = Vec::new();
             let mut arg_tys = Vec::new();
             for (index, slot) in selected.slots.iter().enumerate() {
@@ -651,8 +656,8 @@ impl Checker<'_> {
         // on an instance call (statics return before that shared tail). A
         // static has no receiver, so its return origin names argument slots
         // exactly as a free function's does.
-        let (effective_conventions, returned, _) = self
-            .solve_call_origins_with_bool_bindings(
+        let (effective_conventions, returned) = self
+            .solve_open_call_origins(
                 &selected.slots,
                 &selected.conventions,
                 (
@@ -828,7 +833,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            patterns.push(sig.params[index].handle());
+            patterns.push(sig.value_handle(self.ctx, index));
             actuals.push(self.infer(expression)?);
         }
         // A forwarded pack that is still a parameter (`*args`) solves no
@@ -903,11 +908,9 @@ impl Checker<'_> {
                         named == id
                     })
                 })
-                || sig
-                    .origin_binders
-                    .iter()
-                    .flatten()
-                    .any(|(binder, _)| *binder == id)
+                || (0..sig.arguments.len())
+                    .filter_map(|index| sig.owner_origin_binder(index))
+                    .any(|(binder, _)| binder == id)
         };
         crate::checker::origins::uninferred_origin_parameter(
             info.params.decls(),

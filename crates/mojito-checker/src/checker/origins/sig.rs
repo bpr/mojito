@@ -587,7 +587,7 @@ pub(in crate::checker) fn lower_ref_convention_sig(
         }
         None => Ok(Some(mojito_types::origin::RefSig {
             origin: mojito_types::origin::SigOrigin::Infer,
-            mutability: mojito_types::origin::SigMutability::Infer,
+            mutability: mojito_types::origin::Mutability::unsolved(),
             address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
         })),
     }
@@ -706,10 +706,10 @@ impl Checker<'_> {
         self_convention: Option<ArgConvention>,
         self_ref: Option<&mojito_types::origin::RefSig>,
     ) -> Vec<ViewReturnOrigin> {
-        use mojito_types::origin::{SigMutability, SigOrigin};
+        use mojito_types::origin::{Mutability, SigOrigin};
         // The capability the callee itself holds over the place a lowered
         // origin names.
-        let place_mutability = |origin: &SigOrigin| -> Option<SigMutability> {
+        let place_mutability = |origin: &SigOrigin| -> Option<Mutability> {
             let mut base = origin;
             while let SigOrigin::Projected(inner, _) = base {
                 base = inner;
@@ -720,9 +720,9 @@ impl Checker<'_> {
                 _ => return None,
             };
             Some(match convention {
-                Some(ArgConvention::Mut) => SigMutability::Mutable,
-                Some(ArgConvention::Ref) => SigMutability::Infer,
-                _ => SigMutability::Immutable,
+                Some(ArgConvention::Mut) => Mutability::Mutable,
+                Some(ArgConvention::Ref) => Mutability::unsolved(),
+                _ => Mutability::Immutable,
             })
         };
         // A binder the result names stands for the `ref` parameters bound
@@ -742,7 +742,7 @@ impl Checker<'_> {
             let sig = lower_ref_sig(&spec, decls, params, struct_params, self).ok()?;
             let mut sig =
                 bind_ref_binders_with_receiver(self_ref, &ref_params, Some(&sig), &|_| true).1?;
-            if sig.mutability == SigMutability::Infer
+            if sig.mutability.is_unsolved()
                 && let Some(mutability) = place_mutability(&sig.origin)
             {
                 sig.mutability = mutability;
@@ -964,10 +964,10 @@ pub(in crate::checker) fn lower_ref_sig(
     struct_params: usize,
     values: &dyn OriginDecls,
 ) -> Result<mojito_types::origin::RefSig, TypeError> {
-    use mojito_types::origin::{Origin, RefSig, SigMutability, SigOrigin};
+    use mojito_types::origin::{Mutability, Origin, RefSig, SigOrigin};
     let (spec, address_space) = split_ref_clause(spec, decls, values)?;
     let mut members = Vec::new();
-    let mut mutability = SigMutability::Infer;
+    let mut mutability = Mutability::unsolved();
     let mut cast = None;
     for expression in spec.iter() {
         // A mutability cast (`ImmOrigin(o)`, `o.unsafe_mut_cast[m]()`)
@@ -979,11 +979,7 @@ pub(in crate::checker) fn lower_ref_sig(
         loop {
             if let Some(conversion) = values.conversion(expression) {
                 let (operand, mutable) = conversion?;
-                outermost.get_or_insert(if mutable {
-                    SigMutability::Mutable
-                } else {
-                    SigMutability::Immutable
-                });
+                outermost.get_or_insert_with(|| Mutability::of(mutable));
                 expression = operand;
             } else if let Some((receiver, destination)) = origin_mut_cast_syntax(expression) {
                 if outermost.is_none() {
@@ -1048,11 +1044,7 @@ pub(in crate::checker) fn lower_ref_sig(
                     Origin::UnsafeAny { mutable } => SigOrigin::UnsafeAny { mutable },
                     other => SigOrigin::Bound(other),
                 });
-                mutability = if mutable {
-                    SigMutability::Mutable
-                } else {
-                    SigMutability::Immutable
-                };
+                mutability = Mutability::of(mutable);
             }
             ExprKind::Identifier(name) => {
                 if let Some(index) = params.iter().position(|param| param.name == *name) {
@@ -1187,34 +1179,26 @@ pub(in crate::checker) fn origin_decl<'a>(
 }
 
 /// The declared mutability of `decl`, an origin binder of `decls`, as a
-/// signature reads it: `Fixed` as `Mutable`/`Immutable`, a sibling `Bool`
-/// binder as `SigMutability::BoolParam` by its source index (the
-/// `OriginParamId` domain, which no pack's implicit list binder takes a
-/// slot in), and anything else as `Infer`.
+/// signature reads it: a closed one, a sibling `Bool` binder, and anything
+/// else unsolved.
 pub(in crate::checker) fn origin_decl_mutability(
     decl: &ParamDecl,
     decls: &[ParamDecl],
-) -> mojito_types::origin::SigMutability {
-    use mojito_types::origin::SigMutability;
+) -> mojito_types::origin::Mutability {
+    use mojito_types::origin::Mutability;
     use mojito_types::types::OriginMutability;
-    let ParamDecl::Origin { mutability, .. } = decl else {
-        return SigMutability::Infer;
-    };
-    match mutability {
-        OriginMutability::Fixed(true) => SigMutability::Mutable,
-        OriginMutability::Fixed(false) => SigMutability::Immutable,
-        OriginMutability::Binder(binder) => decls
-            .iter()
-            .position(|sibling| *sibling.id() == binder.id)
-            .map_or(SigMutability::Infer, |slot| {
-                SigMutability::BoolParam(
-                    decls[..slot]
-                        .iter()
-                        .filter(|earlier| !earlier.is_pack_list())
-                        .count(),
-                )
-            }),
-        OriginMutability::Set => SigMutability::Infer,
+    match decl {
+        ParamDecl::Origin {
+            mutability: OriginMutability::Fixed(mutable),
+            ..
+        } => Mutability::of(*mutable),
+        ParamDecl::Origin {
+            mutability: OriginMutability::Binder(binder),
+            ..
+        } if decls.iter().any(|sibling| *sibling.id() == binder.id) => {
+            Mutability::param(binder.clone())
+        }
+        _ => Mutability::unsolved(),
     }
 }
 
@@ -1353,25 +1337,18 @@ fn clause_roots<'a>(
 
 /// The capability `o.unsafe_mut_cast[destination]()` pins a `ref` clause
 /// to: a `Bool` literal's, or the `Bool` binder of `decls` the destination
-/// names (`m`, `Self.mut`) as [`origin_decl_mutability`] numbers it.
+/// names (`m`, `Self.mut`).
 fn cast_sig_mutability(
     destination: &mojito_ast::ast::ParamArg,
     decls: &[ParamDecl],
-) -> Result<mojito_types::origin::SigMutability, TypeError> {
+) -> Result<mojito_types::origin::Mutability, TypeError> {
     use mojito_ast::ast::ParamArg;
-    use mojito_types::origin::SigMutability;
-    let flag = |mutable: bool| {
-        if mutable {
-            SigMutability::Mutable
-        } else {
-            SigMutability::Immutable
-        }
-    };
+    use mojito_types::origin::Mutability;
     let name = match destination {
         ParamArg::Value(Expr {
             kind: ExprKind::Bool(mutable),
             ..
-        }) => return Ok(flag(*mutable)),
+        }) => return Ok(Mutability::of(*mutable)),
         ParamArg::Value(Expr {
             kind: ExprKind::Identifier(name),
             ..
@@ -1387,16 +1364,9 @@ fn cast_sig_mutability(
     name.and_then(|name| {
         decls
             .iter()
-            .position(|decl| matches!(decl, ParamDecl::Value { .. }) && decl.name() == name)
+            .find(|decl| matches!(decl, ParamDecl::Value { .. }) && decl.name() == name)
     })
-    .map(|slot| {
-        SigMutability::BoolParam(
-            decls[..slot]
-                .iter()
-                .filter(|earlier| !earlier.is_pack_list())
-                .count(),
-        )
-    })
+    .map(|decl| Mutability::param(decl.binder()))
     .ok_or_else(|| {
         TypeError::Unsupported(
             "an 'unsafe_mut_cast' in a reference origin clause whose mutability is neither \
@@ -1512,7 +1482,7 @@ impl ImplicitOrigins {
             {
                 *origin = Some(ImplicitOrigin {
                     index: self.count,
-                    mutability: unsolved_mutability(),
+                    mutability: mojito_types::origin::Mutability::unsolved(),
                     typed: true,
                 });
                 self.count += 1;
@@ -1520,14 +1490,6 @@ impl ImplicitOrigins {
         }
         self
     }
-}
-
-/// The mutability a call's argument decides, `!lit.origin<?>`.
-pub(in crate::checker) fn unsolved_mutability() -> mojito_types::origin::Mutability {
-    mojito_types::origin::Mutability::Expr(Box::new(
-        mojito_types::param_expr::ParamContext::shared()
-            .unsolved(mojito_types::param_expr::MetaTy::bool()),
-    ))
 }
 
 /// The arguments and the result of a signature its `!lit.ref` types are read
@@ -1577,21 +1539,6 @@ impl ReferenceTypes {
             .zip(&self.arguments)
             .map(|(ty, reference)| reference.clone().map_or(ty, Ty::lit_ref))
             .collect()
-    }
-
-    /// The declared type of the receiver of a method of `sig` on `owner`,
-    /// `None` for a static method's.
-    pub(in crate::checker) fn receiver(&self, sig: &MethodSig, owner: &Ty) -> Option<Ty> {
-        let reference = self.arguments.first().filter(|_| sig.has_self)?;
-        Some(reference.as_ref().map_or_else(
-            || owner.clone(),
-            |reference| {
-                Ty::lit_ref(mojito_types::origin::RefTy {
-                    referent: owner.clone(),
-                    ..reference.clone()
-                })
-            },
-        ))
     }
 }
 
@@ -1801,34 +1748,14 @@ impl ReferenceScope<'_, '_> {
         signature: &mojito_types::origin::RefSig,
         origin: &mojito_types::origin::Origin,
     ) -> Result<mojito_types::origin::Mutability, TypeError> {
-        use mojito_types::origin::{Mutability, SigMutability};
-        let binder = match &signature.mutability {
-            SigMutability::Immutable => return Ok(Mutability::Immutable),
-            SigMutability::Mutable => return Ok(Mutability::Mutable),
-            SigMutability::BoolParam(slot) => self.bool_binder(*slot),
-            SigMutability::Infer => None,
-        };
-        binder
-            .or_else(|| self.origin_mutability(origin))
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(format!(
-                    "a 'ref' clause's origin {origin:?} decides no mutability"
-                ))
-            })
-    }
-
-    /// The mutability the `slot`-th parameter in scope, a `Bool`, decides,
-    /// counted as [`origin_decl_mutability`] counts it: the enclosing
-    /// declaration's first.
-    fn bool_binder(&self, slot: usize) -> Option<mojito_types::origin::Mutability> {
-        self.checker
-            .enclosing_param_decls
-            .iter()
-            .chain(self.contracts.decls)
-            .filter(|decl| !decl.is_pack_list())
-            .nth(slot)
-            .filter(|decl| matches!(decl, ParamDecl::Value { .. }))
-            .map(|decl| mojito_types::origin::Mutability::param(decl.binder()))
+        if !signature.mutability.is_unsolved() {
+            return Ok(signature.mutability.clone());
+        }
+        self.origin_mutability(origin).ok_or_else(|| {
+            TypeError::InvariantViolation(format!(
+                "a 'ref' clause's origin {origin:?} decides no mutability"
+            ))
+        })
     }
 
     /// The mutability `origin` decides: an origin binder's `mut=`, an
@@ -1844,7 +1771,7 @@ impl ReferenceScope<'_, '_> {
             Origin::Param(id) => ParamDecl::origin_mutability(self.contracts.decls, *id)
                 .or_else(|| self.checker.bound_origin_mutability(origin)),
             Origin::Implicit { index, .. } => self.contracts.implicit.mutability(*index),
-            Origin::Unbound => Some(unsolved_mutability()),
+            Origin::Unbound => Some(mojito_types::origin::Mutability::unsolved()),
             Origin::Projected(base, _) => self.origin_mutability(base),
             Origin::Union(members) => {
                 let mut members = members.iter().map(|member| self.origin_mutability(member));

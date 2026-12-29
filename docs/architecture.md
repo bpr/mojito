@@ -1788,9 +1788,9 @@ names its parameter, so the bracket's substitution rebinds it and the call's
 origin solve binds a binder left open to the union of the `ref` arguments whose
 clauses name it, the receiver (`SigOrigin::Self_`) among them when its `ref[o]
 self` clause does (`bind_ref_binders`, `bind_ref_binders_with_receiver`, read
-by `solve_call_origins_with_bool_bindings`, `MethodSig::call_ref_return`, and a
+by `solve_open_call_origins`, `MethodSig::call_ref_return`, and a
 body's return check)); the receiver's clause is its own `ref` contract
-(`MethodSig::self_ref`); the receiver is argument 0 of every method's one solve
+(`CallableContracts::receiver`); the receiver is argument 0 of every method's one solve
 (`instantiate_method_generics`), whatever its clause, so the call deduces the
 clause's binders (`ref[o] self`, `ref[_, a] self`) from the reference the
 receiver lends beside the arguments', and `Checker::check_receiver_ref` checks
@@ -6724,7 +6724,7 @@ the lazy within-frame layer (interior origins are invalidation generations,
 not exclusive loans; eager whole-loan exclusivity is not promised). Mapping
 key yields are declaration-level immutable via the `ref` signature's
 immutable-origin cast (`ImmOrigin(...)`), which
-`lower_ref_sig` unwraps and pins to `SigMutability::Immutable` so the loop
+`lower_ref_sig` unwraps and pins to `Mutability::Immutable` so the loop
 site's parametric-mutability upgrade never applies; the upgrade direction is
 rejected.
 
@@ -7459,7 +7459,7 @@ collected arguments' places before substituting actuals with
 `bind_sig_pack_origin`. A reference reached through a `ref` parameter
 (`self.n`, `self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`)
 carries its clause binder's `mut=` binder, not `immutable` (`reference_actual`,
-and an `Infer`/`BoolParam` call result whose contributing arguments all carry
+and a call result of unsolved or parametric mutability whose contributing arguments all carry
 one binder). A `ref[o]` over the callee's own `o: Origin[mut=m]`, the implicit
 pair included, binds in the call's one solve instead: `reference_solve_pair`
 reads the argument as the `!lit.ref` it lends (`solving_reference_actual`: a
@@ -7476,7 +7476,7 @@ argument's declared `!lit.ref<T, o>` type, as upstream types a `ref` argument. T
 lowers each `ref` clause to that type (`Checker::reference_types`, recorded as
 `DeclarationEffect::ref_arguments`, the receiver's first): its origin is the
 binder or origin the clause names (a bare `ref`'s implicit `x_is_origin`, a
-struct binder's `MethodSig::origin_binders` entry), and its mutability the
+struct binder as `MethodSig::owner_origin_binder` reads it), and its mutability the
 clause's, that binder's `mut=` binder where it has one. The declaration holds
 it as the argument's type (`FunctionDeclaration::param_types`, a receiver's as
 `receiver_ref`), every reader of the value type going through
@@ -7502,9 +7502,18 @@ each implicit origin named by the argument typed over it, since how many
 precede it differs with what else each takes by address
 (`FuncTy::reference_contracts`, `same_contracts`). A `ref` argument or result
 typed by its value does not import, and the declarations' verifier refuses an
-implicit origin past the count its signature states. The call solver still works
-on contracts naming argument slots, which `CallableContracts` reads back from
-the types (R589).
+implicit origin past the count its signature states.
+
+A method's signature in the check holds the same types: `MethodSig::arguments`
+and `result` are the declared types, `receiver_ref` its receiver's `!lit.ref`,
+and nothing restates a `ref` clause beside them. `Checker::with_reference_types`
+types it when it is built, and again for an inherited default at its conformer
+(`redeclared_at`), where which arguments pass by address may differ. A package's
+method residue holds no contract: an importer's signature takes these types
+from the method's lowered declaration (`MethodResidue::sig`). A rewrite of the
+values' types (`MethodSig::with_types`) keeps each reference's origin, which
+`with_references` rewrites. The call solver still works on contracts naming
+argument slots, which `CallableContracts` reads back from the types (R3764).
 
 A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that

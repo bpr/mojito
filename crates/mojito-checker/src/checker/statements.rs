@@ -2663,7 +2663,7 @@ impl Checker<'_> {
                         mojito_types::origin::Origin::Untracked { mutable } => {
                             *mutable
                                 || signature.mutability
-                                    == mojito_types::origin::SigMutability::Immutable
+                                    == mojito_types::origin::Mutability::Immutable
                                 || self.origin_is_immutable(&allowed)
                         }
                         _ => false,
@@ -5124,25 +5124,22 @@ impl Checker<'_> {
     ) -> Result<Option<super::origins::ConstructorOriginBindings>, TypeError> {
         use mojito_types::origin::{Origin, SigOrigin};
         let Some((signature, id)) =
-            accessor
-                .self_ref
-                .as_ref()
-                .and_then(|signature| match signature.origin {
-                    SigOrigin::Bound(Origin::Param(id))
-                        if super::origins::declared_origin_binders(accessor.declared.decls())
-                            .any(|own| own == id) =>
-                    {
-                        Some((signature, id))
-                    }
-                    _ => None,
-                })
+            (accessor.contracts().receiver).and_then(|signature| match signature.origin {
+                SigOrigin::Bound(Origin::Param(id))
+                    if super::origins::declared_origin_binders(accessor.declared.decls())
+                        .any(|own| own == id) =>
+                {
+                    Some((signature, id))
+                }
+                _ => None,
+            })
         else {
             return Ok(None);
         };
         let receiver = self.type_handle(vt)?;
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
             &self.seam,
-            (signature, accessor.declared.decls()),
+            (&signature, accessor.declared.decls()),
             id,
             (receiver, receiver),
             (&source.origin, &source.mutability),
@@ -5405,7 +5402,6 @@ fn closure_call_method(
         .kind()
         .as_generic_func()
         .map_or_default(|generic| generic.decls.to_vec());
-    let contracts = super::origins::CallableContracts::of(func, &decls);
     let ty = |ty: &Ty| super::table_type(ctx, ty.clone());
     // A `*args` collector closes the positional parameters: the regular
     // ones after it are keyword-only.
@@ -5427,17 +5423,13 @@ fn closure_call_method(
         conventions: func.conventions.clone(),
         raises: func.raises,
         error: func.error.as_ref().map(ty).transpose()?,
-        ref_params: contracts.params,
-        ref_return: contracts.result,
+        returns_reference: func.returns_reference,
+        implicit_origins: func.implicit_origins,
         variadic: func.variadic.as_ref().map(ty).transpose()?,
         variadic_index,
         variadic_convention: func.variadic_convention,
         variadic_name: collector.map(|collector| collector.name.clone()),
         kw_variadic: func.kw_variadic.as_ref().map(ty).transpose()?,
-        ..MethodSig::intrinsic(
-            ctx,
-            func.value_types().cloned().collect(),
-            func.result_ty().clone(),
-        )?
+        ..MethodSig::intrinsic(ctx, func.params.clone(), func.ret.clone())?
     }))
 }

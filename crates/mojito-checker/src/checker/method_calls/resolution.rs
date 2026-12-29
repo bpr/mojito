@@ -40,8 +40,8 @@ impl Checker<'_> {
                 .map(|selection| {
                     selection.map(|resolution| {
                         resolution.map(|mut resolution| {
-                            resolution.declared_params = member.param_handles();
-                            resolution.declared_return = Some(member.ret.handle());
+                            resolution.declared_params = member.param_handles(self.ctx);
+                            resolution.declared_return = Some(member.result_handle(self.ctx));
                             resolution
                         })
                     })
@@ -270,17 +270,19 @@ impl Checker<'_> {
             .iter()
             .filter(|sig| sig.has_self || !has_instance_candidate)
         {
-            let at_arguments = |ty: &TableType| {
-                self.resolve_assoc_ty(self.substitute_at(ty.handle(), info, targs))
-            };
-            let receiver_params: Vec<AstType> = sig.params.iter().map(at_arguments).collect();
+            let at_arguments =
+                |ty: AstType| self.resolve_assoc_ty(self.substitute_at(ty, info, targs));
+            let receiver_params: Vec<AstType> = (sig.param_handles(self.ctx).into_iter())
+                .map(at_arguments)
+                .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
                 .map(|ty| self.substitute_variadic_at(ty.handle(), info, targs))
                 .transpose()?
                 .map(|ty| self.resolve_assoc_ty(ty));
-            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_arguments);
+            let receiver_kw_variadic =
+                (sig.kw_variadic.as_ref()).map(|ty| at_arguments(ty.handle()));
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
@@ -333,13 +335,12 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let self_ref = sig
-                .self_ref
-                .as_ref()
+            let contracts = sig.contracts();
+            let self_ref = (contracts.receiver.as_ref())
                 .map(|reference| instantiated.bound_self_ref(self, reference));
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.ret.handle(), info, targs),
+                self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
             );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(targs));
@@ -438,12 +439,12 @@ impl Checker<'_> {
                     } else {
                         None
                     },
-                    declared_self_ref: sig.self_ref.clone(),
+                    declared_self_ref: contracts.receiver.clone(),
                     self_ref: self_ref.map(|signature| {
                         super::super::call_inference::close_ref_space(signature, &close_space)
                     }),
                     ref_params: super::super::call_inference::close_ref_sigs(
-                        &sig.ref_params,
+                        &contracts.params,
                         &close_space,
                     ),
                     ref_return: ref_return.map(|signature| {
@@ -455,8 +456,8 @@ impl Checker<'_> {
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
-                    declared_return: Some(sig.ret.handle()),
-                    declared_params: sig.param_handles(),
+                    declared_return: Some(sig.result_handle(self.ctx)),
+                    declared_params: sig.param_handles(self.ctx),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -516,10 +517,14 @@ impl Checker<'_> {
         let mut matches = Vec::new();
         let mut requirements = Vec::new();
         for sig in signatures {
-            let at_receiver = |ty: &TableType| self.substitute_self_members(ty.handle(), obj_ty);
-            let receiver_params: Vec<_> = sig.params.iter().map(at_receiver).collect();
-            let receiver_variadic = sig.variadic.as_ref().map(at_receiver);
-            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_receiver);
+            let at_receiver = |ty: AstType| self.substitute_self_members(ty, obj_ty);
+            let receiver_params: Vec<_> = (sig.param_handles(self.ctx).into_iter())
+                .map(at_receiver)
+                .collect();
+            let collector =
+                |ty: &Option<TableType>| (ty.as_ref()).map(|ty| at_receiver(ty.handle()));
+            let receiver_variadic = collector(&sig.variadic);
+            let receiver_kw_variadic = collector(&sig.kw_variadic);
             let instantiated = match self.instantiate_method_generics(
                 &format!("{receiver}.{method}"),
                 &sig,
@@ -545,11 +550,11 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(&sig, &[], reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let self_ref = sig
-                .self_ref
-                .as_ref()
+            let contracts = sig.contracts();
+            let self_ref = (contracts.receiver.as_ref())
                 .map(|reference| instantiated.bound_self_ref(self, reference));
-            let declared_ret = instantiated.bound_result(self, at_receiver(&sig.ret));
+            let declared_ret =
+                instantiated.bound_result(self, at_receiver(sig.result_handle(self.ctx)));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -611,7 +616,7 @@ impl Checker<'_> {
             };
             let error = sig.error.as_ref().map(|error| {
                 self.close_method_values(
-                    method_subst.rebound_type(self.ctx, at_receiver(error)),
+                    method_subst.rebound_type(self.ctx, at_receiver(error.handle())),
                     &call_values,
                 )
             });
@@ -628,7 +633,7 @@ impl Checker<'_> {
                 conventions: sig.conventions.clone(),
                 self_convention: sig.self_convention,
                 return_type,
-                result_adapter: (method == "__next__" && sig.ref_return.is_none())
+                result_adapter: (method == "__next__" && !sig.returns_reference)
                     .then_some(mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference),
                 raises: sig.raises,
                 error,
@@ -647,12 +652,12 @@ impl Checker<'_> {
                 // already spells `Self`; the runtime retargets the receiver
                 // prefix once the concrete type is known.
                 lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
-                declared_self_ref: sig.self_ref.clone(),
+                declared_self_ref: contracts.receiver.clone(),
                 self_ref: self_ref.map(|signature| {
                     super::super::call_inference::close_ref_space(signature, &close_space)
                 }),
                 ref_params: super::super::call_inference::close_ref_sigs(
-                    &sig.ref_params,
+                    &contracts.params,
                     &close_space,
                 ),
                 ref_return: ref_return.map(|signature| {
