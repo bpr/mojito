@@ -222,11 +222,7 @@ impl Checker<'_> {
         let widens = |held: OriginKey, declared: OriginKey| {
             matches!(declared.get(ctx), OriginPayload::Unbound)
                 || coerces_to(ctx, held, declared)
-                || (self.seam.origin(declared))
-                    .and_then(|declared| Ok((declared, self.seam.origin(held)?)))
-                    .is_ok_and(|(declared, held)| {
-                        super::super::origins::is_immutable_cast_of(&declared, &held)
-                    })
+                || super::super::origins::is_immutable_cast_of(ctx, declared, held)
         };
         actual.symbol == expected.symbol
             && held.len() == declared.len()
@@ -882,9 +878,7 @@ impl Checker<'_> {
                     .origins
                     .iter()
                     .zip(info.origin_decls())
-                    .any(|(origin, (slot, _))| {
-                        slot == id && !matches!(origin, mojito_types::origin::Origin::Unbound)
-                    })
+                    .any(|(origin, (slot, _))| slot == id && !self.is_unbound(*origin))
                 || patterns.iter().any(|pattern| {
                     crate::checker::origins::names_origin_binder_in(self.ctx, *pattern, &|named| {
                         named == id

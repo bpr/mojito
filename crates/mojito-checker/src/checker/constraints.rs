@@ -684,11 +684,7 @@ impl Checker<'_> {
     fn raw_origin_read(&self, body: &Expr) -> Option<String> {
         let base = super::raw_origin_argument(&mojito_ast::ast::ParamArg::Value(body.clone()))?;
         let (_, mutability) = self.resolve_origin_param_arg(&base).ok()?;
-        let fixed = match mutability {
-            Some(mojito_types::origin::Mutability::Mutable) => Some(true),
-            Some(mojito_types::origin::Mutability::Immutable) => Some(false),
-            _ => None,
-        };
+        let fixed = mutability.and_then(|slot| slot.known());
         Some(super::origin_value_type(fixed, true))
     }
 
@@ -1106,8 +1102,8 @@ impl Checker<'_> {
             AliasBody::OriginValue => {
                 return Some(self.origin_value_application(name, args).and_then(
                     |(origin, mutable)| {
-                        let construction = super::origins::origin_construction(
-                            &origin,
+                        let construction = self.origin_construction(
+                            origin,
                             mutable,
                             args.iter().find_map(|argument| match argument {
                                 mojito_ast::ast::ParamArg::Named { value, .. } => match &**value {
@@ -7624,18 +7620,14 @@ impl Checker<'_> {
     /// The origin a value's struct type binds at its origin parameter
     /// `field` (`other.origin` in `ImmOrigin(other.origin)`): upstream's
     /// `type_of(other).origin`, read where an origin argument is expected.
-    pub(super) fn struct_origin_argument(
-        &self,
-        object: &Expr,
-        field: &str,
-    ) -> Option<mojito_types::origin::Origin> {
+    pub(super) fn struct_origin_argument(&self, object: &Expr, field: &str) -> Option<OriginKey> {
         let subject = self.member_subject(object)?;
         let applied = self.nominal_struct(subject)?;
         let arguments = self.held_arguments(&applied.args).ok()?;
         let info = self.structs.get(applied.symbol.as_str())?;
         ParamDecl::aligned_pairs(info.params.decls(), &arguments).find_map(|(decl, argument)| {
             match argument {
-                TyArg::Origin(origin, ..) if decl.name() == field => Some(origin.clone()),
+                TyArg::Origin(origin, ..) if decl.name() == field => self.origin_key(origin).ok(),
                 _ => None,
             }
         })

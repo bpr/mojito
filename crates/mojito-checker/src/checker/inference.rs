@@ -8,7 +8,9 @@ use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
+use mojito_dialect::lit::origin::TypedOrigin;
 use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::types::PayloadAddressSpace;
 
 /// The `$contextual` sentinel root's span, when `expression` is a leading-dot
 /// member chain (`.red`, `.make(1).brighten()`, `.a.b[i]`).
@@ -576,7 +578,7 @@ impl Checker<'_> {
 
     /// Type of a reference *handle* in a context that stores or forwards one.
     /// Ordinary expression inference intentionally reads through references.
-    pub(super) fn infer_reference_value(&self, expr: &Expr) -> Option<mojito_types::origin::RefTy> {
+    pub(super) fn infer_reference_value(&self, expr: &Expr) -> Option<RefType> {
         if let Some(construction) = self.spelled_construction(expr) {
             return self.infer_reference_value(&construction);
         }
@@ -586,7 +588,7 @@ impl Checker<'_> {
             .get(&expr.source_span())
             .and_then(|facts| facts.reference_result.clone())
         {
-            return Some(reference);
+            return self.held_ref(&reference).ok();
         }
         match &expr.kind {
             // `^` changes ownership of the reference *value*, not what that
@@ -597,49 +599,41 @@ impl Checker<'_> {
             ExprKind::Transfer(inner) | ExprKind::Named { value: inner, .. } => {
                 self.infer_reference_value(inner)
             }
-            ExprKind::Identifier(name) => self
-                .lookup_ref_binding(name)
-                .or_else(|| self.lookup_reference_parameter(name)),
-            _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => self
-                .fact(&expr.source_span(), |facts| {
-                    facts.interior_reference.as_ref()
-                })
-                .and_then(|origin| {
-                    self.infer(expr)
-                        .and_then(|referent| self.held_type(referent))
-                        .ok()
-                        .map(|referent| mojito_types::origin::RefTy {
-                            referent,
-                            mutability: if self.owner_is_mutable(origin.root) {
-                                mojito_types::origin::Mutability::Mutable
-                            } else {
-                                mojito_types::origin::Mutability::Immutable
-                            },
-                            origin: mojito_types::origin::Origin::Place(origin),
-                            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                        })
-                }),
+            ExprKind::Identifier(name) => self.ref_binding(name).or_else(|| {
+                self.lookup_reference_parameter(name)
+                    .and_then(|reference| self.held_ref(&reference).ok())
+            }),
+            _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
+                self.interior_reference_to(expr, || self.infer(expr).ok())
+            }
             ExprKind::Index { index, .. } if index.is_slice_literal() => None,
             ExprKind::Index { object, index } => {
                 let referent = self.index_storage_ty(object, index)?;
-                self.held_reference(referent).or_else(|| {
-                    let origin = self.fact(&expr.source_span(), |facts| {
-                        facts.interior_reference.as_ref()
-                    })?;
-                    Some(mojito_types::origin::RefTy {
-                        referent: self.held_type(referent).ok()?,
-                        mutability: if self.owner_is_mutable(origin.root) {
-                            mojito_types::origin::Mutability::Mutable
-                        } else {
-                            mojito_types::origin::Mutability::Immutable
-                        },
-                        origin: mojito_types::origin::Origin::Place(origin),
-                        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                    })
-                })
+                (referent.dyn_cast::<RefType>(self.ctx))
+                    .map(|reference| (*reference).clone())
+                    .or_else(|| self.interior_reference_to(expr, || Some(referent)))
             }
             _ => None,
         }
+    }
+
+    /// The reference to the interior place the check recorded `expr` names,
+    /// whose type `referent` gives. `None` where it recorded none.
+    fn interior_reference_to(
+        &self,
+        expr: &Expr,
+        referent: impl FnOnce() -> Option<AstType>,
+    ) -> Option<RefType> {
+        let place = self.fact(&expr.source_span(), |facts| {
+            facts.interior_reference.as_ref()
+        })?;
+        let mutable = OriginMutSlot::Known(self.owner_is_mutable(place.root));
+        let origin = self.place_key(&place).ok()?;
+        Some(RefType {
+            referent: referent()?.0,
+            origin: TypedOrigin::new(self.ctx, origin, mutable),
+            address_space: PayloadAddressSpace::Known(0),
+        })
     }
 
     /// Infer the type stored by `expr` when the surrounding context expects a
@@ -2707,6 +2701,7 @@ impl Checker<'_> {
         if tt.is_equal_canon(self.ctx, et)
             && let Some(reference) = self.selected_reference(then_branch, else_branch)
         {
+            let reference = self.reference_record(&reference)?;
             self.record_at(expr.source_span()).reference_result = Some(reference);
             return Ok(tt);
         }

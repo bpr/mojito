@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The origin of a place, of an argument's reference, of a bracket, and of what a
+  construction binds is the dialects' own attribute in the checker (R3581), as
+  upstream's parser holds it, where it was a Rust `Origin`. No program's output
+  changes. `Origin::{from_lit_attribute, lit_attribute, owned_interior, element,
+  subtree, without_projection, names_no_binder, single_place, multi_element,
+  ends_in_subtree}` are removed for the rules of `lit::origin`.
+
 - The origins of a call's references, their substitutions, and the solve that
   reads them hold the dialects' own origin attribute (R3580), as upstream's
   parser does, where they held a Rust `Origin` that was converted when the call

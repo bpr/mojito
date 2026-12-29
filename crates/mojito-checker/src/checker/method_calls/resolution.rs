@@ -588,8 +588,8 @@ impl Checker<'_> {
                     crate::checker::origins::bind_self_origin_arguments(
                         self.ctx,
                         return_type,
-                        self.origin_key(origin)?,
-                        self.origin_key(&self.origin_of_reference(origin.clone()))?,
+                        *origin,
+                        self.origin_of_reference(*origin),
                     ),
                 ),
                 None => return_type,

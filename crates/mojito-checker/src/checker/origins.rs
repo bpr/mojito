@@ -5,6 +5,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::origin::TypedOrigin;
 
 mod accesses;
 mod actuals;
@@ -23,7 +24,6 @@ mod transfer;
 
 pub(in crate::checker) use accesses::{AccessSignature, bind_access_contract};
 pub(in crate::checker) use actuals::mentions_origin_param;
-pub(in crate::checker) use binders::origin_construction;
 pub(in crate::checker) use clause::{
     ClauseScope, ImplicitOrigins, ReferenceTypes, ReferentTypes, SignatureClauses,
     clause_infers_origin, is_regular_argument, unqualified_struct_binder,
@@ -41,5 +41,5 @@ pub(in crate::checker) use references::{
 };
 pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;
-pub(in crate::checker) use solve::{CallArguments, CallOrigins};
+pub(in crate::checker) use solve::{CallArguments, CallOrigins, or_immutable};
 pub(in crate::checker) use subst::*;

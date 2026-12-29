@@ -4939,7 +4939,7 @@ T, origin]` holds plus its `mut` argument, an `Origin` beside a `Mutability`,
 with no second vocabulary: a struct's `Origin` holds the same interior and
 subtree projections over a binder or the receiver (`Origin::Projected`) and the
 unsafe-any origin (`Origin::UnsafeAny`), and both project through one rule
-(`Origin::owned_interior`/`subtree`). Upstream's `origin_of(o)` of a binder,
+(`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
 the origin a signature's `origin_of(x)` over a `ref[o] x` argument names and a
 call binding a callee's `origin_of(self)` to such a place gives, is
 `Origin::Of`: it is the storage `o` names wherever origins convert
@@ -4958,14 +4958,16 @@ field below a `ref[o]` parameter or receiver its binder's;
 `Ty::new`'s canonical fold, the bracket, the origin-binding solvers, coercion,
 the type display, and the specialization-key respell all ask;
 `Origin::binder_projection` is the origin binder a pointer origin is rooted in
-with the projection below it, and `Origin::without_projection` drops a binder
-pattern's projection from an actual origin; `Origin::pointer_loan_origin` is
+with the projection below it, and `without_projection` (`lit/origin.rs`) drops a
+binder pattern's projection from an actual origin; `Origin::pointer_loan_origin` is
 the loan-tracked root, with the projection dropped, for the readers that ask
 which storage a loan keeps, `Origin::clone_binder_for_place` the clone origin
 binder a caller place respells as in a specialization key, `Origin::places` the
-places an origin names, `Origin::{single_place, multi_element,
-ends_in_subtree}` the address rules, and `Mutability::known` the static
-permission. A union origin argument over concrete members (`origin_of(x, y)`)
+places an origin names, `single_place` and `ends_in_subtree` (`lit/origin.rs`)
+the address rules, and `Mutability::known` the static
+permission. The checker asks each of these of the dialects' own attribute, by the
+rule of the same name in `lit/origin.rs`, wherever it types a place, an
+argument, a construction, or a bracket. A union origin argument over concrete members (`origin_of(x, y)`)
 is read as the `Origin::Union` value: its loans are each place member's
 (`Emitter::construction_loans` for a construction,
 `mojito_emit::origin_loans::pointer_origin_loans` for a method's pointer
@@ -5113,8 +5115,8 @@ and named interior generations: a terminal `OriginSeg::Subtree` on a place path
 (or a terminal `._subtree` in a binder's or the receiver's `Origin::Projected`
 path, appended to the solved place after the interior tags). It deliberately
 forgets which descendant of its base the pointer designates, which drives every
-rule downstream. It is single-element (`multi_element()` is false), so on a
-place it is one place (`Origin::single_place`, the one predicate the offset and
+rule downstream. It is single-element, so on a
+place it is one place (`single_place`, the one predicate the offset and
 arithmetic rules, the emitter's deref lowering, and the VM's index projection
 share) and offsets reject; a symbolic `Param` origin is never one place, since
 a call may bind it to heap storage. A dereference reads through the runtime
@@ -7527,7 +7529,9 @@ into every argument's type (`substitute_implicit`, `lit/origin.rs`), and require
 operand to convert to the result, the mutability judged before the origin.
 `Checker::call_reference_result` substitutes them into the result's type, a union
 as mutable as the `and` of its members' operands. All of it is over the dialects'
-own `!lit.ref` types and origin attributes, and a caller still over a Rust
+own `!lit.ref` types and origin attributes, as are a place's and an argument's
+reference (`Checker::{place_origin, argument_reference_actual}`) and what a
+construction binds (`ConstructorOriginBindings`). A caller still over a Rust
 `Origin` converts at its edge (`Checker::{origin_key, held_origin}`). A function
 value's call solves the same way over its `FuncTy`.
 

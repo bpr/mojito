@@ -16,10 +16,7 @@ impl Checker<'_> {
         name: &str,
         referent: Ty,
         mutable: bool,
-        binder: Option<(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        )>,
+        binder: Option<(mojito_types::origin::OriginParamId, OriginMutSlot)>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -54,10 +51,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn register_reference_clause_binder(
         &mut self,
         name: &str,
-        binder: (
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        ),
+        binder: (mojito_types::origin::OriginParamId, OriginMutSlot),
     ) {
         if let Some(owner) = self.lookup_owner(name) {
             self.reference_parameter_binders.insert(owner, binder);
@@ -95,7 +89,7 @@ impl Checker<'_> {
         }
         let Some(binder) = self
             .lookup_reference_parameter_binder(name)
-            .map(|(_, mutability)| mutability)
+            .and_then(|(_, mutability)| self.held_mutability(&mutability).ok())
             .filter(|mutability| matches!(mutability, mojito_types::origin::Mutability::Param(_)))
         else {
             return;
@@ -116,14 +110,15 @@ impl Checker<'_> {
     pub(in crate::checker) fn owner_reference_mutability(
         &self,
         owner: mojito_types::origin::OwnerId,
-    ) -> mojito_types::origin::Mutability {
+    ) -> OriginMutSlot {
         if self.owner_is_mutable(owner) {
-            return mojito_types::origin::Mutability::Mutable;
+            return OriginMutSlot::Known(true);
         }
-        self.reference_parameter_binders.get(&owner).map_or(
-            mojito_types::origin::Mutability::Immutable,
-            |(_, mutability)| mutability.clone(),
-        )
+        self.reference_parameter_binders
+            .get(&owner)
+            .map_or(OriginMutSlot::Known(false), |(_, mutability)| {
+                mutability.clone()
+            })
     }
 
     /// Whether a body writes through its parameter `param`, whose `ref`
@@ -141,7 +136,7 @@ impl Checker<'_> {
                 && match clause {
                     Some(clause) => clause.mutability == Mutability::Mutable,
                     None => (self.reference_parameter_clause_binder(param.origin.as_deref()))
-                        .is_some_and(|(_, mutability)| mutability == Mutability::Mutable),
+                        .is_some_and(|(_, mutability)| mutability == OriginMutSlot::Known(true)),
                 }
     }
 
@@ -154,10 +149,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn reference_parameter_clause_binder(
         &self,
         origin: Option<&[Expr]>,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        mojito_types::origin::Mutability,
-    )> {
+    ) -> Option<(mojito_types::origin::OriginParamId, OriginMutSlot)> {
         let origins = clause_origins(origin, &self.enclosing_param_decls)?;
         let [expression] = &*origins else {
             return None;
@@ -171,10 +163,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_reference_parameter_binder(
         &self,
         name: &str,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        mojito_types::origin::Mutability,
-    )> {
+    ) -> Option<(mojito_types::origin::OriginParamId, OriginMutSlot)> {
         let owner = self.lookup_owner(name)?;
         self.reference_parameter_binders.get(&owner).cloned()
     }
@@ -191,11 +180,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn clause_bound_place(
         &self,
         place: &Expr,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        mojito_types::origin::Mutability,
-    )> {
-        use mojito_types::origin::Origin;
+    ) -> Option<(mojito_types::origin::OriginParamId, OriginMutSlot)> {
         if let Some(binder) = crate::checker::places::place_path(place)
             .filter(|(_, path)| path.is_empty())
             .and_then(|(root, _)| self.signature_argument_binder(root))
@@ -205,11 +190,11 @@ impl Checker<'_> {
         match &place.kind {
             ExprKind::Identifier(name) => {
                 self.lookup_reference_parameter_binder(name).or_else(|| {
-                    match &self.lookup_ref_binding(name)?.origin {
-                        Origin::Place(place) if place.path.is_empty() => {
-                            self.reference_parameter_binders.get(&place.root)
-                        }
-                        Origin::SelfParam => self
+                    match self.ref_binding(name)?.origin.origin.get(self.ctx) {
+                        OriginPayload::Local(owner) => self
+                            .reference_parameter_binders
+                            .get(&mojito_types::origin::OwnerId(*owner)),
+                        OriginPayload::SelfRef => self
                             .lookup_owner("self")
                             .and_then(|owner| self.reference_parameter_binders.get(&owner)),
                         _ => None,
@@ -228,10 +213,7 @@ impl Checker<'_> {
     /// signature, as a `ref[o]` binding's is at `o`
     /// ([`Self::clause_bound_place`]). A body nested in the method has no
     /// receiver of its own, so its `self` is the captured place.
-    pub(in crate::checker) fn lent_receiver(
-        &self,
-        place: &Expr,
-    ) -> Option<mojito_types::origin::Mutability> {
+    pub(in crate::checker) fn lent_receiver(&self, place: &Expr) -> Option<OriginMutSlot> {
         if !self.self_lent || !matches!(&place.kind, ExprKind::Identifier(name) if name == "self") {
             return None;
         }
@@ -522,7 +504,9 @@ impl Checker<'_> {
                 let aggregate = self.aggregate_origins(object);
                 if aggregate.is_empty() {
                     self.infer_reference_value(expression)
-                        .map_or_default(|reference| vec![reference.origin])
+                        .and_then(|reference| self.held_origin(reference.origin.origin).ok())
+                        .into_iter()
+                        .collect()
                 } else {
                     aggregate
                 }
@@ -561,7 +545,7 @@ impl Checker<'_> {
                     self.address_op(&expression.source_span()),
                     Some(mojito_checked::checked::AddressOp::MvalueAsLitRef { .. })
                 ) && let Some(argument) = args.first()
-                    && let Ok(origin) = self.place_origin(argument)
+                    && let Ok(origin) = self.held_place_origin(argument)
                 {
                     return vec![origin];
                 }
@@ -629,9 +613,11 @@ impl Checker<'_> {
                                     mojito_ast::call::ArgSlot::Default => continue,
                                 };
                                 if signature.ref_clause(index).is_some() {
-                                    if let Ok(reference) = self.argument_reference_actual(argument)
+                                    if let Ok(origin) = self
+                                        .argument_reference_actual(argument)
+                                        .and_then(|lent| self.held_origin(lent.origin.origin))
                                     {
-                                        append_unique(&mut result, [reference.origin]);
+                                        append_unique(&mut result, [origin]);
                                     }
                                 } else {
                                     append_unique(
@@ -711,7 +697,7 @@ impl Checker<'_> {
                     if matches!(
                         object.kind,
                         ExprKind::Identifier(_) | ExprKind::Member { .. } | ExprKind::Index { .. }
-                    ) && let Ok(origin) = self.place_origin(object)
+                    ) && let Ok(origin) = self.held_place_origin(object)
                     {
                         append_unique(&mut carried, [origin]);
                     }
@@ -748,7 +734,7 @@ impl Checker<'_> {
             if matches!(
                 object.kind,
                 ExprKind::Identifier(_) | ExprKind::Member { .. }
-            ) && let Ok(origin) = self.place_origin(object)
+            ) && let Ok(origin) = self.held_place_origin(object)
             {
                 return self.project_view_result_interior(expression, vec![origin]);
             }
@@ -812,12 +798,15 @@ impl Checker<'_> {
         if !named.is_empty() {
             return Some(named);
         }
-        if let Ok(origin) = self.place_origin(expression) {
+        if let Ok(origin) = self.held_place_origin(expression) {
             return Some(vec![origin]);
         }
         // A reference result lends the referent its origin names.
-        if let Some(reference) = self.infer_reference_value(expression) {
-            return Some(vec![reference.origin]);
+        if let Some(origin) = self
+            .infer_reference_value(expression)
+            .and_then(|reference| self.held_origin(reference.origin.origin).ok())
+        {
+            return Some(vec![origin]);
         }
         // A temporary source lends its materialized anonymous owner (a
         // frame-local slot), so the view cannot escape the frame.
@@ -840,9 +829,10 @@ impl Checker<'_> {
         let slots = recorded.get(&expression.source_span())?;
         let mut origins = Vec::new();
         for (_, origin, _) in slots {
-            let origin = origin.uncast();
-            if !origins.contains(origin) {
-                origins.push(origin.clone());
+            if let Ok(origin) = self.held_origin(uncast(self.ctx, *origin))
+                && !origins.contains(&origin)
+            {
+                origins.push(origin);
             }
         }
         Some(origins)

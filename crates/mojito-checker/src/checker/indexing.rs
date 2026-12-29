@@ -6,6 +6,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::lit::origin::{binder_origin, binder_projection, place_owner, root_and_path};
 use mojito_dialect::mojito::IndexType;
 use mojito_types::origin::RefTy;
 
@@ -1269,17 +1270,14 @@ impl Checker<'_> {
     pub(super) fn pointer_write_capability(
         &self,
         pointer: &Expr,
-        (origin, mutability): &(
-            mojito_types::origin::Origin,
-            mojito_types::origin::Mutability,
-        ),
+        (origin, mutability): &(OriginKey, OriginMutSlot),
     ) -> Option<bool> {
-        use mojito_types::origin::Origin;
         if let Some(known) = mutability.known() {
             return Some(known);
         }
-        match (origin.projection_base(), origin.binder_projection()) {
-            (Origin::SelfParam, _) => Some(self.self_mutable),
+        let base = root_and_path(self.ctx, *origin).0;
+        match (base.get(self.ctx), binder_projection(self.ctx, *origin)) {
+            (OriginPayload::SelfRef, _) => Some(self.self_mutable),
             (_, Some((id, _))) => {
                 let ExprKind::Member { object, .. } = &pointer.kind else {
                     return None;
@@ -1287,14 +1285,17 @@ impl Checker<'_> {
                 if self.holder_slot_is_immutable_cast(object, id) {
                     return Some(false);
                 }
-                let binder = Uniqued::new(self.ctx, OriginPayload::Binder(id.0));
+                let binder = binder_origin(self.ctx, id);
                 let resolved = self.resolve_receiver_origin_arguments(binder, object);
-                if self.origin_place(object).is_ok_and(|place| {
-                    super::origins::origin_rooted_at(self.ctx, resolved, place.root)
-                }) {
+                if (self.origin_place(object).ok())
+                    .and_then(|place| place_owner(self.ctx, place))
+                    .is_some_and(|owner| {
+                        super::origins::origin_rooted_at(self.ctx, resolved, owner)
+                    })
+                {
                     return None;
                 }
-                self.origin_writably_rooted(&self.held_origin(resolved).ok()?)
+                self.origin_writably_rooted(resolved)
             }
             _ => None,
         }
@@ -1553,8 +1554,7 @@ impl Checker<'_> {
         if let Some(reference) = self.infer_reference_value(object) {
             let mut facts = self.record_at(object.source_span());
             let written = facts.reference_value_use == Some(true);
-            facts.reference_value_use =
-                Some(written || reference.mutability == mojito_types::origin::Mutability::Mutable);
+            facts.reference_value_use = Some(written || reference.origin.is_mutable(self.ctx));
         }
         if field == "length"
             && let Some(read) = self.simd_length_read(span.clone(), obj_ty)

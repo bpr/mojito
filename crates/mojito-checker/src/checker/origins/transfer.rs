@@ -139,7 +139,7 @@ impl Checker<'_> {
     ) -> mojito_dialect::declaration::CallThroughArg {
         use mojito_types::origin::Origin;
         let mut out = mojito_dialect::declaration::CallThroughArg::default();
-        if let Ok(origin) = self.place_origin(arg)
+        if let Ok(origin) = self.held_place_origin(arg)
             && !matches!(origin, Origin::Static)
             && !origin.is_untracked()
         {
@@ -150,9 +150,10 @@ impl Checker<'_> {
         }
         let mut carried = self.carried_argument_origins(arg);
         if let Some(reference) = self.infer_reference_value(arg)
-            && !carried.contains(&reference.origin)
+            && let Ok(origin) = self.held_origin(reference.origin.origin)
+            && !carried.contains(&origin)
         {
-            carried.push(reference.origin);
+            carried.push(origin);
         }
         for origin in carried {
             if matches!(origin, Origin::Static) || origin.is_untracked() {
@@ -449,8 +450,9 @@ impl Checker<'_> {
                     if !effect.src_is_place {
                         symbolic_value = reference
                             .as_ref()
-                            .map(|reference| reference.referent.clone())
-                            .or_else(|| self.held_type(self.infer(src_expr).ok()?).ok())
+                            .map(|reference| AstType(reference.referent))
+                            .or_else(|| self.infer(src_expr).ok())
+                            .and_then(|ty| self.held_type(ty).ok())
                             .filter(|ty| {
                                 mojito_types::types::is_symbolic(ty)
                                     && !self.type_carries_loans(self.asked(ty))
@@ -458,9 +460,9 @@ impl Checker<'_> {
                             });
                     }
                     exclusive &= effect.src_is_place
-                        || reference.as_ref().is_some_and(|reference| {
-                            reference.mutability == mojito_types::origin::Mutability::Mutable
-                        });
+                        || reference
+                            .as_ref()
+                            .is_some_and(|reference| reference.origin.is_mutable(self.ctx));
                     // The caller-side origins the source ACTUAL's value
                     // carries — this covers moved temporaries
                     // (`RefBox(alias)`), whose loans root at the places
@@ -471,14 +473,15 @@ impl Checker<'_> {
                     // origin; a plain moved value transfers ownership and
                     // adds no loan of its own storage.
                     if let Some(reference) = reference
-                        && !sources.contains(&reference.origin)
+                        && let Ok(origin) = self.held_origin(reference.origin.origin)
+                        && !sources.contains(&origin)
                     {
-                        sources.push(reference.origin);
+                        sources.push(origin);
                     }
                     // A borrowed-parameter source loans the actual's own
                     // storage.
                     if effect.src_is_place
-                        && let Ok(origin) = self.place_origin(src_expr)
+                        && let Ok(origin) = self.held_place_origin(src_expr)
                         && !sources.contains(&origin)
                     {
                         sources.push(origin);
@@ -664,9 +667,9 @@ impl Checker<'_> {
         Option<mojito_types::origin::OwnerId>,
         Vec<mojito_types::origin::OriginSeg>,
     ) {
-        match self.place_origin(expr) {
-            Ok(mojito_types::origin::Origin::Place(place)) => (Some(place.root), place.path),
-            _ => (
+        match (self.place_origin(expr)).and_then(|origin| self.held_place(origin)) {
+            Ok(place) => (Some(place.root), place.path),
+            Err(_) => (
                 place_root_name(expr).and_then(|root| self.lookup_owner(root)),
                 Vec::new(),
             ),
@@ -814,8 +817,9 @@ impl Checker<'_> {
     fn receiver_bindings(&self, receiver: &Expr) -> Option<SolvedTypes> {
         let receiver = self
             .infer_reference_value(receiver)
-            .map(|reference| reference.referent)
-            .or_else(|| self.held_type(self.infer(receiver).ok()?).ok())?;
+            .map(|reference| AstType(reference.referent))
+            .or_else(|| self.infer(receiver).ok())
+            .and_then(|receiver| self.held_type(receiver).ok())?;
         let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
         let info = self.structs.get(name)?;
         SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()

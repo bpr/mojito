@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::origin::uncast;
 use mojito_dialect::lit::types::RefType;
 
 impl Checker<'_> {
@@ -25,7 +26,7 @@ impl Checker<'_> {
             // through itself when the same checked expression is revisited.
             return;
         }
-        if let Ok(mojito_types::origin::Origin::Place(mut origin)) = self.place_origin(base) {
+        if let Ok(mojito_types::origin::Origin::Place(mut origin)) = self.held_place_origin(base) {
             origin
                 .path
                 .push(mojito_types::origin::OriginSeg::Interior(name.into()));
@@ -38,7 +39,7 @@ impl Checker<'_> {
     /// through that handle preserve its own generation while still invalidating
     /// interiors nested underneath it.
     pub(in crate::checker) fn record_interior_invalidation(&self, site: SourceSpan, base: &Expr) {
-        let Ok(origin) = self.place_origin(base) else {
+        let Ok(origin) = self.held_place_origin(base) else {
             return;
         };
         let except = match &base.kind {
@@ -251,9 +252,10 @@ impl Checker<'_> {
                     });
                 if carries {
                     let origins = result.entry(field.clone()).or_default();
-                    let origin = origin.uncast();
-                    if !origins.contains(origin) {
-                        origins.push(origin.clone());
+                    if let Ok(origin) = self.held_origin(uncast(self.ctx, *origin))
+                        && !origins.contains(&origin)
+                    {
+                        origins.push(origin);
                     }
                 }
             }
@@ -440,12 +442,13 @@ impl Checker<'_> {
                         let origins = self
                             .reference_actual(argument)
                             .ok()
-                            .map(|reference| vec![reference.origin])
+                            .and_then(|reference| self.held_origin(reference.origin.origin).ok())
+                            .map(|origin| vec![origin])
                             .or_else(|| {
                                 (signature.conventions.get(index)
                                     == Some(&Some(ArgConvention::Ref)))
                                 .then(|| {
-                                    self.place_origin(argument)
+                                    self.held_place_origin(argument)
                                         .ok()
                                         .into_iter()
                                         .collect::<Vec<_>>()

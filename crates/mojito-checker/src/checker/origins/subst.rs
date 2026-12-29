@@ -28,10 +28,8 @@ use pliron::uniqued_any::Uniqued;
 /// context decides, a binder of the scope it names included
 /// ([`crate::checker::Checker::rooted_binder_mutability`]); `None` leaves
 /// its `mut` to what the bound origin alone decides.
-///
-/// It refuses what [`Seam`] refuses.
 pub(in crate::checker) type BinderMutability<'a> =
-    &'a dyn Fn(OriginParamId, OriginKey) -> Result<Option<OriginMutSlot>, String>;
+    &'a dyn Fn(OriginParamId, OriginKey) -> Option<OriginMutSlot>;
 
 /// What one origin substitution ([`replace_struct_origins`]) binds:
 /// each origin binder's origin, and the `mut` its implicit value binder
@@ -101,35 +99,27 @@ impl OriginBindings {
 
     /// `origins`, each binder's `mut` inferred from the origin it binds
     /// ([`inferred_mut_argument`]).
-    ///
-    /// # Errors
-    ///
-    /// What `binder_mutability` refuses.
     pub(in crate::checker) fn inferred(
         ctx: &Context,
         origins: HashMap<OriginParamId, OriginKey>,
         binder_mutability: BinderMutability<'_>,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let mut bindings = Self::of_origins(origins);
-        bindings.infer_mutabilities(ctx, binder_mutability)?;
-        Ok(bindings)
+        bindings.infer_mutabilities(ctx, binder_mutability);
+        bindings
     }
 
     /// Decide the `mut` of every bound binder that has none yet
     /// ([`inferred_mut_argument`]), and learn which bound origins are
     /// already immutable ([`Self::immutable`]) whatever `mut` their binder
     /// takes.
-    ///
-    /// # Errors
-    ///
-    /// What `binder_mutability` refuses.
     pub(in crate::checker) fn infer_mutabilities(
         &mut self,
         ctx: &Context,
         binder_mutability: BinderMutability<'_>,
-    ) -> Result<(), String> {
+    ) {
         for (id, origin) in &self.origins {
-            let bound = bound_origin_mutability(ctx, *id, *origin, binder_mutability)?;
+            let bound = bound_origin_mutability(ctx, *id, *origin, binder_mutability);
             if bound == Some(OriginMutSlot::Known(false)) {
                 self.immutable.insert(*id);
             }
@@ -139,7 +129,6 @@ impl OriginBindings {
                 self.mutabilities.insert(*id, value);
             }
         }
-        Ok(())
     }
 
     /// Whether nothing is bound.
@@ -899,12 +888,12 @@ fn bound_origin_mutability(
     id: OriginParamId,
     origin: OriginKey,
     binder_mutability: BinderMutability<'_>,
-) -> Result<Option<OriginMutSlot>, String> {
+) -> Option<OriginMutSlot> {
     if matches!(origin.get(ctx), OriginPayload::Unbound) {
-        return Ok(None);
+        return None;
     }
-    let decided = binder_mutability(id, origin)?;
-    Ok(decided.or_else(|| static_mutability(ctx, origin).map(OriginMutSlot::Known)))
+    binder_mutability(id, origin)
+        .or_else(|| static_mutability(ctx, origin).map(OriginMutSlot::Known))
 }
 
 /// The `mut` an `Origin[mut=m]` binder takes bound to `origin`, as

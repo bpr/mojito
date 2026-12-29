@@ -269,6 +269,137 @@ fn a_rule_over_one_origin_answers_as_the_checks_own_does() {
     }
 }
 
+/// Each rule over an origin's root and its steps answers as the check's own
+/// does.
+#[test]
+fn a_rule_over_a_projection_answers_as_the_checks_own_does() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    for origin in related(&params) {
+        let held = key(&ctx, &origin);
+        let steps = |path: &[OriginSeg]| import_path(&ctx, path).expect("imports");
+        let path = match origin.uncast() {
+            Origin::Place(place) => place.path.as_slice(),
+            Origin::Projected(_, path) => path.as_slice(),
+            _ => &[],
+        };
+        assert_eq!(
+            ends_in_subtree(&ctx, held),
+            path.last() == Some(&OriginSeg::Subtree),
+            "{origin}"
+        );
+        assert_eq!(
+            binder_projection(&ctx, held),
+            (origin.binder_projection()).map(|(id, path)| (id, steps(path))),
+            "{origin}"
+        );
+        let cast = match &origin {
+            Origin::MutCast(base, mutability) => Some((base, mutability)),
+            _ => None,
+        };
+        assert_eq!(
+            cast_parts(&ctx, held).map(|(base, _)| base),
+            cast.map(|(base, _)| key(&ctx, base)),
+            "{origin}"
+        );
+    }
+}
+
+/// An origin that ends in a projection is the origin below it, and one that
+/// does not is none.
+#[test]
+fn a_projection_is_dropped_where_an_origin_ends_in_it() {
+    let ctx = context();
+    let tag = || OriginSeg::Interior("tag".into());
+    let field = || OriginSeg::Field("a".to_string());
+    let below = |base, path| Origin::Projected(Box::new(base), path);
+    let binder = || Origin::Param(OriginParamId(0));
+    let tail = [tag()];
+    for (origin, tail, base) in [
+        (
+            place(1, vec![field(), tag()]),
+            &tail[..],
+            Some(place(1, vec![field()])),
+        ),
+        (below(binder(), vec![tag()]), &tail[..], Some(binder())),
+        (place(1, vec![field()]), &tail[..], None),
+        (binder(), &tail[..], None),
+        (below(Origin::SelfParam, vec![tag()]), &tail[..], None),
+        (Origin::Static, &tail[..], None),
+        (Origin::Static, &[][..], Some(Origin::Static)),
+    ] {
+        let steps = import_path(&ctx, tail).expect("imports");
+        assert_eq!(
+            without_projection(&ctx, key(&ctx, &origin), &steps),
+            base.map(|base| key(&ctx, &base)),
+            "`{origin}`"
+        );
+    }
+}
+
+/// An origin names no binder where it is a place or untracked storage, or a
+/// union of those, below its casts.
+#[test]
+fn a_place_and_untracked_storage_name_no_binder() {
+    let ctx = context();
+    let x = || place(1, Vec::new());
+    let binder = || Origin::Param(OriginParamId(0));
+    for (origin, expected) in [
+        (x(), true),
+        (Origin::immutable(x()), true),
+        (Origin::Static, true),
+        (Origin::Untracked { mutable: true }, true),
+        (Origin::UnsafeAny { mutable: false }, true),
+        (Origin::Union(vec![x(), Origin::Static]), true),
+        (Origin::Union(vec![binder(), x()]), false),
+        (Origin::Union(Vec::new()), false),
+        (binder(), false),
+        (Origin::SelfParam, false),
+        (Origin::Unbound, false),
+    ] {
+        assert_eq!(
+            names_no_binder(&ctx, key(&ctx, &origin)),
+            expected,
+            "`{origin}`"
+        );
+    }
+}
+
+/// Upstream's named origins are raw attributes: the mutability is the operand
+/// a `{}` hole holds, or the spelled one.
+#[test]
+fn a_named_origin_is_read_back_from_its_attribute() {
+    let ctx = context();
+    let shape = |attribute: &str| attribute.split_whitespace().collect::<String>();
+    for (origin, mutable) in [
+        (Origin::UnsafeAny { mutable: true }, true),
+        (Origin::Untracked { mutable: false }, false),
+        (Origin::Static, false),
+    ] {
+        let origin = key(&ctx, &origin);
+        let spelled = attribute(&ctx, origin, mutable).expect("a named origin");
+        assert_eq!(
+            of_attribute(&ctx, &shape(&spelled), None),
+            Some((origin, mutable))
+        );
+    }
+    assert_eq!(
+        of_attribute(&ctx, "#lit.origin.union<>:!lit.origin<{}>", Some(true)),
+        Some((untracked(&ctx, true), true))
+    );
+    // The static constants' origin is immutable, and another field of the
+    // static origin is no named origin.
+    let constants = shape(STATIC_CONSTANTS_ATTRIBUTE);
+    assert_eq!(
+        of_attribute(&ctx, &format!("{constants}:!lit.origin<{{}}>"), Some(true)),
+        None
+    );
+    let other = "#lit.origin.field<#lit.static.origin:!lit.origin<false>,\"x\">:!lit.origin<false>";
+    assert_eq!(of_attribute(&ctx, other, None), None);
+    let binder = key(&ctx, &Origin::Param(OriginParamId(0)));
+    assert_eq!(attribute(&ctx, binder, true), None);
+}
+
 /// A re-applied projection gives the origin the check's own gives, over every
 /// operand.
 #[test]

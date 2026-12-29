@@ -299,7 +299,7 @@ impl Checker<'_> {
         let Some(reference) = &references.receiver else {
             return Ok(());
         };
-        let actual = self.held_ref(&self.receiver_reference_actual(object, reference)?)?;
+        let actual = self.receiver_reference_actual(object, reference)?;
         self.check_ref_actual(reference, &actual, 0)?;
         self.check_reference_operand(
             call,
@@ -342,7 +342,7 @@ impl Checker<'_> {
             let (Some(reference), Some(expression)) = (reference, call.expression(slot)) else {
                 continue;
             };
-            let mut actual = self.held_ref(&self.argument_reference_actual(expression)?)?;
+            let mut actual = self.argument_reference_actual(expression)?;
             self.check_ref_actual(reference, &actual, slot)
                 .map_err(|error| match error {
                     TypeError::RefMutabilityMismatch { .. } => {
@@ -460,7 +460,7 @@ impl Checker<'_> {
         // parameter does: the result borrows that frame-local slot and
         // the temporary lives as long as the statement that chains on it.
         let lent_receiver = receiver
-            .map(|(object, _)| self.held_ref(&self.argument_reference_actual(object)?))
+            .map(|(object, _)| self.argument_reference_actual(object))
             .transpose()?;
         if let Some(actual) = &lent_receiver
             && let Some(index) = (named.iter().copied())
@@ -495,23 +495,23 @@ impl Checker<'_> {
         // the receiver's.
         let decided = |origin: OriginKey| {
             let Some(((object, _), actual)) = receiver.zip(lent_receiver.as_ref()) else {
-                return held(self.binder_mutability(origin)).map(or_immutable);
+                return or_immutable(self.bound_origin_mutability(origin));
             };
             let resolved = at_receiver(origin);
             if decided_read_only(ctx, resolved) {
-                return Ok(OriginMutSlot::Known(false));
+                return OriginMutSlot::Known(false);
             }
             if let Some(mutable) = reference_binder(ctx, result)
                 .and_then(|binder| self.receiver_bool_argument(object, binder))
             {
-                return Ok(OriginMutSlot::Known(mutable));
+                return OriginMutSlot::Known(mutable);
             }
-            let decided =
-                self.decided_slot(resolved, &|origin| self.decided_origin_mutability(origin));
-            Ok(or_immutable(
-                held(decided)?.or_else(|| actual.origin.mutability(ctx)),
-            ))
+            or_immutable(
+                (self.decided_origin_mutability(resolved))
+                    .or_else(|| actual.origin.mutability(ctx)),
+            )
         };
+        let decided = |origin: OriginKey| Ok(decided(origin));
         let unbound = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Unbound);
         let mutability = if unbound(result.origin.origin) {
             union_mutability(
@@ -584,7 +584,7 @@ impl Checker<'_> {
                 Ok(reference) => {
                     let carried = self.origin_keys(&self.aggregate_origins(expression))?;
                     if carried.is_empty() {
-                        self.origin_key(&reference.origin)?
+                        reference.origin.origin
                     } else {
                         union(self.ctx, carried)
                     }
@@ -596,7 +596,7 @@ impl Checker<'_> {
                 Err(TypeError::Unsupported(message))
                     if message.contains("reference binding to a non-place expression") =>
                 {
-                    self.materialized_origin(expression)?
+                    self.materialize_borrow_place(expression, false)?
                 }
                 Err(_) => continue,
             };
@@ -760,27 +760,18 @@ impl Checker<'_> {
                 if !crate::checker::places::is_place_expr(expression)
                     && self.infer_reference_value(expression).is_none()
                 {
-                    let place = self.materialized_origin(expression)?;
+                    let place = self.materialize_borrow_place(expression, false)?;
                     self.record_at(expression.source_span())
                         .pack_borrowed_temporary = true;
                     return Ok(Some(place));
                 }
-                (self.reference_actual(expression).ok())
-                    .map(|actual| self.origin_key(&actual.origin))
-                    .transpose()
+                Ok((self.reference_actual(expression).ok()).map(|actual| actual.origin.origin))
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
         let collected = union(self.ctx, collected.into_iter().flatten());
         Ok(substitute_origin_params(self.ctx, origin, &|id| {
             id.is_pack_binder().then_some(collected)
         }))
-    }
-
-    /// The origin of the hidden slot the temporary `expression` is
-    /// materialized in for a read borrow.
-    fn materialized_origin(&self, expression: &Expr) -> Result<OriginKey, TypeError> {
-        let place = self.materialize_borrow_place(expression, false)?;
-        self.origin_key(&mojito_types::origin::Origin::Place(place))
     }
 
     /// The receiver `object`'s instance argument for the struct's `Bool`
@@ -948,7 +939,7 @@ fn union_mutability(
 }
 
 /// `mutability`, or a read-only one where nothing decides it.
-fn or_immutable(mutability: Option<OriginMutSlot>) -> OriginMutSlot {
+pub(in crate::checker) fn or_immutable(mutability: Option<OriginMutSlot>) -> OriginMutSlot {
     mutability.unwrap_or(OriginMutSlot::Known(false))
 }
 

@@ -171,7 +171,7 @@ impl Checker<'_> {
             self.record_at(iter.source_span()).reference_value_use = Some(mutable);
             return (Some(reference.origin), mutable);
         }
-        let source = self.place_origin(iter).ok();
+        let source = self.held_place_origin(iter).ok();
         let mutable = source.as_ref().is_none_or(owned_mutably);
         (source, mutable)
     }
@@ -894,7 +894,10 @@ impl Checker<'_> {
                 (info.params.decls(), &semantic_arguments),
                 &info.instance_origin_bindings(&self.seam, receiver_arguments)?,
                 signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                &|origin| self.rooted_binder_mutability(origin),
+                &|origin| {
+                    let slot = self.rooted_binder_mutability(self.origin_key(origin).ok()?)?;
+                    self.held_mutability(&slot).ok()
+                },
             )
         })
         .transpose()

@@ -170,8 +170,7 @@ impl Checker<'_> {
         Ok(
             if resolved.self_convention == Some(ArgConvention::Ref)
                 && (resolved.references.result.is_none()
-                    || self.argument_reference_actual(object)?.mutability
-                        != mojito_types::origin::Mutability::Mutable)
+                    || !(self.argument_reference_actual(object)?.origin).is_mutable(self.ctx))
             {
                 Some(ArgConvention::Imm)
             } else {
@@ -360,10 +359,9 @@ impl Checker<'_> {
                 let targs = self.held_arguments(&applied.args)?;
                 let mut bindings = held(info.instance_substitution(&self.seam, &targs))?;
                 bindings.govern(info.params.decls());
-                held(
-                    bindings
-                        .infer_mutabilities(self.ctx, &|_, origin| self.rooted_mutability(origin)),
-                )?;
+                bindings.infer_mutabilities(self.ctx, &|_, origin| {
+                    self.rooted_binder_mutability(origin)
+                });
                 (
                     bindings,
                     held(self.seam.applied(&applied.symbol, &info.self_arguments()))?,

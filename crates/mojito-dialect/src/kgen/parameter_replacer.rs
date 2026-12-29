@@ -37,8 +37,7 @@ use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{self, resolve, type_shape};
 use super::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, constant, int_literal,
-    spelled_value, type_of,
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, constant, type_of,
 };
 use super::param::{
     ParamAttr, ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery,
@@ -1237,36 +1236,12 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// A projection step: an index or a tag that became constant is known.
     fn segment(&mut self, segment: &PayloadSeg) -> Result<PayloadSeg, ParamError> {
-        let ctx = self.ctx;
-        let mismatch = |operand: &str, expected: LangItem, found| ParamError::TypeMismatch {
-            operation: format!("'{operand}' operand"),
-            expected: expected.name().to_string(),
-            found: spelled_value(ctx, found),
-        };
         Ok(match segment {
             PayloadSeg::Element(PayloadIndex::Expr(key)) => {
-                let replaced = self.param(*key)?;
-                PayloadSeg::Element(match replaced.get(ctx).node.as_constant() {
-                    None => PayloadIndex::Expr(replaced),
-                    Some(value) => match element_index(value) {
-                        Some(index) => PayloadIndex::Known(index),
-                        None => return Err(mismatch("_get_element", LangItem::Int, value)),
-                    },
-                })
+                PayloadSeg::Element(PayloadIndex::of(self.ctx, self.param(*key)?)?)
             }
             PayloadSeg::Interior(PayloadTag::Expr(key)) => {
-                let replaced = self.param(*key)?;
-                PayloadSeg::Interior(match replaced.get(ctx).node.as_constant() {
-                    None => PayloadTag::Expr(replaced),
-                    Some(PayloadValue::Str(tag)) => PayloadTag::Known(tag.clone()),
-                    Some(value) => {
-                        return Err(mismatch(
-                            "_get_owned_interior",
-                            LangItem::StringLiteral,
-                            value,
-                        ));
-                    }
-                })
+                PayloadSeg::Interior(PayloadTag::of(self.ctx, self.param(*key)?)?)
             }
             closed => closed.clone(),
         })
@@ -1441,15 +1416,6 @@ pub fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     matches!(ParamAttr(*key).value(ctx), Some(PayloadValue::Struct { name, fields })
         if fields.is_empty()
             && (name == LangItem::ParameterList.linked() || name == LangItem::TypeList.linked()))
-}
-
-/// The position a constant element index is.
-fn element_index(value: &PayloadValue) -> Option<i64> {
-    match value {
-        PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
-        PayloadValue::IntLiteral(digits) => int_literal(digits).ok()?.to_i64(),
-        _ => None,
-    }
 }
 
 fn unsupported(error: &pliron::result::Error) -> ParamError {

@@ -13,7 +13,7 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_common::timing;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
-use mojito_dialect::lit::origin::{static_mutability, uncast};
+use mojito_dialect::lit::origin::{PayloadSeg, place_parts, static_mutability, uncast};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::TraitType;
 use mojito_symbol::symbol::OverloadLookup;
@@ -1146,7 +1146,7 @@ impl Checker<'_> {
             // itself, which a plain value expression does not surface
             // as an aggregate origin.
             if reference.is_some()
-                && let Ok(rhs) = self.place_origin(value)
+                && let Ok(rhs) = self.held_place_origin(value)
             {
                 origins.push(rhs);
             }
@@ -1236,10 +1236,11 @@ impl Checker<'_> {
                     Some(reference) => reference,
                     None => mojito_types::origin::RefTy {
                         referent: self.held_type(element.ty)?,
-                        origin: source
-                            .origin
-                            .element(mojito_types::origin::ElementIndex::Known(index))
-                            .unwrap_or_else(|| source.origin.clone()),
+                        origin: source.origin.clone().reprojected(&[
+                            mojito_types::origin::OriginSeg::Element(
+                                mojito_types::origin::ElementIndex::Known(index),
+                            ),
+                        ]),
                         mutability: source.mutability.clone(),
                         address_space: source.address_space.clone(),
                     },
@@ -1310,7 +1311,7 @@ impl Checker<'_> {
                 // an owned temporary (`ref x = make_list()`) by minting it a
                 // hidden owned slot, upstream's temporary-lifetime rule.
                 let reference = self.materialized_reference_actual(value)?;
-                let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
+                let mutable = reference.origin.is_mutable(self.ctx);
                 // A reference to an ordinary projection below a named owned
                 // interior (for example `dict[key].field`) carries the full
                 // projected generation, even though only the nested index
@@ -1318,17 +1319,16 @@ impl Checker<'_> {
                 // that canonical origin on the binding expression so the
                 // emitter can establish the projected generation rather than
                 // degrading it to an untracked ordinary place loan.
-                if let mojito_types::origin::Origin::Place(origin) = &reference.origin
-                    && origin.path.iter().any(|segment| {
-                        matches!(
-                            segment,
-                            mojito_types::origin::OriginSeg::Interior(_)
-                                | mojito_types::origin::OriginSeg::Subtree
-                        )
+                let origin = reference.origin.origin;
+                if let Some((_, path)) = place_parts(self.ctx, origin)
+                    && path.iter().any(|segment| {
+                        matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree)
                     })
                 {
-                    self.record_at(value.source_span()).interior_reference = Some(origin.clone());
+                    let place = self.held_place(origin)?;
+                    self.record_at(value.source_span()).interior_reference = Some(place);
                 }
+                let reference = self.reference_record(&reference)?;
                 self.record_at(value.source_span()).reference_value_use = Some(mutable);
                 self.record_at(stmt.source_span()).binding_ty =
                     Some(self.type_handle(&Ty::lit_ref(reference.clone()))?);
@@ -1558,7 +1558,7 @@ impl Checker<'_> {
                     // The annotation's explicit origins are demands on the
                     // initializer: the value must borrow what they name.
                     let mut actual_origins = aggregate_origins.clone();
-                    if conversion_borrows_source && let Ok(source) = self.place_origin(value) {
+                    if conversion_borrows_source && let Ok(source) = self.held_place_origin(value) {
                         actual_origins.push(source);
                     }
                     self.check_storage_origin_demands(
@@ -1736,7 +1736,7 @@ impl Checker<'_> {
                         if !origin_demands.is_empty() {
                             let mut actual_origins = aggregate_origins.clone();
                             if conversion_borrows_source
-                                && let Ok(source) = self.place_origin(value)
+                                && let Ok(source) = self.held_place_origin(value)
                             {
                                 actual_origins.push(source);
                             }
@@ -2613,12 +2613,12 @@ impl Checker<'_> {
                     let actual = if let Some(origin) = self.returned_reference_parameter_origin(e) {
                         origin
                     } else {
-                        let supplied = self.reference_actual(e)?.origin;
+                        let supplied = self.reference_actual(e)?.origin.origin;
                         self.returned_pointer_subscript_origin(e, *receiver)
                             .unwrap_or(supplied)
                     };
                     let actual = self.clause_binders_at_parameters(
-                        self.origin_key(&actual)?,
+                        actual,
                         parameters.iter().copied().chain(*receiver),
                     );
                     let allowed = result.origin.origin;
@@ -2649,7 +2649,7 @@ impl Checker<'_> {
                             let demanded = result.origin.mutability(self.ctx);
                             static_mutability(self.ctx, storage) == Some(true)
                                 || demanded.and_then(|slot| slot.known()) == Some(false)
-                                || self.origin_is_immutable(&self.held_origin(allowed)?)
+                                || self.origin_is_immutable(allowed)
                         };
                     if !bundled_private_storage_bridge && !untracked {
                         // The returned place must be the declared origin or
@@ -5118,8 +5118,8 @@ impl Checker<'_> {
             (reference, accessor.declared.decls()),
             id,
             (receiver, receiver),
-            (&source.origin, &source.mutability),
-            &source.address_space,
+            &held(self.seam.typed(&source.origin, &source.mutability))?,
+            &held(self.seam.address_space(&source.address_space))?,
         )?;
         self.bind_callee_origins(
             &format!("{tuple}.__getitem_param__"),

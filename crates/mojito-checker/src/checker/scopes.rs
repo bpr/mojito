@@ -69,18 +69,12 @@ pub(super) struct OverloadSet {
 pub(super) struct SignatureArguments {
     /// The mutability an origin rooted at the argument has
     /// ([`signature_argument_mutabilities`]).
-    pub(super) mutabilities: HashMap<String, mojito_types::origin::Mutability>,
+    pub(super) mutabilities: HashMap<String, OriginMutSlot>,
     /// The origin binder a `ref[o]` argument's clause names alone, with
     /// its declared `mut`: upstream types the argument as `!lit.ref<T,
     /// o>`, so `origin_of(x)` is `o` in the signature as in the body
     /// ([`Checker::reference_parameter_clause_binder`]).
-    pub(super) binders: HashMap<
-        String,
-        (
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        ),
-    >,
+    pub(super) binders: HashMap<String, (mojito_types::origin::OriginParamId, OriginMutSlot)>,
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
@@ -213,6 +207,14 @@ impl Checker<'_> {
             .and_then(|ty| self.held_reference(ty))
     }
 
+    /// The `!lit.ref` the `ref` binding `name` is
+    /// ([`Self::lookup_ref_binding`]).
+    pub(super) fn ref_binding(&self, name: &str) -> Option<RefType> {
+        self.lookup_reference_type(name)?
+            .dyn_cast::<RefType>(self.ctx)
+            .map(|reference| (*reference).clone())
+    }
+
     /// The `!lit.ref` type the `ref` binding `name` has; `None` for every
     /// other binding ([`Self::lookup_ref_binding`]).
     fn lookup_reference_type(&self, name: &str) -> Option<AstType> {
@@ -339,10 +341,7 @@ impl Checker<'_> {
     pub(super) fn signature_argument_binder(
         &self,
         name: &str,
-    ) -> Option<(
-        mojito_types::origin::OriginParamId,
-        mojito_types::origin::Mutability,
-    )> {
+    ) -> Option<(mojito_types::origin::OriginParamId, OriginMutSlot)> {
         self.signature_arguments
             .borrow()
             .last()
@@ -355,7 +354,7 @@ impl Checker<'_> {
     /// requirement's signature, read at a conformer.
     pub(super) fn with_signature_arguments<R>(
         &self,
-        arguments: HashMap<String, mojito_types::origin::Mutability>,
+        arguments: HashMap<String, OriginMutSlot>,
         f: impl FnOnce() -> R,
     ) -> R {
         self.signature_arguments
@@ -373,10 +372,7 @@ impl Checker<'_> {
     /// signature, which binds its arguments with no owner, the one its
     /// convention gives ([`Self::declare_signature_arguments`]); in a
     /// body, its owner's ([`Self::owner_reference_mutability`]).
-    pub(super) fn argument_mutability(
-        &self,
-        name: &str,
-    ) -> Option<mojito_types::origin::Mutability> {
+    pub(super) fn argument_mutability(&self, name: &str) -> Option<OriginMutSlot> {
         self.signature_arguments
             .borrow()
             .last()
@@ -1111,7 +1107,7 @@ impl Drop for ComptimePosition {
 /// `self` ([`convention_mutability`]).
 pub(super) fn signature_argument_mutabilities<'a>(
     arguments: impl IntoIterator<Item = (&'a str, Option<ArgConvention>)>,
-) -> HashMap<String, mojito_types::origin::Mutability> {
+) -> HashMap<String, OriginMutSlot> {
     arguments
         .into_iter()
         .filter_map(|(name, convention)| {
@@ -1125,15 +1121,12 @@ pub(super) fn signature_argument_mutabilities<'a>(
 /// argument and `False` for a read one. A `ref` argument's is its clause
 /// origin's ([`Checker::declare_signature_arguments`]), the `x_is_mut`
 /// auto-parameterization declares when the clause names none.
-const fn convention_mutability(
-    convention: Option<ArgConvention>,
-) -> Option<mojito_types::origin::Mutability> {
-    use mojito_types::origin::Mutability;
+const fn convention_mutability(convention: Option<ArgConvention>) -> Option<OriginMutSlot> {
     match convention {
         Some(ArgConvention::Ref) => None,
         Some(
             ArgConvention::Mut | ArgConvention::Var | ArgConvention::Out | ArgConvention::Deinit,
-        ) => Some(Mutability::Mutable),
-        Some(ArgConvention::Imm) | None => Some(Mutability::Immutable),
+        ) => Some(OriginMutSlot::Known(true)),
+        Some(ArgConvention::Imm) | None => Some(OriginMutSlot::Known(false)),
     }
 }

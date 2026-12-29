@@ -410,83 +410,6 @@ impl Origin {
         }
     }
 
-    /// The origin a raw `!lit.origin` attribute names, and its mutability:
-    /// `shape` is the attribute's whitespace-free spelling, its one `{}`
-    /// hole the `i1` mutability `operand` holds. Upstream's named origins
-    /// are these attributes: `#lit.any.origin` (`AnyOrigin`,
-    /// `UnsafeAnyOrigin`), the empty `#lit.origin.union<>`
-    /// (`UntrackedOrigin`), and the static constants' field of
-    /// `#lit.static.origin` (`ImmStaticOrigin`). `None` for any other
-    /// attribute.
-    #[must_use]
-    pub fn from_lit_attribute(shape: &str, operand: Option<bool>) -> Option<(Self, bool)> {
-        let (head, mutable) = match operand {
-            Some(mutable) => (shape.strip_suffix(":!lit.origin<{}>")?, mutable),
-            None => shape
-                .strip_suffix(":!lit.origin<true>")
-                .map(|head| (head, true))
-                .or_else(|| {
-                    shape
-                        .strip_suffix(":!lit.origin<false>")
-                        .map(|head| (head, false))
-                })?,
-        };
-        let origin = match head {
-            "#lit.any.origin" => Self::UnsafeAny { mutable },
-            "#lit.origin.union<>" => Self::Untracked { mutable },
-            head if !mutable
-                && head
-                    == STATIC_CONSTANTS_ORIGIN
-                        .split_whitespace()
-                        .collect::<String>() =>
-            {
-                Self::Static
-            }
-            _ => return None,
-        };
-        Some((origin, mutable))
-    }
-
-    /// The raw `!lit.origin` attribute this origin is at mutability
-    /// `mutable`, as [`Origin::from_lit_attribute`] reads it: `None` for an
-    /// origin no named origin is.
-    #[must_use]
-    pub fn lit_attribute(&self, mutable: bool) -> Option<String> {
-        let head = match self {
-            Self::UnsafeAny { .. } => "#lit.any.origin",
-            Self::Untracked { .. } => "#lit.origin.union<>",
-            Self::Static => {
-                return Some(format!("{STATIC_CONSTANTS_ORIGIN} : !lit.origin<false>"));
-            }
-            _ => return None,
-        };
-        Some(format!("{head} : !lit.origin<{mutable}>"))
-    }
-
-    /// Upstream's `_get_owned_interior[tag]`: the interior-generation
-    /// projection `tag` below this origin, through unions and an
-    /// `ImmOrigin(...)` cast. `None` for an origin naming no tracked storage
-    /// (static, untracked, unsafe-any, unbound) and below a `_subtree`.
-    #[must_use]
-    pub fn owned_interior(&self, tag: impl Into<InteriorTag>) -> Option<Self> {
-        self.project(&OriginSeg::Interior(tag.into()))
-    }
-
-    /// Upstream's `_get_element[index]`: the element projection `index`
-    /// below this origin, under the same rules as
-    /// [`Origin::owned_interior`].
-    #[must_use]
-    pub fn element(&self, index: ElementIndex) -> Option<Self> {
-        self.project(&OriginSeg::Element(index))
-    }
-
-    /// Upstream's `_subtree`: the conservative subtree projection of this
-    /// origin, under the same rules as [`Origin::owned_interior`].
-    #[must_use]
-    pub fn subtree(&self) -> Option<Self> {
-        self.project(&OriginSeg::Subtree)
-    }
-
     /// Whether this origin names no storage the check tracks: the untracked
     /// empty union or the unsafe-any origin.
     #[must_use]
@@ -838,7 +761,7 @@ impl Origin {
     }
 
     /// The origin with each of `path`'s interior and subtree segments
-    /// projected in turn ([`Origin::owned_interior`], [`Origin::subtree`]).
+    /// projected in turn.
     #[must_use]
     pub fn project_path(&self, path: &[OriginSeg]) -> Option<Self> {
         path.iter()
@@ -993,37 +916,6 @@ impl Origin {
         }
     }
 
-    /// The origin a binder pointer projected by `tail` binds its binder to
-    /// when it matches this pointer origin: the origin with that trailing
-    /// projection removed, or `None` when it does not end in it. A place
-    /// drops the tail from its path and a projected origin binder from its
-    /// projection; any other origin matches only an empty tail.
-    #[must_use]
-    pub fn without_projection(&self, tail: &[OriginSeg]) -> Option<Self> {
-        let kept = |path: &[OriginSeg]| {
-            path.ends_with(tail)
-                .then(|| path[..path.len() - tail.len()].to_vec())
-        };
-        match self {
-            Self::Place(place) => kept(&place.path).map(|path| {
-                Self::Place(OriginPlace {
-                    root: place.root,
-                    path,
-                })
-            }),
-            Self::Projected(base, path) if matches!(**base, Self::Param(_)) => {
-                kept(path).map(|path| {
-                    if path.is_empty() {
-                        (**base).clone()
-                    } else {
-                        Self::Projected(base.clone(), path)
-                    }
-                })
-            }
-            other => tail.is_empty().then(|| other.clone()),
-        }
-    }
-
     /// The places this origin names below a mutability cast: the place
     /// itself, or each place member of a union, in the union's normalized
     /// order.
@@ -1036,64 +928,6 @@ impl Origin {
             Self::Place(place) => Some(place),
             _ => None,
         })
-    }
-
-    /// Whether every origin this one names below its mutability casts is a
-    /// place, or storage no caller tracks: none is an origin binder's, the
-    /// receiver's, or unbound.
-    #[must_use]
-    pub fn names_no_binder(&self) -> bool {
-        match self.uncast() {
-            Self::Place(_) | Self::Static | Self::Untracked { .. } | Self::UnsafeAny { .. } => true,
-            Self::Union(members) => {
-                !members.is_empty() && members.iter().all(Self::names_no_binder)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a pointer under this origin argument statically designates
-    /// one checked place: a place, or the receiver's `origin_of(self)`, not
-    /// projected into a multi-element domain. Such a pointer is a
-    /// frame/slot handle, so indexing it is the offset-0 dereference and
-    /// address arithmetic over it is rejected (R2212). A callable's own
-    /// origin binder is not one: a call may bind it to heap storage, as a
-    /// static, untracked, or unsafe-any origin may be.
-    #[must_use]
-    pub fn single_place(&self) -> bool {
-        matches!(
-            self.uncast().projection_base(),
-            Self::Place(_) | Self::SelfParam
-        ) && !self.multi_element()
-    }
-
-    /// Whether a pointer under this origin argument designates a
-    /// multi-element domain, making non-zero offset dereferences legal: a
-    /// place, origin binder, or receiver origin projected into an
-    /// interior-generation segment (collection-owned element storage).
-    #[must_use]
-    pub fn multi_element(&self) -> bool {
-        matches!(self.projection_path().last(), Some(OriginSeg::Interior(_)))
-    }
-
-    /// Whether this origin ends in the conservative `._subtree` projection.
-    /// A subtree pointer designates its root or any descendant, so nothing
-    /// may re-derive an exact place from its origin: dereferences go
-    /// through the runtime handle, and its generation stales on any
-    /// mutation at or below the root.
-    #[must_use]
-    pub fn ends_in_subtree(&self) -> bool {
-        matches!(self.projection_path().last(), Some(OriginSeg::Subtree))
-    }
-
-    /// The projection below this origin's place, binder, or receiver,
-    /// beneath a mutability cast.
-    fn projection_path(&self) -> &[OriginSeg] {
-        match self.uncast() {
-            Self::Place(place) => &place.path,
-            Self::Projected(_, path) => path,
-            _ => &[],
-        }
     }
 
     /// The origin one field or element projection above this one,
@@ -1822,11 +1656,6 @@ impl Origin {
     }
 }
 
-/// Upstream's `ImmStaticOrigin` attribute, the static constants' field of
-/// the static origin.
-const STATIC_CONSTANTS_ORIGIN: &str =
-    "#lit.origin.field<#lit.static.origin : !lit.origin<false>, \"__constants__\">";
-
 /// Whether a union member designates storage no call site substitutes: a
 /// place, or a static, untracked, or unsafe-any origin, under any cast.
 fn concrete_union_member(origin: &Origin) -> bool {
@@ -2018,43 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn named_origin_attributes_round_trip() {
-        // Upstream's named origins are these raw attributes: the
-        // mutability is the operand a `{}` hole holds, or the spelled one.
-        for (origin, mutable) in [
-            (Origin::UnsafeAny { mutable: true }, true),
-            (Origin::Untracked { mutable: false }, false),
-            (Origin::Static, false),
-        ] {
-            let attribute = origin.lit_attribute(mutable).expect("a named origin");
-            let shape: String = attribute.split_whitespace().collect();
-            assert_eq!(
-                Origin::from_lit_attribute(&shape, None),
-                Some((origin, mutable))
-            );
-        }
-        assert_eq!(
-            Origin::from_lit_attribute("#lit.origin.union<>:!lit.origin<{}>", Some(true)),
-            Some((Origin::Untracked { mutable: true }, true))
-        );
-        // The static constants' origin is immutable, and another field of
-        // the static origin is no named origin.
-        let static_shape: String = STATIC_CONSTANTS_ORIGIN.split_whitespace().collect();
-        assert_eq!(
-            Origin::from_lit_attribute(&format!("{static_shape}:!lit.origin<{{}}>"), Some(true)),
-            None
-        );
-        assert_eq!(
-            Origin::from_lit_attribute(
-                "#lit.origin.field<#lit.static.origin:!lit.origin<false>,\"x\">:!lit.origin<false>",
-                None
-            ),
-            None
-        );
-        assert_eq!(Origin::Param(OriginParamId(0)).lit_attribute(true), None);
-    }
-
-    #[test]
     fn unions_are_flattened_deduplicated_and_ordered() {
         let a = place(1, &[]);
         let b = place(2, &[]);
@@ -2130,16 +1922,6 @@ mod tests {
         assert_eq!(
             place(1, std::slice::from_ref(&field)).clone_binder_for_place(binder),
             Some(Origin::Param(binder))
-        );
-        assert_eq!(
-            projected.without_projection(&[element.clone(), OriginSeg::Subtree]),
-            Some(place(1, std::slice::from_ref(&field)))
-        );
-        assert_eq!(projected.without_projection(&[]), Some(projected));
-        assert!(
-            place(1, std::slice::from_ref(&element))
-                .without_projection(&[OriginSeg::Subtree])
-                .is_none()
         );
         assert!(
             place(1, &[element, field])
@@ -2229,12 +2011,14 @@ mod tests {
     fn projections_extend_places_and_wrap_binders_but_not_untracked_origins() {
         let binder = Origin::Param(OriginParamId(0));
         let element = OriginSeg::Interior("element".into());
-        let interior = binder.owned_interior("element").expect("binder interior");
+        let interior = binder.project(&element).expect("binder interior");
         assert_eq!(
             interior,
             Origin::Projected(Box::new(binder.clone()), vec![element.clone()])
         );
-        let subtree = interior.subtree().expect("interior subtree");
+        let subtree = interior
+            .project(&OriginSeg::Subtree)
+            .expect("interior subtree");
         assert_eq!(
             subtree,
             Origin::Projected(
@@ -2242,26 +2026,29 @@ mod tests {
                 vec![element.clone(), OriginSeg::Subtree]
             )
         );
-        assert!(subtree.owned_interior("x").is_none());
-        assert!(subtree.subtree().is_none());
+        assert!(subtree.project(&OriginSeg::Interior("x".into())).is_none());
+        assert!(subtree.project(&OriginSeg::Subtree).is_none());
         assert_eq!(
-            Origin::SelfParam.subtree(),
+            Origin::SelfParam.project(&OriginSeg::Subtree),
             Some(Origin::Projected(
                 Box::new(Origin::SelfParam),
                 vec![OriginSeg::Subtree]
             ))
         );
         assert_eq!(
-            place(1, &[]).owned_interior("element"),
+            place(1, &[]).project(&element),
             Some(place(1, std::slice::from_ref(&element)))
         );
         assert_eq!(
-            Origin::immutable(binder.clone()).owned_interior("element"),
+            Origin::immutable(binder.clone()).project(&element),
             Some(Origin::immutable(interior.clone()))
         );
         assert_eq!(
-            Origin::union([binder.clone(), place(1, &[])]).owned_interior("element"),
-            Some(Origin::union([interior.clone(), place(1, &[element])]))
+            Origin::union([binder.clone(), place(1, &[])]).project(&element),
+            Some(Origin::union([
+                interior.clone(),
+                place(1, std::slice::from_ref(&element))
+            ]))
         );
         for untracked in [
             Origin::Static,
@@ -2269,12 +2056,12 @@ mod tests {
             Origin::UnsafeAny { mutable: false },
             Origin::Unbound,
         ] {
-            assert!(untracked.owned_interior("element").is_none());
-            assert!(untracked.subtree().is_none());
+            assert!(untracked.project(&element).is_none());
+            assert!(untracked.project(&OriginSeg::Subtree).is_none());
         }
         // A `_subtree` slot accepts the storage it projects, never the reverse,
         // and an interior projection is a distinct origin.
-        let binder_subtree = binder.subtree().expect("binder subtree");
+        let binder_subtree = binder.project(&OriginSeg::Subtree).expect("binder subtree");
         assert!(binder.coerces_to(&binder_subtree));
         assert!(!binder_subtree.coerces_to(&binder));
         assert!(!binder.coerces_to(&interior));
@@ -2483,10 +2270,7 @@ mod tests {
         assert!(matches!(siblings, Origin::Union(ref members) if members.len() == 2));
         let binder = Origin::Param(OriginParamId(2));
         assert_eq!(
-            Origin::union([
-                binder.element(ElementIndex::Known(0)).unwrap(),
-                binder.clone()
-            ]),
+            Origin::union([binder.project(&element(0)).unwrap(), binder.clone()]),
             binder
         );
     }

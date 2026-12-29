@@ -25,6 +25,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::{
     ElementIndex, InteriorTag, Mutability, Origin, OriginSeg, ProjectionOperand,
 };
@@ -41,6 +42,7 @@ use crate::kgen::param::boolean::{
     as_bool, bool_constant, connective, domain_type, mutability_read, nested, read_binder, truth,
 };
 use crate::kgen::param::domain::bool_domain;
+use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
 use crate::kgen::param::{ParamKey, ParamPayload, PayloadNode, import_key, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::types::dyn_cast;
@@ -136,6 +138,20 @@ impl PayloadIndex {
             ElementIndex::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
         })
     }
+
+    /// The index the value `index` is, known once it is a constant.
+    ///
+    /// # Errors
+    ///
+    /// A constant that is no `Int`.
+    pub fn of(ctx: &Context, index: ParamKey) -> std::result::Result<Self, ParamError> {
+        let Some(value) = index.get(ctx).node.as_constant() else {
+            return Ok(Self::Expr(index));
+        };
+        element_index(value)
+            .map(Self::Known)
+            .ok_or_else(|| operand_mismatch(ctx, "_get_element", LangItem::Int, value))
+    }
 }
 
 impl PayloadTag {
@@ -145,6 +161,24 @@ impl PayloadTag {
             ProjectionOperand::Known(tag) => Self::Known(tag.clone()),
             ProjectionOperand::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
         })
+    }
+
+    /// The tag the value `tag` is, known once it is a constant.
+    ///
+    /// # Errors
+    ///
+    /// A constant that is no string.
+    pub fn of(ctx: &Context, tag: ParamKey) -> std::result::Result<Self, ParamError> {
+        match tag.get(ctx).node.as_constant() {
+            None => Ok(Self::Expr(tag)),
+            Some(PayloadValue::Str(tag)) => Ok(Self::Known(tag.clone())),
+            Some(value) => Err(operand_mismatch(
+                ctx,
+                "_get_owned_interior",
+                LangItem::StringLiteral,
+                value,
+            )),
+        }
     }
 }
 
@@ -208,6 +242,11 @@ impl TypedOrigin {
     /// that is no `!lit.origin<m>`.
     pub fn mutability(&self, ctx: &Context) -> Option<OriginMutSlot> {
         dyn_cast::<OriginType>(ctx, self.ty).map(|ty| ty.0.clone())
+    }
+
+    /// Whether the origin's type is known to be mutable.
+    pub fn is_mutable(&self, ctx: &Context) -> bool {
+        self.mutability(ctx).and_then(|slot| slot.known()) == Some(true)
     }
 }
 
@@ -319,6 +358,16 @@ pub fn reference_mutability(ctx: &Context, mutability: ParamKey) -> Option<Origi
 pub fn union_mutability(ctx: &Context, mutability: ParamKey) -> Option<OriginMutSlot> {
     nested(ctx, ParamOp::BoolAnd, as_bool(ctx, mutability))
         .map(|_| OriginMutSlot::Expr(as_bool(ctx, mutability)))
+}
+
+/// The origin of the storage `owner` holds.
+pub fn owner_origin(ctx: &Context, owner: OwnerId) -> OriginKey {
+    Uniqued::new(ctx, OriginPayload::Local(owner.0))
+}
+
+/// The origin the binder `id` stands for.
+pub fn binder_origin(ctx: &Context, id: OriginParamId) -> OriginKey {
+    Uniqued::new(ctx, OriginPayload::Binder(id.0))
 }
 
 /// `origin_of` a place whose reference is at `origin`: [`OriginPayload::OriginOf`]
@@ -1012,6 +1061,15 @@ pub fn same_step(ctx: &Context, left: &PayloadSeg, right: &PayloadSeg) -> bool {
     order::compare_paths(ctx, std::slice::from_ref(left), std::slice::from_ref(right)).is_eq()
 }
 
+/// The origin below the mutability cast `origin` is, and the mutability it
+/// casts it to. `None` for any other origin.
+pub fn cast_parts(ctx: &Context, origin: OriginKey) -> Option<(OriginKey, OriginMutSlot)> {
+    let OriginPayload::MutCast { operand, ty } = origin.get(ctx) else {
+        return None;
+    };
+    dyn_cast::<OriginType>(ctx, *ty).map(|ty| (*operand, ty.0.clone()))
+}
+
 /// Whether `origin` is cast to a binder's mutability.
 pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
     symbolic_cast(ctx, origin).is_some()
@@ -1020,10 +1078,7 @@ pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
 /// The `Bool` a cast to a binder's mutability casts `origin` to
 /// (`o.unsafe_mut_cast[m]()`). `None` for any other origin.
 pub fn symbolic_cast(ctx: &Context, origin: OriginKey) -> Option<ParamKey> {
-    let OriginPayload::MutCast { ty, .. } = origin.get(ctx) else {
-        return None;
-    };
-    match dyn_cast::<OriginType>(ctx, *ty)?.0 {
+    match cast_parts(ctx, origin)?.1 {
         OriginMutSlot::Expr(read) => Some(read),
         OriginMutSlot::Known(_) => None,
     }
@@ -1068,6 +1123,113 @@ pub fn projected_binder(ctx: &Context, origin: OriginKey) -> Option<OriginParamI
         OriginPayload::Binder(id) => Some(OriginParamId(*id)),
         _ => None,
     }
+}
+
+/// The origin binder `origin` is or projects below a mutability cast, and the
+/// projection: `o` and `o._get_owned_interior["tag"]._subtree` both name `o`.
+pub fn binder_projection(
+    ctx: &Context,
+    origin: OriginKey,
+) -> Option<(OriginParamId, Vec<PayloadSeg>)> {
+    let (root, path) = root_and_path(ctx, uncast(ctx, origin));
+    match root.get(ctx) {
+        OriginPayload::Binder(id) => Some((OriginParamId(*id), path)),
+        _ => None,
+    }
+}
+
+/// The origin that, projected by `tail`, is `origin`: what a pointer over a
+/// binder projected by `tail` binds the binder to.
+///
+/// `None` for one that does not end in `tail`. Only a place and a binder's
+/// projection end in any.
+pub fn without_projection(
+    ctx: &Context,
+    origin: OriginKey,
+    tail: &[PayloadSeg],
+) -> Option<OriginKey> {
+    if tail.is_empty() {
+        return Some(origin);
+    }
+    let (root, path) = root_and_path(ctx, origin);
+    let kept = path.len().checked_sub(tail.len())?;
+    let rooted = matches!(
+        root.get(ctx),
+        OriginPayload::Local(_) | OriginPayload::Binder(_)
+    );
+    let ends = (path[kept..].iter().zip(tail)).all(|(left, right)| same_step(ctx, left, right));
+    (rooted && ends)
+        .then(|| (path.into_iter().take(kept)).fold(root, |base, segment| step(ctx, base, segment)))
+}
+
+/// Whether `origin` is a subtree below a mutability cast: its root or any
+/// descendant of it, which nothing projects further.
+pub fn ends_in_subtree(ctx: &Context, origin: OriginKey) -> bool {
+    matches!(uncast(ctx, origin).get(ctx), OriginPayload::Subtree(_))
+}
+
+/// Whether every origin `origin` names below its mutability casts is a place,
+/// or storage no caller tracks: none is an origin binder's, the receiver's, or
+/// unbound.
+pub fn names_no_binder(ctx: &Context, origin: OriginKey) -> bool {
+    let origin = uncast(ctx, origin);
+    match origin.get(ctx) {
+        OriginPayload::Union(members) => {
+            !members.is_empty() && members.iter().all(|member| names_no_binder(ctx, *member))
+        }
+        _ => {
+            place_owner(ctx, origin).is_some()
+                || is_static(ctx, origin)
+                || is_untracked(ctx, origin)
+        }
+    }
+}
+
+/// The origin a raw `!lit.origin` attribute names, and its mutability.
+///
+/// `shape` is the attribute's whitespace-free spelling, its one `{}` hole the
+/// `i1` mutability `operand` holds. Upstream's named origins are these
+/// attributes: `#lit.any.origin` (`AnyOrigin`, `UnsafeAnyOrigin`), the empty
+/// `#lit.origin.union<>` (`UntrackedOrigin`), and the static constants' field of
+/// `#lit.static.origin` (`ImmStaticOrigin`). `None` for any other attribute.
+pub fn of_attribute(
+    ctx: &Context,
+    shape: &str,
+    operand: Option<bool>,
+) -> Option<(OriginKey, bool)> {
+    let (head, mutable) = match operand {
+        Some(mutable) => (shape.strip_suffix(":!lit.origin<{}>")?, mutable),
+        None => [true, false].into_iter().find_map(|mutable| {
+            let head = shape.strip_suffix(&format!(":!lit.origin<{mutable}>"))?;
+            Some((head, mutable))
+        })?,
+    };
+    let ty = || OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+    let origin = match head {
+        "#lit.any.origin" => Uniqued::new(ctx, OriginPayload::Any(ty())),
+        "#lit.origin.union<>" => untracked(ctx, mutable),
+        head if !mutable
+            && head.chars().eq(STATIC_CONSTANTS_ATTRIBUTE
+                .chars()
+                .filter(|c| !c.is_whitespace())) =>
+        {
+            static_at(ctx, false).origin
+        }
+        _ => return None,
+    };
+    Some((origin, mutable))
+}
+
+/// The raw `!lit.origin` attribute `origin` is at mutability `mutable`, as
+/// [`of_attribute`] reads it. `None` for an origin no named origin is.
+pub fn attribute(ctx: &Context, origin: OriginKey, mutable: bool) -> Option<String> {
+    let (head, mutable) = match origin.get(ctx) {
+        OriginPayload::Any(_) => ("#lit.any.origin", mutable),
+        OriginPayload::Untracked(_) => ("#lit.origin.union<>", mutable),
+        _ if is_static(ctx, origin) => (STATIC_CONSTANTS_ATTRIBUTE, false),
+        _ => return None,
+    };
+    Some(format!("{head} : !lit.origin<{mutable}>"))
 }
 
 /// `path` as a diagnostic names the storage below `root`:
@@ -1145,6 +1307,35 @@ pub(crate) fn origin_type(ctx: &Context, mutability: &LitOriginMut) -> Result<Ty
         LitOriginMut::Expr(expr) => OriginMutSlot::Expr(import_key(ctx, expr)?),
     };
     Ok(OriginType::get(ctx, slot).into())
+}
+
+/// Upstream's `ImmStaticOrigin` attribute, the static constants' field of the
+/// static origin.
+const STATIC_CONSTANTS_ATTRIBUTE: &str =
+    "#lit.origin.field<#lit.static.origin : !lit.origin<false>, \"__constants__\">";
+
+/// The `index` an element projection's constant operand is.
+fn element_index(value: &PayloadValue) -> Option<i64> {
+    match value {
+        PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
+        PayloadValue::IntLiteral(digits) => int_literal(digits).ok()?.to_i64(),
+        _ => None,
+    }
+}
+
+/// The refusal of `found`, a constant that is no operand of the projection
+/// `member`.
+fn operand_mismatch(
+    ctx: &Context,
+    member: &str,
+    expected: LangItem,
+    found: &PayloadValue,
+) -> ParamError {
+    ParamError::TypeMismatch {
+        operation: format!("'{member}' operand"),
+        expected: expected.name().to_string(),
+        found: spelled_value(ctx, found),
+    }
 }
 
 /// Whether `origin` is a place, a binder, or the receiver, or a projection of

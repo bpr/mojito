@@ -94,7 +94,9 @@ impl Checker<'_> {
             .then(|| self.materialized_reference_actual(value))
             .transpose()
         {
-            Ok(source) => source,
+            Ok(source) => source
+                .map(|source| self.reference_record(&source))
+                .transpose()?,
             Err(error) if served => return Err(error),
             Err(_) => None,
         };
@@ -452,7 +454,7 @@ impl Checker<'_> {
         self.infer(place)?;
         if self
             .infer_reference_value(place)
-            .is_some_and(|reference| reference.mutability == Mutability::Mutable)
+            .is_some_and(|reference| reference.origin.is_mutable(self.ctx))
         {
             return Ok(());
         }

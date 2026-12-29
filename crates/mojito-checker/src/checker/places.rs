@@ -4,6 +4,8 @@
 use super::*;
 use mojito_checked::checked::TransferVerdict;
 use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::lit::origin::{TypedOrigin, union};
+use mojito_dialect::type_facts::same_space;
 
 #[allow(
     clippy::ref_option,
@@ -224,26 +226,28 @@ impl Checker<'_> {
         &self,
         then_branch: &Expr,
         else_branch: &Expr,
-    ) -> Option<mojito_types::origin::RefTy> {
-        use mojito_types::origin::{Mutability, Origin, RefTy};
+    ) -> Option<RefType> {
+        let ctx = self.ctx;
         let arm = |arm: &Expr| {
             self.outlives_conditional(arm)
                 .then(|| self.reference_actual(arm).ok())
                 .flatten()
         };
         let (left, right) = (arm(then_branch)?, arm(else_branch)?);
-        if left.referent != right.referent || left.address_space != right.address_space {
+        if !AstType(left.referent).is_equal_canon(ctx, AstType(right.referent))
+            || !same_space(ctx, &left.address_space, &right.address_space)
+        {
             return None;
         }
-        let mutability = match (left.mutability, right.mutability) {
-            (left, right) if left == right => left,
-            (Mutability::Mutable, other) | (other, Mutability::Mutable) => other,
-            _ => Mutability::Immutable,
+        let mutability = match (left.origin.mutability(ctx)?, right.origin.mutability(ctx)?) {
+            (left, right) if left.is_same(ctx, &right) => left,
+            (OriginMutSlot::Known(true), other) | (other, OriginMutSlot::Known(true)) => other,
+            _ => OriginMutSlot::Known(false),
         };
-        Some(RefTy {
+        let origin = union(ctx, [left.origin.origin, right.origin.origin]);
+        Some(RefType {
             referent: left.referent,
-            origin: Origin::union([left.origin, right.origin]),
-            mutability,
+            origin: TypedOrigin::new(ctx, origin, mutability),
             address_space: left.address_space,
         })
     }

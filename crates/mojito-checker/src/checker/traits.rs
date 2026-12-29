@@ -5314,6 +5314,6 @@ fn unconverted_struct_default(seam: &Seam<'_>, decl: &ParamDecl) -> bool {
 
 /// The mutability an origin rooted at the receiver of the requirement
 /// `req_sig` has in its signature ([`super::scopes::signature_argument_mutabilities`]).
-fn requirement_receiver(req_sig: &MethodSig) -> HashMap<String, mojito_types::origin::Mutability> {
+fn requirement_receiver(req_sig: &MethodSig) -> HashMap<String, OriginMutSlot> {
     super::scopes::signature_argument_mutabilities([("self", req_sig.self_convention)])
 }

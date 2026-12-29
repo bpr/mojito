@@ -472,7 +472,7 @@ impl Checker<'_> {
         if self.is_owned_subscript(argument) {
             return Vec::new();
         }
-        let place = match self.place_origin(argument) {
+        let place = match self.held_place_origin(argument) {
             Ok(Origin::Place(place)) => place,
             Ok(origin) => return origin.places().cloned().collect(),
             Err(_) => {

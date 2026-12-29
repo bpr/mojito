@@ -12,11 +12,11 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::declared_application;
-use mojito_dialect::lit::origin::{OriginKey, OriginPayload};
+use mojito_dialect::lit::origin::{OriginKey, OriginPayload, TypedOrigin, untracked};
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
 };
-use mojito_dialect::types::PayloadTyArg;
+use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::GenericFuncTy;
@@ -2695,10 +2695,7 @@ impl Checker<'_> {
         param: BodyParam<'_>,
         pty: &Ty,
         writable: bool,
-        binder: Option<(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Mutability,
-        )>,
+        binder: Option<(mojito_types::origin::OriginParamId, OriginMutSlot)>,
     ) -> Result<(), TypeError> {
         let BodyParam {
             name,
@@ -3687,16 +3684,14 @@ impl Checker<'_> {
             }
             (Some((reference, id)), None) => {
                 let mutable = reference.mutability == mojito_types::origin::Mutability::Mutable;
+                let lent = untracked(self.ctx, mutable);
                 super::call_inference::lent_reference_solve_pair(
                     &self.seam,
                     (reference, sig.declared.decls()),
                     id,
                     pair,
-                    (
-                        &mojito_types::origin::Origin::Untracked { mutable },
-                        &mojito_types::origin::Mutability::of(mutable),
-                    ),
-                    &mojito_types::types::AddressSpaceSlot::GENERIC,
+                    &TypedOrigin::new(self.ctx, lent, OriginMutSlot::Known(mutable)),
+                    &PayloadAddressSpace::Known(0),
                 )
             }
             (None, _) => Ok(pair),
@@ -3901,7 +3896,12 @@ impl Checker<'_> {
         // once a constructor is selected.
         let mut bracket = self.struct_bracket(name, param_args)?;
         if let Some(instance) = constructed {
-            bind_instance_origins(&mut bracket, info, instance);
+            held(bind_instance_origins(
+                &self.seam,
+                &mut bracket,
+                info,
+                instance,
+            ))?;
         }
         let argument_subst = instance_argument_subst(
             &self.seam,
@@ -4327,7 +4327,7 @@ impl Checker<'_> {
                 // Each origin's `mut=` binder takes the mutability its bound
                 // origin decides, as upstream binds every declared parameter.
                 let mut values = solved_value_bindings(&decls, &tyargs);
-                values.extend(self.own_mutability_values(info.params.decls(), &pointer_origins)?);
+                values.extend(self.own_mutability_values(info.params.decls(), &pointer_origins));
                 let struct_subst = struct_binders_only(&subst, sig);
                 // The struct's own origin binders are bound before its type
                 // parameters, so an argument type's binder of the same slot
@@ -4713,7 +4713,7 @@ impl Checker<'_> {
                     // binder takes the mutability its bound origin decides.
                     let mut values = solved_value_bindings(&decls, &tyargs);
                     values
-                        .extend(self.own_mutability_values(info.params.decls(), &pointer_origins)?);
+                        .extend(self.own_mutability_values(info.params.decls(), &pointer_origins));
                     let bindings = AssocBindings {
                         types: struct_binders_only(&subst, sig),
                         values,
@@ -5242,7 +5242,7 @@ impl Checker<'_> {
         // `mut=` binder to the mutability its bound origin decides, as
         // upstream binds every declared parameter of the instance.
         let mut values = solved_value_bindings(&decls, &tyargs);
-        values.extend(self.own_mutability_values(info.params.decls(), &origin_bindings)?);
+        values.extend(self.own_mutability_values(info.params.decls(), &origin_bindings));
         let bindings = AssocBindings {
             types: subst,
             values,
@@ -5800,7 +5800,7 @@ impl Checker<'_> {
             origins
                 .iter()
                 .find(|bound| bound.id == *id)
-                .map(|bound| bound.origin.clone())
+                .map(|bound| bound.origin)
         };
         let mut view = view.into_iter();
         decls
@@ -5814,12 +5814,10 @@ impl Checker<'_> {
                             .flatten()
                             .and_then(|source| bound_origin(&source))
                     })
-                    .map(|origin| TyArg::origin_for(decl, origin)),
+                    .and_then(|origin| self.origin_argument(decl, origin).ok()),
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let origin = bound_origin(&ParamDecl::governing_origin(decls, decl.id())?)?;
-                    Some(TyArg::expr(
-                        self.origin_mutability_slot(decl, &origin, None),
-                    ))
+                    Some(TyArg::expr(self.origin_mutability_slot(decl, origin, None)))
                 }
                 _ => view.next().flatten(),
             })
@@ -6322,9 +6320,9 @@ impl Checker<'_> {
                     &self.place_struct_origins(
                         info.params.decls(),
                         view,
-                        bracket.origins.iter().cloned(),
+                        bracket.origins.iter().copied(),
                         &bracket.mutabilities,
-                    ),
+                    )?,
                 )
             };
             let instance = match constructed {
@@ -6420,9 +6418,9 @@ impl Checker<'_> {
                 &self.place_struct_origins(
                     info.params.decls(),
                     tyargs.clone(),
-                    bracket.origins.iter().cloned(),
+                    bracket.origins.iter().copied(),
                     &bracket.mutabilities,
-                ),
+                )?,
             )?
         };
         let own = self.solve_constructor_own_params(
@@ -6463,10 +6461,15 @@ impl Checker<'_> {
         let source = self
             .nominal_struct(arg_ty)
             .is_some_and(|applied| applied.symbol == name);
-        let origins = self.instance_origins_or(source.then_some(arg_ty), &bracket.origins)?;
+        let origins = self.instance_origins_or(source.then_some(arg_ty), &bracket.origins);
         self.struct_instance_type(
             name,
-            &self.place_struct_origins(info.params.decls(), tyargs, origins, &bracket.mutabilities),
+            &self.place_struct_origins(
+                info.params.decls(),
+                tyargs,
+                origins,
+                &bracket.mutabilities,
+            )?,
         )
     }
 
@@ -6562,7 +6565,7 @@ impl Checker<'_> {
         // Each origin's `mut=` binder takes the mutability its bound origin
         // decides, as upstream binds every declared parameter.
         let values: HashMap<_, _> = self
-            .own_mutability_values(struct_params, &bindings)?
+            .own_mutability_values(struct_params, &bindings)
             .into_iter()
             .collect();
         // The struct's bindings go into a parameter naming the struct's
@@ -6713,8 +6716,8 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         let decls = ParamDecl::argument_view(&declared);
         let explicit_types = self.explicit_type_args(&initializer, &declared, explicit)?;
-        let bracket = self.bracket_origin_keys(explicit_types.origins())?;
-        let binder_mutability = |_, origin| self.binder_mutability(origin);
+        let bracket = super::generics::bracket_origin_keys(explicit_types.origins());
+        let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
         let (mut patterns, mut actuals) = (Vec::new(), Vec::new());
         for (pattern, actual) in bound {
             patterns.push(super::generics::bind_struct_origins(
@@ -8136,7 +8139,7 @@ impl OwnParameters {
     /// `ty`, a parameter type over the struct's arguments, at these own
     /// parameters too, the bracket's origins first.
     fn apply(&self, checker: &Checker, ty: AstType) -> Result<AstType, TypeError> {
-        let binder_mutability = |_, origin| checker.binder_mutability(origin);
+        let binder_mutability = |_, origin| checker.bound_origin_mutability(origin);
         let ty = super::generics::bind_struct_origins(
             &checker.seam,
             ty,
@@ -8273,14 +8276,19 @@ struct ConstructorExclusivity<'a> {
 /// pick the origin. A slot the instance binds to the receiver's symbolic
 /// origin (`origin_of(self)` in a signature) is the receiver argument's to
 /// bind, as it names no place of its own.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 fn bind_instance_origins(
+    seam: &Seam<'_>,
     bracket: &mut super::type_resolution::StructBracket,
     info: &StructInfo,
     instance: &Ty,
-) {
+) -> Result<(), String> {
     use mojito_types::origin::Origin;
     let Some((_, arguments)) = nominal_parts(instance) else {
-        return;
+        return Ok(());
     };
     let origins = arguments.iter().filter_map(|argument| match argument {
         TyArg::Origin(origin, ..) => Some(origin),
@@ -8298,6 +8306,7 @@ fn bind_instance_origins(
             .iter()
             .position(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
             .unwrap_or_default();
+        let origin = seam.origin_key(origin)?;
         // The instance binds the slot with no bracket argument, so no
         // source position and no attribute.
         bracket.bound.push(BoundOrigin {
@@ -8305,13 +8314,14 @@ fn bind_instance_origins(
             id,
             position: 0,
             attribute: None,
-            origin: origin.clone(),
+            origin,
             mutability: None,
         });
         if let Some(entry) = bracket.origins.get_mut(tail) {
-            *entry = origin.clone();
+            *entry = origin;
         }
     }
+    Ok(())
 }
 
 /// The substitution a construction of `name` types its arguments under:

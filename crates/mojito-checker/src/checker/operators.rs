@@ -10,6 +10,10 @@ use mojito_checked::checked::{
 use mojito_dialect::kgen::param::domain::LiteralKind;
 use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::types::{SimdDtypeSlot, StringType};
+use mojito_dialect::lit::origin::{
+    PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts, same_step,
+    step, uncast,
+};
 use mojito_dialect::lit::types::RefType;
 
 /// The type two merging values share, as upstream's `findCommonType`
@@ -1060,8 +1064,14 @@ impl Checker<'_> {
                 reason: "expected exactly one place argument".to_string(),
             });
         };
-        self.infer_place_address(span, value)
-            .and_then(|reference| self.type_handle(&Ty::lit_ref(reference)))
+        self.infer_place_address(span, value).map(|reference| {
+            let RefType {
+                referent,
+                origin,
+                address_space,
+            } = reference;
+            AstType(RefType::get(self.ctx, referent, origin, address_space).into())
+        })
     }
 
     /// Type upstream's address builtins `__get_litref_as_mvalue(r)`,
@@ -1246,18 +1256,13 @@ impl Checker<'_> {
     /// [`mojito_checked::checked::AddressOp::MvalueAsLitRef`]: a call's
     /// reference result is that reference, and any other place's is the
     /// `!lit.ref` under the place's `origin` and `mut`.
-    fn infer_place_address(
-        &self,
-        span: SourceSpan,
-        value: &Expr,
-    ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
-        let address = |referent: Ty, origin: Origin, mutability: Mutability| {
+    fn infer_place_address(&self, span: SourceSpan, value: &Expr) -> Result<RefType, TypeError> {
+        let ctx = self.ctx;
+        let address = |referent: AstType, origin: OriginKey, mutability: OriginMutSlot| {
             self.record_place_address(span.clone(), mutability.known() == Some(true));
-            Ok(RefTy {
-                referent,
-                origin,
-                mutability,
+            Ok(RefType {
+                referent: referent.0,
+                origin: TypedOrigin::new(ctx, origin, mutability),
                 address_space: self.place_address_space(value),
             })
         };
@@ -1266,7 +1271,7 @@ impl Checker<'_> {
         if matches!(value.kind, ExprKind::Identifier(_)) {
             self.infer(value)?;
         }
-        let infer = || self.infer(value).and_then(|ty| self.held_type(ty));
+        let infer = || self.infer(value);
         // A `ref[o]` binding's origin is the binder its clause names, the
         // enclosing struct's (`ref[Self.o] xs`) or the signature's own
         // (`ref[o] self`), as upstream types the binding `!lit.ref<T, o>`:
@@ -1279,12 +1284,13 @@ impl Checker<'_> {
         {
             let referent = self
                 .lookup_reference_parameter(name)
-                .map_or_else(&infer, |reference| Ok(reference.referent))?;
-            return address(referent, Origin::Param(binder), mutability);
+                .map_or_else(&infer, |reference| self.type_handle(&reference.referent))?;
+            return address(referent, binder_origin(ctx, binder), mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(value) {
-            return address(infer()?, Origin::SelfParam, mutability);
+            let receiver = Uniqued::new(ctx, OriginPayload::SelfRef);
+            return address(infer()?, receiver, mutability);
         }
         if let ExprKind::Identifier(name) = &value.kind
             && (self.names_ref_binding(name) || self.lookup_reference_parameter(name).is_some())
@@ -1296,29 +1302,26 @@ impl Checker<'_> {
             // the base, and the first-write rule) replaces the exact-place
             // loan the owned case gets.
             let reference = self.reference_actual(value)?;
-            let held = reference.mutability.clone();
-            let (origin, mutability) = match reference.origin {
-                Origin::Place(mut place) => {
-                    place.path.push(OriginSeg::Subtree);
-                    (Origin::Place(place), held)
-                }
-                binder @ (Origin::Param(_) | Origin::SelfParam) => (
-                    Origin::Projected(Box::new(binder), vec![OriginSeg::Subtree]),
-                    reference.mutability,
-                ),
+            let mutability = super::origins::or_immutable(reference.origin.mutability(ctx));
+            let origin = reference.origin.origin;
+            let base = match origin.get(ctx) {
+                OriginPayload::Binder(_) | OriginPayload::SelfRef => origin,
+                _ if place_owner(ctx, origin).is_some() => origin,
                 // A union of places under one owner (`ref[self.a, self.b]`)
                 // designates some descendant of their deepest common base.
-                Origin::Union(members) if let Some(place) = union_subtree_place(&members) => {
-                    (Origin::Place(place), held)
+                OriginPayload::Union(members) if let Some(base) = common_place(ctx, members) => {
+                    base
                 }
-                other => {
+                _ => {
+                    let other = self.held_origin(origin)?;
                     return Err(TypeError::Unsupported(format!(
                         "__get_mvalue_as_litref through a 'ref' binding requires a place or \
                          origin-parameter referent; a {other} origin is not supported"
                     )));
                 }
             };
-            return address(reference.referent, origin, mutability);
+            let subtree = step(ctx, base, PayloadSeg::Subtree);
+            return address(AstType(reference.referent), subtree, mutability);
         }
         // A call, or a subscript's accessor call, is a place only through
         // the reference its inference records (`w.get()` returning
@@ -1343,17 +1346,17 @@ impl Checker<'_> {
         let reference = self.infer_reference_value(value);
         if let Some(reference) = &reference {
             self.record_at(value.source_span()).reference_value_use =
-                Some(reference.mutability == Mutability::Mutable);
+                Some(reference.origin.is_mutable(ctx));
         }
-        let mutability = self.place_mutability(value, &origin);
+        let mutability = self.place_mutability(value, origin);
         // A call's reference result is the `!lit.ref` itself, under the
         // origin its callee declares (`p[]` over `Pointer[T, o]` is
         // `ref[o] T`), as upstream's builtin gives an mvalue that already
         // is a reference.
         if call && let Some(reference) = reference {
-            self.record_place_address(span, mutability == Mutability::Mutable);
-            return Ok(RefTy {
-                referent: element,
+            self.record_place_address(span, mutability.known() == Some(true));
+            return Ok(RefType {
+                referent: element.0,
                 ..reference
             });
         }
@@ -1390,7 +1393,8 @@ impl Checker<'_> {
         let reference = self.litref_reference(operand, found).ok_or_else(|| {
             TypeError::InvariantViolation(format!("'{spelled}' refers to no place"))
         })?;
-        let element = self.type_handle(&reference.referent)?;
+        let element = AstType(reference.referent);
+        let reference = self.reference_record(&reference)?;
         self.record_address_op(call.source_span(), AddressOp::LitRefAsMvalue);
         self.record_at(call.source_span()).reference_result = Some(reference);
         Ok(element)
@@ -1524,38 +1528,25 @@ fn left_convention(call: &CheckedCallContract, reflected: bool) -> Option<ArgCon
     }
 }
 
-/// The subtree of the deepest common base of a union of places that share one
-/// owner, or `None` when a member is not a place or the owners differ.
-fn union_subtree_place(
-    members: &[mojito_types::origin::Origin],
-) -> Option<mojito_types::origin::OriginPlace> {
-    use mojito_types::origin::{Origin, OriginPlace, OriginSeg};
-    let places = members
-        .iter()
-        .map(|member| match member.uncast() {
-            Origin::Place(place) => Some(place),
-            _ => None,
-        })
+/// The deepest common base of a union of places that share one owner, or
+/// `None` when a member is not a place or the owners differ.
+fn common_place(ctx: &Context, members: &[OriginKey]) -> Option<OriginKey> {
+    let places = (members.iter())
+        .map(|member| place_parts(ctx, uncast(ctx, *member)))
         .collect::<Option<Vec<_>>>()?;
-    let (first, rest) = places.split_first()?;
-    if rest.iter().any(|place| place.root != first.root) {
+    let ((owner, path), rest) = places.split_first()?;
+    if rest.iter().any(|(root, _)| root != owner) {
         return None;
     }
-    let common = first
-        .path
-        .iter()
-        .enumerate()
-        .take_while(|(index, segment)| {
-            rest.iter()
-                .all(|place| place.path.get(*index) == Some(segment))
-        })
-        .count();
-    let mut path = first.path[..common].to_vec();
-    path.push(OriginSeg::Subtree);
-    Some(OriginPlace {
-        root: first.root,
-        path,
-    })
+    let shared = path.iter().enumerate().take_while(|(index, segment)| {
+        (rest.iter())
+            .all(|(_, path)| (path.get(*index)).is_some_and(|other| same_step(ctx, other, segment)))
+    });
+    Some(
+        shared.fold(owner_origin(ctx, *owner), |base, (_, segment)| {
+            step(ctx, base, segment.clone())
+        }),
+    )
 }
 
 /// Upstream's builtin naming the uninitialized place a `!kgen.pointer`

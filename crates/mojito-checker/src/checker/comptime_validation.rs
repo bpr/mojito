@@ -16,6 +16,7 @@ use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, StringType, StructType as LiteralStructType, TargetType, TypeType,
 };
+use mojito_dialect::lit::origin::static_at;
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
@@ -2710,13 +2711,13 @@ impl Checker<'_> {
         let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
             Some(id) => match self.structs.get(template_name(owner)) {
                 Some(info) => {
-                    let origin = mojito_types::origin::Origin::Static;
-                    let immutable = mojito_types::origin::Mutability::Immutable;
+                    let origin = static_at(self.ctx, false).origin;
+                    let immutable = OriginMutSlot::Known(false);
                     self.instance_with_origin(
                         info.params.decls(),
                         conversion.constructed,
-                        (id, &origin),
-                        |decl| self.origin_mutability_slot(decl, &origin, Some(&immutable)),
+                        (id, origin),
+                        |decl| self.origin_mutability_slot(decl, origin, Some(&immutable)),
                     )?
                 }
                 None => slot,

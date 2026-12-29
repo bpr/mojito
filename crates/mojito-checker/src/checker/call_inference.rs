@@ -12,11 +12,11 @@ use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginPayload, mut_cast, static_at};
+use mojito_dialect::lit::origin::{OriginPayload, TypedOrigin, mut_cast, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
-use mojito_dialect::types::PayloadTyArg;
-use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
+use mojito_types::origin::{Origin, RefTy};
 use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
 /// A call typed against one callable: its result, rank, error type, the
@@ -1580,7 +1580,7 @@ impl Checker<'_> {
             let callee = self.held_type(ty)?;
             let decls = callee.generator_params().unwrap_or_default();
             let explicit = self.explicit_type_args(name, decls, param_args)?;
-            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins())?;
+            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins());
             return self.infer_generic_call(
                 span,
                 (name, signature),
@@ -2038,7 +2038,7 @@ impl Checker<'_> {
         }
         let (use_params, params, variadic, ret) =
             self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
-        let bracket = self.bracket_origin_keys(explicit.origins())?;
+        let bracket = super::generics::bracket_origin_keys(explicit.origins());
         let declared =
             self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref())?;
         let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
@@ -2093,7 +2093,7 @@ impl Checker<'_> {
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
         let solved = |id| match &origins {
-            Some(origins) => origins.operand(id, self),
+            Some(origins) => Ok(origins.operand(id, self)),
             None => Ok(None),
         };
         let mut operands = mojito_types::param_expr::ParamBindings::new();
@@ -2284,14 +2284,7 @@ impl Checker<'_> {
                         .collect()
                 },
             );
-        let actual = (self.call_slot_origins(slots, args, kwargs).iter())
-            .map(|origin| {
-                (origin.as_ref())
-                    .map(|origin| self.seam.origin_key(origin))
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>();
-        let Ok(actual) = actual else {
+        let Ok(actual) = self.call_slot_origins(slots, args, kwargs) else {
             return ret.clone();
         };
         let mut members = members.clone();
@@ -2312,8 +2305,7 @@ impl Checker<'_> {
                 continue;
             };
             if matches!(origin.get(ctx), OriginPayload::Union(members) if members.is_empty())
-                || (self.seam.origin(origin))
-                    .is_ok_and(|origin| super::origins::mentions_origin_param(&origin))
+                || super::origins::mentions_origin_param(ctx, origin)
             {
                 continue;
             }
@@ -2739,7 +2731,7 @@ impl Checker<'_> {
             || lent[..patterns.len()].to_vec(),
             |origins| {
                 origins.substitute_result_all(&self.seam, &lent[..patterns.len()], &|_, origin| {
-                    self.binder_mutability(origin)
+                    self.bound_origin_mutability(origin)
                 })
             },
         );
@@ -2766,7 +2758,7 @@ impl Checker<'_> {
                             let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
                             Ok(origins.as_ref().map_or(ty, |origins| {
                                 origins.substitute_result(&self.seam, ty, &|_, origin| {
-                                    self.binder_mutability(origin)
+                                    self.bound_origin_mutability(origin)
                                 })
                             }))
                         }))
@@ -2938,7 +2930,6 @@ impl Checker<'_> {
         (names, patterns): (&[String], &[Ty]),
         (places, bindings): (&[(usize, &Ty)], &super::origins::ConstructorOriginBindings),
     ) -> Result<(), TypeError> {
-        use mojito_types::origin::Mutability;
         let fixed = super::origins::bracket_mutable_binders(
             decls,
             explicit
@@ -2949,7 +2940,8 @@ impl Checker<'_> {
         );
         let mut immutable = Vec::new();
         for id in fixed {
-            if held(bindings.bound_mutability(id, self))? == Some(Mutability::Immutable) {
+            if (bindings.bound_mutability(id, self)).and_then(|bound| bound.known()) == Some(false)
+            {
                 immutable.push(id);
             }
         }
@@ -3290,9 +3282,9 @@ impl Checker<'_> {
     ) -> Result<(AstType, AstType), TypeError> {
         let binder = reference.and_then(|reference| own_origin_parameter(reference, decls));
         let reference = reference.map(|(_, reference)| reference);
-        let lent = binder
-            .and(reference)
-            .and_then(|reference| self.solving_reference_actual(argument, reference));
+        let lent = binder.and(reference).and_then(|reference| {
+            self.solving_reference_actual(argument, &self.held_ref(reference).ok()?)
+        });
         let Some(reference) =
             reference.filter(|reference| reference.address_space.is_symbolic() || lent.is_some())
         else {
@@ -3300,28 +3292,25 @@ impl Checker<'_> {
             return Ok((parameter, converted.unwrap_or(actual)));
         };
         let address_space = self.place_address_space(argument);
-        match (binder, lent) {
-            (Some(id), Some(lent)) => lent_reference_solve_pair(
+        if let (Some(id), Some(lent)) = (binder, lent) {
+            return lent_reference_solve_pair(
                 &self.seam,
                 (reference, decls),
                 id,
                 (parameter, actual),
-                (&lent.origin, &lent.mutability),
+                &lent.origin,
                 &address_space,
-            ),
-            _ => Ok((
-                held(self.seam.reference_to(
-                    parameter,
-                    (&Origin::Static, &Mutability::Immutable),
-                    &reference.address_space,
-                ))?,
-                held(self.seam.reference_to(
-                    actual,
-                    (&Origin::Static, &Mutability::Immutable),
-                    &address_space,
-                ))?,
-            )),
+            );
         }
+        let reference_to = |referent: AstType, space: PayloadAddressSpace| {
+            let origin = static_at(self.ctx, false);
+            AstType(RefType::get(self.ctx, referent.0, origin, space).into())
+        };
+        let declared = held(self.seam.address_space(&reference.address_space))?;
+        Ok((
+            reference_to(parameter, declared),
+            reference_to(actual, address_space),
+        ))
     }
 
     /// The type `argument` solves as where it converts implicitly to
@@ -3447,13 +3436,13 @@ impl Checker<'_> {
             .and_then(|slot| slot.as_bool())
             == Some(true)
             && self
-                .slot_mutability(&origin, lent.as_ref())
+                .slot_mutability(origin, lent.as_ref())
                 .is_some_and(|lends| lends.as_bool() != Some(true))
         {
             return None;
         }
-        self.instance_with_origin(params, constructed, (id, &origin), |decl| {
-            self.origin_mutability_slot(decl, &origin, lent.as_ref())
+        self.instance_with_origin(params, constructed, (id, origin), |decl| {
+            self.origin_mutability_slot(decl, origin, lent.as_ref())
         })
         .ok()
     }
@@ -3471,7 +3460,7 @@ impl Checker<'_> {
         use_params: &[Ty],
         binders: &[ParamDecl],
     ) -> GenericCalleeOrigins {
-        let binder_mutability = |_, origin| self.binder_mutability(origin);
+        let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
         let bind = |ty: &Ty| {
             origins.map_or_else(
                 || ty.clone(),
@@ -3562,11 +3551,8 @@ pub(super) fn lent_reference_solve_pair(
     (reference, decls): (&RefTy, &[ParamDecl]),
     id: mojito_types::origin::OriginParamId,
     (parameter, actual): (AstType, AstType),
-    lent: (
-        &mojito_types::origin::Origin,
-        &mojito_types::origin::Mutability,
-    ),
-    address_space: &mojito_types::types::AddressSpaceSlot,
+    lent: &TypedOrigin,
+    address_space: &PayloadAddressSpace,
 ) -> Result<(AstType, AstType), TypeError> {
     use mojito_types::origin::{Mutability, Origin};
     let declared = match reference.mutability {
@@ -3581,7 +3567,7 @@ pub(super) fn lent_reference_solve_pair(
             (&Origin::Param(id), &declared),
             &reference.address_space,
         ))?,
-        held(seam.reference_to(actual, lent, address_space))?,
+        AstType(RefType::get(seam.ctx(), actual.0, lent.clone(), address_space.clone()).into()),
     ))
 }
 

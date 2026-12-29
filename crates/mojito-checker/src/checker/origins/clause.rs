@@ -276,7 +276,11 @@ impl Checker<'_> {
             }
         }
         if let Some(delegated) = self.delegated_call_origin(operand, scope)? {
-            return Ok(delegated);
+            let (origin, mutability) = delegated;
+            return Ok((
+                self.held_origin(origin)?,
+                self.held_mutability(&mutability)?,
+            ));
         }
         if place_path(operand).is_some() {
             return self.clause_place(operand, scope);
@@ -304,13 +308,13 @@ impl Checker<'_> {
             // the enclosing method's.
             let origin = Origin::SelfParam;
             let mutability = self
-                .bound_origin_mutability(&origin)
+                .bound_origin_mutability(self.origin_key(&origin)?)
                 .ok_or_else(|| TypeError::UndefinedVariable(root.to_string()))?;
-            (origin, mutability)
+            (origin, self.held_mutability(&mutability)?)
         } else if scope.encloses && self.lookup_owner(root).is_some() {
             let RefTy {
                 origin, mutability, ..
-            } = self.reference_actual(place)?;
+            } = self.reference_record(&self.reference_actual(place)?)?;
             return Ok((origin, mutability));
         } else {
             return Err(TypeError::UndefinedVariable(root.to_string()));
@@ -334,9 +338,12 @@ impl Checker<'_> {
         origin: &Origin,
         scope: &ClauseScope<'_>,
     ) -> Option<Mutability> {
+        let bound = || {
+            let slot = self.bound_origin_mutability(self.origin_key(origin).ok()?)?;
+            self.held_mutability(&slot).ok()
+        };
         match origin {
-            Origin::Param(id) => ParamDecl::origin_mutability(scope.decls, *id)
-                .or_else(|| self.bound_origin_mutability(origin)),
+            Origin::Param(id) => ParamDecl::origin_mutability(scope.decls, *id).or_else(bound),
             Origin::Implicit { .. } => (scope.arguments.iter())
                 .filter_map(|argument| argument.origin.as_ref())
                 .find(|(named, _)| named == origin)
@@ -348,7 +355,7 @@ impl Checker<'_> {
                 let first = members.next()??;
                 members.try_fold(first, |union, member| union.and(&member?))
             }
-            other => self.bound_origin_mutability(other),
+            _ => bound(),
         }
     }
 }

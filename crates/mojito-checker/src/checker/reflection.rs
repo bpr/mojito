@@ -513,7 +513,7 @@ impl Checker<'_> {
             (ReflectedFieldStep::At(index), ty)
         };
         let actual = self.argument_reference_actual(argument)?;
-        let referent = self.type_handle(&actual.referent)?;
+        let referent = AstType(actual.referent);
         if !referent.is_equal_canon(self.ctx, subject) {
             return Err(TypeError::BadCall {
                 func: "field_ref".to_string(),
@@ -524,12 +524,10 @@ impl Checker<'_> {
                 ),
             });
         }
-        let reference = mojito_types::origin::RefTy {
-            referent: self.held_type(field_ty)?,
-            mutability: actual.mutability,
-            origin: actual.origin,
-            address_space: actual.address_space,
-        };
+        let reference = self.reference_record(&RefType {
+            referent: field_ty.0,
+            ..actual
+        })?;
         let mut record = self.record_at(expr.source_span());
         record.reference_result = Some(reference);
         record.reflected_field = Some(step);

@@ -35,8 +35,7 @@ use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OriginSeg, R
 use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, LitOriginMut, OriginKind, SimdDtype, SimdWidth, Ty,
-    TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -252,19 +251,6 @@ impl<'c> Seam<'c> {
             SimdWidth::Known(lanes) => kgen::SimdWidthSlot::Known(*lanes),
             SimdWidth::Expr(length) => kgen::SimdWidthSlot::Expr(self.key(length)?),
         })
-    }
-
-    /// The type `!lit.origin<mutability>` of an origin.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn raw_origin(&self, mutability: &LitOriginMut) -> Result<AstType, String> {
-        let mutability = match mutability {
-            LitOriginMut::Known(mutable) => lit::OriginMutSlot::Known(*mutable),
-            LitOriginMut::Expr(read) => lit::OriginMutSlot::Expr(self.key(read)?),
-        };
-        Ok(AstType(lit::OriginType::get(self.ctx, mutability).into()))
     }
 
     /// `meta`, the type of a parameter, as the dialects hold it.

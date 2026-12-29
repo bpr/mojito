@@ -1510,29 +1510,20 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3581 A construction's and an argument's origins are Rust values**
-
-  Slice W7.16 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `origins/construct.rs` (84 mentions), `origins/actuals.rs` (77),
-    and `origins/binders.rs` (67).
-  - Each converts to the solve's origins at its edge
-    (`Checker::{origin_key, held_origin, held_ref}`, `checker.rs`): a place's and
-    an argument's reference (`argument_reference_actual`,
-    `solving_reference_actual`), a constructor's bindings
-    (`ConstructorOriginBindings::bind_origins`), and a clause's delegated call.
-  - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R3580 (W7.15).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3582 The rest of the checker reads Rust `Origin`s**
 
   Slice W7.17 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `generics.rs` (61 mentions), `type_resolution.rs` (43),
-    `origins/transfer.rs` (41), `iteration.rs` (36), and the files with fewer.
+  - Sites: `checker.rs` (102 lines), `iteration.rs` (54),
+    `origins/ref_params.rs` (43), `origins/clause.rs` (43),
+    `origins/interior.rs` (38), and the files with fewer.
+  - A value's aggregate origins (`Checker::aggregate_origins`), a clause's
+    lowering, and an access record (`origins/{accesses,exclusivity}.rs`) are what
+    still hold one, and each converts what a place gives it.
   - `rewritten_origin` (`generics/replace.rs`) is a rule over the dialects'
     origin called from a site still over a Rust one. It and
-    `Checker::{origin_key, origin_keys, held_origin, held_ref}` go with the last
-    such site.
+    `Checker::{origin_key, origin_keys, held_origin, held_place_origin,
+    place_key, held_place, held_mutability, mutability_slot, held_ref,
+    reference_record}` go with the last such site.
   - Done when no file of `mojito-checker` names `mojito_types::origin`.
   - Depends on R3581 (W7.16).
   - Model: Opus, Not Planned.
@@ -11079,6 +11070,12 @@ Track: `divergences`.
     'Span[…]' doesn't have a memory origin in 'ref' binding". The parameter
     read form is already rejected
     (`assets/type_error/span_ref_binding_register_passable.mojo`).
+  - Probe: `ref r = x if x > 0 else xs[0]` over an `Int` `x` and a `List[Int]`
+    `xs` runs, as it does with a `Tuple` element or the call of a function
+    returning `ref[a] Int` for either arm, where the pin rejects each with the
+    same text. Over two names or fields (`x if c else p.a`), or over a `String`,
+    both accept it. `Checker::selected_reference` (`checker/places.rs`) takes an
+    arm's reference whatever expression gives it.
   - Ledger name: `ref-binding-register-value`.
   - Depends on R54, which wants the same fallback to materialize a literal
     for a `ref` parameter: the two must agree on what it may materialize.
