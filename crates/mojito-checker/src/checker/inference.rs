@@ -15,6 +15,7 @@ use mojito_dialect::kgen::param::{ParamAttr, PayloadPackQuery};
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
 use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::source_expr;
 use mojito_dialect::types::PayloadAddressSpace;
 
 /// The `$contextual` sentinel root's span, when `expression` is a leading-dot
@@ -1695,9 +1696,12 @@ impl Checker<'_> {
                 .and_then(|applied| {
                     (applied.args.iter())
                         .map(|argument| {
-                            let ty = self.held_type(AstType(argument.as_type()?)).ok()?;
-                            mojito_types::ct::source_operand(&ty, expression.span)
-                                .map(mojito_ast::ast::ParamArg::Value)
+                            source_expr::type_operand(
+                                self.ctx,
+                                argument.as_type()?,
+                                expression.span,
+                            )
+                            .map(mojito_ast::ast::ParamArg::Value)
                         })
                         .collect::<Option<Vec<_>>>()
                 })

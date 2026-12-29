@@ -4125,7 +4125,7 @@ impl Checker<'_> {
                     .ok_or_else(super::type_resolution::unsupported_mlir_type),
             ),
             "__mlir_attr" => Some(
-                super::comptime_validation::mlir_attribute_expr(&self.seam, field)
+                super::comptime_validation::mlir_attribute_expr(self.ctx, field)
                     .map(|(value, _)| value),
             ),
             _ => None,
@@ -4147,7 +4147,7 @@ impl Checker<'_> {
     ) -> Result<ParamKey, TypeError> {
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         if operands.is_empty() {
-            return super::comptime_validation::mlir_attribute_expr(&self.seam, &text)
+            return super::comptime_validation::mlir_attribute_expr(self.ctx, &text)
                 .map(|(value, _)| value);
         }
         let ctx = self.ctx;

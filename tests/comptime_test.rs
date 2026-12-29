@@ -33,12 +33,11 @@ fn run_compiled(src: &str) -> Result<String, String> {
 }
 
 #[test]
-fn ct_value_can_carry_a_type_without_runtime_materialization() {
+fn ct_value_can_carry_a_type() {
     let ty = TyKind::ComptimeList(Ty::int());
     let value = CtValue::Type(ty.into());
 
     assert_eq!(value.to_string(), "<comptime-list[Int]>");
-    assert!(value.materialize((0, 0)).is_none());
 }
 
 #[test]

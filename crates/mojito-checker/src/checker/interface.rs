@@ -27,6 +27,7 @@ use mojito_dialect::package_declarations::{
     DeclarationForms, DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
+use std::cell::Ref;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -282,6 +283,11 @@ impl<'c> InstalledInterfaces<'c> {
         }
     }
 
+    /// The context a record's types are read into.
+    pub const fn ctx(&self) -> &'c Context {
+        self.ctx
+    }
+
     /// Whether a reached module declares struct `name`, decoding nothing.
     pub fn declares_struct(&self, name: &str) -> bool {
         self.has_key(Table::Structs, name)
@@ -290,14 +296,14 @@ impl<'c> InstalledInterfaces<'c> {
     /// The type the reached module's zero-parameter type alias `name`
     /// names, read off the check's `Aliases` row, decoding its
     /// declaration's record on first use.
-    pub fn type_alias(&self, name: &str) -> Option<&Ty> {
+    pub fn type_alias(&self, name: &str) -> Option<TypeHandle> {
         let aliases = &self.declaration(Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.ty()),
+            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.handle().0),
             _ => None,
         }
     }
@@ -386,13 +392,13 @@ impl<'c> InstalledInterfaces<'c> {
     /// The compile-time parameters the reached struct `name` declares, as
     /// its check resolved them, decoding its declaration's record on first
     /// use.
-    pub fn struct_parameters(&self, name: &str) -> Option<Vec<mojito_types::types::ParamDecl>> {
+    pub fn struct_parameters(&self, name: &str) -> Option<Ref<'c, GeneratorType>> {
         let (_, info) = self
             .declaration(Table::Structs, name)?
             .structs
             .iter()
             .find(|(struct_name, _)| struct_name == name)?;
-        Seam::new(self.ctx).declared(info.params.handle()).ok()
+        Some(info.params.generator(self.ctx))
     }
 
     /// Whether the reached module alias `name` declares compile-time
@@ -405,12 +411,9 @@ impl<'c> InstalledInterfaces<'c> {
     /// declares, as its check resolved them (`comptime ImmPointer[T:
     /// AnyType, …] = …`); `None` for an alias without parameters. Decodes
     /// its declaration's record on first use.
-    pub fn parametric_alias_parameters(
-        &self,
-        name: &str,
-    ) -> Option<Vec<mojito_types::types::ParamDecl>> {
+    pub fn parametric_alias_parameters(&self, name: &str) -> Option<Ref<'c, GeneratorType>> {
         let params = (self.alias_params(name)).filter(|params| !params.is_empty(self.ctx))?;
-        Seam::new(self.ctx).declared(params.handle()).ok()
+        Some(params.generator(self.ctx))
     }
 
     /// The parameter list of the reached module alias `name`.

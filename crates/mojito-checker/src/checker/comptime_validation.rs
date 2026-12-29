@@ -1032,7 +1032,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// `` `#kgen.dtype.constant<si64> : !kgen.dtype` `` dtype constant, a
 /// [`PayloadValue::Dtype`]. Any other typed attribute is outside the subset.
 pub(super) fn mlir_attribute(
-    seam: &Seam<'_>,
+    ctx: &Context,
     text: &str,
 ) -> Result<(PayloadValue, AstType), TypeError> {
     let mut depth = 0_usize;
@@ -1057,17 +1057,17 @@ pub(super) fn mlir_attribute(
         }
         return Ok((
             PayloadValue::MlirAttr(text.to_string()),
-            AstType(DeferredType::get(seam.ctx()).into()),
+            AstType(DeferredType::get(ctx).into()),
         ));
     };
     let (body, ty) = (text[..colon].trim(), text[colon + 1..].trim());
-    if let Some(array) = index_array_attribute(seam, body, ty) {
+    if let Some(array) = index_array_attribute(ctx, body, ty) {
         return array;
     }
-    if let Some(dtype) = dtype_attribute(seam.ctx(), body, ty) {
+    if let Some(dtype) = dtype_attribute(ctx, body, ty) {
         return dtype;
     }
-    typed_mlir_attribute(seam, body, ty).ok_or_else(|| {
+    typed_mlir_attribute(ctx, body, ty).ok_or_else(|| {
         TypeError::Unsupported(format!(
             "the typed attribute '__mlir_attr.`{text}`' is outside the subset; only an untyped \
              '{}' attribute, a '#kgen.simd<...>' constant of a '!kgen.scalar<dtype>' or \
@@ -1086,15 +1086,14 @@ pub(super) fn mlir_attribute(
 /// application ([`current_target`]), which the elaborator
 /// answers, and any other attribute is the constant it spells.
 pub(super) fn mlir_attribute_expr(
-    seam: &Seam<'_>,
+    ctx: &Context,
     text: &str,
 ) -> Result<(ParamKey, AstType), TypeError> {
-    let ctx = seam.ctx();
     let shape: String = text.split_whitespace().collect();
     if shape == "#kgen.param.expr<current_target>:!kgen.target" {
         return Ok((current_target(ctx), AstType(TargetType::get(ctx).into())));
     }
-    let (value, ty) = mlir_attribute(seam, text)?;
+    let (value, ty) = mlir_attribute(ctx, text)?;
     let value = typed_constant(ctx, value, ty.0).map_err(param_error)?;
     Ok((value, ty))
 }
@@ -7657,14 +7656,11 @@ fn callees_read(expr: &Expr) -> Vec<String> {
 /// `None` for a body or type of another form; an element count other than
 /// `n` is rejected as the pin's attribute parser rejects it.
 fn index_array_attribute(
-    seam: &Seam<'_>,
+    ctx: &Context,
     body: &str,
     ty: &str,
 ) -> Option<Result<(PayloadValue, AstType), TypeError>> {
-    let ctx = seam.ctx();
-    let ty = seam
-        .handle(&mojito_types::types::mlir_type_named(ty)?)
-        .ok()?;
+    let ty = AstType::mlir_named(ctx, ty)?;
     let size = {
         let array = ty.dyn_cast::<ArrayType>(ctx)?;
         match &array.size {
@@ -7727,8 +7723,7 @@ fn dtype_attribute(
     )
 }
 
-fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(PayloadValue, AstType)> {
-    let ctx = seam.ctx();
+fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadValue, AstType)> {
     if ty == "index" {
         let index = AstType(IndexType::get(ctx).into());
         return Some((PayloadValue::Index(body.parse().ok()?), index));
@@ -7743,18 +7738,7 @@ fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(Payloa
             AstType(TargetType::get(ctx).into()),
         ));
     }
-    let storage = mojito_types::types::mlir_type_named(ty).or_else(|| {
-        let (width, dtype) = ty
-            .strip_prefix("!kgen.simd<")?
-            .strip_suffix('>')?
-            .split_once(',')?;
-        let dtype = mojito_ast::ast::Dtype::from_kgen_mnemonic(dtype.trim())?;
-        Some(mojito_types::types::kgen_simd_ty(
-            dtype,
-            width.trim().parse().ok()?,
-        ))
-    })?;
-    let storage = seam.handle(&storage).ok()?;
+    let storage = AstType::mlir_named(ctx, ty)?;
     let slots = storage.storage_slots(ctx)?;
     let (SimdDtypeSlot::Known(PayloadDtype(dtype)), SimdWidthSlot::Known(width)) =
         (slots.dtype, slots.width)

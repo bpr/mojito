@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- `mojito-comptime` reads a package's parameters off the generator that declares
+  them (R3783), as upstream's `addImplicitTypeParams` reads the resolved struct
+  type, where the checker made Rust `ParamDecl`s for it. What a type or a
+  constant reads back as in source is one rule over handles,
+  `mojito_dialect::source_expr`, which the check asks too.
+  `mojito_types::ct::source_expr`, `CtValue::materialize`, and
+  `mojito_types::types::mlir_type_named` are gone. No program's output changes.
+
 - A rule of the dialects builds each type and constant it names with the
   dialects' own constructors (R3782), where it spelled a Rust `Ty` or `CtValue`
   and imported it. `mojito_dialect::named_types` holds the types, which

@@ -332,7 +332,7 @@ pub type OriginSpec = Vec<Expr>;
 /// when `X` is a concrete type (`n: Int`). The checker classifies by resolving
 /// `bounds` — a single member naming a type means a value parameter; traits
 /// mean a type parameter. The checker retains and validates the declared
-/// value type; runtime materialization is governed by `CtValue::materialize`.
+/// value type.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TypeParam {
     /// The source name. A leading `*` is retained for a variadic type pack.

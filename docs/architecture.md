@@ -262,9 +262,10 @@ stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
 declaration's parameter list is a `TableParams`, a handle alone: the generator
 that declares the list over nothing, as a struct's op holds its own. Every rule
 of the check reads its parameters through
-`kgen::declared_params::DeclaredParams` (`TableParams::generator`), and `Seam`
-makes the `ParamDecl`s `mojito-comptime` asks for
-(`InstalledInterfaces::{struct_parameters, parametric_alias_parameters}`).
+`kgen::declared_params::DeclaredParams` (`TableParams::generator`), and so does
+`mojito-comptime` those of a package's struct or alias
+(`InstalledInterfaces::{struct_parameters, parametric_alias_parameters}`), which
+is why it depends on `mojito-dialect`.
 
 The check builds a parameter list in the generator's own arrays as it reads each
 parameter, as upstream's `TypeCheckedParamList` does

@@ -1328,7 +1328,7 @@ package's checked syntax.
 | W7.20 | R3585 (landed 2026-12-29) | The emitter imports the parameters, values, and origins the check hands it. Landed with every checked fact holding the dialects' attributes, and with the emitter's constants, binders, and conditions built of them. The rest is W7.20b to W7.20e. What was found is below. | No checked fact holds a `ParamExpr`, a `CtValue`, or a `ParamDecl`, and the emitter imports only what a lowered declaration holds. | W7.17, W7.19 |
 | W7.20b | R3781 (landed 2026-12-29) | A lowered declaration holds its parameter list, its members' values, and its receiver's reference as Rust values. Landed with every reader of a list below the check asking the declaration's op. What was found is below. | `declaration.rs` names no type of `mojito-types`'s lattice. | W7.14d |
 | W7.20c | R3782 (landed 2026-12-29) | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. Landed with one module of the types a rule names. What was found is below. | `kgen::param::domain::closed_type` is gone. | Nothing |
-| W7.20d | R3783 | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. | `mojito-comptime` names no type of the lattice. | Nothing |
+| W7.20d | R3783 (landed 2026-12-29) | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. Landed with one module that spells a type's handle as syntax, which the check asks too. What was found is below. | `mojito-comptime` names no type of the lattice. | Nothing |
 | W7.20e | R3784 | The seam, the second type section, and each `import_*` stay for their last callers. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
@@ -2861,6 +2861,18 @@ package's checked syntax.
     writes such a symbol any more, so that is gone.
   - `run` and `emit-mir` over 42 fixtures and `check` over 114 refused ones
     print what they did.
+- What R3783 (W7.20d) found, on 2026-12-29:
+  - The check spelled a type as syntax by the same rule at four sites, each over
+    a `Ty` made for it. `mojito_dialect::source_expr` spells the handle for them
+    all, so `mojito_types::ct::source_expr` and `CtValue::materialize` are gone.
+  - `mojito_types::types::mlir_type_named` had two callers in the checker beside
+    `mojito-comptime`. They ask `AstType::mlir_named`, and it is gone.
+  - `mojito-comptime` has edges to `mojito-dialect` and `pliron`. It keeps the
+    one to `mojito-types` for `ScalarKind`, `conformance::refines`, and
+    `TYPE_OF_ALL_TYPES`, none of them of the lattice.
+  - The 207 parameters the library's structs and aliases declare read as they
+    did. `check` over the 3,811 fixtures and `emit-mir` over the 397 programs
+    sampled print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

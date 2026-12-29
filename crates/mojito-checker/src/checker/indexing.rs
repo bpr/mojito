@@ -1450,7 +1450,7 @@ impl Checker<'_> {
             && base == "__mlir_attr"
             && !self.binds(base)
         {
-            let (value, ty) = super::comptime_validation::mlir_attribute_expr(&self.seam, field)?;
+            let (value, ty) = super::comptime_validation::mlir_attribute_expr(self.ctx, field)?;
             return self.read_attribute(span, value, ty);
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
@@ -1771,7 +1771,7 @@ impl Checker<'_> {
         let value = self.compile_dependent_ct_expr(expr)?;
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
-            super::comptime_validation::mlir_attribute_expr(&self.seam, &text)?.1
+            super::comptime_validation::mlir_attribute_expr(self.ctx, &text)?.1
         } else {
             spellable_type(self.ctx, value.get(self.ctx).ty)
                 .map(AstType)

@@ -361,9 +361,6 @@ impl AstType {
     /// The type an MLIR name denotes on its own in `__mlir_type` (`index`,
     /// `` `!kgen.scalar<bool>` ``), of those the subset reads. `None` for any
     /// other name.
-    ///
-    /// It names what `mojito_types::types::mlir_type_named` does, whose last
-    /// caller is `mojito-comptime`'s.
     #[must_use]
     pub fn mlir_named(ctx: &Context, name: &str) -> Option<Self> {
         Some(match name {

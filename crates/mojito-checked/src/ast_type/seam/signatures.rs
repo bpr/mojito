@@ -1,9 +1,8 @@
 //! Function types, parameter lists, and what each declares: the way back of
 //! `import_func` and `import_generator`.
 
-use mojito_ast::ast::ArgConvention;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::kgen::func::{FnMetadata, PayloadConvention};
+use mojito_dialect::kgen::func::FnMetadata;
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
     DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind, PayloadOperand,
@@ -75,7 +74,7 @@ impl Seam<'_> {
                 }
                 VariadicKind::PosVararg | VariadicKind::PackVararg => {
                     out.variadic = Some(ty);
-                    out.variadic_convention = spelled(*convention)?;
+                    out.variadic_convention = convention.export()?;
                     continue;
                 }
                 VariadicKind::KwVararg => {
@@ -103,7 +102,7 @@ impl Seam<'_> {
             out.required.push(pog.default == PogDefault::Absent);
             out.params.push(ty);
             out.names.push(pog.name.clone());
-            out.conventions.push(spelled(*convention)?);
+            out.conventions.push(convention.export()?);
         }
         Ok(out)
     }
@@ -404,20 +403,4 @@ impl Seam<'_> {
             PayloadOperand::Expr(key) => ConstraintOperand::Expr(self.exported_param(*key)?),
         })
     }
-}
-
-/// The convention an argument spells.
-fn spelled(convention: PayloadConvention) -> Result<Option<ArgConvention>> {
-    Ok(Some(match convention {
-        PayloadConvention::Unspelled => return Ok(None),
-        PayloadConvention::Imm => ArgConvention::Imm,
-        PayloadConvention::Mut => ArgConvention::Mut,
-        PayloadConvention::Ref => ArgConvention::Ref,
-        PayloadConvention::OwnedInMem => ArgConvention::Var,
-        PayloadConvention::DeinitMem => ArgConvention::Deinit,
-        PayloadConvention::ByrefResult => ArgConvention::Out,
-        PayloadConvention::ByrefError => {
-            return input_err_noloc!("`byref_error` is the implicit error argument's alone");
-        }
-    }))
 }

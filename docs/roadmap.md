@@ -1452,27 +1452,9 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, and what still holds a parameter or a value as
 a Rust value. The checked facts hold the dialects' attributes (R3585,
 2026-12-29), and so does a lowered declaration (R3781, 2026-12-29). The rules of
-the dialects build the types they name (R3782, 2026-12-29). The `waist-w7a`
+the dialects build the types they name (R3782, 2026-12-29), and
+`mojito-comptime` names none of the lattice (R3783, 2026-12-29). The `waist-w7a`
 track's intro holds the stage's rules.
-
-- [ ] **R3783 `mojito-comptime` reads a package's parameters and spells a KGEN
-  type as Rust types**
-
-  Slice W7.20d of `docs/pliron-backend-pivot-plan.md`.
-  - `comptime/auto_parameterize/parameters.rs` (`Parameter::of_checked`) reads a
-    package's struct or alias as its `ParamDecl`s, and spells each one's `Ty` as
-    syntax.
-  - `comptime/synth.rs` (`KgenTypeFold`, `spelled_kgen_type`) holds a `Ty` for a
-    type an alias names.
-  - R3623 and R3624 delete both files, but in stage W10, after R3586 deletes `Ty`.
-  - `mojito-comptime` may take an edge to `mojito-dialect`, approved for R3584,
-    which did not need it.
-  - Done when no file of `mojito-comptime` names a type of the lattice.
-  - A package's struct and alias lists are `TableParams` (R3781, 2026-12-29).
-    `InstalledInterfaces::{struct_parameters, parametric_alias_parameters}`
-    turns them into `ParamDecl`s for it, through `Seam::declared`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3784 The way between a Rust type and its node stays for its last
   callers**
@@ -8399,7 +8381,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `AnyType` result (`GeneratorValue::ty`).
   - Probe: `take[GTG]()` over `GT: __generator_type[...]
     __mlir_type.`!kgen.non_struct_type`` prints at the pin; Mojito reads
-    no such MLIR type (`mlir_type_named`).
+    no such MLIR type (`AstType::mlir_named`).
   - Probe: the upstream test itself, whose `G: GT[F, T]` and the inference
     of `F` and `T` already run with an `AnyType` result
     (`assets/ok/generator_type_trait_binders.mojo`).
@@ -13388,7 +13370,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the same over a `!kgen.simd` or `!kgen.string` field.
   - Lever: `lit_struct_field` (`checker/constraints.rs`) reads the value
     through `typed_mlir_attribute` at the field type's MLIR spelling, which
-    needs a `Ty` to MLIR type-text inverse of `mlir_type_named`.
+    needs a type to MLIR type-text inverse of `AstType::mlir_named`.
   - Found while landing R2407 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.

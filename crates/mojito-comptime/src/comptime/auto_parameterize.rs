@@ -172,7 +172,7 @@ impl<'a> Declared<'a> {
         installed
             .struct_parameters(name)
             .or_else(|| installed.parametric_alias_parameters(name))
-            .map(|decls| Cow::Owned(Parameter::of_checked(&decls, span)))
+            .map(|list| Cow::Owned(Parameter::of_checked(installed.ctx(), &list, span)))
     }
 
     /// The struct whose generator the alias `name` names: the program's own

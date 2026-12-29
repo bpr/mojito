@@ -7,7 +7,10 @@
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{TYPE_OF_ALL_TYPES, Ty, TyKind};
+use mojito_dialect::kgen::types::{StringType, TypeType};
+use mojito_dialect::source_expr::type_call_head;
+use mojito_dialect::types::isa;
+use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// Materialize the `Copyable` trait's default `copy` method (current Mojo:
 /// `@inline(.always) def copy(self) -> Self: return Self(copy=self)`;
@@ -422,13 +425,11 @@ pub(super) fn fold_simd_alias_bounds(
     installed: Option<&InstalledInterfaces>,
 ) {
     let imported = |name: &str| {
-        let ty = installed?.type_alias(name)?;
-        if !ty.is_simd() {
-            return None;
-        }
+        let installed = installed?;
+        let ty = installed.type_alias(name)?;
         // `Int`, `UInt`, and `Float64` spell their own alias, which value
         // parameter classification reads by name.
-        mojito_types::ct::source_call_head(ty, mojito_common::token::DUMMY_SPAN)
+        type_call_head(installed.ctx(), ty, mojito_common::token::DUMMY_SPAN)
             .and_then(|(name, args)| (name == LangItem::Simd.linked()).then_some(args))
     };
     let aliases: HashMap<&str, &Expr> = program
@@ -552,7 +553,7 @@ pub(super) fn fold_kgen_type_parameters(
     program: &mut [Stmt],
     installed: Option<&InstalledInterfaces>,
 ) -> Result<(), ComptimeError> {
-    let module_aliases: HashMap<String, Ty> = program
+    let module_aliases: HashMap<String, Option<KgenType>> = program
         .iter()
         .filter_map(|statement| match &statement.kind {
             StmtKind::Comptime {
@@ -560,11 +561,11 @@ pub(super) fn fold_kgen_type_parameters(
                 type_params,
                 value,
                 ..
-            } if type_params.is_empty() => Some((name.clone(), spelled_kgen_type(value)?)),
+            } if type_params.is_empty() => Some((name.clone(), KgenType::spelled(value))),
             _ => None,
         })
         .collect();
-    let members: HashMap<String, HashMap<String, Ty>> = program
+    let members: HashMap<String, HashMap<String, KgenType>> = program
         .iter()
         .filter_map(|statement| match &statement.kind {
             StmtKind::Struct {
@@ -575,7 +576,7 @@ pub(super) fn fold_kgen_type_parameters(
                     .iter()
                     .filter(|member| member.params.is_empty())
                     .filter_map(|member| {
-                        Some((member.name.clone(), spelled_kgen_type(&member.value)?))
+                        Some((member.name.clone(), KgenType::spelled(&member.value)?))
                     })
                     .collect::<HashMap<_, _>>(),
             )),
@@ -602,24 +603,56 @@ pub(super) fn fold_kgen_type_parameters(
     fold.error.map_or(Ok(()), Err)
 }
 
-/// The KGEN type `expr` spells, `` __mlir_type.`!kgen.type` `` or
-/// `` __mlir_type.`!kgen.string` ``.
-fn spelled_kgen_type(expr: &Expr) -> Option<Ty> {
-    match &expr.kind {
-        ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "__mlir_type") => {
-            mojito_types::types::mlir_type_named(field)
+/// A KGEN type that changes what a parameter typed by it is.
+#[derive(Clone, Copy)]
+enum KgenType {
+    /// `!kgen.type`.
+    Type,
+    /// `!kgen.string`.
+    String,
+}
+
+impl KgenType {
+    /// The type `` __mlir_type.`mnemonic` `` names.
+    fn named(mnemonic: &str) -> Option<Self> {
+        match mnemonic {
+            "!kgen.type" => Some(Self::Type),
+            "!kgen.string" => Some(Self::String),
+            _ => None,
         }
-        _ => None,
+    }
+
+    /// The type `expr` spells, `` __mlir_type.`!kgen.type` `` or
+    /// `` __mlir_type.`!kgen.string` ``.
+    fn spelled(expr: &Expr) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "__mlir_type") => {
+                Self::named(field)
+            }
+            _ => None,
+        }
+    }
+
+    /// The type the `installed` package's module alias `name` names.
+    fn aliased(installed: &InstalledInterfaces, name: &str) -> Option<Self> {
+        let (ctx, ty) = (installed.ctx(), installed.type_alias(name)?);
+        if isa::<TypeType>(ctx, ty) {
+            Some(Self::Type)
+        } else {
+            isa::<StringType>(ctx, ty).then_some(Self::String)
+        }
     }
 }
 
 /// The [`fold_kgen_type_parameters`] walk: the program's KGEN type aliases,
 /// and those of the struct being walked, which `Self.` names.
 struct KgenTypeFold<'a> {
-    module_aliases: &'a HashMap<String, Ty>,
+    /// Each module alias of the program without parameters, which hides a
+    /// package's.
+    module_aliases: &'a HashMap<String, Option<KgenType>>,
     installed: Option<&'a InstalledInterfaces<'a>>,
-    members: &'a HashMap<String, HashMap<String, Ty>>,
-    own: Option<&'a HashMap<String, Ty>>,
+    members: &'a HashMap<String, HashMap<String, KgenType>>,
+    own: Option<&'a HashMap<String, KgenType>>,
     /// The span of the top-level statement being walked, where a folded
     /// binder's synthesized annotation sits.
     span: Span,
@@ -628,30 +661,26 @@ struct KgenTypeFold<'a> {
 
 impl KgenTypeFold<'_> {
     /// The KGEN type `parameter`'s type spelling denotes, if any.
-    fn denoted(&self, parameter: &TypeParam) -> Option<Ty> {
+    fn denoted(&self, parameter: &TypeParam) -> Option<KgenType> {
         match parameter.value_type.as_ref() {
             Some(annotation) if let Some(name) = annotation.self_member() => {
-                self.own?.get(name).cloned()
+                self.own?.get(name).copied()
             }
             Some(annotation) => {
                 let ExprKind::Member { object, field } = &unapplied(annotation).kind else {
                     return None;
                 };
                 match applied_name(object)? {
-                    ("__mlir_type", args) if args.is_empty() => {
-                        mojito_types::types::mlir_type_named(field)
-                    }
-                    (base, args) if args.is_empty() => self.members.get(base)?.get(field).cloned(),
+                    ("__mlir_type", args) if args.is_empty() => KgenType::named(field),
+                    (base, args) if args.is_empty() => self.members.get(base)?.get(field).copied(),
                     _ => None,
                 }
             }
             None => parameter.lone_bound().and_then(|only| {
-                self.module_aliases.get(only).cloned().or_else(|| {
-                    self.installed?
-                        .type_alias(only)
-                        .filter(|ty| matches!(ty.kind(), TyKind::TypeType | TyKind::KgenString))
-                        .cloned()
-                })
+                self.module_aliases
+                    .get(only)
+                    .copied()
+                    .unwrap_or_else(|| KgenType::aliased(self.installed?, only))
             }),
         }
     }
@@ -671,8 +700,8 @@ impl mojito_ast::visit::MutVisitor for KgenTypeFold<'_> {
             });
             return;
         }
-        match self.denoted(parameter).as_ref().map(Ty::kind) {
-            Some(TyKind::TypeType) => {
+        match self.denoted(parameter) {
+            Some(KgenType::Type) => {
                 let span = parameter
                     .value_type
                     .take()
@@ -682,7 +711,7 @@ impl mojito_ast::visit::MutVisitor for KgenTypeFold<'_> {
                     span,
                 )];
             }
-            Some(TyKind::KgenString) => {
+            Some(KgenType::String) => {
                 let span = parameter
                     .value_type
                     .as_ref()
@@ -690,7 +719,7 @@ impl mojito_ast::visit::MutVisitor for KgenTypeFold<'_> {
                 parameter.value_type = Some(mlir_source_type("!kgen.string", span));
                 parameter.bounds = Vec::new();
             }
-            _ => {}
+            None => {}
         }
     }
 }

@@ -1,0 +1,358 @@
+//! The syntax a closed type or value reads back as.
+//!
+//! The check and the preparation above it write an expression of one: a
+//! construction of an expected type, or an alias's type in the place of its
+//! name.
+//!
+//! [`display`](crate::display) is the text a diagnostic shows. This is an
+//! expression the check types again, so it is `None` for a type or a value
+//! that no source expression has.
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::{Dtype, Expr, ExprKind, ParamArg, named_subscript};
+use mojito_ast::lang_items::LangItem;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_common::token::Span;
+use mojito_types::ct::{CtLane, LITERAL_VALUE_MEMBER};
+
+use crate::display::source;
+use crate::kgen::param::domain::{dtype_value, known, vector};
+use crate::kgen::param::value::{PayloadLane, PayloadValue, float_literal, int_literal};
+use crate::kgen::types::NoneType;
+use crate::lit::types::StructType;
+use crate::mojito::IndexType;
+use crate::pop::memory::holds_reference;
+use crate::type_facts::tuple_elements;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
+
+/// The expression spelling the closed type `ty`
+/// (`Dict[String, Int, DefaultHashBuilder[Fnv1a]]`).
+///
+/// A name is an identifier, and an application a subscript of it, whose `_`
+/// leaves an origin to inference. `None` for a pointer, a callable, a type
+/// with an open argument, and the none type, whose `None` is a value outside
+/// an annotation.
+pub fn type_expr(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
+    if let Some(vector) = vector(ctx, ty) {
+        return Some(match known(ctx, &vector)? {
+            (Dtype::Int, 1) => named(LangItem::Int.name(), span),
+            (Dtype::UInt, 1) => named(LangItem::UInt.name(), span),
+            (Dtype::Float64, 1) => named(LangItem::Float64.name(), span),
+            (dtype, width) => {
+                let width = Expr::new(ExprKind::Int(IntLiteral::from(width)), span);
+                let arguments = [dtype_expr(dtype, span), width].map(ParamArg::Value);
+                named_subscript(LangItem::Simd.name(), &arguments, span)?
+            }
+        });
+    }
+    if holds_reference(ctx, ty) {
+        return None;
+    }
+    let applied = dyn_cast::<StructType>(ctx, ty)?;
+    // An instance of `Tuple` with a symbol of its own is spelled as the
+    // application the check maps back onto it.
+    let (name, operands) = match tuple_elements(ctx, ty) {
+        Some(elements) => (
+            LangItem::Tuple.linked(),
+            elements
+                .into_iter()
+                .map(|element| type_operand(ctx, element, span))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        None => (
+            applied.symbol.as_str(),
+            applied
+                .args
+                .iter()
+                .map(|argument| match argument {
+                    PayloadTyArg::Ty(ty) => type_operand(ctx, *ty, span),
+                    PayloadTyArg::Val(key) => {
+                        value_expr(ctx, key.get(ctx).node.as_constant()?, span)
+                    }
+                    PayloadTyArg::Origin { .. } => Some(named("_", span)),
+                })
+                .collect::<Option<Vec<_>>>()?,
+        ),
+    };
+    if operands.is_empty() {
+        return Some(named(name, span));
+    }
+    let operands: Vec<ParamArg> = operands.into_iter().map(ParamArg::Value).collect();
+    named_subscript(name, &operands, span)
+}
+
+/// [`type_expr`] for a bracket operand, where the none type is spelled by its
+/// MLIR type, `` __mlir_type.`!kgen.none` ``: a `None` operand is the `None`
+/// value.
+pub fn type_operand(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
+    if isa::<NoneType>(ctx, ty) {
+        return Some(member(named("__mlir_type", span), "!kgen.none"));
+    }
+    type_expr(ctx, ty, span)
+}
+
+/// The constructor name and bracket operands [`type_expr`] spells `ty` with,
+/// the head of a `Name[args](...)` call.
+pub fn type_call_head(
+    ctx: &Context,
+    ty: TypeHandle,
+    span: Span,
+) -> Option<(String, Vec<ParamArg>)> {
+    let spelled = type_expr(ctx, ty, span)?;
+    match &spelled.kind {
+        ExprKind::Identifier(name) => Some((name.clone(), Vec::new())),
+        _ => spelled
+            .bracket_application()
+            .map(|(name, args)| (name.to_string(), args.into_owned())),
+    }
+}
+
+/// The expression whose value is `value`. `None` for one that has no source
+/// spelling: frozen memory, which a backend writes, a type, a trait, a
+/// function, or a collection holding one.
+pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Expr> {
+    let each = |values: &[PayloadValue]| {
+        values
+            .iter()
+            .map(|value| value_expr(ctx, value, span))
+            .collect::<Option<Vec<_>>>()
+    };
+    let expr = |kind: ExprKind| Expr::new(kind, span);
+    let call = |name: &str, param_args: Vec<ParamArg>, args: Vec<Expr>| {
+        expr(ExprKind::Call {
+            name: name.to_string(),
+            param_args,
+            args,
+            kwargs: Vec::new(),
+        })
+    };
+    // The attribute's own spelling, `` __mlir_attr.`text` ``.
+    let attribute = |text: &str| member(named("__mlir_attr", span), text);
+    let float = |bits: u64| {
+        FloatLiteral::from_f64(f64::from_bits(bits)).map(|value| expr(ExprKind::Float(value)))
+    };
+    // A literal's parameter read, `"text".value`, which folds to the value
+    // again.
+    let literal = |kind: ExprKind| member(expr(kind), LITERAL_VALUE_MEMBER);
+    Some(match value {
+        PayloadValue::Int(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
+        PayloadValue::UInt(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
+        PayloadValue::Float(bits) => float(*bits)?,
+        PayloadValue::IntLiteral(digits) => expr(ExprKind::Int(int_literal(digits).ok()?)),
+        PayloadValue::FloatLiteral(text) => expr(ExprKind::Float(float_literal(text).ok()?)),
+        PayloadValue::Bool(value) => expr(ExprKind::Bool(*value)),
+        PayloadValue::None => expr(ExprKind::None),
+        PayloadValue::Str(text) => expr(ExprKind::Str(text.clone())),
+        // Upstream's spelling of an `index` constant,
+        // `Int(n).__mlir_index__()`.
+        PayloadValue::Index(value) => {
+            let value = expr(ExprKind::Int(IntLiteral::from(*value)));
+            expr(ExprKind::MethodCall {
+                object: Box::new(call(LangItem::Int.name(), Vec::new(), vec![value])),
+                method: "__mlir_index__".to_string(),
+                args: Vec::new(),
+                kwargs: Vec::new(),
+            })
+        }
+        PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
+        PayloadValue::List(values) => expr(ExprKind::ListLit(each(values)?)),
+        PayloadValue::KgenString(text) => literal(ExprKind::Str(text.clone())),
+        PayloadValue::PopIntLiteral(digits) => literal(ExprKind::Int(int_literal(digits).ok()?)),
+        PayloadValue::PopFloatLiteral(text) => literal(ExprKind::Float(float_literal(text).ok()?)),
+        PayloadValue::Dtype(_) | PayloadValue::MlirAttr(_) => {
+            attribute(&source(ctx, value).to_string())
+        }
+        PayloadValue::KgenTarget(_) => attribute(&format!("{} : !kgen.target", source(ctx, value))),
+        // An array of any element but `index` is frozen data.
+        PayloadValue::PopArray { element, elements }
+            if isa::<IndexType>(ctx, *element)
+                && elements
+                    .iter()
+                    .all(|value| matches!(value, PayloadValue::Index(_))) =>
+        {
+            let count = elements.len();
+            attribute(&format!(
+                "{} : !pop.array<{count}, index>",
+                source(ctx, value)
+            ))
+        }
+        // The construction `SIMD[DType.d, w](l0, l1, ...)`.
+        PayloadValue::Simd { dtype, lanes } => {
+            let width = expr(ExprKind::Int(IntLiteral::from(lanes.len())));
+            let lanes = lanes
+                .iter()
+                .map(PayloadLane::lane)
+                .map(|lane| match lane {
+                    CtLane::Int(value) => Some(expr(ExprKind::Int(IntLiteral::from(value)))),
+                    CtLane::Float(bits) => float(bits),
+                    CtLane::Bool(value) => Some(expr(ExprKind::Bool(value))),
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let slots = [dtype_expr(dtype.0, span), width].map(ParamArg::Value);
+            call(LangItem::Simd.name(), slots.into(), lanes)
+        }
+        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(value) => {
+            dtype_expr(dtype, span)
+        }
+        // The fieldwise construction.
+        PayloadValue::Struct { name, fields } => {
+            let fields = fields
+                .iter()
+                .map(|field| value_expr(ctx, &field.value, span))
+                .collect::<Option<Vec<_>>>()?;
+            call(name, Vec::new(), fields)
+        }
+        PayloadValue::Pointer { .. }
+        | PayloadValue::PopArray { .. }
+        | PayloadValue::Variant { .. }
+        | PayloadValue::StoreToMem(_)
+        | PayloadValue::Type(_)
+        | PayloadValue::Trait(_)
+        | PayloadValue::Generator { .. }
+        | PayloadValue::FuncSymbol { .. }
+        | PayloadValue::RemovedArg => return None,
+    })
+}
+
+/// The member that names `dtype`, `DType.int64`.
+fn dtype_expr(dtype: Dtype, span: Span) -> Expr {
+    member(named(LangItem::DType.linked(), span), dtype.name())
+}
+
+fn named(name: &str, span: Span) -> Expr {
+    Expr::new(ExprKind::Identifier(name.to_string()), span)
+}
+
+fn member(object: Expr, field: &str) -> Expr {
+    let span = object.span;
+    let kind = ExprKind::Member {
+        object: Box::new(object),
+        field: field.to_string(),
+    };
+    Expr::new(kind, span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kgen::param::domain::dtype_constant;
+    use crate::kgen::param::value::{PayloadValueField, constant};
+    use crate::lit::application::simd;
+    use crate::{named_types, registered_context};
+
+    const SPAN: Span = (0, 0);
+
+    fn applied(ctx: &Context, symbol: &str, arguments: Vec<PayloadTyArg>) -> TypeHandle {
+        StructType::get(ctx, symbol.to_string(), arguments).into()
+    }
+
+    fn subscript(name: &str, arguments: Vec<Expr>) -> Expr {
+        let arguments: Vec<_> = arguments.into_iter().map(ParamArg::Value).collect();
+        named_subscript(name, &arguments, SPAN).expect("is a subscript")
+    }
+
+    fn int(value: i64) -> Expr {
+        Expr::new(ExprKind::Int(IntLiteral::from(value)), SPAN)
+    }
+
+    fn float32() -> Expr {
+        member(named("DType", SPAN), "float32")
+    }
+
+    /// A scalar with a name and a struct without arguments are identifiers,
+    /// and any other vector or struct a subscript of its arguments.
+    #[test]
+    fn a_closed_type_is_an_identifier_or_a_subscript() {
+        let ctx = &registered_context();
+        for (ty, name) in [
+            (named_types::int(ctx), "Int"),
+            (named_types::uint(ctx), "UInt"),
+            (named_types::float64(ctx), "Float64"),
+            (named_types::bool(ctx), "Bool"),
+        ] {
+            assert_eq!(type_expr(ctx, ty, SPAN), Some(named(name, SPAN)));
+            let head = Some((name.to_string(), Vec::new()));
+            assert_eq!(type_call_head(ctx, ty, SPAN), head);
+        }
+        let vector = simd(ctx, Dtype::Float32, 4);
+        let spelled = subscript("SIMD", vec![float32(), int(4)]);
+        assert_eq!(type_expr(ctx, vector, SPAN), Some(spelled.clone()));
+
+        let none = NoneType::get(ctx).into();
+        let three = constant(ctx, named_types::int(ctx), PayloadValue::Int(3));
+        let pair = applied(
+            ctx,
+            "Pair",
+            vec![
+                PayloadTyArg::Ty(vector),
+                PayloadTyArg::Ty(none),
+                PayloadTyArg::Val(three),
+            ],
+        );
+        let none_type = member(named("__mlir_type", SPAN), "!kgen.none");
+        assert_eq!(
+            type_expr(ctx, pair, SPAN),
+            Some(subscript("Pair", vec![spelled, none_type, int(3)]))
+        );
+        assert_eq!(type_expr(ctx, none, SPAN), None);
+    }
+
+    /// A value is the expression that has it, and one no expression has makes
+    /// a collection of it unspellable too.
+    #[test]
+    fn a_value_is_the_expression_that_has_it() {
+        let ctx = &registered_context();
+        let spelled = |value: &PayloadValue| value_expr(ctx, value, SPAN);
+        let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
+        for (value, expected) in [
+            (PayloadValue::Int(-2), int(-2)),
+            (dtype_constant(Dtype::Float32), float32()),
+            (
+                PayloadValue::KgenString("ab".to_string()),
+                member(text.clone(), "value"),
+            ),
+            (
+                PayloadValue::Dtype(crate::types::PayloadDtype(Dtype::Float32)),
+                member(
+                    named("__mlir_attr", SPAN),
+                    "#kgen.dtype.constant<f32> : !kgen.dtype",
+                ),
+            ),
+            (
+                PayloadValue::PopArray {
+                    element: IndexType::get(ctx).into(),
+                    elements: vec![PayloadValue::Index(1), PayloadValue::Index(2)],
+                },
+                member(
+                    named("__mlir_attr", SPAN),
+                    "#pop.array<1, 2> : !pop.array<2, index>",
+                ),
+            ),
+            (
+                PayloadValue::Struct {
+                    name: "Point".to_string(),
+                    fields: vec![PayloadValueField {
+                        name: "x".to_string(),
+                        value: PayloadValue::Str("ab".to_string()),
+                    }],
+                },
+                Expr::new(
+                    ExprKind::Call {
+                        name: "Point".to_string(),
+                        param_args: Vec::new(),
+                        args: vec![text],
+                        kwargs: Vec::new(),
+                    },
+                    SPAN,
+                ),
+            ),
+        ] {
+            assert_eq!(spelled(&value), Some(expected));
+        }
+        let ty = PayloadValue::Type(named_types::int(ctx));
+        assert_eq!(spelled(&ty), None);
+        assert_eq!(spelled(&PayloadValue::Tuple(vec![ty])), None);
+    }
+}

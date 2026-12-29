@@ -1021,33 +1021,35 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
     assert!(AstType::of_literal_value(&ctx, &PayloadValue::Bool(true)).is_none());
 }
 
-/// Each name `__mlir_type` spells alone denotes the node of the type
-/// `mojito_types` reads it as, and a name neither reads denotes none.
+/// Each name `__mlir_type` spells alone denotes the type it is shown as, and a
+/// name outside the subset denotes none.
 #[test]
-fn an_mlir_name_denotes_the_node_of_its_ty() {
+fn an_mlir_name_denotes_its_type() {
     let ctx = registered_context();
-    let named = [
-        "index",
-        "i1",
-        "ui8",
-        "!kgen.dtype",
-        "!kgen.type",
-        "!kgen.string",
-        "!pop.int_literal",
-        "!pop.float_literal",
-        "!kgen.deferred",
-        "!kgen.target",
-        "!kgen.none",
-        "!lit.origin.set",
-        "!kgen.scalar<bool>",
-        "!kgen.simd<4, f32>",
-        "!kgen.simd<2, address>",
-        "!pop.array<3, !kgen.scalar<index>>",
-    ];
-    for name in named {
-        let ty = types::mlir_type_named(name).expect(name);
+    for (name, shown) in [
+        ("index", "__mlir_type.index"),
+        ("i1", "__mlir_type.i1"),
+        ("ui8", "__mlir_type.ui8"),
+        ("!kgen.dtype", "__mlir_type.`!kgen.dtype`"),
+        ("!kgen.type", types::TYPE_OF_ALL_TYPES),
+        ("!kgen.string", "__mlir_type.`!kgen.string`"),
+        ("!pop.int_literal", "__mlir_type.`!pop.int_literal`"),
+        ("!pop.float_literal", "__mlir_type.`!pop.float_literal`"),
+        ("!kgen.deferred", "__mlir_type.`!kgen.deferred`"),
+        ("!kgen.target", "__mlir_type.`!kgen.target`"),
+        ("!kgen.none", "None"),
+        ("!lit.origin.set", "LITOriginSet"),
+        ("!kgen.scalar<bool>", "__mlir_type.`!kgen.scalar<bool>`"),
+        ("!kgen.simd<4, f32>", "__mlir_type.`!kgen.simd<4, f32>`"),
+        (
+            "!kgen.simd<2, address>",
+            "__mlir_type.`!kgen.simd<2, address>`",
+        ),
+        ("!pop.array<3, index>", "!pop.array<3, __mlir_type.index>"),
+    ] {
         let denoted = AstType::mlir_named(&ctx, name).expect(name);
-        assert_eq!(denoted.0, handle(&ctx, &ty).0, "{name}");
+        let printer = PrinterContext::new(&ctx);
+        assert_eq!(denoted.display(printer).to_string(), shown, "{name}");
     }
     for name in [
         "i7",
@@ -1055,7 +1057,6 @@ fn an_mlir_name_denotes_the_node_of_its_ty() {
         "!kgen.simd<f32>",
         "!pop.array<3>",
     ] {
-        assert!(types::mlir_type_named(name).is_none(), "{name}");
         assert!(AstType::mlir_named(&ctx, name).is_none(), "{name}");
     }
 }

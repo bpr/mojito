@@ -12,6 +12,7 @@ use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::source_expr;
 
 impl Checker<'_> {
     /// Type an initializer list or a display against the type its context
@@ -303,10 +304,7 @@ impl Checker<'_> {
                     .instance_construction(expression, expected, args, kwargs)
                     .ok_or_else(unspellable);
             }
-            _ => match mojito_types::ct::source_call_head(
-                &self.held_type(expected)?,
-                expression.span,
-            ) {
+            _ => match source_expr::type_call_head(self.ctx, expected.0, expression.span) {
                 Some((name, param_args)) => ExprKind::Call {
                     name,
                     param_args,
@@ -958,9 +956,9 @@ impl Checker<'_> {
     }
 
     /// The expression spelling the closed type `ty`
-    /// ([`mojito_types::ct::source_expr`]).
+    /// ([`source_expr::type_expr`]).
     fn type_source(&self, ty: AstType, span: mojito_common::token::Span) -> Option<Expr> {
-        mojito_types::ct::source_expr(&self.held_type(ty).ok()?, span)
+        source_expr::type_expr(self.ctx, ty.0, span)
     }
 
     /// `spelling` with each bracket argument of an infer-only struct
@@ -1299,8 +1297,7 @@ impl Checker<'_> {
                     (_, PayloadTyArg::Origin { .. }) => return None,
                     _ if param.is_variadic() => return None,
                     (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                        let ty = self.held_type(AstType(*ty)).ok()?;
-                        ParamArg::Value(mojito_types::ct::source_operand(&ty, applied.span)?)
+                        ParamArg::Value(source_expr::type_operand(self.ctx, *ty, applied.span)?)
                     }
                     _ => ParamArg::Value(Expr::new(
                         ExprKind::Member {

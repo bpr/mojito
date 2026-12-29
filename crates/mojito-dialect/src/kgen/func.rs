@@ -109,7 +109,13 @@ impl PayloadConvention {
         }
     }
 
-    pub(crate) fn export(self) -> Result<Option<ArgConvention>> {
+    /// The convention an argument spells, if any: the way back of
+    /// [`Self::import`].
+    ///
+    /// # Errors
+    ///
+    /// The implicit error argument's, which no argument spells.
+    pub fn export(self) -> Result<Option<ArgConvention>> {
         Ok(match self {
             Self::Unspelled => None,
             Self::Imm => Some(ArgConvention::Imm),
