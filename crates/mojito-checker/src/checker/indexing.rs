@@ -1425,7 +1425,8 @@ impl Checker<'_> {
                 self.record_at(object.source_span()).ty = Some(self.type_handle(self_ty)?);
             }
             return match self
-                .self_decls
+                .self_params
+                .decls()
                 .iter()
                 .find(|d| d.name() == field)
                 .or_else(|| self.self_pack_visible(field))

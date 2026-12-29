@@ -3,11 +3,11 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind};
 use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot};
 use mojito_dialect::lit::application::{dtype_slot, width_slot};
 use mojito_dialect::types::PayloadDtype;
 use mojito_symbol::symbol::OverloadLookup;
-use pliron::printable::Printable;
 
 impl Checker<'_> {
     /// The declaration that owns method `m`'s own binders, the
@@ -189,25 +189,6 @@ impl Checker<'_> {
         )
     }
 
-    /// The type-parameter scope of a parameter list, for resolving a bare `T`
-    /// annotation. Each holds its callable bound's signature, by which `f(...)`
-    /// inside `[F: def(...) -> ...]` is typed.
-    ///
-    /// A type pack's list binder is keyed by its spread spelling, `*Ts`.
-    pub(super) fn type_scope(
-        &self,
-        decls: &[ParamDecl],
-    ) -> Result<HashMap<String, AstType>, TypeError> {
-        decls
-            .iter()
-            .filter_map(|decl| {
-                self.type_parameter(decl)
-                    .transpose()
-                    .map(|ty| Ok((decl.binder().name.to_string(), ty?)))
-            })
-            .collect()
-    }
-
     /// The type a use of the type binder `decl` has. `None` for a value
     /// binder.
     pub(super) fn type_parameter(&self, decl: &ParamDecl) -> Result<Option<AstType>, TypeError> {
@@ -233,9 +214,9 @@ impl Checker<'_> {
 
     /// `ty`, a parameter's whole type, with a `Some[Trait]` it spells bound
     /// by an infer-only type binder of the declaration `owner` declaring
-    /// `decls`, pushed onto them: upstream's automatic parameterization of
+    /// `declared`, added to it: upstream's automatic parameterization of
     /// `__SomeImpl[Trait, ...]`'s `T`, so `def f(x: Some[Intable])` is `def
-    /// f[T: Intable, //](x: T)`. Its slot is its position in `decls`, after
+    /// f[T: Intable, //](x: T)`. Its slot is its position in the list, after
     /// every declared binder and the earlier arguments' own, so each pass over
     /// one signature mints the same binders. Any other type is kept, and one
     /// spelling `Some` below its whole type (`List[Some[Writable]]`) is
@@ -244,7 +225,7 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         owner: &str,
-        decls: &mut Vec<ParamDecl>,
+        declared: &mut TableParams,
     ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
         let unattached = |ty: AstType| {
@@ -275,25 +256,27 @@ impl Checker<'_> {
                 Ok(ty)
             };
         };
-        let declared = ParamDecl::Type {
-            id: ParamId::new(&binder_owner(owner), decls.len()),
-            name: binder.name,
-            bounds,
-            trait_param: trait_param
-                .map(|binder| binder.reference())
-                .transpose()
-                .map_err(|error| TypeError::InvariantViolation(error.disp(ctx).to_string()))?,
-            callable_bound: callable_bound
-                .map(|bound| self.held_type(bound))
-                .transpose()?,
-            default: None,
-            infer_only: true,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
+        let own = ParamRef {
+            id: ParamId::new(&binder_owner(owner), declared.len()),
+            name: binder.name.into(),
         };
-        let bound = self.type_parameter(&declared)?.unwrap_or(ty);
-        decls.push(declared);
+        let mut existential = Parameter::of_type(ctx, &own, bounds).passed(PassingKind::Inferred);
+        if let DeclExtra::Type {
+            trait_param: declared_trait,
+            callable_bound: declared_bound,
+            ..
+        } = &mut existential.decl
+        {
+            *declared_trait = trait_param.map_or(OptionalBinder::Absent, OptionalBinder::Some);
+            *declared_bound = callable_bound.map_or(OptionalType::Absent, OptionalType::Some);
+        }
+        let bound = match existential.declared().own_argument(ctx) {
+            PayloadTyArg::Ty(ty) => AstType(ty),
+            _ => ty,
+        };
+        let mut list = declared.list(ctx);
+        list.declare(existential);
+        *declared = self.listed(list)?;
         Ok(bound)
     }
 }
@@ -345,39 +328,6 @@ pub(super) fn builtin_body_binder(symbol: &str, slot: usize, name: &str) -> Para
         id: ParamId::new(&format!("{BUILTIN_BODY_PREFIX}{symbol}"), slot),
         name: name.into(),
     }
-}
-
-/// The type-parameter scope a parameterized associated member's own
-/// `[params]` open while its body is lowered ([`member_binder`] numbering).
-/// `is_origin` tells whether a parameter (by its slot) is an origin binder
-/// ([`Checker::origin_binder_at`]), which opens no type.
-pub(super) fn member_type_scope(
-    ctx: &Context,
-    owner: &str,
-    params: &[mojito_ast::ast::TypeParam],
-    is_origin: impl Fn(usize) -> bool,
-) -> HashMap<String, AstType> {
-    params
-        .iter()
-        .enumerate()
-        .filter(|(slot, p)| {
-            !is_origin(*slot)
-                && matches!(
-                    super::constraints::assoc_param_kind(p),
-                    super::constraints::AssocParamKind::Type
-                )
-        })
-        .map(|(slot, p)| {
-            (
-                p.name.clone(),
-                AstType(super::constraints::type_parameter_handle(
-                    ctx,
-                    &member_binder(owner, slot, &p.name),
-                    p.bound_names().map(str::to_string).collect(),
-                )),
-            )
-        })
-        .collect()
 }
 
 /// A checker-made type parameter no declaration owns: a builtin
@@ -435,82 +385,12 @@ pub(super) fn param_error(error: mojito_types::param_expr::ParamError) -> TypeEr
     })
 }
 
-/// The variadic packs a declaration's own binders open, type and value
-/// packs alike, as the parameter-list references an element of the pack
-/// indexes: what upstream types a `TypeList` or a `ParameterList`.
-pub(super) fn pack_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
-    decls
-        .iter()
-        .filter(|decl| !decl.is_pack_list())
-        .filter_map(|decl| match decl {
-            ParamDecl::Type {
-                name,
-                variadic: true,
-                ..
-            }
-            | ParamDecl::Value {
-                name,
-                variadic: true,
-                ..
-            } => Some((
-                name.trim_start_matches('*').to_string(),
-                pack_list_expr(decls, decl).unwrap_or_else(|| {
-                    ParamContext::shared().decl_ref(
-                        decl.id().clone(),
-                        name.trim_start_matches('*'),
-                        decl.binder_meta(),
-                    )
-                }),
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The reference to the implicit list binder (`vs.values`, `Ts.values`)
 /// the pack `decl` of `decls` declares, which an element, a length, or a
 /// forwarded list of the pack reads. `None` for any other binder.
 pub(super) fn pack_list_expr(decls: &[ParamDecl], decl: &ParamDecl) -> Option<ParamExpr> {
     let list = ParamDecl::pack_list(decls, decl)?;
     Some(list.list_reference(list.id()))
-}
-
-/// The value-parameter scope a declaration's own binders open: a callable
-/// binder's included, which a body reads as its parameter reference too,
-/// and a pack's, a pack of callables among them, as its visible binder
-/// (`vs: ParameterList[T, vs.values]`, `Ts: TypeList[Tr, Ts.values]`),
-/// whose list [`pack_scope`] maps the same name to. An origin binder is a
-/// value of its [`ParamDecl::origin_value_ty`], as upstream's is.
-pub(super) fn value_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
-    decls
-        .iter()
-        .filter(|decl| !decl.is_pack_list())
-        .filter_map(|decl| match decl {
-            ParamDecl::Value { name, ty, .. } if decl.pack_list_ref().is_some() => Some((
-                name.trim_start_matches('*').to_string(),
-                value_parameter_expr(decl),
-            )),
-            ParamDecl::Value {
-                name,
-                ty,
-                callable_default: None,
-                ..
-            } if !decl.binds_callables() => Some((
-                name.trim_start_matches('*').to_string(),
-                value_parameter_expr(decl),
-            )),
-            ParamDecl::Value {
-                name,
-                ty,
-                variadic: false,
-                ..
-            } if decl.binds_callables() => Some((name.clone(), value_parameter_expr(decl))),
-            ParamDecl::Origin { name, .. } => decl
-                .origin_value_ty()
-                .map(|_| (name.clone(), value_parameter_expr(decl))),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The owner spelling every [`synthetic_binder`] starts with.

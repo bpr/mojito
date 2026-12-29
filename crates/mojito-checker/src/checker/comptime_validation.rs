@@ -10,11 +10,13 @@ use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
+use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::pog::{DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
-    DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
-    SimdWidthSlot, StringType, StructType as LiteralStructType, TargetType, TypeType,
+    DTypeType, DeferredType, NoneType, ParamListType, SimdDtypeSlot, SimdWidthSlot, StringType,
+    StructType as LiteralStructType, TargetType, TypeType,
 };
 use mojito_dialect::lit::origin::{root_and_path, static_at, uncast};
 use mojito_dialect::lit::signature::PayloadEnvironment;
@@ -458,117 +460,46 @@ pub(super) fn raising_initializer() -> TypeError {
 
 /// The argument slots of a callable whose binders `owner` owns
 /// ([`Checker::registered_slots`]): its own compile-time binders
-/// `decls` (those its application binds by position, every binder but an
-/// origin, [`ParamDecl::instance_binders`]), then `receiver`, then the
-/// runtime `params`, with `collector` (its position among them, its name,
-/// and its element type) at its position, each slot declared as its own
-/// binder ([`super::annotations::builtin_body_binder`]) and every type
-/// over a declared binder read at that binder's slot.
+/// `params` (those its application binds by position, every binder but an
+/// origin, [`DeclaredParams::instance_view`]), then `receiver`, then the
+/// `runtime` parameters, each slot declared as its own binder
+/// ([`super::annotations::builtin_body_binder`]) and every type over a declared
+/// binder read at that binder's slot.
 pub(super) fn binder_slots(
-    seam: &Seam<'_>,
+    ctx: &Context,
     owner: &str,
-    decls: &[ParamDecl],
-    receiver: Option<(&str, Ty)>,
-    params: Vec<(&str, Ty)>,
-    collector: Option<(usize, &str, Ty)>,
-) -> Result<Vec<ParamDecl>, String> {
+    params: &DeclaredParams<'_>,
+    receiver: Option<(&str, AstType)>,
+    runtime: Vec<(&str, AstType)>,
+) -> Result<ParamList, ParamError> {
     let binder =
         |slot: usize, name: &str| super::annotations::builtin_body_binder(owner, slot, name);
-    let own: Vec<&ParamDecl> = ParamDecl::instance_binders(decls).collect();
-    let mut subst = SolvedTypes::default();
-    for (slot, decl) in own.iter().enumerate() {
-        let ParamDecl::Type {
-            id,
-            bounds,
-            callable_bound,
-            ..
-        } = decl
-        else {
-            continue;
-        };
-        let callable_bound = callable_bound
-            .as_ref()
-            .map(|bound| seam.handle(bound).map(|bound| bound.0))
-            .transpose()?;
-        let body = ParamTypeBody::Binder {
-            binder: PayloadBinder::from_ref(&binder(slot, decl.name())),
-            bounds: bounds.clone(),
-            callable_bound,
-            trait_param: None,
-        };
-        subst.bind(id.clone(), AstType(ParamType::get(seam.ctx(), body).into()));
-    }
-    let context = mojito_types::param_expr::ParamContext::shared();
-    let mut values = mojito_types::param_expr::ParamBindings::new();
-    for (slot, decl) in own.iter().enumerate() {
-        if let ParamDecl::Value { id, name, ty, .. } = decl {
-            values.bind(
-                id.clone(),
-                context.decl_ref(
-                    binder(slot, name).id,
-                    name.trim_start_matches('*'),
-                    mojito_types::param_expr::MetaTy::value(subst.rebound(seam, ty)),
-                ),
-            );
-        }
-    }
-    let slot_ty = |ty: &Ty| {
-        let ty = subst.rebound(seam, ty);
-        mojito_types::types::replace_parameters(&context, &ty, &values, 0).unwrap_or(ty)
-    };
-    let runtime = own.len() + usize::from(receiver.is_some());
-    let mut slots: Vec<(&str, Option<Ty>, bool)> = own
-        .iter()
-        .map(|decl| match decl {
-            ParamDecl::Value { name, ty, .. } => (name.as_str(), Some(ty.clone()), false),
-            ParamDecl::Type { name, .. } | ParamDecl::Origin { name, .. } => {
-                (name.as_str(), None, false)
+    let own = params.instance_view();
+    let renaming = Renaming::new(own.params().iter().enumerate().map(|(slot, param)| {
+        let (declaration, declared) = param.id();
+        let id = binder(slot, &param.pog.name).id;
+        let renamed = Renamed::Declared((id.owner.to_string(), id.slot as u64));
+        ((declaration.to_string(), declared), renamed)
+    }));
+    let mut slots = ParamList::new(ctx);
+    for (slot, param) in own.params().iter().enumerate() {
+        let id = binder(slot, &param.pog.name);
+        let input = renaming.ty(ctx, param.input)?;
+        slots.declare(match param.decl {
+            DeclExtra::Type { .. } => {
+                let mut declared = Parameter::of(param);
+                declared.decl.set_id((id.id.owner.to_string(), slot as u64));
+                declared.pog.default = PogDefault::Absent;
+                declared
             }
-        })
-        .chain(receiver.map(|(name, ty)| (name, Some(ty), false)))
-        .chain(params.into_iter().map(|(name, ty)| (name, Some(ty), false)))
-        .collect();
-    if let Some((index, name, element)) = collector {
-        slots.insert(runtime + index, (name, Some(element), true));
+            _ => Parameter::of_value(&id, input),
+        });
     }
-    slots
-        .into_iter()
-        .enumerate()
-        .map(|(slot, (name, ty, variadic))| {
-            let id = binder(slot, name).id;
-            if let Some(ty) = ty {
-                let ty = slot_ty(&ty);
-                return Ok(ParamDecl::Value {
-                    id,
-                    name: name.to_string(),
-                    ty: if variadic {
-                        seam.ty(AstType::param_list(seam.ctx(), seam.handle(&ty)?))?
-                    } else {
-                        ty
-                    },
-                    default: None,
-                    callable_default: None,
-                    infer_only: false,
-                    keyword_only: false,
-                    variadic,
-                    constraints: Vec::new(),
-                });
-            }
-            let mut decl = own[slot].clone();
-            if let ParamDecl::Type {
-                id: declared,
-                default,
-                constraints,
-                ..
-            } = &mut decl
-            {
-                *declared = id;
-                *default = None;
-                constraints.clear();
-            }
-            Ok(decl)
-        })
-        .collect()
+    for (name, ty) in receiver.into_iter().chain(runtime) {
+        let ty = renaming.ty(ctx, ty.0)?;
+        slots.declare(Parameter::of_value(&binder(slots.len(), name), ty));
+    }
+    Ok(slots)
 }
 
 /// A function read as a value whose type names it for its defaults
@@ -605,7 +536,7 @@ pub(in crate::checker) struct NestedScope {
     /// body's generator: a method's struct's, then each enclosing
     /// declaration's `comptime for` indices and own binders, outermost
     /// first, origins erased and their `mut=` binders kept.
-    binders: Vec<ParamDecl>,
+    binders: ParamList,
     /// The origin `mut=` binders among [`Self::binders`], which a nested
     /// body's function value is not keyed on.
     mutability: HashSet<mojito_types::param_expr::ParamId>,
@@ -617,7 +548,7 @@ pub(in crate::checker) struct NestedScope {
     signatures: HashMap<String, Vec<TableType>>,
     /// The index binders of the body's own `comptime for` loops around
     /// the statement being checked, outermost first.
-    loops: Vec<ParamDecl>,
+    loops: ParamList,
     /// How many function bodies are open while this one is checked.
     depth: usize,
 }
@@ -629,18 +560,15 @@ impl Checker<'_> {
     pub(super) fn enter_nested_scope(
         &mut self,
         symbol: Option<String>,
-        binders: Option<Vec<ParamDecl>>,
+        binders: Option<ParamList>,
         body: &[Stmt],
     ) {
         let applicable = binders.is_some();
-        let declared = binders.unwrap_or_default();
-        let mut binders: Vec<ParamDecl> = declared
-            .iter()
-            .filter(|decl| !matches!(decl, ParamDecl::Origin { .. }))
-            .cloned()
-            .collect();
-        let mut seen = HashSet::new();
-        binders.retain(|decl| seen.insert(decl.id().clone()));
+        let declared = binders.unwrap_or_else(|| ParamList::new(self.ctx));
+        let seen = RefCell::new(HashSet::new());
+        let binders = declared.filtered(self.ctx, |param| {
+            !param.is_origin() && seen.borrow_mut().insert(param.param_id())
+        });
         // A body a failed check left open is no longer being checked.
         let depth = self.function_bases.len();
         self.nested_scopes.retain(|scope| scope.depth <= depth);
@@ -653,7 +581,7 @@ impl Checker<'_> {
             .filter(|scope| scope.depth == depth)
             .map_or_default(|scope| scope.mutability.clone())
             .into_iter()
-            .chain(ParamDecl::mutability_binders(&declared).map(|decl| decl.id().clone()))
+            .chain((declared.params(self.ctx).mutability_params()).map(DeclaredParam::param_id))
             .collect();
         self.nested_scopes.push(NestedScope {
             symbol: symbol.filter(|_| applicable),
@@ -662,7 +590,7 @@ impl Checker<'_> {
             mutability,
             spellings: nested_def_spellings(body),
             signatures: HashMap::new(),
-            loops: Vec::new(),
+            loops: ParamList::new(self.ctx),
             depth: self.function_bases.len() + 1,
         });
     }
@@ -792,7 +720,7 @@ impl Checker<'_> {
     }
 
     /// The symbol and binders of the body of the nested `def` `name`, whose
-    /// own binders are `decls`, declared in the body being checked: under
+    /// own binders are `params`, declared in the body being checked: under
     /// that body's symbol, as the check names it once its uses are
     /// collected (`nested_lifted_name`), for the compile-time calls of the
     /// `def`s nested in it. `None` where no body being checked declares it.
@@ -801,8 +729,8 @@ impl Checker<'_> {
         name: &str,
         lambda: bool,
         capture_list: bool,
-        decls: &[ParamDecl],
-    ) -> Option<(Option<String>, Vec<ParamDecl>)> {
+        params: &TableParams,
+    ) -> Option<(Option<String>, ParamList)> {
         let parent = self
             .nested_scopes
             .last()
@@ -812,13 +740,9 @@ impl Checker<'_> {
             .as_deref()
             .filter(|_| !lambda && !capture_list && parent.spellings.get(name) == Some(&1))
             .map(|parent| mojito_symbol::symbol::nested_lifted_name(parent, name));
-        let binders = parent
-            .binders
-            .iter()
-            .chain(&parent.loops)
-            .chain(decls)
-            .cloned()
-            .collect();
+        let mut binders = parent.binders.clone();
+        binders.extend(parent.loops.generator());
+        binders.extend(&params.generator(self.ctx));
         Some((symbol, binders))
     }
 
@@ -837,15 +761,14 @@ impl Checker<'_> {
             .nested_scopes
             .last()
             .filter(|scope| scope.depth == self.function_bases.len() && scope.applicable)?;
+        let arguments: Vec<PayloadTyArg> = (parent.binders.params(self.ctx).params().iter())
+            .filter(|param| !parent.mutability.contains(&param.param_id()))
+            .chain(parent.loops.params(self.ctx).params())
+            .map(|param| param.own_argument(self.ctx))
+            .collect();
         Some(FuncSymbolRef {
             symbol: SymbolRef::new(mojito_symbol::symbol::nested_check_name(syntax)),
-            arguments: parent
-                .binders
-                .iter()
-                .filter(|decl| !parent.mutability.contains(decl.id()))
-                .chain(&parent.loops)
-                .map(ParamDecl::own_argument)
-                .collect(),
+            arguments: self.held_arguments(&arguments).ok()?,
         })
     }
 
@@ -905,19 +828,24 @@ impl Checker<'_> {
     /// loop are generators too.
     pub(super) fn in_comptime_loop<T>(
         &mut self,
-        index: ParamDecl,
+        index: Parameter,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let depth = self.function_bases.len();
-        let counted = self
+        let outer = self
             .nested_scopes
             .last_mut()
             .filter(|scope| scope.depth == depth)
-            .map(|scope| scope.loops.push(index))
-            .is_some();
+            .map(|scope| {
+                let outer = scope.loops.clone();
+                scope.loops.declare(index);
+                outer
+            });
         let result = f(self);
-        if counted && let Some(scope) = self.nested_scopes.last_mut() {
-            scope.loops.pop();
+        if let Some(outer) = outer
+            && let Some(scope) = self.nested_scopes.last_mut()
+        {
+            scope.loops = outer;
         }
         result
     }
@@ -932,8 +860,15 @@ impl Checker<'_> {
         let StmtKind::Def { name, captures, .. } = &stmt.kind else {
             return;
         };
+        let own = TableParams::empty(self.ctx);
         let Some((Some(symbol), enclosing)) =
-            self.nested_body_scope(name, false, captures.is_some(), &[])
+            self.nested_body_scope(name, false, captures.is_some(), &own)
+        else {
+            return;
+        };
+        let Ok(enclosing) = (enclosing.params(self.ctx).params().iter())
+            .map(|param| self.seam.param(param.read(self.ctx)))
+            .collect()
         else {
             return;
         };
@@ -949,17 +884,7 @@ impl Checker<'_> {
         // Its own binders are owned by its name, as its check owns them.
         function.owner.clone_from(name);
         function.symbol = Some(symbol);
-        function.enclosing = enclosing
-            .iter()
-            .map(|decl| match decl {
-                ParamDecl::Value { .. } => super::annotations::value_parameter_expr(decl),
-                _ => self.param_context.decl_ref(
-                    decl.id().clone(),
-                    decl.spelling(),
-                    decl.binder_meta(),
-                ),
-            })
-            .collect();
+        function.enclosing = enclosing;
         self.nested_applications
             .insert(binding, vec![declaration.function]);
     }
@@ -1686,7 +1611,7 @@ impl Checker<'_> {
                 self.lookup(name)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
-                self.self_decls.iter().find_map(|decl| match decl {
+                self.self_params.decls().iter().find_map(|decl| match decl {
                     ParamDecl::Value {
                         name,
                         ty,
@@ -2717,7 +2642,13 @@ impl Checker<'_> {
                         info.params.decls(),
                         conversion.constructed,
                         (id, origin),
-                        |decl| self.origin_mutability_slot(decl, origin, Some(&immutable)),
+                        |decl| {
+                            self.origin_mutability_slot(
+                                decl.binder_meta(),
+                                origin,
+                                Some(&immutable),
+                            )
+                        },
                     )?
                 }
                 None => slot,
@@ -4322,7 +4253,12 @@ impl Checker<'_> {
             if name == "Self" {
                 // `Self` holds every binder of its struct, an origin's
                 // `mut=` binder among them.
-                read.extend(self.self_decls.iter().map(|decl| decl.id().clone()));
+                read.extend(
+                    self.self_params
+                        .decls()
+                        .iter()
+                        .map(|decl| decl.id().clone()),
+                );
                 read.extend(
                     self.self_struct_params()
                         .into_iter()
@@ -4562,16 +4498,16 @@ impl Checker<'_> {
 
     /// The rejection of a parameterized body that evaluates to a value
     /// under a type requirement bounded by `bounds` (``comptime Raw[i: Int]:
-    /// Movable = i``), evaluated under its binders `decls`:
+    /// Movable = i``), evaluated under its binders `params`:
     /// upstream converts the value's type to the declared metatype, which
     /// no value type converts to. `None` when the body evaluates to no value.
     pub(super) fn parameterized_value_mismatch(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         value: &Expr,
         bounds: &[String],
     ) -> Option<TypeError> {
-        let built = self.lower_parametric_value(decls, value, None).ok()?;
+        let built = self.lower_parametric_value(params, value, None).ok()?;
         Some(self.metatype_conversion(self.value_type(&built)?, bounds))
     }
 
@@ -5448,7 +5384,8 @@ impl Checker<'_> {
             .into_iter()
             .flat_map(ParamDecl::mutability_binders);
         let mut binders: Vec<ParamExpr> = self
-            .self_decls
+            .self_params
+            .decls()
             .iter()
             .chain(mutability_binders)
             .filter_map(|decl| match decl {
@@ -5687,7 +5624,7 @@ impl Checker<'_> {
         }
         let starred = format!("*{pack}");
         let (pack_ty, spelled, reference) = if through_self {
-            let declared = ParamDecl::type_pack_list(&self.self_decls, pack).is_some();
+            let declared = ParamDecl::type_pack_list(self.self_params.decls(), pack).is_some();
             let reference = self.pack_reference(pack).filter(|_| declared)?;
             let pack_ty = self
                 .self_pack_type(&starred)
@@ -5807,7 +5744,7 @@ impl Checker<'_> {
     pub(super) fn pack_reference(&self, pack: &str) -> Option<ParamExpr> {
         let bare = pack.trim_start_matches('*');
         self.type_pack_in_scope(bare)
-            .or_else(|| pack_scope(&self.self_decls).remove(bare))
+            .or_else(|| self.self_pack(bare))
     }
 
     /// Whether `list` is the parameter-list reference of a variadic pack in
@@ -5922,7 +5859,7 @@ impl Checker<'_> {
             }
             ExprKind::Member { object, field }
                 if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
-                    && ParamDecl::type_pack_list(&self.self_decls, field).is_some() =>
+                    && ParamDecl::type_pack_list(self.self_params.decls(), field).is_some() =>
             {
                 self.pack_reference(field)
             }
@@ -6132,7 +6069,7 @@ impl Checker<'_> {
     /// `Self.Ts`): `vs: ParameterList[T, vs.values]` or `Ts: TypeList[Tr,
     /// Ts.values]`.
     pub(super) fn self_pack_visible(&self, field: &str) -> Option<&ParamDecl> {
-        self.self_decls.iter().find(|decl| {
+        self.self_params.decls().iter().find(|decl| {
             decl.pack_list_ref().is_some() && decl.name().trim_start_matches('*') == field
         })
     }
@@ -6165,13 +6102,13 @@ impl Checker<'_> {
     /// The enclosing struct's own value pack `Self.<field>`, as the
     /// parameter-list reference its binder declares.
     pub(super) fn self_value_pack(&self, field: &str) -> Option<ParamExpr> {
-        self.self_decls.iter().find_map(|decl| match decl {
+        self.self_params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Value {
                 name,
                 variadic: true,
                 ..
             } if name.trim_start_matches('*') == field && !decl.is_type_pack() => {
-                super::annotations::pack_list_expr(&self.self_decls, decl)
+                super::annotations::pack_list_expr(self.self_params.decls(), decl)
             }
             _ => None,
         })
@@ -6715,7 +6652,7 @@ impl Checker<'_> {
         let pack_name = pack.map(|reference| reference.name.to_string());
         let declared = pack_name.as_deref().and_then(|pack| {
             self.lookup_tparam(&format!("*{pack}")).or_else(|| {
-                let list = ParamDecl::type_pack_list(&self.self_decls, pack)?;
+                let list = ParamDecl::type_pack_list(self.self_params.decls(), pack)?;
                 self.type_parameter(list).ok()?
             })
         });
@@ -6833,7 +6770,7 @@ impl Checker<'_> {
             .filter_map(|visible| self.value_type(visible))
             .find(names_list)
             .or_else(|| {
-                self.self_decls.iter().find_map(|decl| match decl {
+                self.self_params.decls().iter().find_map(|decl| match decl {
                     ParamDecl::Value { ty, .. }
                         if decl
                             .pack_list_ref()
@@ -6857,7 +6794,11 @@ impl Checker<'_> {
             || self.comptime_aliases.contains_key(name)
             || self.structs.contains_key(name)
             || self.traits.contains_key(name)
-            || self.self_decls.iter().any(|decl| decl.name() == name)
+            || self
+                .self_params
+                .decls()
+                .iter()
+                .any(|decl| decl.name() == name)
             || self
                 .enclosing_type_params
                 .iter()

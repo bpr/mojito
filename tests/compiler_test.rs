@@ -1422,13 +1422,11 @@ fn trait_default_body_is_one_member_node() {
         signature.receiver.is_none(),
         "the member's receiver is its trait's `Self`, no custom receiver"
     );
+    let declared = (signature.param_decls(&mojito::ast_type::Seam::new(&ctx)))
+        .expect("the member's list is spelled");
     assert!(
-        signature
-            .parameters
-            .iter()
-            .all(|decl| decl.name() != "_Self"),
-        "`_Self` is its trait's binder, not the member's: {:?}",
-        signature.parameters
+        declared.iter().all(|decl| decl.name() != "_Self"),
+        "`_Self` is its trait's binder, not the member's: {declared:?}"
     );
     assert!(
         (methods[1].signature.result).is_some_and(|result| result.is_int(&ctx)),

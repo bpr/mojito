@@ -37,6 +37,7 @@ use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_op
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::known_dtype;
 use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::types::{
     GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
 };
@@ -52,11 +53,13 @@ use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::ScalarKind;
-use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex};
+use mojito_types::types::{FuncGeneratorTy, FuncTy, VariantIndex};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use overload_support::*;
+#[allow(clippy::wildcard_imports, reason = "pages of this split module")]
+use param_lists::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use places::*;
 use std::cell::RefCell;
@@ -549,13 +552,13 @@ pub struct Checker<'c> {
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
     /// Saved/restored around a (possibly nested) struct definition.
-    self_decls: Vec<ParamDecl>,
+    self_params: TableParams,
     /// What each enclosing scope knows, innermost last, as upstream's
     /// per-declaration `knownAssumptions`: the conjuncts of a declaration's
     /// own `where` clauses, and of a `comptime if`, `comptime assert`, or
     /// case guard condition, each a canonical Bool proposition. A
     /// conformance fact is a `conforms_to`, `IsTrivially*`, or pack
-    /// `conforms_to` atom. Facts are kept apart from `self_decls`: adding a
+    /// `conforms_to` atom. Facts are kept apart from `self_params`: adding a
     /// temporary bound to the declaration changes the identity of
     /// the type parameter.
     assumptions: RefCell<Vec<Vec<ParamExpr>>>,
@@ -768,13 +771,13 @@ pub struct Checker<'c> {
     /// [`OriginParamId`](OriginParamId) domain: each
     /// origin binder numbered by its position in the concatenation. Origin
     /// signatures read their binders from it, never from the spelling.
-    enclosing_param_decls: Vec<ParamDecl>,
+    enclosing_params: TableParams,
     /// The binders classified so far of the parameter list being classified
     /// ([`Self::classify_params_in_scope`]), in the same domain, while a
     /// later binder's type resolves: `c: Span[T, o]` reads its sibling
     /// `o: Origin[mut=m]` and `m` before the list joins
-    /// `enclosing_param_decls`.
-    classifying_param_decls: std::cell::RefCell<Vec<ParamDecl>>,
+    /// `enclosing_params`.
+    classifying_params: std::cell::RefCell<ParamList>,
     /// The `Ty` denoted by a bare `Self` while checking a struct's members (the
     /// struct type) or a trait's requirements (its abstract `Self`). `None` elsewhere.
     self_ty: Option<TableType>,
@@ -943,8 +946,7 @@ pub struct Checker<'c> {
     /// stay whole-place.
     view_result_interiors: RefCell<FactMap<SourceSpan, Vec<String>>>,
     declaration_types: RefCell<FactMap<mojito_checked::checked::AnnotationSite, AstType>>,
-    generic_parameters:
-        RefCell<FactMap<mojito_checked::checked::GenericSite, Vec<mojito_types::types::ParamDecl>>>,
+    generic_parameters: RefCell<FactMap<mojito_checked::checked::GenericSite, AstType>>,
     /// Checked raising contract and reference-return fact per callable
     /// declaration; lowering never re-reads source `raises`/return syntax.
     declaration_effects: RefCell<
@@ -1318,11 +1320,6 @@ impl<'c> Checker<'c> {
         table_types(self.ctx, types)
     }
 
-    /// [`table_params`] in the check's context.
-    fn table_params(&self, decls: Vec<ParamDecl>) -> Result<TableParams, TypeError> {
-        table_params(self.ctx, decls)
-    }
-
     /// [`Self::table_type`] of a type there may be none of.
     fn table_option(&self, ty: Option<Ty>) -> Result<Option<TableType>, TypeError> {
         ty.map(|ty| self.table_type(ty)).transpose()
@@ -1443,7 +1440,7 @@ impl<'c> Checker<'c> {
             param_scopes: RefCell::new(ParamScopes::default()),
             pack_element_views: RefCell::new(HashMap::new()),
             param_context: ParamContext::shared(),
-            self_decls: Vec::new(),
+            self_params: TableParams::empty(ctx),
             assumptions: RefCell::new(Vec::new()),
             local_type_aliases: vec![HashMap::new()],
             local_type_alias_values: vec![HashMap::new()],
@@ -1493,8 +1490,8 @@ impl<'c> Checker<'c> {
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
             enclosing_type_params: Vec::new(),
-            enclosing_param_decls: Vec::new(),
-            classifying_param_decls: std::cell::RefCell::default(),
+            enclosing_params: TableParams::empty(ctx),
+            classifying_params: std::cell::RefCell::new(ParamList::new(ctx)),
             self_ty: None,
             trait_self_comptime: Vec::new(),
             comptimes: declaration_table::DeclarationTable::default(),
@@ -2504,7 +2501,7 @@ impl<'c> Checker<'c> {
                     info.params.decls(),
                     constructed,
                     (id, origin),
-                    |decl| self.origin_mutability_slot(decl, origin, lent.as_ref()),
+                    |decl| self.origin_mutability_slot(decl.binder_meta(), origin, lent.as_ref()),
                 )?,
                 None => constructed,
             },
@@ -2649,7 +2646,11 @@ impl<'c> Checker<'c> {
                 .map_or_default(|info| info.params.decls());
             for (decl, argument) in params.iter().zip(&mut arguments) {
                 if argument.is_unsolved() && decl.is_origin_mutability_binder(params) {
-                    *argument = TyArg::expr(self.origin_mutability_slot(decl, origin, Some(&lent)));
+                    *argument = TyArg::expr(self.origin_mutability_slot(
+                        decl.binder_meta(),
+                        origin,
+                        Some(&lent),
+                    ));
                 }
             }
         }
@@ -3608,7 +3609,8 @@ impl PrinterDeclarations for Checker<'_> {
     /// (`origin_of(self)`), and the enclosing struct's own binder as its name.
     fn origin_binder(&self, binder: u32) -> Option<OriginBinderName> {
         let argument = self
-            .enclosing_param_decls
+            .enclosing_params
+            .decls()
             .iter()
             .find_map(|decl| match decl {
                 ParamDecl::Origin { origin, name, .. } if origin.0 == binder => {
@@ -4043,7 +4045,7 @@ impl MethodSig {
         let result = table_type(ctx, ret)?;
         let len = arguments.len();
         Ok(Self {
-            declared: table_params(ctx, Vec::new())?,
+            declared: TableParams::empty(ctx),
             availability: Vec::new(),
             has_self: true,
             arguments,
@@ -4380,16 +4382,6 @@ fn table_types<C: FromIterator<TableType>>(
     types: impl IntoIterator<Item = Ty>,
 ) -> Result<C, TypeError> {
     types.into_iter().map(|ty| table_type(ctx, ty)).collect()
-}
-
-/// `decls` as a declaration table holds them, a node of `ctx`.
-///
-/// # Errors
-///
-/// A list no generator declares, one holding a type [`table_type`] refuses
-/// among them.
-fn table_params(ctx: &Context, decls: Vec<ParamDecl>) -> Result<TableParams, TypeError> {
-    TableParams::new(ctx, decls).map_err(TypeError::InvariantViolation)
 }
 
 /// The value expressions among `param_args` that binding left as runtime
@@ -5609,6 +5601,8 @@ mod generics;
 
 mod declarations;
 
+mod param_lists;
+
 mod annotations;
 
 mod calls;
@@ -5681,6 +5675,7 @@ mod expr_builders;
 #[cfg(test)]
 mod dependent_callable_signature_tests {
     use super::*;
+    use mojito_types::types::GenericFuncTy;
 
     fn indexed_callable(binder: &str, offset: i64) -> Ty {
         let context = ParamContext::shared();

@@ -179,15 +179,23 @@ impl<'a> MemberOwner<'a> {
 
     /// The compile-time parameters enclosing its members: a struct's
     /// declared ones, a trait's `_Self`.
-    pub fn binders(&self, checked: &CheckedProgram) -> Vec<ParamDecl> {
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn binders(
+        &self,
+        seam: &Seam<'_>,
+        checked: &CheckedProgram,
+    ) -> Result<Vec<ParamDecl>, String> {
         match self {
-            Self::Trait { name, .. } => vec![TraitDeclaration::self_binder(name)],
+            Self::Trait { name, .. } => Ok(vec![TraitDeclaration::self_binder(name)]),
             Self::Struct { module, name } => checked
                 .generic_parameters_at(&GenericSite::Struct {
                     module: module.cloned(),
                     declaration: (*name).to_string(),
                 })
-                .map_or_default(<[ParamDecl]>::to_vec),
+                .map_or(Ok(Vec::new()), |list| seam.declared(list)),
         }
     }
 
@@ -513,8 +521,8 @@ impl CheckedUnit {
         self,
         overloads: Arc<ProgramOverloads>,
         constants: Arc<ProgramConstants>,
-        struct_parameters: &dyn Fn(&str) -> Option<Vec<ParamDecl>>,
-    ) -> UnitProgram {
+        struct_parameters: &dyn Fn(&str) -> Result<Option<AstType>, String>,
+    ) -> Result<UnitProgram, String> {
         let mut sites = DeclarationSites {
             checked_types: self.sites.checked_types.into_iter().collect(),
             generic_parameters: self.sites.generic_parameters.into_iter().collect(),
@@ -540,11 +548,11 @@ impl CheckedUnit {
                 module: structure.module.clone(),
                 declaration: declaration.name.clone(),
             };
-            if let Some(parameters) = struct_parameters(&declaration.name) {
+            if let Some(parameters) = struct_parameters(&declaration.name)? {
                 sites.generic_parameters.insert(site, parameters);
             }
         }
-        UnitProgram {
+        Ok(UnitProgram {
             kind: self.kind,
             program: CheckedProgram::installed(
                 self.tables,
@@ -553,7 +561,7 @@ impl CheckedUnit {
                 constants,
                 self.wrapper,
             ),
-        }
+        })
     }
 
     /// The unit as package bytecode: its file table, which names each file
@@ -818,7 +826,7 @@ impl UnitKey for GenericSite {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SiteFacts {
     checked_types: Vec<(AnnotationSite, AstType)>,
-    generic_parameters: Vec<(GenericSite, Vec<ParamDecl>)>,
+    generic_parameters: Vec<(GenericSite, AstType)>,
     declaration_effects: Vec<(AnnotationSite, DeclarationEffect)>,
 }
 

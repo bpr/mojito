@@ -33,7 +33,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{CallThroughEffect, ExplicitDestroyInfo, TransferEffect};
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::OwnerId;
-use mojito_types::types::ParamDecl;
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -163,7 +162,7 @@ pub struct HandoffStores {
     desugars: HashMap<SourceSpan, super::desugar::StatementDesugar>,
     emitter: Emitter,
     checked_types: FactMap<AnnotationSite, AstType>,
-    generic_parameters: FactMap<GenericSite, Vec<ParamDecl>>,
+    generic_parameters: FactMap<GenericSite, AstType>,
     declaration_effects: FactMap<AnnotationSite, DeclarationEffect>,
     explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
     struct_destructors: HashMap<String, HashMap<String, bool>>,
@@ -202,7 +201,7 @@ impl HandoffStores {
         )
         .map_err(|unsealed| TypeError::InvariantViolation(unsealed.to_string()))?;
         let occurrences = OccurrenceIndex::recorded(&emitted);
-        Ok(CheckedProgram::new(
+        super::held(CheckedProgram::new(
             ctx,
             tables,
             sites,

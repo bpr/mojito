@@ -9,27 +9,26 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
-use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::{ParamError, signature_owner};
+use mojito_types::param_expr::ParamError;
 use mojito_types::types::CONTRACT_BINDER_OWNER;
 
 use super::domain::{is_type, spelled, value_type};
 use super::order::same_type;
+use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
-use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, PayloadSlot};
+use super::{ParamKey, ParamPayload, PayloadNode, PayloadSlot};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{
     ParameterEvaluator, folded, outside_one_signature, type_within_one_signature,
     within_one_signature,
 };
-use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PogDefault, PogList,
     PogMetadata,
 };
-use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
 use crate::type_facts::{erase_origins, literal_materializes_to};
@@ -199,7 +198,16 @@ pub fn generator_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
     if owned || isa::<FuncType>(ctx, signature.body) {
         return declared_type(ctx, signature);
     }
-    declared_type(ctx, reowned(ctx, signature, false))
+    declared_type(ctx, closed(ctx, signature))
+}
+
+/// `signature` closed over its list: each parameter its own by position, whatever
+/// declared it, with the spelling it was declared by.
+///
+/// A generator type is made so ([`generator_type`]), and so is the function type
+/// a `def[...]` contract writes, which no declaration owns.
+pub fn closed(ctx: &Context, signature: GeneratorType) -> GeneratorType {
+    reowned(ctx, signature, false)
 }
 
 /// What the generic function type `signature` is as a contract: its parameters
@@ -425,27 +433,20 @@ fn bindings<'c>(
 /// `signature` over parameters its own by position, each spelled by it when
 /// `spelled`.
 fn reowned(ctx: &Context, signature: GeneratorType, spelled: bool) -> GeneratorType {
-    let slots = (signature.decls.iter().zip(0..))
-        .map(|(decl, position)| {
-            let (owner, slot) = decl.id();
-            ((owner.to_string(), slot), position)
-        })
-        .collect();
-    let mut reowned = Replacing::new(ctx, &Reowned { slots, spelled })
-        .signature(&signature)
-        .unwrap_or(signature);
+    let renaming = Renaming::new((signature.decls.iter().zip(0..)).map(|(decl, position)| {
+        let (owner, slot) = decl.id();
+        ((owner.to_string(), slot), Renamed::Slot(position))
+    }));
+    let renaming = if spelled {
+        renaming.spelled_by_slot()
+    } else {
+        renaming
+    };
+    let mut reowned = renaming.signature(ctx, &signature).unwrap_or(signature);
     for (decl, position) in reowned.decls.iter_mut().zip(0..) {
-        let (DeclExtra::Type { owner, slot, .. }
-        | DeclExtra::Value { owner, slot }
-        | DeclExtra::Origin { owner, slot, .. }) = decl;
-        (*owner, *slot) = (CONTRACT_BINDER_OWNER.to_string(), position);
+        decl.set_id((CONTRACT_BINDER_OWNER.to_string(), position));
     }
     reowned
-}
-
-/// The spelling of the parameter at `position` that no declaration names.
-fn positional_name(position: u64) -> String {
-    format!("${position}")
 }
 
 /// The condition a `where` clause states, without its location and its message.
@@ -485,96 +486,5 @@ const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {
     match slot {
         PayloadSlot::Bound(value) => Some(*value),
         PayloadSlot::Unbound => None,
-    }
-}
-
-/// Renames the parameters of a generator type to its own, each to the slot at
-/// its position, which a signature inside the type names a depth further out.
-struct Reowned {
-    slots: HMap<(String, u64), u64>,
-    /// Whether each is spelled by its position, or as it was declared.
-    spelled: bool,
-}
-
-impl Reowned {
-    fn renamed(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<PayloadBinder> {
-        let named = walk.outside(binder)?;
-        let slot = *self.slots.get(&(named.owner, named.slot))?;
-        Some(PayloadBinder {
-            owner: signature_owner(walk.signatures()).into_owned(),
-            slot,
-            name: if self.spelled {
-                positional_name(slot)
-            } else {
-                named.name
-            },
-        })
-    }
-}
-
-impl ParameterReplacer for Reowned {
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        let ctx = walk.context();
-        let payload = key.get(ctx);
-        let PayloadNode::DeclRef(binder) = &payload.node else {
-            return Ok(None);
-        };
-        self.renamed(walk, binder)
-            .map(|binder| {
-                let ty = walk.declared(payload.ty)?;
-                let node = PayloadNode::DeclRef(binder);
-                Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
-            })
-            .transpose()
-    }
-
-    fn try_replace_type(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
-        let ctx = walk.context();
-        let Some(ParamTypeBody::Binder {
-            binder,
-            bounds,
-            callable_bound,
-            trait_param,
-        }) = dyn_cast::<ParamType>(ctx, ty).map(|held| held.0.clone())
-        else {
-            return Ok(None);
-        };
-        let Some(renamed) = self.renamed(walk, &binder) else {
-            return Ok(None);
-        };
-        let body = ParamTypeBody::Binder {
-            binder: renamed,
-            bounds,
-            callable_bound: callable_bound.map(|bound| walk.ty(bound)).transpose()?,
-            trait_param: trait_param.map(|binder| self.renamed(walk, &binder).unwrap_or(binder)),
-        };
-        Ok(Some(ParamType::get(ctx, body).into()))
-    }
-
-    fn try_replace_binder(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        binder: &PayloadBinder,
-    ) -> Replaced<ParamKey> {
-        let ctx = walk.context();
-        Ok(self.renamed(walk, binder).map(|binder| {
-            // The constraint reads the binder alone, whatever types it.
-            let ty = TypeType::get(ctx).into();
-            let node = PayloadNode::DeclRef(binder);
-            Uniqued::new(ctx, ParamPayload { ty, node })
-        }))
-    }
-
-    fn binds(&self, binder: &ScopedBinder) -> bool {
-        matches!(binder, ScopedBinder::Param { owner, slot }
-            if self.slots.contains_key(&(owner.clone(), *slot)))
     }
 }

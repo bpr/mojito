@@ -496,10 +496,10 @@ impl Checker<'_> {
         &self,
         declaration: &ApplicableDeclaration<'_>,
         owner: Option<&Ty>,
-    ) -> Option<Vec<ParamDecl>> {
+    ) -> Option<TableParams> {
         use mojito_checked::checked::{AnnotationSite, GenericSite};
         let site = declaration.function.site()?;
-        let Some(decls) = self.generic_parameters.borrow().get(site).cloned() else {
+        let Some(list) = self.generic_parameters.borrow().get(site).copied() else {
             match (declaration.owner, declaration.method) {
                 (Some(statement), Some(method)) => {
                     let group = super::calls::lifecycle_method_name(method);
@@ -543,24 +543,23 @@ impl Checker<'_> {
             .map(|(index, param)| {
                 let ty = types.get(&param_site(index)?)?;
                 (param.kind == mojito_ast::ast::ParamKind::Regular)
-                    .then(|| Some((param.name.as_str(), self.held_type(*ty).ok()?)))
-                    .flatten()
+                    .then_some((param.name.as_str(), *ty))
             })
             .collect::<Option<Vec<_>>>()?;
         let receiver = if declaration.function.takes_self() {
-            Some(("self", owner?.clone()))
+            Some(("self", self.type_handle(owner?).ok()?))
         } else {
             None
         };
-        comptime_validation::binder_slots(
-            &self.seam,
+        let declared = list.dyn_cast::<GeneratorType>(self.ctx)?;
+        let slots = comptime_validation::binder_slots(
+            self.ctx,
             declaration.function.owner(),
-            &decls,
+            &DeclaredParams::new(self.ctx, &declared),
             receiver,
             params,
-            None,
-        )
-        .ok()
+        );
+        self.listed(slots.ok()?).ok()
     }
 
     /// The `@always_inline("builtin")` callables `stmts` declare that fold
@@ -806,7 +805,7 @@ impl Checker<'_> {
             .count()
             + usize::from(declaration.function.takes_self());
         let runtime = slots.len().checked_sub(runtime)?;
-        let by_value = slots[runtime..]
+        let by_value = slots.decls()[runtime..]
             .iter()
             .filter_map(slot_ty)
             .chain(
@@ -1079,6 +1078,7 @@ impl Checker<'_> {
         let slots = self.registered_slots(declaration, self.self_type())?;
         let named = |typed: &dyn Fn(&Ty) -> bool| {
             slots
+                .decls()
                 .iter()
                 .filter(|slot| slot_ty(slot).is_some_and(typed))
                 .map(|slot| slot.name().to_string())
@@ -1176,11 +1176,15 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Option<()> {
         let slots = self.registered_slots(declaration, Some(self_ty))?;
-        if slots.iter().all(|slot| slot_ty(slot) != Some(self_ty)) {
+        if slots
+            .decls()
+            .iter()
+            .all(|slot| slot_ty(slot) != Some(self_ty))
+        {
             return Some(());
         }
         let fields = self.declared_fields(declaration)?;
-        for slot in &slots {
+        for slot in slots.decls() {
             if slot_ty(slot) != Some(self_ty) {
                 continue;
             }
@@ -1343,6 +1347,7 @@ impl Checker<'_> {
         let symbol = self.listed_symbol(declaration)?;
         let mut slots: Vec<ParamExpr> = self
             .registered_slots(declaration, Some(&self_ty))?
+            .decls()
             .iter()
             .map(|slot| match slot {
                 ParamDecl::Value { id, name, ty, .. } => {

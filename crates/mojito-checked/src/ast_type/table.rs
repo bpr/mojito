@@ -9,6 +9,7 @@
 use std::cell::Ref;
 
 use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType};
 use mojito_dialect::types::import_type;
 use mojito_types::types::{ParamDecl, Ty};
@@ -78,7 +79,9 @@ impl PartialEq for TableType {
 ///
 /// Upstream's list is part of the declaration's generator type. The handle is
 /// that generator over nothing, as `lit.struct` holds its own
-/// (`StructForm::params`).
+/// (`StructForm::params`). A list the check reads is built as one
+/// ([`ParamList`]), and its `ParamDecl`s are read back from it
+/// ([`super::Seam::params`]).
 ///
 /// Two are equal when their `ParamDecl`s are, and it encodes as [`TableType`]
 /// does.
@@ -110,6 +113,17 @@ impl TableParams {
         })
     }
 
+    /// The list of no parameters.
+    #[must_use]
+    pub fn empty(ctx: &Context) -> Self {
+        Self::paired(AstType(ParamList::new(ctx).finish(ctx)), Vec::new())
+    }
+
+    /// `decls` with `handle`, the list they are ([`super::Seam::params`]).
+    pub(super) const fn paired(handle: AstType, decls: Vec<ParamDecl>) -> Self {
+        Self { handle, decls }
+    }
+
     /// The list as the dialects hold it, a [`GeneratorType`].
     #[must_use]
     pub const fn handle(&self) -> AstType {
@@ -128,6 +142,22 @@ impl TableParams {
         self.handle
             .dyn_cast(ctx)
             .expect("a parameter list's handle is a generator")
+    }
+
+    /// The list open again, to be added to or edited.
+    #[must_use]
+    pub fn list(&self, ctx: &Context) -> ParamList {
+        ParamList::of(&self.generator(ctx))
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.decls.is_empty()
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.decls.len()
     }
 
     /// The list as the check's rules over a `ParamDecl` read it.

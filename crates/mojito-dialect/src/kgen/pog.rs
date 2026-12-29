@@ -311,6 +311,14 @@ impl DeclExtra {
         | Self::Origin { owner, slot, .. }) = self;
         (owner, *slot)
     }
+
+    /// Declare the parameter as `id` instead ([`Self::id`]).
+    pub fn set_id(&mut self, id: (String, u64)) {
+        let (Self::Type { owner, slot, .. }
+        | Self::Value { owner, slot }
+        | Self::Origin { owner, slot, .. }) = self;
+        (*owner, *slot) = id;
+    }
 }
 
 /// An optional binder.

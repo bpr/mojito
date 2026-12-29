@@ -26,11 +26,13 @@ use crate::checked::{
     ComptimeIteration, GenericSite, Rewrite, WalkResult, Walked,
 };
 use crate::unit::LoweringUnit;
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
@@ -324,7 +326,7 @@ impl CheckedProgram {
     /// becomes the lifted one ([`Self::rename_nested_references`]).
     ///
     /// The program's types are nodes of `ctx`.
-    pub(crate) fn collect_closure_uses(&mut self, ctx: &Context) {
+    pub(crate) fn collect_closure_uses(&mut self, ctx: &Context) -> Result<(), String> {
         let seam = Seam::new(ctx);
         let (found, references) = {
             let mut collector = Collector {
@@ -334,7 +336,7 @@ impl CheckedProgram {
                 references: HashMap::new(),
             };
             for unit in self.lowering_units() {
-                self.collect_unit(unit, &mut collector);
+                self.collect_unit(unit, &mut collector)?;
             }
             let toplevel = self.module_initializer();
             collector.body(
@@ -342,7 +344,7 @@ impl CheckedProgram {
                 mojito_symbol::symbol::MODULE_INITIALIZER,
                 &BinderScope::default(),
                 &HashMap::new(),
-            );
+            )?;
             (collector.found, collector.references)
         };
         let tables = std::sync::Arc::get_mut(self.tables_mut())
@@ -352,6 +354,7 @@ impl CheckedProgram {
         }
         self.rename_nested_references(&seam, &references);
         self.type_closures_by_storage(&seam);
+        Ok(())
     }
 
     /// Rename each function reference naming a nested body by its
@@ -429,14 +432,20 @@ impl CheckedProgram {
             .collect()
     }
 
-    fn collect_unit<'t>(&'t self, unit: LoweringUnit<'_>, collector: &mut Collector<'t>) {
+    fn collect_unit<'t>(
+        &'t self,
+        unit: LoweringUnit<'_>,
+        collector: &mut Collector<'t>,
+    ) -> Result<(), String> {
         let tables = self.tables();
+        let seam = collector.seam;
         let struct_parameters = |module: &Option<String>, declaration: &str| {
             self.generic_parameters_at(&GenericSite::Struct {
                 module: module.clone(),
                 declaration: declaration.to_string(),
             })
-            .map_or_default(ParamDecl::argument_decls)
+            .map_or(Ok(Vec::new()), |list| seam.declared(list))
+            .map(|declared| ParamDecl::argument_decls(&declared))
         };
         match unit {
             LoweringUnit::Function { root } => {
@@ -445,41 +454,41 @@ impl CheckedProgram {
                         &def.body,
                         defaults(&def.params),
                         &def.symbol,
-                        &BinderScope::of(def.signature.argument_binders()),
+                        &BinderScope::of(&def.signature.argument_decls(seam)?),
                         &HashMap::new(),
-                    );
+                    )?;
                 }
             }
             LoweringUnit::Method { root, member, .. } => {
                 let Some(node) = tables.statement(root) else {
-                    return;
+                    return Ok(());
                 };
                 let CheckedStmtOp::Struct(declaration) = &node.op else {
-                    return;
+                    return Ok(());
                 };
                 let Some(method) = declaration.methods.get(member) else {
-                    return;
+                    return Ok(());
                 };
                 collector.declaration(
                     &method.body,
                     defaults(&method.params),
                     &method.symbol,
                     &BinderScope::of(
-                        struct_parameters(&node.module, &declaration.name)
+                        struct_parameters(&node.module, &declaration.name)?
                             .iter()
-                            .chain(method.signature.argument_binders()),
+                            .chain(&method.signature.argument_decls(seam)?),
                     ),
                     &HashMap::new(),
-                );
+                )?;
             }
             LoweringUnit::TraitMember { root, member, .. } => {
                 let Some(CheckedStmtOp::Trait(declaration)) =
                     tables.statement(root).map(|node| &node.op)
                 else {
-                    return;
+                    return Ok(());
                 };
                 let Some(method) = declaration.methods.get(member) else {
-                    return;
+                    return Ok(());
                 };
                 let body = method
                     .default
@@ -495,33 +504,35 @@ impl CheckedProgram {
                     defaults(&method.params),
                     &method.symbol,
                     &BinderScope::of(
-                        std::iter::once(&trait_binder).chain(method.signature.argument_binders()),
+                        std::iter::once(&trait_binder)
+                            .chain(&method.signature.argument_decls(seam)?),
                     ),
                     &HashMap::new(),
-                );
+                )?;
             }
             LoweringUnit::Wrapper { wrapper, index, .. } => collector.declaration(
                 tables.wrapper_roots(index),
                 Vec::new(),
                 &wrapper.lowered_name,
                 &BinderScope::of(
-                    struct_parameters(&wrapper.module, &wrapper.declaration)
+                    struct_parameters(&wrapper.module, &wrapper.declaration)?
                         .iter()
-                        .chain(wrapper.signature.argument_binders()),
+                        .chain(&wrapper.signature.argument_decls(seam)?),
                 ),
                 &HashMap::new(),
-            ),
+            )?,
             LoweringUnit::Constant { root } => collector.body(
                 &[root],
                 mojito_symbol::symbol::MODULE_INITIALIZER,
                 &BinderScope::default(),
                 &HashMap::new(),
-            ),
+            )?,
             LoweringUnit::Destructor { .. }
             | LoweringUnit::FieldwiseConstructor { .. }
             | LoweringUnit::CopyConstructor { .. }
             | LoweringUnit::MoveConstructor { .. } => {}
         }
+        Ok(())
     }
 }
 
@@ -649,8 +660,8 @@ impl Collector<'_> {
         symbol: &str,
         scope: &BinderScope,
         registry: &HashMap<OwnerId, AstType>,
-    ) {
-        self.body(body, symbol, scope, registry);
+    ) -> Result<(), String> {
+        self.body(body, symbol, scope, registry)?;
         // A default's lambdas are a scope of their own, the function its
         // default is lifted to, which registers none of the body's
         // closures.
@@ -669,8 +680,9 @@ impl Collector<'_> {
                 &mojito_symbol::symbol::lifted_default_name(symbol, parameter),
                 scope,
                 &HashMap::new(),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// Collect the uses of the declarations of the lexical scope whose
@@ -685,13 +697,13 @@ impl Collector<'_> {
         parent: &str,
         scope: &BinderScope,
         registry: &HashMap<OwnerId, AstType>,
-    ) {
+    ) -> Result<(), String> {
         let mut sites = Vec::new();
         let mut lifted = Vec::new();
         let ctx = self.seam.ctx();
         self.tables
             .find_nested_defs(ctx, ids, &mut Vec::new(), &mut sites, &mut lifted);
-        self.scope(sites, parent, scope, registry);
+        self.scope(sites, parent, scope, registry)?;
         for site in lifted {
             let sites = self
                 .tables
@@ -708,8 +720,9 @@ impl Collector<'_> {
                 &site.function,
                 &scope.applying(applied),
                 &HashMap::new(),
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// The parameters of the function the expression of node `node` is lifted
@@ -749,7 +762,7 @@ impl Collector<'_> {
         parent: &str,
         scope: &BinderScope,
         inherited: &HashMap<OwnerId, AstType>,
-    ) {
+    ) -> Result<(), String> {
         let tables = self.tables;
         let mut registry = inherited.clone();
         let sites: Vec<(&CheckedDef, Vec<LoopIndex>, CheckedStmtId)> = sites
@@ -786,7 +799,7 @@ impl Collector<'_> {
                     in_scope.reference(&symbol),
                 );
             }
-            let uses = def.storage.as_ref().and_then(|storage| {
+            let uses = (def.storage.as_ref()).map_or(Ok(None), |storage| {
                 closure_uses(
                     (self.seam, tables),
                     def,
@@ -795,7 +808,7 @@ impl Collector<'_> {
                     &in_scope,
                     &registry,
                 )
-            });
+            })?;
             if let Some(uses) = &uses
                 && let Some(binding) = tables
                     .statement(*node)
@@ -828,10 +841,11 @@ impl Collector<'_> {
                 &def.body,
                 defaults(&def.params),
                 &body,
-                &enclosing.with(def.signature.argument_binders()),
+                &enclosing.with(&def.signature.argument_decls(self.seam)?),
                 &registry,
-            );
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -865,6 +879,10 @@ fn statement_lambda_operands(op: &CheckedStmtOp) -> Vec<CheckedNodeId> {
 /// registered closure names the binders that closure's storage is applied
 /// to. `None` for one whose fields name a binder the scope does not
 /// declare.
+///
+/// # Errors
+///
+/// Those of [`Seam::declared`].
 fn closure_uses(
     (seam, tables): (&Seam<'_>, &CheckedTables),
     def: &CheckedDef,
@@ -872,7 +890,7 @@ fn closure_uses(
     name: &str,
     in_scope: &BinderScope,
     registry: &HashMap<OwnerId, AstType>,
-) -> Option<CheckedClosureUses> {
+) -> Result<Option<CheckedClosureUses>, String> {
     let ctx = seam.ctx();
     // A reference field names the binders its referent names.
     let contents: Vec<AstType> = storage
@@ -930,14 +948,16 @@ fn closure_uses(
             .iter()
             .any(|declaration| declaration.name().trim_start_matches('*') == name)
     });
-    (!unbound).then(|| {
-        let mut parameters = mojito_types::types::reown_as_own_parameters(&binders, name).0;
-        parameters.extend(storage.origin_parameters(name, binders.len()));
-        CheckedClosureUses {
-            binders,
-            parameters,
-        }
-    })
+    if unbound {
+        return Ok(None);
+    }
+    let mut parameters = mojito_types::types::reown_as_own_parameters(&binders, name).0;
+    let origins = storage.origin_parameters(ctx, name, binders.len());
+    parameters.extend(seam.declared(AstType(origins.finish(ctx)))?);
+    Ok(Some(CheckedClosureUses {
+        binders,
+        parameters,
+    }))
 }
 
 /// The binders a closure names ([`binder_uses`]): by identity, and by the
@@ -1101,10 +1121,10 @@ fn binder_uses(
         pending.extend(referents.into_inner());
     }
     let ids = mentioned.into_inner();
-    for own in def
-        .signature
-        .argument_binders()
-        .map(ParamDecl::name)
+    let list = (def.signature.parameters).and_then(|list| list.dyn_cast::<GeneratorType>(ctx));
+    let declared = (list.as_deref()).map(|list| DeclaredParams::new(ctx, list));
+    let declared = declared.iter().flat_map(DeclaredParams::arguments_params);
+    for own in (declared.map(|param| param.pog.name.as_str()))
         .chain(def.params.iter().map(|param| param.name.as_str()))
     {
         names.remove(own.trim_start_matches('*'));

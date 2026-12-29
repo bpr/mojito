@@ -404,7 +404,7 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
         let mut params: Vec<mojito_ast::ast::TypeParam> = Vec::new();
         let mut keyword_only = false;
         loop {
-            if self.parse_type_param_marker(&mut params)? {
+            if self.parse_type_param_marker(&mut params, keyword_only)? {
                 if matches!(self.peek_token()?, Some(Token::RBracket)) {
                     break;
                 }
@@ -485,12 +485,21 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
     /// whether one was there. Mojo's `//` ends the infer-only prefix, so
     /// every parameter before it is inferred; the `/` positional-only
     /// marker the list does not record yet (roadmap R1735). The bare `*`
-    /// keyword-only marker is read beside a pack's `*` by the caller. A marker is followed by `,` or the closing `]`.
+    /// keyword-only marker is read beside a pack's `*` by the caller, which
+    /// says whether it has read either (`after_star`): no `//` follows one. A
+    /// marker is followed by `,` or the closing `]`.
     fn parse_type_param_marker(
         &mut self,
         params: &mut [mojito_ast::ast::TypeParam],
+        after_star: bool,
     ) -> Result<bool, ParseError> {
         match self.peek_token()? {
+            Some(Token::DoubleSlash) if after_star => {
+                return Err(ParseError::UnexpectedToken(
+                    self.next_token()?,
+                    "cannot specify '//' marker after '*' marker in parameter list".into(),
+                ));
+            }
             Some(Token::DoubleSlash) => {
                 for parameter in params {
                     parameter.infer_only = true;

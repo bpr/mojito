@@ -8,6 +8,7 @@ use mojito_dialect::lit::origin::{
     binder_origin, cast_parts, ends_in_subtree, mut_cast, of_attribute, place_owner, projected,
     reprojected, root_and_path, static_mutability, uncast, union,
 };
+use mojito_dialect::lit::types::OriginSetType;
 use mojito_types::types::nominal_parts;
 
 impl Checker<'_> {
@@ -360,7 +361,8 @@ impl Checker<'_> {
         &self,
         expr: &'e Expr,
     ) -> Option<super::OriginApplication<'e>> {
-        let (decls, body) = self.origin_generator(expr)?;
+        let (declared, body) = self.origin_generator(expr)?;
+        let decls = declared.decls();
         let (_, arguments) = body.meta().as_value()?.kind().as_non_pointer_struct()?;
         let (binder, path) = arguments.iter().find_map(|argument| {
             let origin = self.argument_origin(argument)?;
@@ -371,7 +373,7 @@ impl Checker<'_> {
             }
         })?;
         // A raw `_mlir_origin` binder holds its sibling's origin.
-        let binder = ParamDecl::raw_origin_source(&decls, binder).unwrap_or(binder);
+        let binder = ParamDecl::raw_origin_source(decls, binder).unwrap_or(binder);
         let position = decls.iter().position(
             |decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == binder),
         )?;
@@ -381,7 +383,7 @@ impl Checker<'_> {
             argument
                 .as_residual()
                 .and_then(ParamExpr::as_decl_ref)
-                .and_then(|reference| ParamDecl::governing_origin_position(&decls, &reference.id))
+                .and_then(|reference| ParamDecl::governing_origin_position(decls, &reference.id))
                 == Some(position)
         });
         let operands: Vec<(Option<&str>, &Expr)> = match &expr.kind {
@@ -396,7 +398,7 @@ impl Checker<'_> {
             _ => return None,
         };
         let keywords: Vec<Option<&str>> = operands.iter().map(|(name, _)| *name).collect();
-        let slots = mojito_ast::call::bind_parameter_slots(&decls, &keywords);
+        let slots = mojito_ast::call::bind_parameter_slots(decls, &keywords);
         let operand_at = |position: usize| {
             slots
                 .iter()
@@ -844,7 +846,7 @@ impl Checker<'_> {
             return Ok((origin, mutability.filter(|_| application.follows_operand)));
         }
         let named_param_mutability = |name: &str| match self.enclosing_origin_type_param(name) {
-            Some((index, decl)) => self.declared_origin_mutability(&decl, OriginParamId(index)),
+            Some((_, origin)) => self.declared_origin_mutability(&origin.declared()),
             None => self
                 .named_origin_value(&ParamArg::Value(Expr::new(
                     ExprKind::Identifier(name.to_string()),
@@ -1046,11 +1048,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn enclosing_origin_type_param(
         &self,
         name: &str,
-    ) -> Option<(u32, ParamDecl)> {
+    ) -> Option<(u32, Parameter)> {
         let find = |params: &[mojito_ast::ast::TypeParam]| {
             self.origin_binder(params, name)
-                .filter(|(decl, _)| !decl.is_origin_set())
-                .map(|(decl, id)| (id.0, decl))
+                .filter(|(origin, _)| !self.is_origin_set(origin))
+                .map(|(origin, id)| (id.0, origin))
         };
         let own = self.callable_type_params.borrow().last().cloned();
         own.and_then(|own| find(&own))
@@ -1059,18 +1061,24 @@ impl Checker<'_> {
     }
 
     /// The origin binder `name` among the siblings classified so far of the
-    /// list being classified ([`Checker::classifying_param_decls`]), with
-    /// its index: `o: Origin[mut=m, _mlir_origin=r]` reads the raw `r`
+    /// list being classified ([`Checker::classifying_params`]), with
+    /// its number: `o: Origin[mut=m, _mlir_origin=r]` reads the raw `r`
     /// declared before it.
-    fn classifying_origin_sibling(&self, name: &str) -> Option<(u32, ParamDecl)> {
-        self.classifying_param_decls
-            .borrow()
-            .iter()
-            .find(|decl| decl.name() == name && decl.is_origin() && !decl.is_origin_set())
-            .and_then(|decl| match decl {
-                ParamDecl::Origin { origin, .. } => Some((origin.0, decl.clone())),
-                _ => None,
-            })
+    fn classifying_origin_sibling(&self, name: &str) -> Option<(u32, Parameter)> {
+        let classifying = self.classifying_params.borrow();
+        let earlier = classifying.params(self.ctx);
+        let sibling = (earlier.params().iter())
+            .find(|param| param.pog.name == name && param.is_origin())
+            .map(|param| (origin_number(param), Parameter::of(param)))?;
+        let (Some(number), origin) = sibling else {
+            return None;
+        };
+        (!self.is_origin_set(&origin)).then_some((number.0, origin))
+    }
+
+    /// Whether the origin parameter `origin` takes an `OriginSet`.
+    fn is_origin_set(&self, origin: &Parameter) -> bool {
+        AstType(origin.input).isa::<OriginSetType>(self.ctx)
     }
 
     /// The in-scope `OriginSet` binder `name`, which
@@ -1082,7 +1090,7 @@ impl Checker<'_> {
     ) -> Option<OriginParamId> {
         let set = |params: &[mojito_ast::ast::TypeParam]| {
             self.origin_binder(params, name)
-                .filter(|(decl, _)| decl.is_origin_set())
+                .filter(|(origin, _)| self.is_origin_set(origin))
                 .map(|(_, id)| id)
         };
         let own = self.callable_type_params.borrow().last().cloned();
@@ -1091,7 +1099,7 @@ impl Checker<'_> {
             |own| {
                 self.origin_binder(&own, name).map_or_else(
                     || set(&self.enclosing_type_params),
-                    |(decl, id)| decl.is_origin_set().then_some(id),
+                    |(origin, id)| self.is_origin_set(&origin).then_some(id),
                 )
             },
         )
@@ -1190,7 +1198,7 @@ impl Checker<'_> {
     /// The declared binders and value of the `Origin`-valued comptime alias
     /// or struct member `expr` applies (`Elem[...]`, `H[Int]._InteriorOrigin
     /// [...]`). `None` when `expr` applies no such generator.
-    fn origin_generator(&self, expr: &Expr) -> Option<(Vec<ParamDecl>, ParamExpr)> {
+    fn origin_generator(&self, expr: &Expr) -> Option<(TableParams, ParamExpr)> {
         let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &expr.kind
         else {
             return None;
@@ -1222,7 +1230,7 @@ impl Checker<'_> {
             .as_value()
             .and_then(|ty| ty.kind().as_non_pointer_struct())
             .is_some_and(|(head, _)| self.is_library_origin(head))
-            .then(|| (decls.decls().to_vec(), body.clone()))
+            .then(|| (decls.clone(), body.clone()))
     }
 
     /// [`Self::named_origin_value`] under `bindings`, the arguments an

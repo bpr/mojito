@@ -914,14 +914,12 @@ impl Checker<'_> {
                         .filter(|(_, decl)| !is_origin_set(decl))
                         .count();
                     let mut enclosing =
-                        self.enclosing_param_decls
-                            .iter()
-                            .filter_map(|decl| match decl {
-                                ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => {
-                                    Some(*origin)
-                                }
-                                _ => None,
-                            });
+                        (self.enclosing_params.decls().iter()).filter_map(|decl| match decl {
+                            ParamDecl::Origin { origin, .. } if !is_origin_set(decl) => {
+                                Some(*origin)
+                            }
+                            _ => None,
+                        });
                     if let (Some(id), None, 1) =
                         (enclosing.next(), enclosing.next(), callee_binders)
                     {
@@ -1336,7 +1334,7 @@ impl Checker<'_> {
             && arguments[index].is_unsolved()
         {
             arguments[index] = TyArg::expr(self.origin_mutability_slot(
-                &info.params.decls()[index],
+                info.params.decls()[index].binder_meta(),
                 origin,
                 mutability,
             ));

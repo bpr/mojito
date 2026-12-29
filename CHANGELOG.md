@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration's parameter list is built as the generator the dialects hold
+  (R3750), parameter by parameter, as upstream's `TypeCheckedParamList` is, where
+  it was a list of Rust values converted once complete. The checked program and
+  the package hold its generator too, in package format 376. A method's `[t:
+  Origin[mut=Self.mut]]` names the struct's parameter in the emitted signature,
+  which left it unbound. A `//` after a `*` marker or a pack is refused, as at the
+  pin (`assets/parse_error/infer_only_marker_after_star.mojo`). No other program's
+  result changes. `Seam::{signature_origins, callable_environment}` are removed,
+  and `CheckedProgram::generic_parameters_at` gives a type.
+
 - The rest of the checker's origins are the dialects' own attribute (R3582), as
   upstream's parser holds them: what a value was built from, a loop's protocol, a
   clause, a capture, an access, and the checked facts and package that record

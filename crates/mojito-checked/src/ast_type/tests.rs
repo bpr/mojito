@@ -6,6 +6,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::lit::application::declared_application;
+use mojito_dialect::lit::signature::FnOriginMetadata;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
@@ -1085,7 +1086,6 @@ fn a_type_built_from_its_slots_is_its_application() {
 #[test]
 fn a_spelled_function_type_is_the_node_of_its_ty() {
     let ctx = registered_context();
-    let seam = Seam::new(&ctx);
     let reference = || Ty::lit_ref(RefTy::implicit(Ty::int(), 0, Mutability::Mutable));
     let regular = func(vec![Ty::int(), Ty::bool()], Some(Ty::error()));
     let collected = FuncTy {
@@ -1102,7 +1102,18 @@ fn a_spelled_function_type_is_the_node_of_its_ty() {
         implicit_origins: 1,
         ..func(vec![reference()], None)
     };
-    for func in [regular, collected, referring] {
+    let marked = FuncTy {
+        environment: CallableEnvironment::Thin,
+        variadic: Some(Ty::bool()),
+        names: ["a", "b", "c"].map(String::from).to_vec(),
+        required: vec![true, false, false],
+        conventions: vec![None; 3],
+        positional_only: Some(1),
+        keyword_only: Some(2),
+        raises: true,
+        ..func(vec![Ty::int(); 3], None)
+    };
+    for func in [regular, collected, referring, marked] {
         let types = |ty: &Option<Ty>| ty.as_ref().map(|ty| handle(&ctx, ty));
         let spelled = SignatureTypes {
             arguments: func.params.iter().map(|ty| handle(&ctx, ty)).collect(),
@@ -1111,14 +1122,17 @@ fn a_spelled_function_type_is_the_node_of_its_ty() {
             error: types(&func.error),
             result: Some(handle(&ctx, &func.ret)),
         };
-        let origins = seam
-            .signature_origins(&func.environment, func.implicit_origins)
+        let origins = FnOriginMetadata::import(&ctx, &func.environment, func.implicit_origins)
             .expect("the origins import");
         let contract = SpelledContract {
-            arguments: (func.names.iter().cloned())
-                .zip(func.conventions.iter().copied())
-                .collect(),
+            arguments: SpelledArgument::list(
+                &func.names,
+                &func.conventions,
+                &func.required,
+                (func.positional_only, func.keyword_only),
+            ),
             collector: func.variadic_convention,
+            raises: func.raises,
             returns_reference: func.returns_reference,
             origins,
         };

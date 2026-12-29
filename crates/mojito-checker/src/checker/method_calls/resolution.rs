@@ -55,7 +55,7 @@ impl Checker<'_> {
         }
         match self.declared_receiver_member(site.obj_ty, site.method) {
             Some(applied) => self.resolve_struct_method(site, &applied, availability_failure),
-            None => self.resolve_builtin_method(site).map(Ok),
+            None => Ok(Ok(self.resolve_builtin_method(site))),
         }
     }
 
@@ -730,10 +730,7 @@ impl Checker<'_> {
     }
 
     /// The method a built-in value answers with no callee: `copy`.
-    fn resolve_builtin_method(
-        &self,
-        site: MethodCallSite<'_>,
-    ) -> Result<Option<MethodCallResolution>, TypeError> {
+    fn resolve_builtin_method(&self, site: MethodCallSite<'_>) -> Option<MethodCallResolution> {
         let MethodCallSite {
             object,
             method,
@@ -757,17 +754,14 @@ impl Checker<'_> {
             && obj_ty.builtin_copy_is_value_read(self.ctx)
             && self.is_copyable(obj_ty);
         if !copies {
-            return Ok(None);
+            return None;
         }
         // A place receiver copies out of its storage exactly like an
         // implicit place copy of an `ImplicitlyCopyable` value.
         if self.designates_place(object) {
             self.record_at(object.source_span()).copy_place_value_use = true;
         }
-        Ok(Some(value_read_resolution(
-            obj_ty,
-            self.table_params(Vec::new())?,
-        )))
+        Some(value_read_resolution(obj_ty, TableParams::empty(self.ctx)))
     }
 }
 

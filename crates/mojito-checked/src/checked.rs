@@ -1,6 +1,6 @@
 //! Checked semantic handoff between the frontend and lowering.
 
-use crate::ast_type::AstType;
+use crate::ast_type::{AstType, Seam};
 use mojito_ast::ast::{
     ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
     PrefixOp,
@@ -8,15 +8,17 @@ use mojito_ast::ast::{
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
+use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::types::NeverType;
 use mojito_dialect::lit::application::application;
 pub use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::signature::PayloadCapture;
-use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
+use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::SimdDtype;
 use pliron::context::Context;
@@ -3928,9 +3930,10 @@ pub struct CheckedDef {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CheckedSignature {
     /// Its own compile-time parameters, its [`GenericSite`] row: the whole
-    /// declared list, its origin binders in place. A call binds
-    /// [`Self::argument_binders`] by position.
-    pub parameters: Vec<mojito_types::types::ParamDecl>,
+    /// declared list, its origin binders in place, as a declaration table
+    /// holds one ([`crate::ast_type::TableParams::handle`]). `None` when it
+    /// has no row. A call binds [`Self::argument_decls`] by position.
+    pub parameters: Option<AstType>,
     /// Each declared parameter's checked type, in declaration order (the
     /// receiver excluded), aligned with the declaration's parameters.
     pub params: Vec<Option<AstType>>,
@@ -3948,11 +3951,31 @@ pub struct CheckedSignature {
 }
 
 impl CheckedSignature {
+    /// The `ParamDecl`s of [`Self::parameters`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn param_decls(
+        &self,
+        seam: &Seam<'_>,
+    ) -> Result<Vec<mojito_types::types::ParamDecl>, String> {
+        (self.parameters).map_or(Ok(Vec::new()), |list| seam.declared(list))
+    }
+
     /// The parameters a call binds by position
     /// ([`mojito_types::types::ParamDecl::argument_binders`]): a call
     /// infers the origins from places.
-    pub fn argument_binders(&self) -> impl Iterator<Item = &mojito_types::types::ParamDecl> {
-        mojito_types::types::ParamDecl::argument_binders(&self.parameters)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn argument_decls(
+        &self,
+        seam: &Seam<'_>,
+    ) -> Result<Vec<mojito_types::types::ParamDecl>, String> {
+        let declared = self.param_decls(seam)?;
+        Ok(mojito_types::types::ParamDecl::argument_decls(&declared))
     }
 
     /// The checked type of the declared parameter at `index`.
@@ -5101,30 +5124,21 @@ impl CheckedClosureStorage {
     /// struct `owner` declares it after `leading` parameters, in field
     /// order: upstream's `outlineAndPromoteOrigins` promotes each captured
     /// origin to one, its mutability fixed by the field's.
-    pub fn origin_parameters(
-        &self,
-        owner: &str,
-        leading: usize,
-    ) -> Vec<mojito_types::types::ParamDecl> {
-        self.fields
-            .iter()
-            .filter_map(|field| Some((field, field.reference.as_ref()?)))
-            .map(|(field, reference)| {
-                let position = leading + reference.origin.0 as usize;
-                mojito_types::types::ParamDecl::Origin {
-                    id: mojito_types::param_expr::ParamId::new(owner, position),
-                    name: format!("__origin_{}", field.name),
-                    origin: OriginParamId(position as u32),
-                    mutability: mojito_types::types::OriginMutability::Fixed(
-                        reference.mutability == OriginMutSlot::Known(true),
-                    ),
-                    infer_only: false,
-                    keyword_only: false,
-                    lit: false,
-                    mlir_origin: None,
-                }
-            })
-            .collect()
+    pub fn origin_parameters(&self, ctx: &Context, owner: &str, leading: usize) -> ParamList {
+        let mut list = ParamList::new(ctx);
+        for (field, reference) in
+            (self.fields.iter()).filter_map(|field| Some((field, field.reference.as_ref()?)))
+        {
+            let position = leading + reference.origin.0 as usize;
+            let mutable = reference.mutability == OriginMutSlot::Known(true);
+            let binder = ParamRef {
+                id: ParamId::new(owner, position),
+                name: format!("__origin_{}", field.name).into(),
+            };
+            let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+            list.declare(Parameter::of_origin(&binder, ty, position as u32));
+        }
+        list
     }
 }
 
@@ -5857,7 +5871,7 @@ pub struct CheckedProgram {
     /// Every warning the check recorded, in source order.
     warnings: Vec<Warning>,
     checked_types: HashMap<AnnotationSite, AstType>,
-    generic_parameters: HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
+    generic_parameters: HashMap<GenericSite, AstType>,
     tables: Arc<CheckedTables>,
     explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
     struct_destructors: HashMap<String, HashMap<String, bool>>,
@@ -6112,16 +6126,20 @@ impl CheckedProgram {
     /// declared, beside the declaration `sites` they were sealed with, the
     /// `occurrences` lookups, and the `declarations` tables. Its types are
     /// nodes of `ctx`. Nothing is inferred or composed again.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`], for a declaration's parameter list.
     pub fn new(
         ctx: &Context,
         tables: CheckedTables,
         sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut program = Self::assembled(tables, sites, occurrences, declarations);
-        program.collect_closure_uses(ctx);
-        program
+        program.collect_closure_uses(ctx)?;
+        Ok(program)
     }
 
     /// The program of one package unit: its checked `tables` as the
@@ -6195,11 +6213,11 @@ impl CheckedProgram {
         })
     }
 
-    pub fn generic_parameters_at(
-        &self,
-        site: &GenericSite,
-    ) -> Option<&[mojito_types::types::ParamDecl]> {
-        self.generic_parameters.get(site).map(Vec::as_slice)
+    /// The parameter list the declaration at `site` declares, as a
+    /// declaration table holds one
+    /// ([`crate::ast_type::TableParams::handle`]).
+    pub fn generic_parameters_at(&self, site: &GenericSite) -> Option<AstType> {
+        self.generic_parameters.get(site).copied()
     }
 
     /// Checked raising contract and reference-return fact for a callable
@@ -6271,9 +6289,7 @@ impl CheckedProgram {
         &self.checked_types
     }
 
-    pub(crate) const fn generic_parameters(
-        &self,
-    ) -> &HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>> {
+    pub(crate) const fn generic_parameters(&self) -> &HashMap<GenericSite, AstType> {
         &self.generic_parameters
     }
 
@@ -6331,7 +6347,7 @@ impl CheckedProgram {
 #[derive(Debug, Default)]
 pub struct DeclarationSites {
     pub checked_types: HashMap<AnnotationSite, AstType>,
-    pub generic_parameters: HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
+    pub generic_parameters: HashMap<GenericSite, AstType>,
     pub declaration_effects: HashMap<AnnotationSite, DeclarationEffect>,
     /// The symbol each overloaded module `def` lowers to, as the check
     /// spelled it from the declaration's typed signature: what the seal
@@ -6375,7 +6391,7 @@ pub trait NodeMap {
 #[derive(Clone, Copy)]
 pub(crate) struct Signatures<'a> {
     pub(crate) checked_types: &'a HashMap<AnnotationSite, AstType>,
-    pub(crate) generic_parameters: &'a HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
+    pub(crate) generic_parameters: &'a HashMap<GenericSite, AstType>,
     pub(crate) declaration_effects: &'a HashMap<AnnotationSite, DeclarationEffect>,
     pub(crate) fieldwise_conventions: &'a HashMap<String, Vec<Option<ArgConvention>>>,
     pub(crate) declaration_symbols: &'a HashMap<GenericSite, String>,
@@ -6404,8 +6420,7 @@ impl Signatures<'_> {
                     declaration,
                     syntax,
                 })
-                .cloned()
-                .unwrap_or_default(),
+                .copied(),
             params: (0..arity)
                 .map(|param| {
                     self.checked_types
@@ -6458,8 +6473,7 @@ impl Signatures<'_> {
                     declaration: declaration.to_string(),
                     method,
                 })
-                .cloned()
-                .unwrap_or_default(),
+                .copied(),
             params: (0..arity)
                 .map(|param| {
                     self.checked_types

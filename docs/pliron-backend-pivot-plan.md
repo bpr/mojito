@@ -1311,10 +1311,12 @@ package's checked syntax.
 | W7.13f | R3760 (landed 2026-12-28) | The rule of each expression kind gives a `Ty`, which `infer` converts. Landed with every such rule, `Checker::lookup`, and the operand rules of the MLIR ops over handles. What was found is below. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
 | W7.14 | R3579 (landed 2026-12-28) | A checked fact holds a `Ty`, which the emitter imports. Landed with every type and bracket argument of a fact a handle, the emitter typing a value by its fact and a callee by its op. What was found is below. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
 | W7.14a | R3749 (landed 2026-12-28) | A type expression is built as a `Ty` and then imported. Landed with every builder of a type in the checker giving an `AstType`, and the three walks over a `Ty` in the resolver as `ParameterReplacer`s. What was found is below. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
-| W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
+| W7.14b | R3750 (landed 2026-12-29) | A declaration's parameter list is built as `ParamDecl`s and then imported. Landed with each list built as a `ParamList`, upstream's `TypeCheckedParamList`, and with the declaration being checked and a checked fact holding its generator. The rules that read a list are W7.14f and W7.14g. What was found is below. | No list of a declaration is built of `ParamDecl`s. | W7.14a |
 | W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
 | W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
-| W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14b |
+| W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14g |
+| W7.14f | R3773 | A call reads its callee's parameter list as `ParamDecl`s. | No file of `mojito-checker` names `FuncTy`, and no fact of a call holds a `ParamDecl`. | W7.14b |
+| W7.14g | R3774 | A bracket's and a declaration's rules read a list as `ParamDecl`s. | No file of `mojito-checker` names `ParamDecl` but the two functions `mojito-comptime` calls. | W7.14f |
 | W7.15 | R3580 (landed 2026-12-28) | A call's origins are solved over Rust `Origin`s. Landed with the types a call reads, their substitutions, and the solve over the dialects' attribute, in `origins/references.rs` as well. What was found is below. | `origins/{subst,solve,sig,references}.rs` name a Rust origin only where they read a `RefTy` a later entry owns, or read or write a `SigOrigin` (R3766). | W7.14a |
 | W7.16 | R3581 (landed 2026-12-28) | A construction's and an argument's origins are Rust values. Landed with the mutability rules, brackets, and scopes those files read. What was found is below. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
@@ -2604,6 +2606,31 @@ package's checked syntax.
     number.
   - `check` prints what it did over the other 3,810 of the 3,811 fixtures, and
     `emit-mir` over the 397 programs sampled.
+- What R3750 (W7.14b) found, on 2026-12-29:
+  - The entry's test, that no file of the checker names `ParamDecl`, is two
+    slices more: what builds a list moved, and what reads one did not. A call's
+    rules are R3773 and the rest R3774.
+  - Upstream names a signature's own parameter by position, so placing one ahead
+    of another renames nothing. Ours are named by declaration and slot, so a
+    `ParamList` that places a pack's list, joins two lists, or gives one to
+    another owner moves every reference to what it moved (`Renaming`).
+  - A `ref` parameter's own origin is numbered with its list, so a signature's
+    arguments are lowered before the list is closed over them
+    (`SpelledArgument`, `AstType::function`).
+  - A trait's method and a projected binding no longer build a `FuncTy` for
+    their type. A binding from a package held a Rust environment that was always
+    the thin one, and does not now.
+  - One emitted type changed, for the better. An origin parameter declared
+    `Origin[mut=Self.mut]` left its `mut` unbound in the method's own list, and
+    now names the struct's parameter. `emit-mir` shows it on four declarations
+    of `Span` and `Pointer`, in each of the 397 programs sampled. `check`
+    prints what it did over the 3,811 fixtures.
+  - The package format is 376: a declaration's list is one type of the package's
+    type section.
+  - A `//` after a `*` marker was accepted, and is refused as at the pin.
+  - What still holds a Rust form, and the entry that ends each: a default and a
+    `where` clause as they are read (R3583), a generator argument's value
+    (R3584), and a package's lowered declaration (R3761, R3762).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

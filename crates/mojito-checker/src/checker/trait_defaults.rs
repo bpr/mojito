@@ -736,29 +736,17 @@ impl Checker<'_> {
         } else {
             source
         };
-        let (decls, bindings) = mojito_types::types::reown_generic_signature(
-            sig.declared.decls(),
-            &super::annotations::binder_owner(&lowered),
-        );
-        let reowned = |ty: AstType| {
-            let reowned = self.seam.ty(ty).and_then(|held| {
-                mojito_types::types::replace_parameters(
-                    &mojito_types::param_expr::ParamContext::shared(),
-                    &held,
-                    &bindings,
-                    0,
-                )
-                .map_err(|error| error.to_string())
-            });
-            (reowned.and_then(|reowned| self.seam.handle(&reowned))).unwrap_or(ty)
-        };
+        let (declared, renaming) = (sig.declared.list(self.ctx))
+            .owned_by(self.ctx, &super::annotations::binder_owner(&lowered))
+            .map_err(super::annotations::param_error)?;
+        let reowned = |ty: AstType| renaming.ty(self.ctx, ty.0).map_or(ty, AstType);
         sig = sig
             .with_types(&self.seam, reowned)?
             .with_references(&self.seam, |reference| {
                 (reowned(AstType(reference.handle(self.ctx))).dyn_cast::<RefType>(self.ctx))
                     .map_or(reference, |reowned| reowned.clone())
             })?;
-        sig.declared = self.table_params(decls)?;
+        sig.declared = self.listed(declared)?;
         if let Some(gate) = &wrapper.gate {
             sig.availability
                 .extend(self.conformance_availability(name, gate)?);
@@ -774,7 +762,7 @@ impl Checker<'_> {
                 declaration: name.to_string(),
                 method: index,
             },
-            sig.declared.decls().to_vec(),
+            sig.declared.handle(),
         );
         let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
         sig = self.redeclared_at(&sig, &self_ty)?;
@@ -881,23 +869,22 @@ impl Checker<'_> {
         m: &Method,
         (owner, symbol): (&str, &str),
     ) -> Result<MethodSig, TypeError> {
-        let method_decls = self.classify_param_list_after(
+        let method_params = self.classify_param_list_after(
             owner,
             &m.type_params,
             self.enclosing_type_params.len(),
         )?;
-        self.push_param_scope(&method_decls)?;
+        self.push_param_scope(&method_params)?;
         let saved_type_params = self.enclosing_type_params.clone();
-        let saved_decls = self.enclosing_param_decls.clone();
+        let saved_params = self.enclosing_params.clone();
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(saved_type_params.len());
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_param_decls
-            .extend(method_decls.iter().cloned());
-        let signature = self.compiled_method_signature(trait_name, m, (owner, method_decls));
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params)?;
+        let signature = self.compiled_method_signature(trait_name, m, (owner, method_params));
         self.enclosing_type_params = saved_type_params;
-        self.enclosing_param_decls = saved_decls;
+        self.enclosing_params = saved_params;
         self.enclosing_struct_type_params.set(saved_struct_count);
         self.pop_param_scope();
         let (all_types, mut sig) = signature?;
@@ -966,7 +953,7 @@ impl Checker<'_> {
         let saved_site = self
             .method_site
             .replace((wrapper.module.clone(), declaration.to_string()));
-        self.push_param_scope(&signature.decls())?;
+        self.push_param_scope(&self.argument_params(&signature.declared)?)?;
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(self.enclosing_type_params.len());

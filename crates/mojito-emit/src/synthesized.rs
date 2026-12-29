@@ -55,11 +55,11 @@ pub struct SynthesizedOwner<'a> {
 }
 
 impl<'a> SynthesizedOwner<'a> {
-    /// The checked struct `structure`.
-    pub fn of(structure: &'a SynthesizedStruct<'_>) -> Self {
+    /// The checked struct `structure`, whose list declares `parameters`.
+    pub fn of(structure: &'a SynthesizedStruct<'_>, parameters: &'a [ParamDecl]) -> Self {
         Self {
             name: &structure.declaration.name,
-            parameters: &structure.parameters,
+            parameters,
             location: &structure.location,
         }
     }

@@ -657,14 +657,6 @@ pub(super) fn struct_declaration(stmt: &Stmt) -> Option<StructDeclaration<'_>> {
     })
 }
 
-pub(super) fn with_callable_environment(
-    mut callable: Ty,
-    environment: mojito_types::origin::CallableEnvironment,
-) -> Ty {
-    callable.update_callable(|func| func.environment = environment);
-    callable
-}
-
 pub(super) fn overload_rank(
     conversions: usize,
     variadic: bool,

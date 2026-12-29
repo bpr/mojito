@@ -4,15 +4,15 @@
 use super::overload_support::explicit_parameter_names;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
 use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
     OriginParamId, PayloadSeg, TypedOrigin, binder_origin, root_and_path, substitute_implicit,
 };
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_types::param_expr::fold::comparison_holds;
-use mojito_types::types::FuncTy;
 
 /// Compose inherited associated-member requirements, as upstream merges
 /// two traits' declarations of one member. Unparameterized type-valued
@@ -318,19 +318,9 @@ pub(super) fn own_origins_past(
                 });
             super::origins::at_origin(reference, origin)
         })?;
-    let mut declared = shifted_sig.declared.decls().to_vec();
-    for decl in &mut declared {
-        if let ParamDecl::Origin {
-            origin,
-            mlir_origin,
-            ..
-        } = decl
-        {
-            *origin = shifted(*origin);
-            *mlir_origin = mlir_origin.map(shifted);
-        }
-    }
-    shifted_sig.declared = super::table_params(ctx, declared)?;
+    let mut declared = shifted_sig.declared.list(ctx);
+    declared.number_origins_past(offset);
+    shifted_sig.declared = held(seam.params(declared))?;
     for view in &mut shifted_sig.view_return {
         view.sig.origin = held(super::origins::bind_sig_origin(
             seam,
@@ -446,58 +436,59 @@ impl Checker<'_> {
     ///
     /// # Errors
     ///
-    /// A call surface a table cannot hold the type of ([`super::table_type`]).
+    /// An origin of its signature that no `Ty` has.
     pub(super) fn call_method_matches_contract(
         &self,
         method: &MethodSig,
         contract: AstType,
     ) -> Result<bool, TypeError> {
-        let mut func = method_func_ty(method, mojito_types::origin::CallableEnvironment::Default);
-        let decls = method.declared.decls();
-        let callable = if contract.generic_func(self.ctx).is_none() {
+        let (mut types, mut spelled) = method_contract(method, PayloadEnvironment::Default);
+        let declared = &method.declared;
+        let actual = if contract.generic_func(self.ctx).is_none() {
+            let params = declared.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
             held(super::origins::infer_bare_references(
-                &self.seam, &mut func, decls,
+                self.ctx,
+                (&mut types, &mut spelled),
+                &params,
             ))?;
-            Ty::func(func)
-        } else if decls.is_empty() {
-            Ty::func(func)
+            AstType::function(self.ctx, &types, spelled)
         } else {
-            Ty::func_generator(GenericFuncTy {
-                decls: decls.to_vec(),
-                func,
-            })
+            self.function_over(declared, AstType::function(self.ctx, &types, spelled))
         };
-        let actual = super::table_type(self.ctx, callable)?.handle();
         Ok(actual.is_same_contract(self.ctx, contract))
     }
 }
 
-/// The function type of `method`'s call surface, its receiver excluded,
-/// in `environment`.
-pub(super) fn method_func_ty(
+/// The types of `method`'s call surface, its receiver excluded, and what it
+/// spells beside them, in `environment`.
+pub(super) fn method_contract(
     method: &MethodSig,
-    environment: mojito_types::origin::CallableEnvironment,
-) -> FuncTy {
-    FuncTy {
-        environment,
-        params: (method.arguments.iter())
-            .map(|ty| ty.ty().clone())
-            .collect(),
-        names: method.names.clone(),
-        ret: method.result.ty().clone(),
-        returns_reference: method.returns_reference,
-        implicit_origins: method.implicit_origins,
-        required: method.required.clone(),
-        variadic: method.variadic.clone().map(TableType::into_ty),
-        variadic_convention: method.variadic_convention,
-        kw_variadic: method.kw_variadic.clone().map(TableType::into_ty),
-        positional_only: method.positional_only,
-        keyword_only: FuncTy::keyword_only_start(method.keyword_only, method.arguments.len()),
+    environment: PayloadEnvironment,
+) -> (SignatureTypes, SpelledContract) {
+    let types = SignatureTypes {
+        arguments: method.arguments.iter().map(TableType::handle).collect(),
+        collector: method.variadic.as_ref().map(TableType::handle),
+        keywords: method.kw_variadic.as_ref().map(TableType::handle),
+        error: method.error.as_ref().map(TableType::handle),
+        result: Some(method.result.handle()),
+    };
+    let spelled = SpelledContract {
+        arguments: SpelledArgument::list(
+            &method.names,
+            &method.conventions,
+            &method.required,
+            (method.positional_only, method.keyword_only),
+        ),
+        collector: method.variadic_convention,
         raises: method.raises,
-        error: method.error.clone().map(TableType::into_ty),
-        conventions: method.conventions.clone(),
-        defaults: None,
-    }
+        returns_reference: method.returns_reference,
+        origins: FnOriginMetadata {
+            implicit_origins: method.implicit_origins,
+            environment,
+        },
+    };
+    (types, spelled)
 }
 
 /// The base of the slots a method's own origin binders and their `mut=`

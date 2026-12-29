@@ -309,8 +309,8 @@ impl Checker<'_> {
             // A parameterized member's own binders, classified once: its
             // annotation and clause resolve with them open and bound to them,
             // as upstream emits a member's signature in the member's own scope.
-            let own_decls = if member.params.is_empty() {
-                Vec::new()
+            let own_params = if member.params.is_empty() {
+                TableParams::empty(self.ctx)
             } else {
                 self.classify_params(&member_owner, &member.params)?
             };
@@ -318,10 +318,7 @@ impl Checker<'_> {
             // symbolic body cannot be checked until application. This keeps
             // associated `comptime NAME: Type where ... = ...` declarations
             // from silently discarding an invalid declared type.
-            let member_scope = member_type_scope(self.ctx, &member_owner, &member.params, |slot| {
-                self.origin_binder_at(&member.params, slot).is_some()
-            });
-            self.push_param_scope_as(&own_decls, member_scope.clone())?;
+            self.push_param_scope(&own_params)?;
             let requirement = member
                 .ty
                 .as_ref()
@@ -333,8 +330,7 @@ impl Checker<'_> {
             // traits requiring it are assumed while its body resolves; every
             // application re-checks the clause (`availability`), and a
             // conditional conformance is verified to imply the member's clause.
-            let compiled =
-                self.member_clauses(&own_decls, member_scope.clone(), &member.where_clauses)?;
+            let compiled = self.member_clauses(&own_params, &member.where_clauses)?;
             let mut facts = Vec::new();
             for constraint in &compiled {
                 self.guaranteed_facts(constraint, &mut facts);
@@ -397,7 +393,6 @@ impl Checker<'_> {
                 // and a type result is the type template, as upstream keeps a
                 // result its metatype admits.
                 let as_type = (!matches!(&requirement, Some(CtMemberReq::Value(_)))).then(|| {
-                    let decls = own_decls.clone();
                     // The whole list is open while the body is lowered, an
                     // origin binder numbered past the struct's, so an
                     // origin's `mut=` reads the member's own binder.
@@ -411,15 +406,13 @@ impl Checker<'_> {
                     self.lower_parameterized_member(
                         &member_owner,
                         &declared,
-                        member_scope.clone(),
                         &member.params,
                         &member.value,
                     )
                     .and_then(|template| {
-                        let row = |decls| self.table_params(decls).map_err(MemberBodyError::Failed);
                         Ok(MemberTemplate::Type {
-                            decls: row(decls)?,
-                            declared: row(declared)?,
+                            decls: own_params.clone(),
+                            declared,
                             template: self.table_row(template).map_err(MemberBodyError::Failed)?,
                         })
                     })
@@ -449,10 +442,7 @@ impl Checker<'_> {
                         // binds an origin binder in its slot.
                         let decls = self.classify_param_list(&member_owner, &member.params)?;
                         match self.lower_parametric_value(&decls, &member.value, declared) {
-                            Ok(body) => MemberTemplate::Value {
-                                decls: self.table_params(decls)?,
-                                body,
-                            },
+                            Ok(body) => MemberTemplate::Value { decls, body },
                             // A body that evaluated neither to a type nor
                             // to a value reports why it did not evaluate.
                             Err(value_error) => {
@@ -872,26 +862,26 @@ impl Checker<'_> {
     pub(super) fn lower_parameterized_member(
         &mut self,
         owner: &str,
-        decls: &[ParamDecl],
-        scope: HashMap<String, AstType>,
+        declared: &TableParams,
         params: &[mojito_ast::ast::TypeParam],
         body: &Expr,
     ) -> Result<AstType, MemberBodyError> {
-        // Member type parameters resolve as their binders (via the `tparams` scope
-        // the caller built, like a generic def's parameters); origin parameters
-        // resolve to [`OriginPayload::Binder`] via `enclosing_type_params`; value
-        // parameters resolve to a residual parameter expression through the value
-        // scope `decls` open.
+        // Member type parameters resolve as their binders, like a generic def's
+        // parameters; origin parameters resolve to [`OriginPayload::Binder`] via
+        // `enclosing_type_params`; value parameters resolve to a residual
+        // parameter expression through the value scope `declared` opens.
         let saved = self.enclosing_type_params.len();
-        let saved_decls = self.enclosing_param_decls.len();
         // A list that fails to classify was rejected where it is declared.
         let classified = self
             .classify_param_list_after(owner, params, saved)
-            .unwrap_or_default();
-        self.push_param_scope_as(decls, scope)
+            .unwrap_or_else(|_| TableParams::empty(self.ctx));
+        let enclosing = self
+            .joined_params(&self.enclosing_params, &classified)
+            .map_err(MemberBodyError::Failed)?;
+        self.push_param_scope(declared)
             .map_err(MemberBodyError::Failed)?;
         self.enclosing_type_params.extend(params.iter().cloned());
-        self.enclosing_param_decls.extend(classified);
+        let saved_params = std::mem::replace(&mut self.enclosing_params, enclosing);
         // The body's own occurrence records what it resolved to, under the
         // member's parameters.
         let template = match &body.kind {
@@ -925,7 +915,7 @@ impl Checker<'_> {
             self.record_at(body.source_span()).type_operand = Some(*template);
         }
         self.enclosing_type_params.truncate(saved);
-        self.enclosing_param_decls.truncate(saved_decls);
+        self.enclosing_params = saved_params;
         self.pop_param_scope();
         template
     }
@@ -937,11 +927,11 @@ impl Checker<'_> {
     /// initializer is converted.
     pub(super) fn lower_parametric_value(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         body: &Expr,
         declared: Option<&Ty>,
     ) -> Result<ParamExpr, TypeError> {
-        self.push_param_scope(decls)?;
+        self.push_param_scope(params)?;
         let compiled = {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(body).map(|compiled| {
@@ -1968,13 +1958,21 @@ impl Checker<'_> {
     ///
     /// A type parameter a table cannot hold ([`super::table_type`]), with no
     /// scope opened.
-    pub(super) fn push_param_scope(&self, decls: &[ParamDecl]) -> Result<(), TypeError> {
-        self.push_param_scope_as(decls, self.type_scope(decls)?)
+    pub(super) fn push_param_scope(&self, params: &TableParams) -> Result<(), TypeError> {
+        let generator = params.generator(self.ctx);
+        self.push_declared_scope(&DeclaredParams::new(self.ctx, &generator))
+    }
+
+    /// [`Self::push_param_scope`] of a list a declaration table does not hold.
+    pub(super) fn push_declared_scope(&self, params: &DeclaredParams<'_>) -> Result<(), TypeError> {
+        let types = self.table_scope(self.type_scope(params))?;
+        self.open_param_scope(types, self.value_scope(params)?, self.pack_scope(params)?);
+        Ok(())
     }
 
     /// [`Self::push_param_scope`] of a declaration with no binder yet.
     pub(super) fn push_empty_param_scope(&self) {
-        self.open_param_scope(&[], HashMap::new());
+        self.open_param_scope(HashMap::new(), HashMap::new(), HashMap::new());
     }
 
     /// How many declaration scopes are open.
@@ -1987,28 +1985,17 @@ impl Checker<'_> {
         self.param_scopes.borrow_mut().types.pop();
     }
 
-    /// `compile` run with the binders of `decls` open, as a declaration's
+    /// `compile` run with the binders of `params` open, as a declaration's
     /// own conditions are compiled with its parameters in scope.
     pub(super) fn in_param_scope<R>(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         compile: impl FnOnce(&Self) -> Result<R, TypeError>,
     ) -> Result<R, TypeError> {
-        self.push_param_scope(decls)?;
+        self.push_param_scope(params)?;
         let compiled = compile(self);
         self.pop_param_scope();
         compiled
-    }
-
-    /// [`Self::push_param_scope`] with the type binders `scope` spells,
-    /// as a `comptime` member's own binders are keyed by member.
-    pub(super) fn push_param_scope_as(
-        &self,
-        decls: &[ParamDecl],
-        scope: HashMap<String, AstType>,
-    ) -> Result<(), TypeError> {
-        self.open_param_scope(decls, self.table_scope(scope)?);
-        Ok(())
     }
 
     /// A scope's named types as a table holds them.
@@ -2022,16 +2009,22 @@ impl Checker<'_> {
             .collect()
     }
 
-    /// Open the scope of `decls`, whose type binders are `types`.
-    fn open_param_scope(&self, decls: &[ParamDecl], types: HashMap<String, TableType>) {
+    /// Open the scope whose type parameters are `types`, and whose value ones
+    /// and packs are `values` and `packs`.
+    fn open_param_scope(
+        &self,
+        types: HashMap<String, TableType>,
+        values: HashMap<String, ParamExpr>,
+        packs: HashMap<String, ParamExpr>,
+    ) {
         let mut scopes = self.param_scopes.borrow_mut();
         let depth = scopes.types.len();
         scopes.values.truncate(depth);
         scopes.values.resize_with(depth, HashMap::new);
-        scopes.values.push(value_scope(decls));
+        scopes.values.push(values);
         scopes.packs.truncate(depth);
         scopes.packs.resize_with(depth, HashMap::new);
-        scopes.packs.push(pack_scope(decls));
+        scopes.packs.push(packs);
         scopes.types.push(types);
     }
 
@@ -2139,12 +2132,14 @@ impl Checker<'_> {
     /// ([`Self::self_param_expr`]).
     pub(super) fn self_param_value(&self, name: &str) -> Option<TyArg> {
         if let Some(arguments) = self.self_view_arguments()
-            && arguments.len() >= self.self_decls.len()
+            && arguments.len() >= self.self_params.len()
             && let Some(index) = self
-                .self_decls
+                .self_params
+                .decls()
                 .iter()
                 .position(|d| d.name() == name && matches!(d, ParamDecl::Value { .. }))
-            && let Some(bound) = ParamDecl::source_argument(&self.self_decls, &arguments, index)
+            && let Some(bound) =
+                ParamDecl::source_argument(self.self_params.decls(), &arguments, index)
             && (bound.as_value().is_some() || bound.type_list_elements().is_some())
         {
             return Some(bound.clone());
@@ -2159,7 +2154,8 @@ impl Checker<'_> {
             let ty = self.type_parameter(decl).ok()??;
             self.shape(ty).ok()
         };
-        self.self_decls
+        self.self_params
+            .decls()
             .iter()
             .find_map(|decl| match decl {
                 // `Self.values` names the struct's value pack unstarred too.
@@ -2167,7 +2163,7 @@ impl Checker<'_> {
                     name: n, variadic, ..
                 } if n == name || (*variadic && n.trim_start_matches('*') == name) => {
                     // A pack's elements are its list binder's.
-                    match ParamDecl::pack_list(&self.self_decls, decl) {
+                    match ParamDecl::pack_list(self.self_params.decls(), decl) {
                         Some(list @ ParamDecl::Value { .. }) => Some(value_parameter_expr(list)),
                         Some(list @ ParamDecl::Type { .. }) => type_shape(list),
                         Some(ParamDecl::Origin { .. }) => None,
@@ -2193,7 +2189,8 @@ impl Checker<'_> {
     /// The struct origin binder `Self.name` names, with the type of its
     /// value ([`ParamDecl::origin_value_ty`]).
     pub(super) fn self_origin_value(&self, name: &str) -> Option<(&ParamDecl, Ty)> {
-        self.enclosing_param_decls
+        self.enclosing_params
+            .decls()
             .iter()
             .filter(|decl| decl.is_origin() && decl.name() == name)
             .find_map(|decl| decl.origin_value_ty().map(|ty| (decl, ty)))
@@ -2261,7 +2258,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|decl| decl.name().trim_start_matches('*') == name)
         };
-        if declares(&self.self_decls) {
+        if declares(self.self_params.decls()) {
             return true;
         }
         let Some((struct_name, _)) = self
@@ -5338,22 +5335,20 @@ impl Checker<'_> {
     }
 
     /// The `where` clauses of a parameterized member, compiled with its
-    /// own binders `decls` open (`types` spelling its type binders, as its
-    /// body's scope does); an unparameterized member's
-    /// compile in the enclosing scope.
+    /// own binders `params` open; an unparameterized member's compile in the
+    /// enclosing scope.
     pub(super) fn member_clauses(
         &self,
-        decls: &[ParamDecl],
-        types: HashMap<String, AstType>,
+        params: &TableParams,
         clauses: &[Expr],
     ) -> Result<Vec<GenericConstraint>, TypeError> {
-        if decls.is_empty() {
+        if params.is_empty() {
             return clauses
                 .iter()
                 .map(|condition| self.compile_where_clause(condition))
                 .collect();
         }
-        self.push_param_scope_as(decls, types)?;
+        self.push_param_scope(params)?;
         let compiled = clauses
             .iter()
             .map(|condition| self.compile_where_clause(condition))
@@ -6017,9 +6012,10 @@ impl Checker<'_> {
     /// proposition would not re-check cannot be silently dropped.
     pub(super) fn compile_predicate_alias_body(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         value: &Expr,
     ) -> Result<GenericConstraint, TypeError> {
+        let decls = params.decls();
         for decl in decls {
             let unsupported = |what: &str| {
                 TypeError::Unsupported(format!("{what} on a Bool-bodied comptime alias parameter"))
@@ -6066,7 +6062,7 @@ impl Checker<'_> {
             }
         }
         let constraint = self
-            .in_param_scope(decls, |this| this.compile_generic_constraint(value))
+            .in_param_scope(params, |this| this.compile_generic_constraint(value))
             .map_err(|error| match &error {
                 TypeError::Unsupported(message)
                     if message == "unsupported generic where proposition" =>
@@ -6478,10 +6474,10 @@ impl Checker<'_> {
         constraints: &[GenericConstraint],
         method_decls: &[ParamDecl],
     ) -> Vec<ParamExpr> {
-        let struct_decls = self.self_decls.clone();
-        let struct_arguments = params_as_args(&struct_decls);
+        let struct_decls = self.self_params.decls();
+        let struct_arguments = params_as_args(struct_decls);
         let method_arguments = params_as_args(method_decls);
-        let mut environment = ConstraintEnvironment::declared(&struct_decls, &struct_arguments);
+        let mut environment = ConstraintEnvironment::declared(struct_decls, &struct_arguments);
         environment.bind_declared(method_decls, &method_arguments);
         constraints
             .iter()
@@ -6669,7 +6665,8 @@ impl Checker<'_> {
             .flat_map(HashMap::values)
             .filter_map(|value| declared(value).map(|id| (id, TyArg::expr(value.clone()))));
         let arguments: Vec<(ParamId, TyArg)> = self
-            .self_decls
+            .self_params
+            .decls()
             .iter()
             .map(|decl| (decl.id().clone(), decl.own_argument()))
             .chain(types)
@@ -7200,7 +7197,7 @@ impl Checker<'_> {
             .into_iter()
             .map(|(binder, ty)| (binder.id, ty))
             .collect();
-        for (index, decl) in self.self_decls.iter().enumerate() {
+        for (index, decl) in self.self_params.decls().iter().enumerate() {
             if !binders.iter().any(|(id, _)| id == decl.id())
                 && let Ok(Some(ty)) = self.self_type_parameter(index)
             {
@@ -7218,7 +7215,7 @@ impl Checker<'_> {
 
     /// The enclosing struct's binder `Self.<name>` names.
     fn self_binder(&self, name: &str) -> ParamRef {
-        mojito_types::types::bind_reference(&ParamRef::unbound(name), &[&self.self_decls])
+        mojito_types::types::bind_reference(&ParamRef::unbound(name), &[self.self_params.decls()])
     }
 
     /// The binder a bare name denotes in the open parameter scopes,

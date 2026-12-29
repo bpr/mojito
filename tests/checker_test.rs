@@ -82,6 +82,16 @@ fn held_type(ctx: &Context, ty: AstType) -> Ty {
     Seam::new(ctx).ty(ty).expect("a checked fact's type")
 }
 
+/// The parameters the declaration at `site` declares.
+fn declared_params(
+    checked: &CheckedSource,
+    site: &mojito::checked::GenericSite,
+) -> Vec<mojito::types::ParamDecl> {
+    let list = (checked.checked().generic_parameters_at(site))
+        .unwrap_or_else(|| panic!("{site:?} declares a list"));
+    (Seam::new(checked.context()).declared(list)).expect("a declared list is spelled")
+}
+
 /// `argument`, a checked fact's compile-time one, as a test reads it.
 fn held_argument(ctx: &Context, argument: &PayloadTyArg) -> TyArg {
     let held = Seam::new(ctx).arguments(std::slice::from_ref(argument));
@@ -10051,11 +10061,8 @@ fn overloads_of_one_generic_method_own_distinct_binders() {
                 declaration: "Box".to_string(),
                 method: index,
             };
-            let decls = checked
-                .checked()
-                .generic_parameters_at(&site)
-                .expect("method binders");
-            let [mojito::types::ParamDecl::Type { id, .. }] = decls else {
+            let decls = declared_params(&checked, &site);
+            let [mojito::types::ParamDecl::Type { id, .. }] = decls.as_slice() else {
                 panic!("one type binder: {decls:?}");
             };
             (method.params[1].name.clone(), id.owner.to_string())
@@ -11854,13 +11861,13 @@ fn struct_param_list_declares_origin_binders_in_place() {
             _ => None,
         })
         .expect("W");
-    let decls = checked
-        .checked()
-        .generic_parameters_at(&mojito::checked::GenericSite::Struct {
+    let decls = declared_params(
+        &checked,
+        &mojito::checked::GenericSite::Struct {
             module,
             declaration: "W".to_string(),
-        })
-        .expect("W's binders");
+        },
+    );
     let [
         mutability @ mojito::types::ParamDecl::Value {
             infer_only: true, ..
@@ -11880,14 +11887,14 @@ fn struct_param_list_declares_origin_binders_in_place() {
             ..
         },
         n @ mojito::types::ParamDecl::Value { .. },
-    ] = decls
+    ] = decls.as_slice()
     else {
         panic!("mut, _mlir_origin, origin, n in declared order: {decls:?}");
     };
     assert_eq!(binder.id, *mutability.id());
     assert_eq!(named, raw);
     assert_eq!((raw_id.slot, id.slot, origin.0, n.id().slot), (1, 2, 2, 3));
-    let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(decls)
+    let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(&decls)
         .map(mojito::types::ParamDecl::name)
         .collect();
     assert_eq!(arguments, ["n"]);
@@ -11911,13 +11918,13 @@ fn raw_origin_binders_classify_as_lit_origins() {
             _ => None,
         })
         .expect("R");
-    let decls = checked
-        .checked()
-        .generic_parameters_at(&mojito::checked::GenericSite::Struct {
+    let decls = declared_params(
+        &checked,
+        &mojito::checked::GenericSite::Struct {
             module,
             declaration: "R".to_string(),
-        })
-        .expect("R's binders");
+        },
+    );
     let [
         mutability @ mojito::types::ParamDecl::Value { .. },
         mojito::types::ParamDecl::Origin {
@@ -11925,7 +11932,7 @@ fn raw_origin_binders_classify_as_lit_origins() {
             lit: true,
             ..
         },
-    ] = decls
+    ] = decls.as_slice()
     else {
         panic!("mut, then a raw origin binder: {decls:?}");
     };
@@ -11957,17 +11964,17 @@ fn named_origins_are_declared_origin_values() {
             matches!(&statement.kind, mojito::ast::StmtKind::Def { name, .. } if name == "f")
         })
         .expect("def 'f'");
-    let decls = checked
-        .checked()
-        .generic_parameters_at(&mojito::checked::GenericSite::Function {
+    let decls = declared_params(
+        &checked,
+        &mojito::checked::GenericSite::Function {
             module: statement.module.clone(),
             declaration: statement.span,
             syntax: statement.syntax_id,
-        })
-        .expect("f's binders");
+        },
+    );
     assert!(
         matches!(
-            decls,
+            decls.as_slice(),
             [mojito::types::ParamDecl::Origin {
                 mutability: mojito::types::OriginMutability::Set,
                 ..
@@ -12029,10 +12036,7 @@ fn alias_typed_origin_binders_classify_as_origins() {
         declaration: statement.span,
         syntax: statement.syntax_id,
     };
-    let decls = checked
-        .checked()
-        .generic_parameters_at(&site)
-        .expect("f's binders");
+    let decls = declared_params(&checked, &site);
     let mutability = |wanted: &str| {
         decls
             .iter()
@@ -12049,7 +12053,7 @@ fn alias_typed_origin_binders_classify_as_origins() {
     assert_eq!(mutability("o3"), Fixed(false));
     let mm = decls.iter().find(|decl| decl.name() == "mm").expect("mm");
     assert!(matches!(mm, mojito::types::ParamDecl::Value { .. }));
-    assert!(mm.is_origin_mutability_binder(decls));
+    assert!(mm.is_origin_mutability_binder(&decls));
     let Binder(binder) = mutability("o4") else {
         panic!("o4's mutability is a binder");
     };
@@ -12140,10 +12144,7 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
         method: 1,
     };
     for site in [site_of("pick"), method] {
-        let decls = checked
-            .checked()
-            .generic_parameters_at(&site)
-            .unwrap_or_else(|| panic!("{site:?}'s binders"));
+        let decls = declared_params(&checked, &site);
         let [
             mojito::types::ParamDecl::Origin {
                 id: raw,
@@ -12152,12 +12153,12 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
             },
             mojito::types::ParamDecl::Origin { id, .. },
             n @ mojito::types::ParamDecl::Value { .. },
-        ] = decls
+        ] = decls.as_slice()
         else {
             panic!("_mlir_origin, o, n in declared order: {decls:?}");
         };
         assert_eq!((raw.slot, id.slot, n.id().slot), (0, 1, 2));
-        let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(decls)
+        let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(&decls)
             .map(mojito::types::ParamDecl::name)
             .collect();
         assert_eq!(arguments, ["n"]);

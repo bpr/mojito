@@ -556,16 +556,15 @@ impl Checker<'_> {
     /// is unsolved ([`TyArg::unsolved`]), upstream's `?`, following its
     /// origin as an unbound slot and an origin binder do; a `mut=` binder
     /// in scope (`o: Origin[mut=m]`) decides it as its read, which the
-    /// instance holds, as upstream's does. The value is at `decl`'s type,
+    /// instance holds, as upstream's does. The value is of the type `meta`,
     /// a raw `!kgen.scalar<bool>` binder's (a `ref` argument's `x_is_mut`)
     /// the storage of the `Bool` mutability.
     pub(in crate::checker) fn origin_mutability_slot(
         &self,
-        decl: &ParamDecl,
+        meta: MetaTy,
         origin: OriginKey,
         bound: Option<&OriginMutSlot>,
     ) -> ParamExpr {
-        let meta = decl.binder_meta();
         self.slot_mutability(origin, bound)
             .and_then(|slot| self.param_context.bool_at(&slot, &meta).ok())
             .unwrap_or_else(|| self.param_context.unsolved(meta))
@@ -733,7 +732,7 @@ impl Checker<'_> {
                 let bound = bindings.bound_mutability(governed, self);
                 Some((
                     decl.id().clone(),
-                    self.origin_mutability_slot(decl, origin, bound.as_ref()),
+                    self.origin_mutability_slot(decl.binder_meta(), origin, bound.as_ref()),
                     self.slot_mutability(origin, bound.as_ref()).is_some(),
                 ))
             })
@@ -783,7 +782,7 @@ impl Checker<'_> {
     ) -> Result<Vec<TyArg>, TypeError> {
         self.place_origins(decls, view, origins, &|decl, origin| {
             (explicit.iter().find(|(id, _)| id == decl.id())).map_or_else(
-                || self.origin_mutability_slot(decl, origin, None),
+                || self.origin_mutability_slot(decl.binder_meta(), origin, None),
                 |(_, value)| value.clone(),
             )
         })
@@ -856,7 +855,7 @@ impl Checker<'_> {
                     {
                         return read;
                     }
-                    self.origin_mutability_slot(decl, origin, bound.as_ref())
+                    self.origin_mutability_slot(decl.binder_meta(), origin, bound.as_ref())
                 })?
             }
             None => view,
@@ -1301,40 +1300,39 @@ impl Checker<'_> {
     }
 
     /// The mutability the enclosing origin binder `id` declares
-    /// ([`ParamDecl::origin_mutability`]); a sibling of the list being
+    /// ([`DeclaredParam::declared_mutability`]); a sibling of the list being
     /// classified counts as enclosing.
     pub(in crate::checker) fn enclosing_origin_mutability(
         &self,
         id: OriginParamId,
     ) -> Option<OriginMutSlot> {
-        let classifying = self.classifying_param_decls.borrow();
-        self.enclosing_param_decls
-            .iter()
-            .chain(classifying.iter())
-            .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
-            .and_then(|decl| self.declared_mutability(std::slice::from_ref(decl), id))
+        let declared = |params: &DeclaredParams<'_>| {
+            (params.origin(id.0)).map(|param| param.declared_mutability(self.ctx))
+        };
+        let enclosing = self.enclosing_params.generator(self.ctx);
+        declared(&DeclaredParams::new(self.ctx, &enclosing))
+            .or_else(|| declared(&self.classifying_params.borrow().params(self.ctx)))
+            .flatten()
     }
 
-    /// The mutability a reference through the origin binder `decl`
-    /// ([`ParamDecl::Origin`], numbered `id`) carries: its fixed `mut`,
-    /// else its `mut=` binder's symbolic one. A `mut=` binder a list
-    /// classified out of its scope names by spelling alone resolves to the
-    /// enclosing binder `id`'s, else to the value parameter of that
-    /// spelling in scope. `None` for an origin set and a `mut=` nothing
-    /// resolves.
+    /// The mutability a reference through the origin parameter `param`
+    /// carries: its fixed `mut`, else its `mut=` binder's symbolic one. A
+    /// `mut=` binder a list classified out of its scope names by spelling
+    /// alone resolves to the enclosing binder of its number, else to the
+    /// value parameter of that spelling in scope. `None` for an origin set
+    /// and a `mut=` nothing resolves.
     pub(in crate::checker) fn declared_origin_mutability(
         &self,
-        decl: &ParamDecl,
-        id: OriginParamId,
+        param: &DeclaredParam<'_>,
     ) -> Option<OriginMutSlot> {
-        match decl {
-            ParamDecl::Origin {
-                mutability: OriginMutability::Binder(binder),
-                ..
-            } if binder.is_unbound() && &*binder.name != "_" => self
-                .enclosing_origin_mutability(id)
+        let unbound = self
+            .origin_mutability_binder(param)
+            .filter(|binder| binder.is_unbound() && &*binder.name != "_");
+        match unbound {
+            Some(binder) => origin_number(param)
+                .and_then(|id| self.enclosing_origin_mutability(id))
                 .or_else(|| self.mutability_binder_named(&binder.name)),
-            _ => self.declared_mutability(std::slice::from_ref(decl), id),
+            None => param.declared_mutability(self.ctx),
         }
     }
 
@@ -1354,7 +1352,7 @@ impl Checker<'_> {
                     .filter(|read| !read.is_unbound())
                     .cloned()
             })
-            .or_else(|| declared(&self.enclosing_param_decls))
+            .or_else(|| declared(self.enclosing_params.decls()))
             .or_else(|| self.self_struct_params().and_then(declared))
             .and_then(|binder| self.seam.key(&binder.mutability_read()).ok())
             .map(OriginMutSlot::Expr)

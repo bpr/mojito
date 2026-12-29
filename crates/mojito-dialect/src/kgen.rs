@@ -9,7 +9,8 @@
 //! [`parameter_evaluation_context`] the queries among them. The types ([`types`])
 //! are `KGENTypes.td`'s; a callable type is a `!kgen.func` or a
 //! `!kgen.generator` ([`func`]), over the argument and parameter lists
-//! ([`pog`]). A function body is a `kgen.generator`, a concrete one a
+//! ([`pog`]), a parameter list built one parameter at a time
+//! ([`param_list`]). A function body is a `kgen.generator`, a concrete one a
 //! `kgen.func`, and a bodiless declaration a `kgen.extern.generator`
 //! ([`ops`]), whose signatures [`decl`] builds from the program's
 //! declarations; a program's module names its imported package ([`module`]). A
@@ -37,6 +38,7 @@ pub mod memory;
 pub mod module;
 pub mod ops;
 pub mod param;
+pub mod param_list;
 pub mod parameter_evaluation_context;
 pub mod parameter_evaluator;
 pub mod parameter_replacer;

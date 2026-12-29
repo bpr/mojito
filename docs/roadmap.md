@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3773**.
+Next free ID: **R3776**.
 
 ## Ordered Work
 
@@ -1421,14 +1421,16 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part: the
 type expression hold one (R3749, 2026-12-28). The `waist-w7a` track's intro
 holds the stage's rules. A table's row holds each type as a `TableType`, the
 type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
-`AstType` an annotation resolves to. It holds a parameter list as a
-`TableParams`, the list's generator beside its `ParamDecl`s. A slice moves its
-files' readers from `.ty()` to `.handle()`, and from `.decls()` to
-`.generator(ctx)`, which `DeclaredParams` reads. A caller no slice has moved
-asks a moved rule through `Checker::seam` (`mojito_checked::ast_type::Seam`),
-which makes a `Ty`'s handle and a handle's `Ty`. It asks a rule that takes any
-type through `Checker::asked`, and reads one's answer through
-`Checker::held_type`.
+`AstType` an annotation resolves to. A parameter list is built in the dialects'
+form, a `ParamList`, and a table, the declaration being checked, and a checked
+fact hold its generator (R3750, 2026-12-29). `TableParams` keeps the list's
+`ParamDecl`s beside it, read back from the generator, for the rules R3773 and
+R3774 move. A slice moves its files' readers from `.ty()` to `.handle()`, and
+from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
+slice has moved asks a moved rule through `Checker::seam`
+(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
+`Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
+one's answer through `Checker::held_type`.
 
 - [ ] **R3762 A lowered declaration holds `Ty`s that its op holds as handles**
 
@@ -1466,29 +1468,51 @@ type through `Checker::asked`, and reads one's answer through
   - Depends on R3762 (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
-- [ ] **R3750 A declaration's parameter list is built as `ParamDecl`s and then
-  imported**
+- [ ] **R3773 A call reads its callee's parameter list as `ParamDecl`s**
 
-  Slice W7.14b of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's parser builds the generator type's inputs as it reads each
-    parameter. `Checker::classify_param_list` builds `ParamDecl`s, and the row
-    that holds them imports the list.
-  - The lists of the declaration being checked have no handle: `self_decls`,
-    `enclosing_param_decls`, and `classifying_param_decls` of `Checker`, with
-    the `generic_parameters` fact.
-  - Readers the slices before this one leave on `TableParams::decls`: a list
-    passed on as `&[ParamDecl]`, most in `declarations.rs`, `generics.rs`,
-    `constraints.rs`, and `origins/construct.rs`. The checker names `ParamDecl`
-    787 times in 38 files at R3747.
-  - A default and a `where` clause are imported where they enter a list until
-    R3583.
+  Slice W7.14f of `docs/pliron-backend-pivot-plan.md`.
+  - The rules of a call read `TableParams::decls`, about 100 calls of it and the
+    functions they pass the list to: `generics.rs`, `call_inference.rs`,
+    `initializer_list.rs`, `iteration.rs`, `statements.rs`, `method_calls/`, and
+    `origins/`.
+  - 55 more lines read a `FuncTy`, most in `infer_generic_call`
+    (`call_inference.rs`), `generics.rs`, and `overload_support.rs`.
+  - The facts a call records hold `Vec<ParamDecl>`: `CheckedCallContract`,
+    `CheckedIteratorCall`, `CheckedCallee`, `CheckedTupleUnpackElement`,
+    `CheckedClosureStorage`, `CheckedClosureUses`, and
+    `parameterized_method_call`. The emitter imports the first again in
+    `methods.rs`.
+  - `DeclaredParam` needs `mojito_ast::call::CompileTimeParam`, which only
+    `ParamDecl` and `BuiltinParam` implement.
+  - Done when no file of `mojito-checker` names `FuncTy`, and no fact of a call
+    holds a `ParamDecl`.
+  - Depends on R3750 (W7.14b), whose lists it reads.
+  - Model: Opus, Planned.
+
+- [ ] **R3774 A bracket's and a declaration's rules read a list as `ParamDecl`s**
+
+  Slice W7.14g of `docs/pliron-backend-pivot-plan.md`.
+  - Most of the 411 calls of `TableParams::decls` are here: `declarations.rs`
+    (88), `checker.rs` (38), `constraints.rs` (33), `type_resolution.rs` (30),
+    `traits.rs` (20), `comptime_validation.rs` (17), and
+    `origins/construct.rs` (10), with the functions they pass the list to.
+  - A bracket holds `TyArg`s until R3763, and `DeclaredParams::aligned` pairs
+    only handles. Make it generic over the argument.
+  - `Checker::declared_mutability` reads a binder's `mut` off its `ParamDecl`
+    for `origins/clause.rs` and `type_resolution.rs`. A list in the dialects'
+    form answers through `Checker::binder_mutability`.
   - `TableParams` becomes its handle with its last `.decls()`.
-  - A binder's declared mutability is read off its `ParamDecl`
-    (`Checker::declared_mutability`), and a `FuncTy` the checker builds holds a
-    Rust `CallableEnvironment` (`method_func_ty`,
-    `Seam::callable_environment`).
-  - Done when no file of `mojito-checker` names `ParamDecl`.
-  - Depends on R3749 (W7.14a).
+  - `struct_parameters` and `parametric_alias_parameters` give `ParamDecl`s to
+    `mojito-comptime`, which has no dialects until R3584. They convert through
+    `Seam`.
+  - The rules that build a list of `ParamDecl`s have no caller but tests:
+    `ParamDecl::{push_value_pack, insert_value_pack, push_type_pack,
+    clause_constraints, generator_clause_constraints, bind_references}` and
+    `reown_generic_signature` (`mojito-types`). Delete them, and move what their
+    tests assert to `kgen/param_list/tests.rs` where it is not there yet.
+  - Done when no file of `mojito-checker` names `ParamDecl` outside those two
+    functions.
+  - Depends on R3773 (W7.14f), whose rules share the list's readers.
   - Model: Opus, Planned.
 
 - [ ] **R3763 A bracket's bound arguments are `TyArg`s**
@@ -1507,7 +1531,7 @@ type through `Checker::asked`, and reads one's answer through
   - `Checker::{argument_origin, origin_attribute, origin_argument}` convert an
     argument's origin, and go.
   - Done when no struct or signature of `type_resolution.rs` names `TyArg`.
-  - Depends on R3750 (W7.14b), whose lists the arguments are paired with.
+  - Depends on R3774 (W7.14g), whose lists the arguments are paired with.
   - Model: Opus, Planned.
 
 ### The Check Types With The Dialects' Types: Origins And Parameters
@@ -2393,6 +2417,20 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3775 A pointer type cannot name an origin parameter of an argument**
+
+  `def take(a: S, b: Pointer[Int, a.o]) -> Int` over `struct S[o: ImmOrigin]`
+  stops with "unsupported feature: the origin origin#1 of unknown mutability as
+  a pointer's origin". The pin runs it.
+  - Cause: `Checker::pointer_origin_arg` (`checker/type_resolution.rs`) takes the
+    origin from `resolve_origin_param_arg`, which answers no mutability for a
+    parameter read off an argument.
+  - The lever: the mutability is what the argument's struct declares for the
+    parameter, at that argument's own arguments.
+  - Found while landing R3750 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3642 A `var` pattern binding does not move out of a nested tuple, a
   struct field, or a union payload**
 
@@ -2505,6 +2543,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `Checker::designated_places` gives a `ref[o]` parameter a root of its own.
   - Probe: `ref r = p[]` and `ref k = q[]` over two `Pointer[Int, o]`
     parameters, then `swap_add(r, k)`.
+  - Probe: `self.f(self.p)` in a method of `struct S[m: Bool, //, o:
+    Origin[mut=m]]` with `var p: Pointer[Int, Self.o]`, over `def f[t:
+    Origin[mut=Self.m]](self, q: Pointer[Int, t])`, is accepted. The pin rejects
+    it: "aliasing values passed mutably to 'self' argument and passed mutably to
+    'q' argument".
   - Found while landing R2941 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -3799,9 +3842,16 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     over `def inner[mut: Bool, //, o: Origin[mut=mut]](p: Pointer[Int, o])`
     is rejected at its call the same way, where the pin prints `708` for
     `outer[3](4)` returning `f(Pointer(to=y)) * 100 + g(Pointer(to=y))`.
+  - Probe: `def inner[t: Origin[mut=m]](q: Pointer[Int, t]) -> Int` nested in
+    `outer[m: Bool, //, o: Origin[mut=m]](p: Pointer[Int, o])` and called as
+    `inner(p)` stops with "failed to infer parameter 'origin_of(_mlir_origin)'".
+    Over `inner[k: Bool, //, t: Origin[mut=k]]` it stops on `'k'`, and
+    `inner[o](p)` with "expected Pointer[Int, origin#4], found Pointer[Int,
+    origin#2]". The pin runs all three.
   - The lever: number a nested declaration's origin binders as its
     signature does when they are classified
     (`Checker::classify_param_list_after`), so each list names one slot.
+    `ParamList::number_origins_past` renumbers a built list.
   - Found while landing R2358 (2026-11-19).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10553,6 +10603,9 @@ Track: `divergences`.
     `TypeParam` records no positional-only or keyword-only boundary.
   - `match_parameter_slots` (`mojito-ast/src/call.rs`) then binds a
     positional argument to any slot and a keyword to any name.
+  - Probe: `def f[*, a: Int, /, b: Int]()` is accepted, where the pin reports
+    "cannot specify '/' marker after '*' marker in parameter list".
+    `Parser::parse_type_param_marker` refuses only a `//` there.
   - Fix: record the two boundaries on the parameter list, as a `def`'s
     run-time list records `keyword_only`, and have `match_parameter_slots`
     reject a positional argument past the `*` and a keyword before the `/`.

@@ -80,6 +80,29 @@ impl<'g> DeclaredParams<'g> {
         &self.0
     }
 
+    /// The parameter `name` spells, a pack's without its `*`.
+    pub fn named(&self, name: &str) -> Option<&DeclaredParam<'g>> {
+        (self.0.iter()).find(|param| param.pog.name.trim_start_matches('*') == name)
+    }
+
+    /// The origin parameter a signature names by the number `origin`.
+    pub fn origin(&self, origin: u32) -> Option<&DeclaredParam<'g>> {
+        (self.0.iter()).find(|param| {
+            matches!(param.decl, DeclExtra::Origin { origin: number, .. } if *number == origin)
+        })
+    }
+
+    /// The implicit list (`vs.values`, `Ts.values`) of the pack whose visible
+    /// parameter is `visible`; `None` for any other parameter.
+    pub fn list_of(
+        &self,
+        ctx: &Context,
+        visible: &DeclaredParam<'_>,
+    ) -> Option<&DeclaredParam<'g>> {
+        let list = visible.pack_list(ctx)?;
+        self.0.iter().find(|param| param.is(&list))
+    }
+
     /// The parameters past the first `count`, which another list restates.
     #[must_use]
     pub fn past(mut self, count: usize) -> Self {
@@ -718,6 +741,33 @@ impl DeclaredParam<'_> {
                     .unwrap_or_else(|| self.own_read(ctx)),
             ),
         }
+    }
+
+    /// A use of the parameter's value in its declaration, of the type
+    /// [`Self::value_type`]: a pack without its `*`, and a type pack's list by
+    /// its pack's name.
+    pub fn read(&self, ctx: &Context) -> ParamKey {
+        let (owner, slot) = self.id();
+        let node = PayloadNode::DeclRef(PayloadBinder {
+            owner: owner.to_string(),
+            slot,
+            name: self.spelling().trim_start_matches('*').to_string(),
+        });
+        let ty = self.value_type(ctx);
+        Uniqued::new(ctx, ParamPayload { ty, node })
+    }
+
+    /// How mutable the origin parameter's type says it is: `m` of `o:
+    /// Origin[mut=m]`. `None` for an origin set, a `mut=` that names no
+    /// parameter, and any other parameter.
+    pub fn declared_mutability(&self, ctx: &Context) -> Option<OriginMutSlot> {
+        if !self.is_origin() {
+            return None;
+        }
+        let slot = dyn_cast::<OriginType>(ctx, self.input)?.0.clone();
+        let unbound = matches!(&slot, OriginMutSlot::Expr(read)
+            if read_binder(ctx, *read).is_none_or(PayloadBinder::is_unbound));
+        (!unbound).then_some(slot)
     }
 
     /// The parameter's own read, which its slot holds while no argument

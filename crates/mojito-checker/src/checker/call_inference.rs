@@ -763,7 +763,7 @@ impl Checker<'_> {
         };
         match &object.kind {
             ExprKind::Identifier(spelled) if spelled == "Self" => {
-                !self.binds("Self") && declares(&self.self_decls)
+                !self.binds("Self") && declares(self.self_params.decls())
             }
             _ => self
                 .member_type_operand(object)
@@ -940,7 +940,8 @@ impl Checker<'_> {
                 .rev()
                 .find_map(|scope| scope.get(name).map(TableType::handle))
                 .or_else(|| {
-                    self.self_decls
+                    self.self_params
+                        .decls()
                         .iter()
                         .filter(|declaration| declaration.name() == name)
                         .find_map(|declaration| self.type_parameter(declaration).ok().flatten())
@@ -3440,7 +3441,7 @@ impl Checker<'_> {
             return None;
         }
         self.instance_with_origin(params, constructed, (id, origin), |decl| {
-            self.origin_mutability_slot(decl, origin, lent.as_ref())
+            self.origin_mutability_slot(decl.binder_meta(), origin, lent.as_ref())
         })
         .ok()
     }

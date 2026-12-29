@@ -150,7 +150,7 @@ impl Checker<'_> {
     /// ([`Self::origin_of_reference`]), as a call binding a callee's
     /// `origin_of(x)` to such an argument leaves it.
     pub(in crate::checker) fn settle_implicit_origin_of(&self, ty: AstType) -> AstType {
-        if self.enclosing_param_decls.is_empty() {
+        if self.enclosing_params.is_empty() {
             return ty;
         }
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
@@ -170,7 +170,7 @@ impl Checker<'_> {
     /// origin.
     pub(in crate::checker) fn is_implicit_ref_binder(&self, id: OriginParamId) -> bool {
         id.is_pack_binder()
-            || self.enclosing_param_decls.iter().any(|decl| {
+            || self.enclosing_params.decls().iter().any(|decl| {
                 matches!(decl, ParamDecl::Origin { origin, name, .. }
                     if *origin == id && mojito_ast::ast::ref_binder_owner(name).is_some())
             })
@@ -222,7 +222,8 @@ impl Checker<'_> {
                         .position(|candidate| candidate.id() == binder.id())
                     && arguments[slot].is_unsolved()
                 {
-                    arguments[slot] = TyArg::expr(self.origin_mutability_slot(binder, bound, None));
+                    arguments[slot] =
+                        TyArg::expr(self.origin_mutability_slot(binder.binder_meta(), bound, None));
                 }
                 if rebase_origins && let Ok(bound) = self.seam.origin(bound) {
                     arguments[index] = arguments[index].with_origin(bound);

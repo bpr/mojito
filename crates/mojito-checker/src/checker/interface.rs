@@ -15,14 +15,15 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::literal::IntLiteral;
 use mojito_dialect::declaration::{CheckedConst, FunctionDeclaration, StructDeclaration};
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 pub(super) use mojito_dialect::package_declarations::InterfaceTable as Table;
 use mojito_dialect::package_declarations::{
     DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
-use mojito_types::types::{FuncTy, GenericFuncTy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -704,7 +705,6 @@ struct ProjectedBinding {
     name: String,
     /// Whether the type is a generic function's.
     generic: bool,
-    environment: mojito_types::origin::CallableEnvironment,
 }
 
 /// A struct whose row leaves its declared facts to its lowered declaration.
@@ -1214,7 +1214,7 @@ impl DeclarationInterface {
             if methods.is_some() {
                 info.methods = MethodTable::default();
             }
-            info.params = TableParams::new(ctx, Vec::new())?;
+            info.params = TableParams::empty(ctx);
             info.fields.replace(Vec::new());
             info.explicit_destroy_message = None;
             info.explicit_destructors = HashMap::new();
@@ -1235,14 +1235,13 @@ impl DeclarationInterface {
                 binding
                     .value
                     .row()
-                    .and_then(|row| ProjectedBinding::of(&binding.name, row.ty())),
+                    .and_then(|row| ProjectedBinding::of(ctx, &binding.name, row.handle())),
                 lowered_function(lowered, &binding.name),
             ) else {
                 continue;
             };
-            if !(binding.value.row())
-                .is_some_and(|row| same_bytes(&projected.clone().ty(declaration), row.ty()))
-            {
+            let restored = projected.clone().ty(ctx, declaration)?;
+            if (binding.value.ty()).is_none_or(|checked| checked.0 != restored.0) {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",
                     binding.name
@@ -1348,7 +1347,8 @@ impl DeclarationInterface {
                 .binary_search_by(|binding| binding.name.cmp(&projected.name))
                 .map(|position| &mut self.bindings[position])
                 .map_err(|_| format!("function `{}` has no binding", projected.name))?;
-            binding.value = binding_value(ctx, projected.ty(declaration))?;
+            binding.value =
+                scopes::ScopeValue::Value(Seam::new(ctx).table(projected.ty(ctx, declaration)?)?);
         }
         Ok(())
     }
@@ -1822,45 +1822,54 @@ impl MethodResidue {
 impl ProjectedBinding {
     /// What the `def` type `ty` of the binding `name` says beyond its
     /// lowered declaration; `None` for any other type.
-    fn of(name: &str, ty: &Ty) -> Option<Self> {
-        Some(Self {
+    ///
+    /// A module's `def` captures nothing, so its environment is thin.
+    fn of(ctx: &Context, name: &str, ty: AstType) -> Option<Self> {
+        let func = ty.callable(ctx)?;
+        (func.metadata.origins.environment == PayloadEnvironment::Thin).then(|| Self {
             name: name.to_string(),
-            environment: ty.callable()?.environment.clone(),
-            generic: ty.is_generic_function(),
+            generic: ty.generic_func(ctx).is_some(),
         })
     }
 
     /// The binding's type, whose lowered declaration is `declaration`.
-    fn ty(self, declaration: &FunctionDeclaration) -> Ty {
-        let func = FuncTy {
-            environment: self.environment,
-            params: declaration.param_types.clone(),
-            names: declaration.param_names.clone(),
-            ret: declaration.ret_ty.clone(),
-            returns_reference: declaration.returns_reference,
-            implicit_origins: declaration.implicit_origins,
-            required: declaration.required.clone(),
-            variadic: declaration.variadic.clone(),
-            variadic_convention: declaration.variadic_convention,
-            kw_variadic: declaration.kw_variadic.clone(),
-            positional_only: declaration.positional_only,
-            keyword_only: FuncTy::keyword_only_start(
-                declaration.keyword_only,
-                declaration.param_types.len(),
-            ),
-            raises: declaration.raises,
-            error: declaration.error_ty.clone(),
-            conventions: declaration.param_conventions.clone(),
-            defaults: None,
+    ///
+    /// # Errors
+    ///
+    /// A declared type that does not import into `ctx`.
+    fn ty(self, ctx: &Context, declaration: &FunctionDeclaration) -> Result<AstType, String> {
+        let seam = Seam::new(ctx);
+        let optional = |ty: &Option<Ty>| ty.as_ref().map(|ty| seam.handle(ty)).transpose();
+        let types = SignatureTypes {
+            arguments: (declaration.param_types.iter())
+                .map(|ty| seam.handle(ty))
+                .collect::<Result<_, _>>()?,
+            collector: optional(&declaration.variadic)?,
+            keywords: optional(&declaration.kw_variadic)?,
+            error: optional(&declaration.error_ty)?,
+            result: Some(seam.handle(&declaration.ret_ty)?),
         };
-        if self.generic {
-            Ty::func_generator(GenericFuncTy {
-                decls: declaration.param_decls.clone(),
-                func,
-            })
-        } else {
-            Ty::func(func)
+        let spelled = SpelledContract {
+            arguments: SpelledArgument::list(
+                &declaration.param_names,
+                &declaration.param_conventions,
+                &declaration.required,
+                (declaration.positional_only, declaration.keyword_only),
+            ),
+            collector: declaration.variadic_convention,
+            raises: declaration.raises,
+            returns_reference: declaration.returns_reference,
+            origins: FnOriginMetadata {
+                implicit_origins: declaration.implicit_origins,
+                environment: PayloadEnvironment::Thin,
+            },
+        };
+        let func = AstType::function(ctx, &types, spelled);
+        if !self.generic {
+            return Ok(func);
         }
+        let declared = TableParams::new(ctx, declaration.param_decls.clone())?;
+        Ok(AstType(declared.list(ctx).over(ctx, func.0)))
     }
 }
 
@@ -2162,7 +2171,7 @@ mod tests {
         }
         functions.sort_by(|left, right| left.lowered_name.cmp(&right.lowered_name));
         let info = StructInfo {
-            params: table_params(ctx, Vec::new()).expect("an empty list"),
+            params: TableParams::empty(ctx),
             source_params: Vec::new(),
             module: String::new(),
             conforms: Vec::new(),

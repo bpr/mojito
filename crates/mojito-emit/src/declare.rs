@@ -192,7 +192,14 @@ pub fn declare_unit(
                 declarations.initializer_byref_result(&structure.declaration.name, false);
             declarations.functions.push(fieldwise_declaration(
                 seam,
-                (&structure.declaration.name, &structure.parameters),
+                (
+                    &structure.declaration.name,
+                    &or_record(
+                        structure.param_decls(seam),
+                        &format!("struct '{}'", structure.declaration.name),
+                        invariant_errors,
+                    ),
+                ),
                 &structure.fieldwise_parameters(),
                 byref_result,
                 invariant_errors,
@@ -203,7 +210,11 @@ pub fn declare_unit(
                 && declarations.initializer_byref_result(&structure.declaration.name, false);
             declarations.functions.push(synthesized_declaration(
                 &structure.declaration.name,
-                &structure.parameters,
+                &or_record(
+                    structure.param_decls(seam),
+                    &format!("struct '{}'", structure.declaration.name),
+                    invariant_errors,
+                ),
                 member,
                 byref_result,
             ));
@@ -248,12 +259,10 @@ impl<'a> UnitFrame<'a> {
             let declaration = structure(root)?;
             Some(SynthesizedStruct {
                 declaration,
-                parameters: checked
-                    .generic_parameters_at(&GenericSite::Struct {
-                        module: node.module.clone(),
-                        declaration: declaration.name.clone(),
-                    })
-                    .map_or_default(<[ParamDecl]>::to_vec),
+                parameters: checked.generic_parameters_at(&GenericSite::Struct {
+                    module: node.module.clone(),
+                    declaration: declaration.name.clone(),
+                }),
                 location: node.location().without_syntax(),
             })
         };
@@ -393,11 +402,20 @@ impl<P> StructMember<'_, P> {
 /// declaration, its compile-time parameters, and its location.
 pub struct SynthesizedStruct<'a> {
     pub declaration: &'a CheckedStruct,
-    pub parameters: Vec<ParamDecl>,
+    pub parameters: Option<AstType>,
     pub location: SourceSpan,
 }
 
 impl<'a> SynthesizedStruct<'a> {
+    /// The `ParamDecl`s of its compile-time parameters.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn param_decls(&self, seam: &Seam<'_>) -> Result<Vec<ParamDecl>, String> {
+        (self.parameters).map_or(Ok(Vec::new()), |list| seam.declared(list))
+    }
+
     /// Each field the check typed, with its type.
     pub fn fields(&self) -> Vec<(String, AstType)> {
         self.declaration
@@ -636,28 +654,53 @@ impl LiftedThunk {
 /// The binders in scope of a module `def` with `signature`: every binder
 /// but an origin, each origin's `mut=` binder among them, which its types
 /// and lifted expressions read.
-pub fn function_binders(signature: &CheckedSignature) -> EnclosingBinders {
-    EnclosingBinders::of(value_and_type_binders(&signature.parameters))
+///
+/// # Errors
+///
+/// Those of [`Seam::declared`].
+pub fn function_binders(
+    seam: &Seam<'_>,
+    signature: &CheckedSignature,
+) -> Result<EnclosingBinders, String> {
+    let declared = signature.param_decls(seam)?;
+    Ok(EnclosingBinders::of(value_and_type_binders(&declared)))
 }
 
 /// The binders in scope of a member with `signature` of the struct or
 /// trait whose binders are `owner_binders`: `Self`'s, then the member's
 /// own.
+///
+/// # Errors
+///
+/// Those of [`Seam::declared`].
 pub fn member_binders(
+    seam: &Seam<'_>,
     owner_binders: &[ParamDecl],
     signature: &CheckedSignature,
-) -> EnclosingBinders {
-    EnclosingBinders::of(
-        value_and_type_binders(owner_binders).chain(value_and_type_binders(&signature.parameters)),
-    )
+) -> Result<EnclosingBinders, String> {
+    let declared = signature.param_decls(seam)?;
+    Ok(EnclosingBinders::of(
+        value_and_type_binders(owner_binders).chain(value_and_type_binders(&declared)),
+    ))
 }
 
 /// The binders in scope of the requirement `method` of the trait
 /// `trait_name`: its trait's `_Self` (a default's `Self`) and the
 /// requirement's own.
-pub fn requirement_binders(trait_name: &str, method: &CheckedTraitMethod) -> EnclosingBinders {
-    EnclosingBinders::of(&[TraitDeclaration::self_binder(trait_name)])
-        .with(value_and_type_binders(&method.signature.parameters))
+///
+/// # Errors
+///
+/// Those of [`Seam::declared`].
+pub fn requirement_binders(
+    seam: &Seam<'_>,
+    trait_name: &str,
+    method: &CheckedTraitMethod,
+) -> Result<EnclosingBinders, String> {
+    let declared = method.signature.param_decls(seam)?;
+    Ok(
+        EnclosingBinders::of(&[TraitDeclaration::self_binder(trait_name)])
+            .with(value_and_type_binders(&declared)),
+    )
 }
 
 /// The declaration of the fieldwise `__init__` the compiler synthesizes
@@ -867,6 +910,32 @@ fn checked_or_record(
     })
 }
 
+/// The parameters `list` declares, the checked list of the declaration
+/// `description`; when no declaration holds one of them, an invariant error and
+/// none.
+fn params_or_record(
+    seam: &Seam<'_>,
+    list: Option<AstType>,
+    description: &str,
+    invariant_errors: &mut Vec<String>,
+) -> Vec<ParamDecl> {
+    let declared = list.map_or(Ok(Vec::new()), |list| seam.declared(list));
+    or_record(declared, description, invariant_errors)
+}
+
+/// What the parameters of the declaration `description` give, or the invariant
+/// error reading them met.
+fn or_record<T: Default>(
+    read: Result<T, String>,
+    description: &str,
+    invariant_errors: &mut Vec<String>,
+) -> T {
+    read.unwrap_or_else(|error| {
+        invariant_errors.push(format!("checked parameters of {description}: {error}"));
+        T::default()
+    })
+}
+
 /// The error type `effect` names for the declaration `description`, as the
 /// declaration holds it.
 fn error_or_record(
@@ -1053,7 +1122,13 @@ fn declare_function(
         body,
         ..
     } = def;
-    let binders = function_binders(signature);
+    let param_decls = params_or_record(
+        seam,
+        signature.parameters,
+        &format!("function '{name}'"),
+        invariant_errors,
+    );
+    let binders = EnclosingBinders::of(value_and_type_binders(&param_decls));
     let position = |p: &CheckedFnParam| {
         params
             .iter()
@@ -1136,7 +1211,7 @@ fn declare_function(
         kw_variadic_convention: kw_variadic_idx.and_then(|i| params[i].convention),
         positional_only: regular_marker_index(params, *positional_only),
         keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_idx),
-        param_decls: signature.parameters.clone(),
+        param_decls,
         has_receiver: false,
         receiver_convention: None,
         param_conventions: regular.iter().map(|p| p.convention).collect(),
@@ -1215,7 +1290,17 @@ fn declare_member<P: DeclaredParam>(
         invariant_errors,
     );
     let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
-    let mut param_decls = signature.parameters.clone();
+    let method_params = format!("method '{source_mangled}'");
+    let own = params_or_record(seam, signature.parameters, &method_params, invariant_errors);
+    let owner_binders = or_record(
+        owner.binders(seam, checked),
+        &method_params,
+        invariant_errors,
+    );
+    let binders = EnclosingBinders::of(
+        value_and_type_binders(&owner_binders).chain(value_and_type_binders(&own)),
+    );
+    let mut param_decls = own;
     if mojito_symbol::symbol::is_initializer_member(m.name) {
         // A constructor's compile-time interface is the struct's
         // parameter list, a copy or move constructor's too, as each is
@@ -1223,16 +1308,17 @@ fn declare_member<P: DeclaredParam>(
         // `Array[Int, 3](fill=7)` call supplies the struct arguments,
         // and the VM reifies the constructed value's `value_params` in
         // this declaration order.
-        let struct_decls = checked
-            .generic_parameters_at(&GenericSite::Struct {
+        let struct_decls = params_or_record(
+            seam,
+            checked.generic_parameters_at(&GenericSite::Struct {
                 module: owner.module().cloned(),
                 declaration: name.to_string(),
-            })
-            .map_or_default(<[ParamDecl]>::to_vec);
+            }),
+            &format!("struct '{name}'"),
+            invariant_errors,
+        );
         param_decls = struct_decls.into_iter().chain(param_decls).collect();
     }
-    let owner_binders = owner.binders(checked);
-    let binders = member_binders(&owner_binders, signature);
     let defaults = regular
         .iter()
         .map(|param| {
@@ -1370,7 +1456,11 @@ fn declare_requirement_defaults(
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let binders = requirement_binders(name, m);
+    let binders = or_record(
+        requirement_binders(seam, name, m),
+        &format!("requirement '{name}.{}'", m.name),
+        invariant_errors,
+    );
     let regular: Vec<(usize, &CheckedFnParam)> = m
         .params
         .iter()
@@ -1472,12 +1562,15 @@ fn struct_declaration(
                 )
             })
             .collect(),
-        param_decls: checked
-            .generic_parameters_at(&GenericSite::Struct {
+        param_decls: params_or_record(
+            seam,
+            checked.generic_parameters_at(&GenericSite::Struct {
                 module: s.module.clone(),
                 declaration: name.clone(),
-            })
-            .map_or_default(<[ParamDecl]>::to_vec),
+            }),
+            &format!("struct '{name}'"),
+            invariant_errors,
+        ),
         explicit_destructors: checked
             .struct_destructors()
             .get(name)

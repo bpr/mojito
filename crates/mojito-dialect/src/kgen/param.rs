@@ -37,7 +37,7 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_types::param_expr::{
     HoleKind, MetaTy, PackQuery, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef, ReflectQuery,
-    TypeNameForm,
+    TypeNameForm, UNBOUND_BINDER_PREFIX,
 };
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
@@ -61,6 +61,7 @@ pub mod operator;
 pub mod order;
 pub mod polynomial;
 pub mod proposition;
+pub mod renaming;
 pub mod scalar;
 pub mod string;
 pub mod struct_value;
@@ -174,6 +175,12 @@ impl PayloadBinder {
             slot: reference.id.slot as u64,
             name: reference.name.to_string(),
         }
+    }
+
+    /// Whether the binder names a parameter by its spelling alone, which no
+    /// declaration binds yet ([`ParamRef::unbound`]).
+    pub fn is_unbound(&self) -> bool {
+        self.owner.starts_with(UNBOUND_BINDER_PREFIX)
     }
 
     /// The binder by identity and name.

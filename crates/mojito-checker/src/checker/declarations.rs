@@ -10,6 +10,10 @@ use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::pog::{
+    CallableDefaultKey, CallableDefaultPayload, DeclExtra, OptionalBinder, OptionalNumber,
+    OptionalType, PogDefault, VariadicKind,
+};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::declared_application;
 use mojito_dialect::lit::origin::{
@@ -21,8 +25,8 @@ use mojito_dialect::lit::types::{
 };
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 use mojito_types::ct::FuncSymbolRef;
+use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::GenericFuncTy;
 use mojito_types::types::nominal_parts;
 use std::borrow::Cow;
 
@@ -615,16 +619,17 @@ fn marked_place(expr: &Expr) -> Option<&Expr> {
 /// The mutability the `mut=` argument among an `Origin` application's
 /// `args` spells: a literal's, or the binder it names, else one left to
 /// inference.
-fn origin_mut_argument(args: &[mojito_ast::ast::ParamArg]) -> OriginMutability {
+fn origin_mut_argument(args: &[mojito_ast::ast::ParamArg]) -> Mutability {
     use mojito_ast::ast::ParamArg;
-    match origin_mut_source(args) {
+    let spelled = match origin_mut_source(args) {
         Some(ParamArg::Value(expression)) => match &expression.kind {
-            ExprKind::Bool(fixed) => OriginMutability::Fixed(*fixed),
-            ExprKind::Identifier(binder) => OriginMutability::Binder(ParamRef::unbound(binder)),
-            _ => OriginMutability::Binder(ParamRef::unbound("_")),
+            ExprKind::Bool(fixed) => return Mutability::of(*fixed),
+            ExprKind::Identifier(binder) => binder,
+            _ => "_",
         },
-        _ => OriginMutability::Binder(ParamRef::unbound("_")),
-    }
+        _ => "_",
+    };
+    Mutability::param(ParamRef::unbound(spelled))
 }
 
 /// The `mut` argument an `Origin[...]` bracket `args` spells, by keyword
@@ -640,9 +645,11 @@ fn origin_mut_source(args: &[mojito_ast::ast::ParamArg]) -> Option<&mojito_ast::
 /// `OriginSet`), with the raw sibling binder its `_mlir_origin` argument
 /// names, if any, or the raw `!lit.origin<m>` attribute upstream's `Origin`
 /// holds as `_mlir_origin`.
-enum OriginBinderType {
-    Origin(OriginMutability, Option<OriginParamId>),
-    Lit(OriginMutability),
+struct OriginBinderType {
+    /// The `!lit.origin` or `!lit.origin_set` the binder takes a value of.
+    input: TypeHandle,
+    lit: bool,
+    mlir_origin: OptionalNumber,
 }
 
 /// Method/function signature classification and body checking moved from `checker.rs`.
@@ -650,7 +657,7 @@ impl Checker<'_> {
     pub(super) fn method_sig(
         &self,
         method: &Method,
-        decls: Vec<ParamDecl>,
+        declared: TableParams,
         all_types: &[Ty],
         availability: Vec<GenericConstraint>,
     ) -> Result<MethodSig, TypeError> {
@@ -668,14 +675,18 @@ impl Checker<'_> {
             receiver: method.self_origin.as_ref(),
             params: &method.params,
             result: method.ret_reference.as_ref(),
-            decls: &self.enclosing_param_decls,
+            decls: self.enclosing_params.decls(),
             struct_params: self.enclosing_struct_type_params.get(),
         };
         let default_solves = regular
             .iter()
             .map(|(index, p)| {
                 self.table_option(p.default.as_ref().and_then(|default| {
-                    self.signature_default_solve((&p.name, default), &all_types[*index], &decls)
+                    self.signature_default_solve(
+                        (&p.name, default),
+                        &all_types[*index],
+                        declared.decls(),
+                    )
                 }))
             })
             .collect::<Result<_, _>>()?;
@@ -697,7 +708,7 @@ impl Checker<'_> {
             &method.decorators,
             method.accesses.as_ref(),
             &super::origins::AccessSignature {
-                decls: &self.enclosing_param_decls,
+                decls: self.enclosing_params.decls(),
                 struct_params: self.enclosing_struct_type_params.get(),
                 receiver: receiver
                     .as_ref()
@@ -709,7 +720,7 @@ impl Checker<'_> {
         )?;
         let sig = MethodSig {
             availability,
-            declared: self.table_params(decls)?,
+            declared,
             has_self: method.has_self,
             arguments: self
                 .table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
@@ -905,7 +916,7 @@ impl Checker<'_> {
     /// ([`binder_owner`]/[`Self::method_binder_owner`]); a default may reference the
     /// value parameters declared before it.
     ///
-    /// This is the argument view of the list ([`ParamDecl::argument_binders`]):
+    /// This is the argument view of the list ([`Self::argument_params`]):
     /// a function, method, alias, or callable type's list leaves out its origin
     /// binders until its calls bind them in declared order. Each binder keeps
     /// the slot of its declared position ([`Self::classify_param_list`]).
@@ -913,20 +924,19 @@ impl Checker<'_> {
         &self,
         owner: &str,
         tps: &[mojito_ast::ast::TypeParam],
-    ) -> Result<Vec<ParamDecl>, TypeError> {
-        self.classify_param_list(owner, tps)
-            .map(|decls| ParamDecl::argument_decls(&decls))
+    ) -> Result<TableParams, TypeError> {
+        self.argument_params(&self.classify_param_list(owner, tps)?)
     }
 
     /// [`Self::classify_params`]'s whole list, in declared order: each
-    /// `Origin`/`OriginSet` parameter a [`ParamDecl::Origin`] and the `Bool`
+    /// `Origin`/`OriginSet` parameter an origin one and the `Bool`
     /// binding one's `mut=` an infer-only value binder, as upstream declares
     /// them. A `where` clause names only the argument binders.
     pub(super) fn classify_param_list(
         &self,
         owner: &str,
         tps: &[mojito_ast::ast::TypeParam],
-    ) -> Result<Vec<ParamDecl>, TypeError> {
+    ) -> Result<TableParams, TypeError> {
         self.classify_param_list_after(owner, tps, 0)
     }
 
@@ -939,20 +949,13 @@ impl Checker<'_> {
         owner: &str,
         tps: &[mojito_ast::ast::TypeParam],
         enclosing: usize,
-    ) -> Result<Vec<ParamDecl>, TypeError> {
+    ) -> Result<TableParams, TypeError> {
         self.push_empty_param_scope();
         let classified = self.classify_params_in_scope(owner, tps, enclosing);
         self.pop_param_scope();
-        classified.map(|decls| {
-            let arguments = ParamDecl::argument_decls(&decls);
-            decls
-                .iter()
-                .map(|decl| {
-                    let scope: &[ParamDecl] = if decl.is_origin() { &decls } else { &arguments };
-                    decl.bind_references(&[scope])
-                })
-                .collect()
-        })
+        let mut list = classified?;
+        list.bind_names(self.ctx).map_err(param_error)?;
+        self.listed(list)
     }
 
     fn classify_params_in_scope(
@@ -960,25 +963,31 @@ impl Checker<'_> {
         owner: &str,
         tps: &[mojito_ast::ast::TypeParam],
         enclosing: usize,
-    ) -> Result<Vec<ParamDecl>, TypeError> {
-        let mut decls = Vec::new();
+    ) -> Result<ParamList, TypeError> {
+        let mut list = ParamList::new(self.ctx);
         let mut seen = HashSet::new();
         // A binder is owned by the template and numbered by its classified
         // slot; every reference to it carries this identity.
         let binder_owner = binder_owner(owner);
-        let binder_id = |slot: usize| ParamId::new(&binder_owner, slot);
+        let binder = |slot: usize, name: &str| ParamRef {
+            id: ParamId::new(&binder_owner, slot),
+            name: name.into(),
+        };
         for (index, tp) in tps.iter().enumerate() {
             {
-                let types = self.table_scope(self.type_scope(&decls)?)?;
+                let earlier = list.params(self.ctx);
+                let types = self.table_scope(self.type_scope(&earlier))?;
+                let values = self.value_scope(&earlier)?;
+                let packs = self.pack_scope(&earlier)?;
                 // The list's own level is the innermost open one; a value or
                 // pack level past it is dead ([`Self::pop_param_scope`]).
                 let mut scopes = self.param_scopes.borrow_mut();
                 let level = scopes.types.len().saturating_sub(1);
                 if let Some(scope) = scopes.values.get_mut(level) {
-                    *scope = value_scope(&decls);
+                    *scope = values;
                 }
                 if let Some(scope) = scopes.packs.get_mut(level) {
-                    *scope = pack_scope(&decls);
+                    *scope = packs;
                 }
                 if let Some(scope) = scopes.types.last_mut() {
                     *scope = types;
@@ -992,27 +1001,28 @@ impl Checker<'_> {
                     .unsynthesized_list_error(owner, tps, index, enclosing)
                     .unwrap_or(error));
             }
+            let binder = binder(list.len(), &tp.name);
             // An origin binder is a value parameter whose type resolves to
             // `std.origin`'s `Origin`, as upstream resolves its annotation,
             // declared in place; the infer-only `Bool` binding a sibling
             // origin's `mut=` is an ordinary scalar value binder below.
             // Instances and calls infer both from places rather than binding
-            // them by position ([`ParamDecl::is_argument_binder`]).
-            let outer = self.classifying_param_decls.replace(decls.clone());
-            let origin = self.origin_binder_decl(tp, enclosing + index, binder_id(decls.len()));
-            self.classifying_param_decls.replace(outer);
+            // them by position ([`DeclaredParam::is_argument`]).
+            let outer = self.classifying_params.replace(list.clone());
+            let origin = self.origin_binder_decl(tp, enclosing + index, &binder);
+            self.classifying_params.replace(outer);
             if let Some(origin) = origin? {
-                decls.push(origin);
+                list.declare(origin);
                 continue;
             }
             if let Some(value_type) = &tp.value_type {
                 // The type reads the siblings classified so far: an origin
                 // binder's `mut=` decides a `Span[T, o]` slot in place.
-                let outer = self.classifying_param_decls.replace(decls.clone());
+                let outer = self.classifying_params.replace(list.clone());
                 let ty = self.ty_from_anno(value_type);
-                self.classifying_param_decls.replace(outer);
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty?)?;
-                self.push_value_param(&mut decls, decl);
+                self.classifying_params.replace(outer);
+                let value = self.value_param(tp, &binder, ty?)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // The removed `SIMDSize` width spelling (upstream hard removal,
@@ -1037,8 +1047,8 @@ impl Checker<'_> {
                         ty: only.to_string(),
                     });
                 }
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), vty)?;
-                self.push_value_param(&mut decls, decl);
+                let value = self.value_param(tp, &binder, vty)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // A lone bound naming a registered struct is a struct-typed
@@ -1047,8 +1057,8 @@ impl Checker<'_> {
                 && self.structs.contains_key(only)
             {
                 let ty = held(self.seam.applied(only, &[]))?;
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty)?;
-                self.push_value_param(&mut decls, decl);
+                let value = self.value_param(tp, &binder, ty)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // A lone bound naming an alias of a generator type (`G: Gen` over
@@ -1057,28 +1067,27 @@ impl Checker<'_> {
             if let Some(only) = tp.lone_bound()
                 && let Some(ty) = self.generator_type_alias(only)
             {
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty)?;
-                self.push_value_param(&mut decls, decl);
+                let value = self.value_param(tp, &binder, ty)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // A lone bound naming an earlier type binder of this list is a
             // value parameter of that type (`[T: AnyType, //, v: T]`): the
             // list is a telescope, each binder in scope for the ones after it.
             if let Some(only) = tp.lone_bound()
-                && let Some(binder) = sibling_type_binder(&decls, only)
-                && let Some(ty) = self.type_parameter(binder)?
+                && let Some(ty) = sibling_type(self.ctx, &list, only)
             {
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty)?;
-                self.push_value_param(&mut decls, decl);
+                let value = self.value_param(tp, &binder, ty)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // Any other lone annotation is resolved like any type expression,
             // as upstream's `emitExprType` resolves it: a trait makes a type
             // parameter, and a type (`Int16`, an alias of `Int`) a value
             // parameter of that type.
-            if let Some(ty) = self.value_binder_type(tp, &decls) {
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty)?;
-                self.push_value_param(&mut decls, decl);
+            if let Some(ty) = self.value_binder_type(tp, &list) {
+                let value = self.value_param(tp, &binder, ty)?;
+                self.declare_param(&mut list, value, None)?;
                 continue;
             }
             // A bound naming an earlier trait-valued binder (`T: Tr`, `T: Tr
@@ -1088,7 +1097,7 @@ impl Checker<'_> {
             // trait the binder receives.
             let trait_param = tp
                 .bound_names()
-                .find_map(|bound| self.trait_binder(&decls, bound));
+                .find_map(|bound| self.trait_binder(&list, bound));
             let mut trait_bounds = trait_param
                 .as_ref()
                 .map_or_default(|(_, declared)| declared.clone());
@@ -1115,51 +1124,46 @@ impl Checker<'_> {
                     }
                 }
             }
-            if let Some((binder, _)) = &trait_param {
+            if let Some((bound, _)) = &trait_param {
                 self.trait_bounded_binders
                     .borrow_mut()
-                    .insert(binder_id(decls.len()), binder.clone());
+                    .insert(binder.id.clone(), bound.clone());
             }
             // A type pack's `TypeList` lists the trait-valued binder
             // bounding it (`*Ts: Tr`), else the trait its bounds compose.
-            let trait_value = trait_param
+            let bound = trait_param
                 .as_ref()
-                .and_then(|(binder, _)| value_scope(&decls).remove(&*binder.name))
-                .map_or_else(
-                    || TyArg::pack_trait(self.canonical_trait_set(&trait_bounds)),
-                    TyArg::expr,
-                );
-            let decl = ParamDecl::Type {
-                id: binder_id(decls.len()),
-                name: tp.name.clone(),
-                bounds: trait_bounds,
-                trait_param: trait_param.map(|(binder, _)| binder),
-                callable_bound: None,
-                // A callable RHS is initially represented by this temporary
-                // type declaration, but its default is a function value rather
-                // than a type. Compile it only after the callable contract has
-                // been lowered below.
-                default: if tp.callable_bound.is_some() {
-                    None
-                } else {
-                    tp.default
-                        .as_ref()
-                        .map(|value| {
-                            self.type_default_from_expr(value)
-                                .and_then(|ty| self.held_type(ty))
-                        })
-                        .transpose()?
-                },
-                infer_only: tp.infer_only,
-                keyword_only: tp.keyword_only,
-                variadic: tp.name.starts_with('*'),
-                constraints: Vec::new(),
+                .and_then(|(bound, _)| list.params(self.ctx).named(&bound.name).copied())
+                .map(|bound| PayloadTyArg::Val(bound.read(self.ctx)));
+            let trait_value = match bound {
+                Some(bound) => bound,
+                None => self.pack_trait(self.canonical_trait_set(&trait_bounds))?,
             };
-            // A callable pack is declared once its contract is lowered.
+            let mut declared =
+                Parameter::of_type(self.ctx, &binder, trait_bounds).passed(passing(tp));
+            if let Some((bound, _)) = &trait_param
+                && let DeclExtra::Type { trait_param, .. } = &mut declared.decl
+            {
+                *trait_param = OptionalBinder::Some(PayloadBinder::from_ref(bound));
+            }
+            // A callable RHS is initially represented by this temporary type
+            // declaration, but its default is a function value rather than a
+            // type. Compile it only after the callable contract has been
+            // lowered below.
+            if tp.callable_bound.is_none()
+                && let Some(value) = &tp.default
+            {
+                let default = self.type_default_from_expr(value)?;
+                declared.pog.default = PogDefault::Type(default.0);
+            }
+            if tp.name.starts_with('*') {
+                declared.pog.variadic = VariadicKind::PackVararg;
+            }
+            // A callable pack is placed once its contract is lowered.
             if tp.callable_bound.is_some() {
-                decls.push(decl);
+                list.declare(declared);
             } else {
-                self.push_param(&mut decls, decl, &trait_value);
+                self.declare_param(&mut list, declared, Some(&trait_value))?;
             }
         }
 
@@ -1167,7 +1171,7 @@ impl Checker<'_> {
         // (`F: def(T) -> T`), so lower them only after the complete preliminary
         // parameter scope exists. An explicit `thin` spelling is instead a
         // compile-time callable-value parameter in current Mojo.
-        self.push_param_scope(&decls)?;
+        self.push_declared_scope(&list.params(self.ctx))?;
         let result = (|| {
             for source in tps {
                 let Some(callable) = &source.callable_bound else {
@@ -1183,77 +1187,63 @@ impl Checker<'_> {
                     callable,
                     tps,
                 )?;
-                let Some(index) = decls.iter().position(|decl| decl.name() == source.name) else {
+                let generator = list.generator();
+                let Some(index) =
+                    (generator.params.pogs.iter()).position(|pog| pog.name == source.name)
+                else {
                     return Err(TypeError::InvariantViolation(format!(
                         "callable constraint parameter '{}' was not classified",
                         source.name
                     )));
                 };
-                let ParamDecl::Type {
-                    constraints,
-                    infer_only,
-                    variadic,
-                    ..
-                } = &decls[index]
-                else {
+                let mut declared = Parameter {
+                    input: generator.inputs[index],
+                    pog: generator.params.pogs[index].clone(),
+                    decl: generator.decls[index].clone(),
+                };
+                let DeclExtra::Type { callable_bound, .. } = &mut declared.decl else {
                     return Err(TypeError::InvariantViolation(
                         "callable constraint was classified as a value parameter".to_string(),
                     ));
                 };
-                let constraints = constraints.clone();
-                let infer_only = *infer_only;
-                let variadic = *variadic;
                 if callable.thin {
-                    let callable_default = source
-                        .default
-                        .as_ref()
-                        .map(|default| {
-                            self.compile_callable_default(default, checked, &decls[..index])
-                        })
-                        .transpose()?;
-                    let decl = ParamDecl::Value {
-                        id: binder_id(index),
-                        name: source.name.clone(),
-                        ty: self.held_type(checked)?,
-                        default: None,
-                        callable_default,
-                        infer_only,
-                        keyword_only: source.keyword_only,
-                        variadic,
-                        constraints,
-                    };
-                    if variadic {
-                        decls.remove(index);
-                        let moved = ParamDecl::insert_value_pack(&mut decls, index, decl);
-                        self.move_trait_bounded_binders(moved);
-                    } else {
-                        decls[index] = decl;
+                    let mut value = Parameter::of_value(&binder(index, &source.name), checked.0)
+                        .passed(declared.pog.passing);
+                    if let Some(default) = &source.default {
+                        let earlier = list.params(self.ctx);
+                        let default = self.compile_callable_default(
+                            default,
+                            checked,
+                            &earlier.params()[..index],
+                        )?;
+                        value.pog.default = PogDefault::Callable(default);
                     }
-                } else {
-                    let ParamDecl::Type {
-                        callable_bound,
-                        bounds,
-                        ..
-                    } = &mut decls[index]
-                    else {
-                        unreachable!("callable type parameter changed classification")
-                    };
-                    *callable_bound = Some(self.held_type(checked)?);
-                    let trait_value = TyArg::pack_trait(self.canonical_trait_set(bounds));
-                    if variadic {
-                        if index + 1 != decls.len() {
-                            return Err(TypeError::Unsupported(format!(
-                                "a callable type pack '{}' before another parameter",
-                                source.name
-                            )));
-                        }
-                        if let Some(decl) = decls.pop() {
-                            self.push_param(&mut decls, decl, &trait_value);
-                        }
+                    if declared.pog.variadic != VariadicKind::NotVararg {
+                        value.pog.variadic = VariadicKind::PosVararg;
                     }
+                    list.redeclare(index, value);
+                    self.place_pack(&mut list, index, None)?;
+                    continue;
+                }
+                *callable_bound = OptionalType::Some(checked.0);
+                let variadic = declared.pog.variadic != VariadicKind::NotVararg;
+                let bounds = declared.input;
+                list.redeclare(index, declared);
+                if variadic {
+                    if index + 1 != list.len() {
+                        return Err(TypeError::Unsupported(format!(
+                            "a callable type pack '{}' before another parameter",
+                            source.name
+                        )));
+                    }
+                    let bounds = AstType(bounds)
+                        .dyn_cast::<TraitType>(self.ctx)
+                        .map_or_default(|bounds| bounds.0.clone());
+                    let trait_value = self.pack_trait(self.canonical_trait_set(&bounds))?;
+                    self.place_pack(&mut list, index, Some(&trait_value))?;
                 }
             }
-            Ok(decls)
+            Ok(list)
         })();
         self.pop_param_scope();
         result
@@ -1342,7 +1332,7 @@ impl Checker<'_> {
     fn value_binder_type(
         &self,
         tp: &mojito_ast::ast::TypeParam,
-        earlier: &[ParamDecl],
+        earlier: &ParamList,
     ) -> Option<AstType> {
         let only = tp.lone_bound()?;
         if self.check_trait_name(only).is_ok()
@@ -1357,7 +1347,7 @@ impl Checker<'_> {
     }
 
     /// The origin binder `tp`, numbered `index` (its slot in its source
-    /// list, past any enclosing binders), declares at the identity `id`: a
+    /// list, past any enclosing binders), declares as `binder`: a
     /// binder whose annotation resolves to `std.origin`'s `Origin` (`o:
     /// Origin[mut=m]`, `o: ImmOrigin`, `o: O[True]`), with the mutability
     /// its `mut` argument fixes or names, or an `OriginSet` one. `None` for
@@ -1369,21 +1359,16 @@ impl Checker<'_> {
         &self,
         tp: &mojito_ast::ast::TypeParam,
         index: usize,
-        id: ParamId,
-    ) -> Result<Option<ParamDecl>, TypeError> {
+        binder: &ParamRef,
+    ) -> Result<Option<Parameter>, TypeError> {
         if tp.callable_bound.is_some() || tp.name.starts_with('*') {
             return Ok(None);
         }
-        let mutability = match tp.lone_bound() {
-            Some(only) if self.check_trait_name(only).is_ok() => {
-                return Ok(None);
-            }
-            _ => {
-                let Some(binder) = self.origin_annotation_mutability(tp)? else {
-                    return Ok(None);
-                };
-                binder
-            }
+        if (tp.lone_bound()).is_some_and(|only| self.check_trait_name(only).is_ok()) {
+            return Ok(None);
+        }
+        let Some(declared) = self.origin_annotation_type(tp)? else {
+            return Ok(None);
         };
         // An origin binder holds no default to bind it where a call infers
         // none (`o: ImmOrigin = ImmAnyOrigin`), as upstream's does.
@@ -1393,20 +1378,16 @@ impl Checker<'_> {
                 tp.name
             )));
         }
-        let (mutability, lit, mlir_origin) = match mutability {
-            OriginBinderType::Origin(mutability, mlir_origin) => (mutability, false, mlir_origin),
-            OriginBinderType::Lit(mutability) => (mutability, true, None),
-        };
-        Ok(Some(ParamDecl::Origin {
-            id,
-            name: tp.name.clone(),
-            origin: OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
-            mutability,
-            infer_only: tp.infer_only,
-            keyword_only: tp.keyword_only,
-            lit,
-            mlir_origin,
-        }))
+        let number = u32::try_from(index).unwrap_or(u32::MAX);
+        let mut origin = Parameter::of_origin(binder, declared.input, number).passed(passing(tp));
+        if let DeclExtra::Origin {
+            lit, mlir_origin, ..
+        } = &mut origin.decl
+        {
+            *lit = declared.lit;
+            *mlir_origin = declared.mlir_origin;
+        }
+        Ok(Some(origin))
     }
 
     /// The origin binder type `annotation` resolves to: the library
@@ -1418,48 +1399,17 @@ impl Checker<'_> {
     /// (`_mlir_origin: _LitOriginTypeOfMut[mut]`); `None` when it
     /// resolves to another type or to none. A `mut` argument of another
     /// type than `Bool` is the binding's type mismatch.
-    fn origin_annotation_mutability(
+    fn origin_annotation_type(
         &self,
         tp: &mojito_ast::ast::TypeParam,
     ) -> Result<Option<OriginBinderType>, TypeError> {
         let Some(resolved) = self.binder_annotation_type(tp) else {
             return Ok(None);
         };
-        let (mutability, mlir_origin) = match resolved {
-            Ok(ty) => {
-                let ctx = self.ctx;
-                if ty.isa::<OriginSetType>(ctx) {
-                    return Ok(Some(OriginBinderType::Origin(OriginMutability::Set, None)));
-                }
-                if let Some(raw) = ty.dyn_cast::<OriginType>(ctx) {
-                    let mutability = match raw.0 {
-                        OriginMutSlot::Known(fixed) => Some(OriginMutability::Fixed(fixed)),
-                        OriginMutSlot::Expr(read) => read_binder(ctx, read).map(|binder| {
-                            OriginMutability::Binder(ParamRef::unbound(&binder.name))
-                        }),
-                    };
-                    return Ok(mutability.map(OriginBinderType::Lit));
-                }
-                let Some(applied) = ty
-                    .dyn_cast::<StructType>(ctx)
-                    .filter(|applied| self.is_library_origin(&applied.symbol))
-                else {
-                    return Ok(None);
-                };
-                let argument = |name: &str| applied.args.get(self.origin_struct_slot(name)?);
-                let mlir_origin = argument("_mlir_origin").and_then(|argument| match argument {
-                    PayloadTyArg::Origin { origin, .. } => match origin.get(ctx) {
-                        OriginPayload::Binder(raw) => Some(OriginParamId(*raw)),
-                        _ => None,
-                    },
-                    _ => None,
-                });
-                let mutability = argument("mut")
-                    .map(|argument| held(self.seam.arguments(std::slice::from_ref(argument))))
-                    .transpose()?
-                    .and_then(|mut argument| argument.pop());
-                (mutability, mlir_origin)
-            }
+        let ctx = self.ctx;
+        let origin = |slot: OriginMutSlot| OriginType::get(ctx, slot).into();
+        let ty = match resolved {
+            Ok(ty) => ty,
             Err(error) => {
                 let Some(args) = self.origin_application(tp) else {
                     return Ok(None);
@@ -1478,36 +1428,68 @@ impl Checker<'_> {
                 if !only_mut || matches!(error, TypeError::TypeMismatch { .. }) {
                     return Err(error);
                 }
-                return Ok(Some(OriginBinderType::Origin(
-                    origin_mut_argument(&args),
-                    None,
-                )));
+                let slot = held(self.seam.mutability_slot(&origin_mut_argument(&args)))?;
+                return Ok(Some(OriginBinderType {
+                    input: origin(slot),
+                    lit: false,
+                    mlir_origin: OptionalNumber::Absent,
+                }));
             }
         };
-        let fixed = mutability.as_ref().and_then(TyArg::as_bool);
-        let read = mutability
-            .as_ref()
-            .and_then(TyArg::as_residual)
-            .and_then(ParamExpr::as_decl_ref);
-        let mutability = match (fixed, read) {
-            (Some(fixed), _) => OriginMutability::Fixed(fixed),
-            (None, Some(binder)) => {
-                // A sibling binder is named by its spelling while its list is
-                // classified; an enclosing struct's binder keeps its identity.
-                let enclosing = self
-                    .self_struct_params()
-                    .is_some_and(|params| params.iter().any(|decl| *decl.id() == binder.id));
-                OriginMutability::Binder(if enclosing {
-                    binder.clone()
-                } else {
-                    ParamRef::unbound(&binder.name)
-                })
-            }
-            // A mutability left to inference, spelled as upstream spells an
-            // unbound parameter.
-            _ => OriginMutability::Binder(ParamRef::unbound("_")),
+        if ty.isa::<OriginSetType>(ctx) {
+            return Ok(Some(OriginBinderType {
+                input: ty.0,
+                lit: false,
+                mlir_origin: OptionalNumber::Absent,
+            }));
+        }
+        if let Some(raw) = ty.dyn_cast::<OriginType>(ctx) {
+            let slot = match &raw.0 {
+                OriginMutSlot::Known(fixed) => OriginMutSlot::Known(*fixed),
+                read @ OriginMutSlot::Expr(_) => match self.mutability_binder(read) {
+                    Some(binder) => self.binder_mutability(binder)?,
+                    None => return Ok(None),
+                },
+            };
+            return Ok(Some(OriginBinderType {
+                input: origin(slot),
+                lit: true,
+                mlir_origin: OptionalNumber::Absent,
+            }));
+        }
+        let Some(applied) = ty
+            .dyn_cast::<StructType>(ctx)
+            .filter(|applied| self.is_library_origin(&applied.symbol))
+        else {
+            return Ok(None);
         };
-        Ok(Some(OriginBinderType::Origin(mutability, mlir_origin)))
+        let argument = |name: &str| applied.args.get(self.origin_struct_slot(name)?);
+        let mlir_origin = match argument("_mlir_origin") {
+            Some(PayloadTyArg::Origin { origin, .. }) => match origin.get(ctx) {
+                OriginPayload::Binder(raw) => OptionalNumber::Some(*raw),
+                _ => OptionalNumber::Absent,
+            },
+            _ => OptionalNumber::Absent,
+        };
+        // A sibling the list declares ahead of the binder is the one its
+        // scope names. A mutability left to inference is spelled as upstream
+        // spells an unbound parameter.
+        let slot = match argument("mut") {
+            Some(PayloadTyArg::Val(read)) => OriginMutSlot::of_argument(ctx, *read),
+            _ => None,
+        };
+        let slot = match slot {
+            Some(OriginMutSlot::Known(fixed)) => OriginMutSlot::Known(fixed),
+            decided => {
+                let binder = decided.and_then(|slot| self.mutability_binder(&slot));
+                self.binder_mutability(binder.unwrap_or_else(|| ParamRef::unbound("_")))?
+            }
+        };
+        Ok(Some(OriginBinderType {
+            input: origin(slot),
+            lit: false,
+            mlir_origin,
+        }))
     }
 
     /// The type a binder's annotation denotes: its value type, else its
@@ -1570,46 +1552,32 @@ impl Checker<'_> {
     /// enclosing declaration's binder in scope, as a generator type's own
     /// binder is bounded by the signature's (`F: type_of(AnyType), G:
     /// __generator_type[From: F] AnyType`).
-    fn trait_binder(&self, earlier: &[ParamDecl], name: &str) -> Option<(ParamRef, Vec<String>)> {
-        self.sibling_trait_binder(earlier, name).or_else(|| {
-            if earlier.iter().any(|decl| decl.name() == name) {
-                return None;
-            }
-            let parameter = self.trait_valued_binder(name)?;
-            let bound = self.value_type(&parameter)?.metatype_traits(self.ctx)?;
-            Some((parameter.as_decl_ref()?.clone(), bound))
-        })
+    fn trait_binder(&self, earlier: &ParamList, name: &str) -> Option<(ParamRef, Vec<String>)> {
+        let earlier = earlier.params(self.ctx);
+        // A list classified so far decides the name it declares.
+        if let Some(sibling) = (earlier.params().iter()).find(|param| param.pog.name == name) {
+            let value = matches!(sibling.decl, DeclExtra::Value { .. }) && !sibling.is_variadic();
+            let bound = value
+                .then(|| AstType(sibling.input).metatype_traits(self.ctx))
+                .flatten()?;
+            return Some((sibling.reference(), bound));
+        }
+        let parameter = self.trait_valued_binder(name)?;
+        let bound = self.value_type(&parameter)?.metatype_traits(self.ctx)?;
+        Some((parameter.as_decl_ref()?.clone(), bound))
     }
 
-    /// The earlier trait-valued binder `name` names in a list being classified
-    /// (`Tr: type_of(Copyable)`), with its declared trait set.
-    fn sibling_trait_binder(
-        &self,
-        decls: &[ParamDecl],
-        name: &str,
-    ) -> Option<(ParamRef, Vec<String>)> {
-        decls.iter().find_map(|decl| match decl {
-            ParamDecl::Value {
-                ty,
-                variadic: false,
-                ..
-            } if decl.name() == name => {
-                let bound = self.asked(ty).metatype_traits(self.ctx)?;
-                Some((decl.binder(), bound))
-            }
-            _ => None,
-        })
-    }
-
-    /// The value declaration `tp` classifies to once its type is `ty`.
-    fn value_param_decl(
+    /// The value parameter `tp` classifies to once its type is `ty`.
+    fn value_param(
         &self,
         tp: &mojito_ast::ast::TypeParam,
-        id: ParamId,
+        binder: &ParamRef,
         ty: AstType,
-    ) -> Result<ParamDecl, TypeError> {
+    ) -> Result<Parameter, TypeError> {
         let default = match (&tp.default, ty.metatype_traits(self.ctx)) {
-            (Some(expr), Some(bound)) => Some(self.trait_param_default(tp, &id, &bound, expr)?),
+            (Some(expr), Some(bound)) => {
+                Some(self.trait_param_default(tp, &binder.id, &bound, expr)?)
+            }
             // A default that calls a function or constructs a struct
             // (`e: Extent = Extent(2, 3)`) is that application, and one a
             // struct's `@implicit` constructor converts (`w: W = 3`) is
@@ -1639,45 +1607,55 @@ impl Checker<'_> {
                 })
                 .transpose()?,
         };
-        Ok(ParamDecl::Value {
-            id,
-            name: tp.name.clone(),
-            ty: self.held_type(ty)?,
-            default,
-            callable_default: None,
-            infer_only: tp.infer_only,
-            keyword_only: tp.keyword_only,
-            variadic: tp.name.starts_with('*'),
-            constraints: Vec::new(),
-        })
+        let mut value = Parameter::of_value(binder, ty.0).passed(passing(tp));
+        if let Some(default) = &default {
+            value.pog.default = PogDefault::Value(held(self.seam.key(default))?);
+        }
+        if tp.name.starts_with('*') {
+            value.pog.variadic = VariadicKind::PosVararg;
+        }
+        Ok(value)
     }
 
-    /// Declare the value binder `decl` after `decls`: a pack (`*vs: T`) as
-    /// its implicit list binder and its visible `ParameterList` binder
-    /// ([`ParamDecl::push_value_pack`]).
-    fn push_value_param(&self, decls: &mut Vec<ParamDecl>, decl: ParamDecl) {
-        let unbounded = TyArg::pack_trait(Vec::new());
-        self.push_param(decls, decl, &unbounded);
+    /// Declare `parameter` after those of `list`, a pack as
+    /// [`Self::place_pack`] does.
+    fn declare_param(
+        &self,
+        list: &mut ParamList,
+        parameter: Parameter,
+        trait_value: Option<&PayloadTyArg>,
+    ) -> Result<(), TypeError> {
+        list.declare(parameter);
+        self.place_pack(list, list.len() - 1, trait_value)
     }
 
-    /// Declare the binder `decl` after `decls`: a value pack (`*vs: T`) as
-    /// its implicit list binder and its visible `ParameterList` binder
-    /// ([`ParamDecl::push_value_pack`]), a type pack (`*Ts: Tr`) as its
-    /// implicit list binder and its visible `TypeList` binder over
-    /// `trait_value` ([`ParamDecl::push_type_pack`]), each binder it moves
-    /// up a slot moved in the trait-bounded binders too.
-    fn push_param(&self, decls: &mut Vec<ParamDecl>, decl: ParamDecl, trait_value: &TyArg) {
-        let moved = match decl {
-            ParamDecl::Value { variadic: true, .. } => ParamDecl::push_value_pack(decls, decl),
-            ParamDecl::Type { variadic: true, .. } => {
-                ParamDecl::push_type_pack(decls, decl, trait_value)
-            }
-            decl => {
-                decls.push(decl);
-                return;
-            }
+    /// Declare the pack at `at` of `list` as its implicit list and its visible
+    /// parameter ([`ParamList::place_pack`]), each parameter it moves up a slot
+    /// moved in the trait-bounded binders too. `trait_value` is a type pack's
+    /// bound.
+    fn place_pack(
+        &self,
+        list: &mut ParamList,
+        at: usize,
+        trait_value: Option<&PayloadTyArg>,
+    ) -> Result<(), TypeError> {
+        let unbounded;
+        let trait_value = if let Some(bound) = trait_value {
+            bound
+        } else {
+            unbounded = self.pack_trait(Vec::new())?;
+            &unbounded
         };
+        let moved = list
+            .place_pack(self.ctx, at, trait_value)
+            .map_err(param_error)?;
         self.move_trait_bounded_binders(moved);
+        Ok(())
+    }
+
+    /// The trait `traits` compose, as a type pack's `TypeList` lists it.
+    fn pack_trait(&self, traits: Vec<String>) -> Result<PayloadTyArg, TypeError> {
+        held(self.seam.argument(&TyArg::pack_trait(traits)))
     }
 
     /// Whether `ty` itself names one of the origin binders `among`: a pointer
@@ -1753,10 +1731,8 @@ impl Checker<'_> {
     /// under `owner`, which names this contract alone, so the anonymous scope
     /// is nested inside the surrounding declaration's and a signature may
     /// still depend on an outer type; the finished type holds them as its
-    /// signature slots ([`GenericFuncTy::contract`]). Its
-    /// `GenericFuncTy::decls` is the whole declared list, origin binders in
-    /// place, as a named def's is; with only origin binders it stays a
-    /// non-generic `Func`.
+    /// signature slots ([`ParamList::closed_over`]). It declares the whole
+    /// list, origin binders in place, as a named def's does.
     pub(super) fn lower_anonymous_callable_type(
         &self,
         owner: &str,
@@ -1765,50 +1741,35 @@ impl Checker<'_> {
     ) -> Result<AstType, TypeError> {
         let type_params = &callable.type_params;
         let where_clauses = &callable.where_clauses;
-        let mut decls = self.classify_param_list(owner, type_params)?;
+        let params = self.classify_param_list(owner, type_params)?;
+        let arguments = self.argument_params(&params)?;
         // A trailing `where` clause constrains the contract's own `def[...]`
         // parameters; with none declared there is nothing to constrain.
-        if !where_clauses.is_empty() && ParamDecl::argument_binders(&decls).next().is_none() {
+        if !where_clauses.is_empty() && arguments.is_empty() {
             return Err(TypeError::Unsupported(
                 "a function-type 'where' clause requires a def[...] parameter list".to_string(),
             ));
         }
-        self.push_param_scope(&ParamDecl::argument_view(&decls))?;
+        self.push_param_scope(&arguments)?;
         // Own declarations come first so any own Origin/OriginSet indexes
         // have the same source-relative positions they do on a named generic
         // def. The appended outer origin binders, numbered past them, are
         // only a lookup context.
-        let context: Vec<ParamDecl> = decls
-            .iter()
-            .cloned()
-            .chain((0..outer_type_params.len()).filter_map(|index| {
-                let mut decl = self.origin_binder_at(outer_type_params, index)?;
-                if let ParamDecl::Origin {
-                    origin,
-                    mlir_origin,
-                    ..
-                } = &mut decl
-                {
-                    let shifted = |slot: u32| {
-                        OriginParamId(
-                            u32::try_from(type_params.len())
-                                .ok()
-                                .and_then(|own| own.checked_add(slot))
-                                .unwrap_or(u32::MAX),
-                        )
-                    };
-                    *origin = shifted(u32::try_from(index).unwrap_or(u32::MAX));
-                    if let Some(raw) = mlir_origin {
-                        *raw = shifted(raw.0);
-                    }
-                }
-                Some(decl)
-            }))
-            .collect();
+        let mut outer = ParamList::new(self.ctx);
+        for index in 0..outer_type_params.len() {
+            if let Some(origin) = self.origin_binder_at(outer_type_params, index) {
+                outer.declare(origin);
+            }
+        }
+        outer.number_origins_past(type_params.len());
+        let mut list = params.list(self.ctx);
+        let mut context = list.clone();
+        context.extend(outer.generator());
+        let context = self.listed(context)?;
         self.callable_type_params
             .borrow_mut()
             .push(type_params.clone());
-        let checked = self.function_signature_type(callable, &context);
+        let checked = self.function_signature_type(callable, context.decls());
         self.callable_type_params.borrow_mut().pop();
         // Compile the clauses inside the pushed scope so the contract's own
         // binders resolve, exactly like a named def's trailing clauses.
@@ -1824,31 +1785,27 @@ impl Checker<'_> {
         self.pop_param_scope();
         let checked = checked?;
         for constraint in compiled? {
-            ParamDecl::clause_constraints(&mut decls)
-                .ok_or_else(|| {
-                    TypeError::Unsupported(
-                        "a function-type 'where' clause requires a def[...] parameter list"
-                            .to_string(),
-                    )
-                })?
-                .push(constraint);
+            let clause = held(self.seam.clause(&constraint))?;
+            if !list.declare_clause(self.ctx, clause) {
+                return Err(TypeError::Unsupported(
+                    "a function-type 'where' clause requires a def[...] parameter list".to_string(),
+                ));
+            }
         }
 
         // Any declared list makes the type a generator over it, as
         // upstream's is, origin binders alone included.
-        if decls.is_empty() {
+        if list.is_empty() {
             return Ok(checked);
         }
-        let checked = self.held_type(checked)?;
-        let Some(func) = checked.as_func() else {
+        if !checked.isa::<FuncType>(self.ctx) {
             return Err(TypeError::InvariantViolation(
                 "anonymous callable signature did not lower to a function type".to_string(),
             ));
-        };
+        }
         // The list closes: the type names its binders by slot, as upstream's
         // signature does, and no declaration's.
-        let contract = GenericFuncTy::contract(&decls, func).map_err(param_error)?;
-        self.type_handle(&Ty::func_generator(contract))
+        Ok(AstType(list.closed_over(self.ctx, checked.0)))
     }
 
     pub(super) fn type_default_from_expr(&self, value: &Expr) -> Result<AstType, TypeError> {
@@ -1878,8 +1835,14 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         expected: AstType,
-        earlier: &[ParamDecl],
-    ) -> Result<CallableDefault, TypeError> {
+        earlier: &[mojito_dialect::kgen::declared_params::DeclaredParam<'_>],
+    ) -> Result<CallableDefaultKey, TypeError> {
+        let made = |default| Uniqued::new(self.ctx, default);
+        let sibling = |name: &str| {
+            (earlier.iter())
+                .find(|param| param.pog.name == name)
+                .filter(|param| matches!(param.decl, DeclExtra::Value { .. }))
+        };
         if let ExprKind::IfExpr {
             cond,
             then_branch,
@@ -1888,11 +1851,8 @@ impl Checker<'_> {
         {
             let condition = self.compile_dependent_ct_expr(cond)?;
             if let ExprKind::Identifier(name) = &cond.kind {
-                let is_bool_parameter = earlier.iter().any(|declaration| {
-                    matches!(declaration,
-                        ParamDecl::Value { name: parameter, ty, .. }
-                            if parameter == name && ty.is_bool())
-                });
+                let is_bool_parameter =
+                    sibling(name).is_some_and(|param| AstType(param.input).is_bool(self.ctx));
                 if !is_bool_parameter && !self.comptimes.contains_key(name) {
                     return Err(TypeError::TypeMismatch {
                         expected: Ty::bool().to_string(),
@@ -1901,34 +1861,27 @@ impl Checker<'_> {
                     });
                 }
             }
-            return Ok(CallableDefault::If {
-                condition,
-                then_value: Box::new(self.compile_callable_default(
-                    then_branch,
-                    expected,
-                    earlier,
-                )?),
-                else_value: Box::new(self.compile_callable_default(
-                    else_branch,
-                    expected,
-                    earlier,
-                )?),
-            });
+            return Ok(made(CallableDefaultPayload::If {
+                condition: held(self.seam.key(&condition))?,
+                then_value: self.compile_callable_default(then_branch, expected, earlier)?,
+                else_value: self.compile_callable_default(else_branch, expected, earlier)?,
+            }));
         }
 
         if let ExprKind::Identifier(name) = &expression.kind
-            && let Some(ParamDecl::Value { ty, .. }) = earlier
-                .iter()
-                .find(|declaration| declaration.name() == name)
+            && let Some(param) = sibling(name)
         {
-            if !self.value_coerces(self.asked(ty), expected) {
+            let ty = AstType(param.input);
+            if !self.value_coerces(ty, expected) {
                 return Err(TypeError::TypeMismatch {
                     expected: self.spelled_type(expected),
-                    found: ty.to_string(),
+                    found: self.held_type(ty)?.to_string(),
                     context: format!("default for callable parameter '{name}'"),
                 });
             }
-            return Ok(CallableDefault::Parameter(ParamRef::unbound(name)));
+            return Ok(made(CallableDefaultPayload::Parameter(
+                PayloadBinder::from_ref(&param.reference()),
+            )));
         }
 
         let Some(name) = (match &expression.kind {
@@ -1960,7 +1913,10 @@ impl Checker<'_> {
                 context: "callable parameter default".to_string(),
             });
         }
-        Ok(CallableDefault::Symbol(symbol))
+        Ok(made(CallableDefaultPayload::Symbol {
+            symbol: symbol.symbol.as_str().to_string(),
+            arguments: self.argument_handles(&symbol.arguments)?,
+        }))
     }
 
     /// The type and symbol of the function `expression` names as a value at
@@ -2252,16 +2208,16 @@ impl Checker<'_> {
             &m.type_params,
             self.enclosing_type_params.len(),
         )?;
-        let decls = ParamDecl::argument_decls(&declared);
+        let decls = ParamDecl::argument_decls(declared.decls());
         let saved_site = self
             .method_site
             .replace((module.cloned(), declaration.to_string()));
         self.push_param_scope(&declared)?;
         let saved = self.enclosing_type_params.clone();
-        let saved_decls = self.enclosing_param_decls.clone();
+        let saved_params = self.enclosing_params.clone();
         let saved_struct_count = self.enclosing_struct_type_params.replace(saved.len());
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_param_decls.extend(enclosed);
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &enclosed)?;
         let availability = &signature.availability;
         let mut assumptions = self.method_where_assumptions(m, availability);
         assumptions.extend(self.method_propositions(availability, &decls));
@@ -2313,7 +2269,7 @@ impl Checker<'_> {
         })();
         self.pop_assumptions();
         self.enclosing_type_params = saved;
-        self.enclosing_param_decls = saved_decls;
+        self.enclosing_params = saved_params;
         self.enclosing_struct_type_params.set(saved_struct_count);
         self.pop_param_scope();
         self.method_site = saved_site;
@@ -2349,7 +2305,7 @@ impl Checker<'_> {
             Some(ArgConvention::Ref) => m.params.first().is_some_and(|parameter| {
                 super::origins::clause_origins(
                     parameter.origin.as_deref(),
-                    &self.enclosing_param_decls,
+                    self.enclosing_params.decls(),
                 )
                 .is_some()
             }),
@@ -2466,8 +2422,8 @@ impl Checker<'_> {
         )?;
         self.push_scope();
         let defaults = self
-            .declare_value_parameters(&declared)
-            .and_then(|()| self.check_method_defaults(m, &numbered));
+            .declare_value_parameters(declared.decls())
+            .and_then(|()| self.check_method_defaults(m, numbered.decls()));
         self.pop_scope();
         let default_solves = defaults?;
         self.push_scope();
@@ -2502,15 +2458,13 @@ impl Checker<'_> {
             let trait_self = self
                 .method_site
                 .as_ref()
-                .filter(|(_, declaration)| self.traits.contains_key(declaration))
-                .map(|(_, declaration)| {
-                    mojito_dialect::declaration::TraitDeclaration::self_binder(declaration)
-                });
-            let binders = trait_self
-                .into_iter()
-                .chain(self.self_decls.iter().cloned())
-                .chain(declared.iter().cloned())
-                .collect();
+                .filter(|(_, declaration)| self.traits.contains_key(declaration));
+            let mut binders = match trait_self {
+                Some((_, declaration)) => self.trait_self_params(declaration)?.list(self.ctx),
+                None => ParamList::new(self.ctx),
+            };
+            binders.extend(&self.self_params.generator(self.ctx));
+            binders.extend(&declared.generator(self.ctx));
             self.enter_nested_scope(Some(effect_key.clone()), Some(binders), &m.body);
             let checked =
                 self.bind_and_check_method(self_ty, m, owner, ret_ty.ty(), signature, effect_key);
@@ -2539,7 +2493,7 @@ impl Checker<'_> {
         // slots in a method body, just as they do in a generic free function.
         // Type parameters remain type-only and are available through `tparams`.
         let mut declared = self.classify_param_list(owner, &m.type_params)?;
-        self.declare_value_parameters(&declared)?;
+        self.declare_value_parameters(declared.decls())?;
         let self_writable = parameter_is_writable(&m.self_convention)
             || (signature.receiver_clause()).is_some_and(|clause| clause.is_mutable(self.ctx));
         let mut position = 0;
@@ -2608,7 +2562,7 @@ impl Checker<'_> {
         if m.receiver_index >= m.params.len() {
             self.bind_method_receiver(self_ty, m, self_writable)?;
         }
-        let method_decls = ParamDecl::argument_decls(&declared);
+        let method_decls = ParamDecl::argument_decls(declared.decls());
         let constructs = m.self_convention == Some(mojito_ast::ast::ArgConvention::Out);
         let none = Ty::none();
         let result = if constructs { &none } else { ret_ty };
@@ -2798,7 +2752,7 @@ impl Checker<'_> {
             });
         self.deferred_result_bodies
             .push(self.asked(ret_ty).isa::<DeferredType>(self.ctx));
-        count_body_inference(!self.self_decls.is_empty() || generic, || {
+        count_body_inference(!self.self_params.is_empty() || generic, || {
             self.method_site
                 .as_ref()
                 .map_or_else(|| name.to_string(), |(_, owner)| format!("{owner}.{name}"))
@@ -5794,7 +5748,11 @@ impl Checker<'_> {
                     .and_then(|origin| self.origin_argument(decl, origin).ok()),
                 _ if decl.is_origin_mutability_binder(decls) => {
                     let origin = bound_origin(&ParamDecl::governing_origin(decls, decl.id())?)?;
-                    Some(TyArg::expr(self.origin_mutability_slot(decl, origin, None)))
+                    Some(TyArg::expr(self.origin_mutability_slot(
+                        decl.binder_meta(),
+                        origin,
+                        None,
+                    )))
                 }
                 _ => view.next().flatten(),
             })
@@ -7293,19 +7251,19 @@ fn fieldwise_arguments(
     Ok((ordered, slots))
 }
 
-/// The earlier, non-variadic type binder `name` names in a list being
-/// classified.
-fn sibling_type_binder<'d>(decls: &'d [ParamDecl], name: &str) -> Option<&'d ParamDecl> {
-    decls.iter().find(|decl| {
-        decl.name() == name
-            && matches!(
-                decl,
-                ParamDecl::Type {
-                    variadic: false,
-                    ..
-                }
-            )
-    })
+/// The type the earlier, non-variadic type parameter `name` of a list being
+/// classified stands for.
+fn sibling_type(ctx: &Context, list: &ParamList, name: &str) -> Option<AstType> {
+    let earlier = list.params(ctx);
+    let sibling = (earlier.params().iter()).find(|param| {
+        param.pog.name == name
+            && matches!(param.decl, DeclExtra::Type { .. })
+            && !param.is_variadic()
+    })?;
+    match sibling.own_argument(ctx) {
+        PayloadTyArg::Ty(ty) => Some(AstType(ty)),
+        _ => None,
+    }
 }
 
 /// Bind the pack `decl` of `decls` to the list `value`, its arguments:

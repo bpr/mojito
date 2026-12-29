@@ -12,9 +12,10 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::declaration::{Witness, WitnessTable};
-use mojito_dialect::kgen::param::generator::same_signature;
+use mojito_dialect::kgen::param::generator::{body_of, same_signature};
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
     ParamTypeBody, StringType, StructType as LiteralStructType, TargetType, VariantType,
@@ -400,12 +401,12 @@ impl Checker<'_> {
             // The requirement's own binders are open while its annotation
             // resolves (`comptime get[n: Int]: SIMD[DType.int32, n]`).
             let owner = requirement_owner(name, &member.name);
-            let decls = if member.params.is_empty() {
-                Vec::new()
+            let params = if member.params.is_empty() {
+                TableParams::empty(self.ctx)
             } else {
                 self.classify_params(&owner, &member.params)?
             };
-            let declared = self.in_param_scope(&decls, |checker| {
+            let declared = self.in_param_scope(&params, |checker| {
                 if member.ty.is_sentinel() {
                     return Err(TypeError::InvariantViolation(
                         "a trait member's annotation holds no annotation".to_string(),
@@ -415,12 +416,11 @@ impl Checker<'_> {
             })?;
             let (requirement, constraints) = match declared {
                 CtMemberReq::Value(result) if !member.params.is_empty() => {
-                    let decls = self.classify_param_list(&owner, &member.params)?;
-                    self.generator_requirement(member, decls, result.into_ty())?
+                    let params = self.classify_param_list(&owner, &member.params)?;
+                    self.generator_requirement(member, &params, &result)?
                 }
                 requirement => {
-                    let types = self.type_scope(&decls)?;
-                    let clauses = self.member_clauses(&decls, types, &member.where_clauses)?;
+                    let clauses = self.member_clauses(&params, &member.where_clauses)?;
                     (requirement, clauses)
                 }
             };
@@ -457,7 +457,7 @@ impl Checker<'_> {
         // Requirement signatures resolve `Self` to the abstract conforming type.
         let abstract_self = self.table_type(Ty::self_type())?;
         let saved_self_ty = self.self_ty.replace(abstract_self);
-        let saved_self_decls = std::mem::take(&mut self.self_decls);
+        let saved_self_decls = self.taken_self_params();
         self.trait_self_comptime.push(ct_members.clone());
         let result = (|| {
             let mut sigs: HashMap<String, Vec<MethodSig>> = HashMap::new();
@@ -519,7 +519,7 @@ impl Checker<'_> {
         })();
         self.trait_self_comptime.pop();
         self.self_ty = saved_self_ty;
-        self.self_decls = saved_self_decls;
+        self.self_params = saved_self_decls;
         let shapes = super::trait_defaults::default_shapes(methods);
         let (methods, default_overloads, requirements) = result?;
         let defaults = shapes
@@ -612,9 +612,9 @@ impl Checker<'_> {
             .replace((module.cloned(), trait_name.to_string()));
         self.push_param_scope(&declared)?;
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_param_decls.extend(declared.iter().cloned());
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared)?;
         let checked = self
-            .check_parameter_defaults(&m.params, &types, &declared)
+            .check_parameter_defaults(&m.params, &types, declared.decls())
             .and_then(|solves| {
                 for (param, solved) in solves.iter().enumerate() {
                     if let Some(solved) = solved {
@@ -688,9 +688,9 @@ impl Checker<'_> {
         // The signature reads an origin binder as a value (`Pointer[T, o]`).
         self.push_param_scope(&declared)?;
         let saved_type_params = self.enclosing_type_params.clone();
-        let saved_decls = self.enclosing_param_decls.clone();
+        let saved_decls = self.enclosing_params.clone();
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_param_decls.extend(declared.iter().cloned());
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared)?;
         let signature = self.in_signature_scope(Some(&Ty::self_type()), |this| {
             this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref())), &m.params);
             if let Some(annotation) = &m.self_type {
@@ -717,7 +717,7 @@ impl Checker<'_> {
                         this.signature_default_solve(
                             (&param.name, default),
                             &all_types[*index],
-                            &declared,
+                            declared.decls(),
                         )
                     })
                 })
@@ -757,7 +757,7 @@ impl Checker<'_> {
                 receiver: m.self_origin.as_ref(),
                 params: &m.params,
                 result: m.ret_reference.as_ref(),
-                decls: &this.enclosing_param_decls,
+                decls: this.enclosing_params.decls(),
                 struct_params: 0,
             };
             let view_return = this.view_return_origins(
@@ -766,7 +766,7 @@ impl Checker<'_> {
                 m.self_convention,
             );
             let sig = MethodSig {
-                declared: this.table_params(declared)?,
+                declared,
                 availability: Vec::new(),
                 has_self: true,
                 arguments: this
@@ -819,7 +819,7 @@ impl Checker<'_> {
         });
         self.pop_param_scope();
         self.enclosing_type_params = saved_type_params;
-        self.enclosing_param_decls = saved_decls;
+        self.enclosing_params = saved_decls;
         signature
     }
 
@@ -868,23 +868,23 @@ impl Checker<'_> {
         {
             self.reject_trait_typed_storage(payload, "union case payloads")?;
         }
-        let decls = match self.classify_param_list(name, type_params) {
-            Ok(decls) => decls,
+        let params = match self.classify_param_list(name, type_params) {
+            Ok(params) => params,
             Err(error) => {
                 let Some(without) = self.deferred_defaults(type_params) else {
                     return Err(error);
                 };
-                let decls = self
+                let params = self
                     .classify_param_list(name, &without)
                     .map_err(|_| error)?;
                 self.shells_awaiting_defaults.push(name.to_string());
-                decls
+                params
             }
         };
         // A default a struct's `@implicit` constructor converts (`scope:
         // StaticString = ""`) converts once the constructor classifies,
         // which a struct declared later in the check has not yet.
-        if (decls.iter()).any(|decl| unconverted_struct_default(&self.seam, decl))
+        if self.awaits_struct_default(&params)
             && !self
                 .shells_awaiting_defaults
                 .iter()
@@ -897,9 +897,8 @@ impl Checker<'_> {
                 module: declaration.module.clone(),
                 declaration: name.to_string(),
             },
-            decls.clone(),
+            params.handle(),
         );
-        let params = self.table_params(decls)?;
 
         let explicit_destroy_message = self
             .check_decorators(
@@ -1017,9 +1016,11 @@ impl Checker<'_> {
         if pending.is_empty() {
             return Ok(());
         }
-        let decls = info.decls().into_owned();
+        let params = self.argument_params(&info.params)?;
         for (trait_name, condition) in pending {
-            match self.in_param_scope(&decls, |this| this.compile_condition(&decls, &condition)) {
+            match self.in_param_scope(&params, |this| {
+                this.compile_condition(params.decls(), &condition)
+            }) {
                 Ok(compiled) => {
                     if let Some(info) = self.structs.get_mut(name) {
                         info.conformance_conditions
@@ -1086,15 +1087,15 @@ impl Checker<'_> {
             let classified = self.with_demands(driver, None, |this| {
                 this.classify_param_list(&name, declaration.type_params)
             });
-            let decls = match classified {
-                Ok(decls) => decls,
+            let params = match classified {
+                Ok(params) => params,
                 Err(error) if report => return Err(error),
                 Err(_) => {
                     self.shells_awaiting_defaults.push(name);
                     continue;
                 }
             };
-            if !report && (decls.iter()).any(|decl| unconverted_struct_default(&self.seam, decl)) {
+            if !report && self.awaits_struct_default(&params) {
                 self.shells_awaiting_defaults.push(name.clone());
             }
             self.generic_parameters.borrow_mut().insert(
@@ -1102,9 +1103,8 @@ impl Checker<'_> {
                     module: declaration.module.clone(),
                     declaration: name.clone(),
                 },
-                decls.clone(),
+                params.handle(),
             );
-            let params = self.table_params(decls)?;
             if let Some(info) = self.structs.get_mut(&name) {
                 info.params = params;
             }
@@ -1127,8 +1127,8 @@ impl Checker<'_> {
                 "struct '{name}' was not registered before member resolution"
             ))
         })?;
-        let decls = info.decls().into_owned();
-        let param_decls = info.params.decls().to_vec();
+        let params = info.params.clone();
+        let self_params = self.argument_params(&params)?;
         let self_row = self.table_row(self.struct_instance_type(name, &info.self_arguments())?)?;
         let self_ty = self_row.ty().clone();
         let saved = SavedStructScope {
@@ -1136,8 +1136,8 @@ impl Checker<'_> {
                 &mut self.enclosing_type_params,
                 declaration.type_params.to_vec(),
             ),
-            param_decls: std::mem::replace(&mut self.enclosing_param_decls, param_decls),
-            self_decls: std::mem::replace(&mut self.self_decls, decls),
+            params: std::mem::replace(&mut self.enclosing_params, params),
+            self_params: std::mem::replace(&mut self.self_params, self_params),
             self_ty: self.self_ty.replace(self_row),
             bundled_stdlib: std::mem::replace(
                 &mut self.bundled_stdlib_declaration,
@@ -1177,13 +1177,11 @@ impl Checker<'_> {
             keyword_only: false,
             default: None,
         };
+        let params = self.trait_self_params(name)?;
         let saved = SavedStructScope {
             type_params: std::mem::replace(&mut self.enclosing_type_params, vec![binder]),
-            param_decls: std::mem::replace(
-                &mut self.enclosing_param_decls,
-                vec![TraitDeclaration::self_binder(name)],
-            ),
-            self_decls: std::mem::take(&mut self.self_decls),
+            params: std::mem::replace(&mut self.enclosing_params, params),
+            self_params: self.taken_self_params(),
             self_ty: self.self_ty.replace(self_row),
             bundled_stdlib: std::mem::replace(&mut self.bundled_stdlib_declaration, false),
             enum_declaration: std::mem::replace(&mut self.enum_declaration, false),
@@ -1197,18 +1195,23 @@ impl Checker<'_> {
     pub(super) fn leave_struct_scope(&mut self) -> SavedStructScope {
         SavedStructScope {
             type_params: std::mem::take(&mut self.enclosing_type_params),
-            param_decls: std::mem::take(&mut self.enclosing_param_decls),
-            self_decls: std::mem::take(&mut self.self_decls),
+            params: std::mem::replace(&mut self.enclosing_params, TableParams::empty(self.ctx)),
+            self_params: self.taken_self_params(),
             self_ty: self.self_ty.take(),
             bundled_stdlib: std::mem::replace(&mut self.bundled_stdlib_declaration, false),
             enum_declaration: std::mem::replace(&mut self.enum_declaration, false),
         }
     }
 
+    /// The struct parameters in scope, leaving none.
+    fn taken_self_params(&mut self) -> TableParams {
+        std::mem::replace(&mut self.self_params, TableParams::empty(self.ctx))
+    }
+
     pub(super) fn exit_struct_scope(&mut self, saved: SavedStructScope) {
-        self.self_decls = saved.self_decls;
+        self.self_params = saved.self_params;
         self.enclosing_type_params = saved.type_params;
-        self.enclosing_param_decls = saved.param_decls;
+        self.enclosing_params = saved.params;
         self.self_ty = saved.self_ty;
         self.bundled_stdlib_declaration = saved.bundled_stdlib;
         self.enum_declaration = saved.enum_declaration;
@@ -1259,46 +1262,41 @@ impl Checker<'_> {
         if declaration.where_clauses.is_empty() {
             return Ok(());
         }
-        let decls = self
-            .structs
-            .get(name)
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(format!(
-                    "struct '{name}' was not registered before applying its where clauses"
-                ))
-            })?
-            .decls()
-            .into_owned();
-        let has_constraint_binder = decls.last().is_some();
+        let declared = self.structs.get(name).ok_or_else(|| {
+            TypeError::InvariantViolation(format!(
+                "struct '{name}' was not registered before applying its where clauses"
+            ))
+        })?;
+        let params = self.argument_params(&declared.params)?;
         for condition in declaration.where_clauses {
-            let constraint =
-                self.in_param_scope(&decls, |this| this.compile_condition(&decls, condition))?;
-            if !has_constraint_binder && declaration.type_params.is_empty() {
+            let constraint = self.in_param_scope(&params, |this| {
+                this.compile_condition(params.decls(), condition)
+            })?;
+            if params.is_empty() && declaration.type_params.is_empty() {
                 self.validate_declaration_constraint(name, &constraint)?;
             }
+            let clause = held(self.seam.clause(&constraint))?;
             let info = self
                 .structs
                 .get_mut(name)
                 .expect("struct existence checked above");
-            let mut params = info.params.decls().to_vec();
-            if let Some(constraints) = ParamDecl::clause_constraints(&mut params) {
-                constraints.push(constraint);
-                info.params = super::table_params(self.ctx, params)?;
+            let mut list = info.params.list(self.ctx);
+            if list.declare_clause(self.ctx, clause) {
+                info.params = held(self.seam.params(list))?;
             }
         }
-        let updated_decls = self
+        let updated = self
             .structs
             .get(name)
             .expect("struct existence checked above")
             .params
-            .decls()
-            .to_vec();
+            .handle();
         self.generic_parameters.borrow_mut().insert(
             mojito_checked::checked::GenericSite::Struct {
                 module: declaration.module.clone(),
                 declaration: name.to_string(),
             },
-            updated_decls,
+            updated,
         );
         Ok(())
     }
@@ -1740,7 +1738,7 @@ impl Checker<'_> {
                 declaration: name.to_string(),
                 method: method_index,
             },
-            sig.declared.decls().to_vec(),
+            sig.declared.handle(),
         );
         let mut types = self.declaration_types.borrow_mut();
         for (param, ty) in all_types.iter().enumerate() {
@@ -1883,34 +1881,33 @@ impl Checker<'_> {
         owner: &str,
     ) -> Result<(Vec<Ty>, MethodSig), TypeError> {
         let name = declaration.name;
-        let method_decls = self.classify_param_list_after(
+        let method_params = self.classify_param_list_after(
             owner,
             &m.type_params,
             self.enclosing_type_params.len(),
         )?;
         // The signature reads an origin binder as a value (`where o.mut`).
-        self.push_param_scope(&method_decls)?;
+        self.push_param_scope(&method_params)?;
         let saved_method_type_params = self.enclosing_type_params.clone();
-        let saved_method_decls = self.enclosing_param_decls.clone();
+        let saved_method_params = self.enclosing_params.clone();
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(saved_method_type_params.len());
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_param_decls
-            .extend(method_decls.iter().cloned());
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params)?;
         // The method's own `where` clause refines its signature exactly as
         // it refines its body: a conditionally available method may name
         // types its receiver's bare bounds do not admit.
-        let signature = self.compiled_method_signature(name, m, (owner, method_decls));
+        let signature = self.compiled_method_signature(name, m, (owner, method_params));
         self.enclosing_type_params = saved_method_type_params;
-        self.enclosing_param_decls = saved_method_decls;
+        self.enclosing_params = saved_method_params;
         self.enclosing_struct_type_params.set(saved_struct_count);
         self.pop_param_scope();
         signature
     }
 
     /// [`Self::method_signature_owned_by`]'s signature, its own binders
-    /// `method_decls` owned by `owner`, with its `where` clauses and gate
+    /// `method_params` owned by `owner`, with its `where` clauses and gate
     /// compiled here: those reading none of its arguments before its
     /// parameter types resolve, their facts assumed, and the rest in its
     /// signature scope.
@@ -1918,7 +1915,7 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         m: &Method,
-        (owner, method_decls): (&str, Vec<ParamDecl>),
+        (owner, method_params): (&str, TableParams),
     ) -> Result<(Vec<Ty>, MethodSig), TypeError> {
         self.method_gate(name, m)
             .and_then(|gate| self.method_clauses(m, false).map(|free| (free, gate)))
@@ -1935,8 +1932,8 @@ impl Checker<'_> {
                             .then_some((m.self_convention, m.self_origin.as_deref())),
                         &m.params,
                     );
-                    let mut method_decls = method_decls;
-                    let all_types = this.param_tys(&m.params, owner, &mut method_decls)?;
+                    let mut method_params = method_params;
+                    let all_types = this.param_tys(&m.params, owner, &mut method_params)?;
                     let mut clauses = free;
                     clauses.extend(this.method_clauses(m, true)?);
                     clauses.sort_by_key(|(index, _)| *index);
@@ -1945,7 +1942,7 @@ impl Checker<'_> {
                         .map(|(_, clause)| clause)
                         .chain(gate)
                         .collect();
-                    let sig = this.method_sig(m, method_decls, &all_types, availability)?;
+                    let sig = this.method_sig(m, method_params, &all_types, availability)?;
                     this.check_method_result_origins(name, m, &all_types, receiver.as_ref())?;
                     Ok((all_types, sig))
                 });
@@ -3328,7 +3325,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(declaration.name) else {
             return Ok(());
         };
-        let decls = info.decls().into_owned();
+        let params = self.argument_params(&info.params)?;
         for trait_name in repeated {
             let written = trait_entry_names(declaration.conforms)
                 .filter(|listed| *listed == trait_name)
@@ -3338,8 +3335,10 @@ impl Checker<'_> {
                 .iter()
                 .filter(|(conditioned, _)| conditioned.identifier() == Some(trait_name))
                 .map(|(_, condition)| {
-                    self.in_param_scope(&decls, |this| this.compile_condition(&decls, condition))
-                        .map(|compiled| self.fold_closed_constraint(compiled).canonical())
+                    self.in_param_scope(&params, |this| {
+                        this.compile_condition(params.decls(), condition)
+                    })
+                    .map(|compiled| self.fold_closed_constraint(compiled).canonical())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let unconditioned =
@@ -4884,20 +4883,24 @@ impl Checker<'_> {
     fn generator_requirement(
         &self,
         member: &TraitComptime,
-        mut params: Vec<ParamDecl>,
-        result: Ty,
+        params: &TableParams,
+        result: &TableType,
     ) -> Result<(CtMemberReq, Vec<GenericConstraint>), TypeError> {
         // The requirement's `where` clauses close its parameter list, as a
         // generic alias's do, so an application through a bound checks them.
         // They compile with its own binders open.
-        let compiled =
-            self.member_clauses(&params, self.type_scope(&params)?, &member.where_clauses)?;
-        if let Some(ParamDecl::Type { constraints, .. } | ParamDecl::Value { constraints, .. }) =
-            params.last_mut()
-        {
-            constraints.extend(compiled.iter().cloned());
+        let compiled = self.member_clauses(params, &member.where_clauses)?;
+        let mut list = params.list(self.ctx);
+        let last = list.generator().decls.last();
+        if last.is_some_and(|last| !matches!(last, DeclExtra::Origin { .. })) {
+            let last = list.len() - 1;
+            for clause in &compiled {
+                list.constrain(last, held(self.seam.clause(clause))?);
+            }
         }
-        let requirement = self.table_type(Ty::generator(params, result))?;
+        let body = body_of(self.ctx, result.handle().0).map_err(param_error)?;
+        let requirement = AstType(list.closed_over(self.ctx, body));
+        let requirement = self.table_row(requirement)?;
         Ok((CtMemberReq::Value(requirement), compiled))
     }
 
@@ -5120,8 +5123,8 @@ fn generator_witnesses(
 /// struct's own type parameters; restored by `Checker::exit_struct_scope`.
 pub(super) struct SavedStructScope {
     type_params: Vec<mojito_ast::ast::TypeParam>,
-    param_decls: Vec<ParamDecl>,
-    self_decls: Vec<ParamDecl>,
+    params: TableParams,
+    self_params: TableParams,
     self_ty: Option<TableType>,
     bundled_stdlib: bool,
     enum_declaration: bool,
@@ -5287,6 +5290,24 @@ fn opt_out_reason(
         .iter()
         .filter(|(entry, _)| entry.identifier() == Some(trait_name))
         .find_map(|(_, condition)| condition.never_condition_reason().map(str::to_string))
+}
+
+impl Checker<'_> {
+    /// Whether a parameter of `params` has a default its struct type is yet to
+    /// convert ([`unconverted_struct_default`]).
+    fn awaits_struct_default(&self, params: &TableParams) -> bool {
+        (params.decls().iter()).any(|decl| unconverted_struct_default(&self.seam, decl))
+    }
+
+    /// The one parameter `_Self` the scope of trait `name` declares.
+    pub(super) fn trait_self_params(&self, name: &str) -> Result<TableParams, TypeError> {
+        use mojito_dialect::declaration::TraitDeclaration;
+        let decl = TraitDeclaration::self_binder(name);
+        let mut list = ParamList::new(self.ctx);
+        let bounds = vec![name.to_string()];
+        list.declare(Parameter::of_type(self.ctx, &decl.binder(), bounds));
+        self.listed(list)
+    }
 }
 
 /// Whether `decl` is a value parameter whose default is a value of another

@@ -20,7 +20,7 @@
 //! storage, and `closure.unregistered` for a declaration no scope
 //! registers.
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_dialect::types::PayloadTyArg;
 use std::collections::HashMap;
 
@@ -48,6 +48,7 @@ use crate::closure_analysis::{
 };
 use crate::closure_storage::StorageReceiver;
 use crate::declare::DefaultSite;
+use crate::declare::nested::nested_binders;
 use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
 use crate::origin_loans::anchors_call_arguments;
 use crate::storage_binders::StorageBinders;
@@ -383,11 +384,14 @@ impl Emitter<'_> {
             return;
         };
         let def = def_of(self.program, node.node);
-        let binders = self
-            .scope
-            .binders
-            .with_loops(&node.loop_indices)
-            .with(def.signature.argument_binders());
+        let binders =
+            match nested_binders(&Seam::new(ctx), &self.scope.binders, &node, &def.signature) {
+                Ok(binders) => binders,
+                Err(message) => {
+                    (self.closures).push((place, vec![failed(&info.mangled, message)]));
+                    return;
+                }
+            };
         let input = EmitInput {
             checked: self.program,
             declarations: self.declarations,

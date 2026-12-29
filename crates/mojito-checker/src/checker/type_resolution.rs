@@ -8,24 +8,25 @@
 use super::*;
 use mojito_ast::ast::FunctionTypeExpr;
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_checked::ast_type::{SignatureTypes, SpelledContract};
+use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_dialect::kgen::declared_params::is_open;
+use mojito_dialect::kgen::param::generator::body_of;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, list, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
 use mojito_dialect::kgen::types::{FuncType, ParamType, ParamTypeBody, SimdDtypeSlot};
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, binder_origin, cast_parts, mut_cast, pointer_parts,
     root_and_path, uncast,
 };
-use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::pop::types::ArraySizeSlot;
 use mojito_dialect::types::PayloadAddressSpace;
-use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// Current Mojo treats a bare `def(...)` in a general type position (struct
@@ -591,9 +592,9 @@ impl Checker<'_> {
             ..
         } = callable;
         let environment = if *thin {
-            CallableEnvironment::Thin
+            PayloadEnvironment::Thin
         } else {
-            CallableEnvironment::Default
+            PayloadEnvironment::Default
         };
         let function_params: Vec<FnParam> = params
             .iter()
@@ -664,10 +665,10 @@ impl Checker<'_> {
             result,
         };
         let references = self.reference_types(&clauses, &types, &implicit)?;
-        let origins = held(
-            self.seam
-                .signature_origins(&environment, references.implicit_origins),
-        )?;
+        let origins = FnOriginMetadata {
+            implicit_origins: references.implicit_origins,
+            environment,
+        };
         let returns_reference = references.result.is_some();
         let arguments = references.declared_arguments(self.ctx, arguments);
         let result =
@@ -682,9 +683,15 @@ impl Checker<'_> {
         let contract = SpelledContract {
             arguments: regular
                 .iter()
-                .map(|parameter| (parameter.name.clone(), parameter.convention))
+                .map(|parameter| SpelledArgument {
+                    name: parameter.name.clone(),
+                    convention: parameter.convention,
+                    passing: PassingKind::PosOrKw,
+                    required: true,
+                })
                 .collect(),
             collector: collector.and_then(|parameter| parameter.convention),
+            raises: *raises,
             returns_reference,
             origins,
         };
@@ -740,10 +747,7 @@ impl Checker<'_> {
             && !self.is_closure_storage(actual)
             && let Some(symbol) = self.nested_callable_symbol(expr)
         {
-            let thin = self.type_handle(&super::with_callable_environment(
-                self.held_type(actual)?,
-                CallableEnvironment::Thin,
-            ))?;
+            let thin = actual.in_environment(self.ctx, PayloadEnvironment::Thin);
             if !self.value_coerces(thin, ty) {
                 return Err(TypeError::TypeMismatch {
                     expected: self.spelled_type(ty),
@@ -905,10 +909,10 @@ impl Checker<'_> {
         params: &[mojito_ast::ast::TypeParam],
         result: &Expr,
     ) -> Result<AstType, TypeError> {
-        let decls = self.classify_param_list(owner, params)?;
+        let params = self.classify_param_list(owner, params)?;
         // The list scopes the result, as a declaration's list scopes its
         // signature: `__generator_type[T: Copyable] List[T]`.
-        self.push_param_scope(&decls)?;
+        self.push_param_scope(&params)?;
         let result = match &result.kind {
             // A trait-valued binder in scope is the trait it binds used as a
             // type (`__generator_type[From: From] To` over `To:
@@ -927,7 +931,8 @@ impl Checker<'_> {
             },
         };
         self.pop_param_scope();
-        self.type_handle(&Ty::generator(decls, self.held_type(result?)?))
+        let body = body_of(self.ctx, result?.0).map_err(param_error)?;
+        Ok(AstType(params.list(self.ctx).closed_over(self.ctx, body)))
     }
 
     /// The type `name[args]` denotes, beside what each of its bracket
@@ -1028,12 +1033,12 @@ impl Checker<'_> {
     /// as `Self` binds it: the argument a concrete `Self` supplies (`Self.T`
     /// is `Int` while `Self` is `Optional[Int]`), else the parameter itself.
     pub(super) fn self_type_parameter(&self, index: usize) -> Result<Option<AstType>, TypeError> {
-        let Some(decl) = self.self_decls.get(index) else {
+        let Some(decl) = self.self_params.decls().get(index) else {
             return Ok(None);
         };
         if matches!(decl, ParamDecl::Type { .. })
             && let Some(arguments) = self.self_view_arguments()
-            && arguments.len() >= self.self_decls.len()
+            && arguments.len() >= self.self_params.len()
             && let Some(TyArg::Ty(bound)) = arguments.get(index)
             && let bound = self.type_handle(bound)?
             && !bound.is_type_parameter(self.ctx)
@@ -1049,7 +1054,8 @@ impl Checker<'_> {
     /// `Self.Ts` from the struct's parameter list. The struct's own pack
     /// is named by its starred spelling (`*Ts`).
     pub(super) fn self_pack_type(&self, name: &str) -> Result<AstType, TypeError> {
-        self.self_decls
+        self.self_params
+            .decls()
             .iter()
             .position(|decl| decl.name() == name)
             .and_then(|index| self.self_type_parameter(index).transpose())
@@ -1211,11 +1217,11 @@ impl Checker<'_> {
             }
             // A raw origin binder holds its sibling's origin.
             let raw_source = (0..params.len()).find_map(|candidate| {
-                match self.origin_binder_at(params, candidate)? {
-                    ParamDecl::Origin {
-                        mlir_origin: Some(raw),
+                match self.origin_binder_at(params, candidate)?.decl {
+                    DeclExtra::Origin {
+                        mlir_origin: OptionalNumber::Some(raw),
                         ..
-                    } if raw.0 as usize == index => match slots.get(candidate)? {
+                    } if raw as usize == index => match slots.get(candidate)? {
                         Some(origin @ TyArg::Origin(..)) => Some(origin.clone()),
                         _ => None,
                     },
@@ -1246,19 +1252,9 @@ impl Checker<'_> {
                     param.name
                 )));
             };
-            let binder = member_binder(name, index, &param.name);
-            let decl = ParamDecl::Value {
-                id: binder.id,
-                name: binder.name.to_string(),
-                ty: Ty::bool(),
-                default: None,
-                callable_default: None,
-                infer_only: true,
-                keyword_only: false,
-                variadic: false,
-                constraints: Vec::new(),
-            };
-            let value = TyArg::expr(self.origin_mutability_slot(&decl, origin, bound.as_ref()));
+            let mutability = MetaTy::value(Ty::bool());
+            let value =
+                TyArg::expr(self.origin_mutability_slot(mutability, origin, bound.as_ref()));
             let undecided = self.slot_mutability(origin, bound.as_ref()).is_none();
             let slot = &mut slots[index];
             if slot.is_none() || (!undecided && slot.as_ref().is_some_and(TyArg::is_unsolved)) {
@@ -2663,7 +2659,7 @@ impl Checker<'_> {
         super::reads_raw_origin(value)
             || binder
                 .and_then(|name| self.enclosing_origin_type_param(name))
-                .is_some_and(|(_, decl)| matches!(decl, ParamDecl::Origin { lit: true, .. }))
+                .is_some_and(|(_, origin)| origin.declared().is_raw_origin())
     }
 
     /// Resolve the type-valued sequence at the base of an indexed type
@@ -3319,7 +3315,7 @@ impl Checker<'_> {
                     // value, which a type slot does not take.
                     ParamArg::Value(expression)
                         if let Some(found) = expression.self_member().and_then(|member| {
-                            self.self_decls.iter().find_map(|own| match own {
+                            self.self_params.decls().iter().find_map(|own| match own {
                                 ParamDecl::Value { name, ty, .. } if name == member => {
                                     Some(ty.to_string())
                                 }
@@ -4350,7 +4346,7 @@ impl Checker<'_> {
     fn unbound_pack_type(&self, base: &Expr) -> Option<AstType> {
         if let Some(name) = base.self_member() {
             let starred = format!("*{}", name.trim_start_matches('*'));
-            return ParamDecl::type_pack_list(&self.self_decls, name)
+            return ParamDecl::type_pack_list(self.self_params.decls(), name)
                 .and_then(|_| self.self_pack_type(&starred).ok())
                 .filter(|ty| ty.is_type_parameter(self.ctx));
         }

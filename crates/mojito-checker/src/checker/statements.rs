@@ -10,6 +10,7 @@ use super::indexing::SubscriptLValue;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::trait_entry_names;
+use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::timing;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
@@ -17,11 +18,10 @@ use mojito_dialect::lit::origin::{
     PayloadIndex, PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts,
     reprojected, static_mutability, uncast,
 };
-use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::TraitType;
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::types::{FuncTy, GenericFuncTy};
 
 impl Checker<'_> {
     pub fn check_program(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
@@ -2846,7 +2846,6 @@ impl Checker<'_> {
             return check(self);
         };
         let enclosing = self.enclosing_type_params.len();
-        let enclosing_decls = self.enclosing_param_decls.len();
         // The list classifies with its own origin binders in scope, as its
         // signature lowered (`c: Span[T, o]` names its sibling `o`), under
         // the owner the signature's binders have. A list that fails to
@@ -2860,8 +2859,9 @@ impl Checker<'_> {
         };
         let classified = self
             .classify_param_list_after(&owner, type_params, enclosing)
-            .unwrap_or_default();
-        self.enclosing_param_decls.extend(classified);
+            .and_then(|own| self.joined_params(&self.enclosing_params, &own))
+            .unwrap_or_else(|_| self.enclosing_params.clone());
+        let enclosing_params = std::mem::replace(&mut self.enclosing_params, classified);
         let saved_self_mutable = self.self_mutable;
         if params.iter().any(|param| param.name == "self") {
             self.self_mutable = true;
@@ -2869,7 +2869,7 @@ impl Checker<'_> {
         let result = check(self);
         self.self_mutable = saved_self_mutable;
         self.enclosing_type_params.truncate(enclosing);
-        self.enclosing_param_decls.truncate(enclosing_decls);
+        self.enclosing_params = enclosing_params;
         result
     }
 
@@ -3328,6 +3328,7 @@ impl Checker<'_> {
         }
         let DefSignature {
             symbol,
+            declared,
             decls,
             param_tys,
             ret_ty,
@@ -3354,9 +3355,6 @@ impl Checker<'_> {
         // The body reads every value binder the function declares, an
         // origin's `mut=` binder included, as upstream's body is emitted with
         // its whole declared list in scope.
-        let declared = fn_ty
-            .as_generic_func()
-            .map_or_else(|| decls.clone(), |generic| generic.decls.to_vec());
         self.push_param_scope(&declared)?;
         let capture_policy = if self.function_bases.is_empty() {
             if captures.is_some() {
@@ -3440,11 +3438,7 @@ impl Checker<'_> {
         };
         // The body assumes every clause of its generator, a `mut=`
         // binder's included, over the whole declared list.
-        let mut known = self.declared_propositions(
-            fn_ty
-                .as_generic_func()
-                .map_or(decls.as_slice(), |generic| generic.decls),
-        );
+        let mut known = self.declared_propositions(declared.decls());
         known.extend(function_assumptions);
         self.push_assumptions(known);
         // A parameter typed by a dependent pack projection (`values.Ts[index]`
@@ -3504,10 +3498,9 @@ impl Checker<'_> {
         // erased ([`Self::enter_nested_scope`]).
         let module_level = self.function_bases.is_empty() && !lambda;
         let (nested_symbol, nested_binders) = if module_level {
-            (
-                Some(symbol.clone()),
-                Some(self.self_decls.iter().chain(&declared).cloned().collect()),
-            )
+            let mut binders = self.self_params.list(self.ctx);
+            binders.extend(&declared.generator(self.ctx));
+            (Some(symbol.clone()), Some(binders))
         } else {
             self.nested_body_scope(name, lambda, captures.is_some(), &declared)
                 .map_or((None, None), |(symbol, binders)| (symbol, Some(binders)))
@@ -3540,7 +3533,7 @@ impl Checker<'_> {
         if carried {
             // Nothing to bind or infer: the pops below balance the pushes above.
         } else {
-            result = self.declare_value_parameters(&declared);
+            result = self.declare_value_parameters(declared.decls());
             let writable: Vec<bool> = {
                 let mut position = 0;
                 (params.iter())
@@ -3548,7 +3541,7 @@ impl Checker<'_> {
                         let clause = super::origins::is_regular_argument(param)
                             .then(|| {
                                 position += 1;
-                                fn_ty.callable()?.ref_argument(position - 1)
+                                fn_ty.ty().callable()?.ref_argument(position - 1)
                             })
                             .flatten()
                             .map(|clause| held(self.seam.held_ref(clause)))
@@ -3700,6 +3693,7 @@ impl Checker<'_> {
                     .borrow_mut()
                     .push((self.handled_raise_depth, false));
                 let references = fn_ty
+                    .ty()
                     .callable()
                     .map(|func| {
                         super::CallReferences::of(&self.seam, func, &decls, &|_| true, &|_| {
@@ -3801,9 +3795,7 @@ impl Checker<'_> {
                 .unwrap_or_default();
             let captured = (captures.iter()).flat_map(|capture| capture.origins.iter().cloned());
             let concrete = PayloadCapture::canonical(self.ctx, captured);
-            let capturing =
-                (self.seam).callable_environment(&PayloadEnvironment::Capturing(concrete));
-            let capturing = held(capturing)?;
+            let capturing = PayloadEnvironment::Capturing(concrete);
             // A capture-list closure or capturing lambda that captures is
             // its storage struct, as upstream's `emitClosure` returns the
             // storage.
@@ -3829,25 +3821,25 @@ impl Checker<'_> {
                 let storage = self.closure_storage(
                     &captures,
                     collector,
-                    &with_callable_environment(fn_ty, capturing),
+                    fn_ty.handle().in_environment(self.ctx, capturing),
                     parameters_by_address,
                 )?;
                 self.record_at(stmt.source_span()).closure_storage = Some(Box::new(storage));
-                self.register_closure_storage(&stmt.source_span())?
+                let storage = self
+                    .register_closure_storage(&stmt.source_span())?
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "closure '{name}' records no storage"
                         ))
-                    })?
+                    })?;
+                self.type_handle(&storage)?
             } else {
-                with_callable_environment(
-                    fn_ty,
-                    if lambda_forces_closure || !captures.is_empty() {
-                        capturing
-                    } else {
-                        mojito_types::origin::CallableEnvironment::Thin
-                    },
-                )
+                let environment = if lambda_forces_closure || !captures.is_empty() {
+                    capturing
+                } else {
+                    PayloadEnvironment::Thin
+                };
+                fn_ty.handle().in_environment(self.ctx, environment)
             };
             let function_scope = *self
                 .function_bases
@@ -3859,9 +3851,8 @@ impl Checker<'_> {
                 .and_then(|scope| scope.get_mut(name))
                 && !matches!(existing, super::scopes::ScopeValue::Overloads(_))
             {
-                *existing = super::scopes::ScopeValue::new(self.ctx, finalized.clone())?;
+                *existing = super::scopes::ScopeValue::Value(held(self.seam.table(finalized))?);
             }
-            let finalized = self.type_handle(&finalized)?;
             self.declaration_types.borrow_mut().insert(
                 mojito_checked::checked::AnnotationSite::FunctionType {
                     module: stmt.module.clone(),
@@ -3944,7 +3935,7 @@ impl Checker<'_> {
         &self,
         captures: &[mojito_checked::checked::CheckedCapture],
         collector: Option<mojito_checked::checked::CheckedCollector>,
-        contract: &Ty,
+        contract: AstType,
         parameters_by_address: Vec<bool>,
     ) -> Result<mojito_checked::checked::CheckedClosureStorage, TypeError> {
         use mojito_ast::ast::CaptureKind;
@@ -4006,7 +3997,7 @@ impl Checker<'_> {
             name: String::new(),
             fields,
             origin_arguments,
-            contract: self.type_handle(contract)?,
+            contract,
             collector,
             uses: None,
             parameters_by_address,
@@ -4110,7 +4101,7 @@ impl Checker<'_> {
         // binders under its own declaration-relative owner; the symbol a
         // call to it spells is spelled once from its typed signature.
         if !self.overloads_module_function(name, params.len()) {
-            return self.def_signature_owned_by(stmt, &shape, name, unavailable, required);
+            return self.def_signature_owned_by(stmt, &shape, name, unavailable, &required);
         }
         let site = mojito_checked::checked::GenericSite::Function {
             module: stmt.module.clone(),
@@ -4119,14 +4110,15 @@ impl Checker<'_> {
         };
         let owner = self.module_def_owner(name, stmt.source_span());
         let mut signature =
-            self.def_signature_owned_by(stmt, &shape, &owner, unavailable, required)?;
+            self.def_signature_owned_by(stmt, &shape, &owner, unavailable, &required)?;
         let recorded = self.declaration_symbols.borrow().get(&site).cloned();
         if let Some(symbol) = recorded {
             signature.symbol = symbol;
         } else {
-            signature.symbol = callable_lowered_name(name, &signature.fn_ty).ok_or_else(|| {
-                TypeError::InvariantViolation(format!("overload '{name}' has no callable type"))
-            })?;
+            signature.symbol =
+                callable_lowered_name(name, signature.fn_ty.ty()).ok_or_else(|| {
+                    TypeError::InvariantViolation(format!("overload '{name}' has no callable type"))
+                })?;
             self.declaration_symbols
                 .borrow_mut()
                 .insert(site, signature.symbol.clone());
@@ -4164,27 +4156,27 @@ impl Checker<'_> {
         shape: &DefShape<'_>,
         owner: &str,
         unavailable: Option<String>,
-        required: Vec<bool>,
+        required: &[bool],
     ) -> Result<DefSignature, TypeError> {
         let StmtKind::Def { type_params, .. } = &stmt.kind else {
             return Err(TypeError::InvariantViolation(
                 "check_def requires a function declaration".to_string(),
             ));
         };
-        let decls = self.classify_param_list(owner, type_params)?;
+        let params = self.classify_param_list(owner, type_params)?;
         // Type parameters are in scope while resolving the signature (as
         // bare `T`), and value parameters as the typed references a
         // dependent parameter expression names (`Buf[n + 1]`), an origin
         // binder among them (`where o.mut`).
-        self.push_param_scope(&decls)?;
+        self.push_param_scope(&params)?;
         let signature =
-            self.def_signature_in_scope(stmt, shape, (owner, decls), unavailable, required);
+            self.def_signature_in_scope(stmt, shape, (owner, params), unavailable, required);
         self.pop_param_scope();
         signature
     }
 
     /// The part of [`Self::def_signature`] that resolves under the
-    /// declaration's binders: `decls` is its whole declared list
+    /// declaration's binders: `declared` is its whole declared list
     /// ([`Self::classify_param_list`]) under `owner`, with a binder for
     /// each `Some[Trait]` parameter appended ([`Self::param_tys`]), which
     /// its type and its [`GenericSite`](mojito_checked::checked::GenericSite)
@@ -4193,9 +4185,9 @@ impl Checker<'_> {
         &mut self,
         stmt: &Stmt,
         shape: &DefShape<'_>,
-        (owner, mut decls): (&str, Vec<ParamDecl>),
+        (owner, mut declared): (&str, TableParams),
         unavailable: Option<String>,
-        required: Vec<bool>,
+        required: &[bool],
     ) -> Result<DefSignature, TypeError> {
         let StmtKind::Def {
             name,
@@ -4231,7 +4223,7 @@ impl Checker<'_> {
             self.in_signature_scope(None, |this| {
                 this.declare_signature_arguments(None, params);
                 let generated = this.generated_declaration.replace(name.contains('$'));
-                let param_tys = this.param_tys(params, owner, &mut decls);
+                let param_tys = this.param_tys(params, owner, &mut declared);
                 this.generated_declaration.set(generated);
                 let param_tys = param_tys?;
                 let ret_ty = match (&ret, named_result) {
@@ -4285,7 +4277,7 @@ impl Checker<'_> {
                     receiver: None,
                     params,
                     result: ret_reference.as_ref(),
-                    decls: &decls,
+                    decls: declared.decls(),
                     struct_params: 0,
                 };
                 let types = super::origins::ReferentTypes {
@@ -4297,21 +4289,23 @@ impl Checker<'_> {
                 Ok((param_tys, ret_ty, compiled, referents, references))
             })?;
         let mut function_assumptions = Vec::new();
+        let mut list = declared.list(self.ctx);
         for constraint in compiled {
             self.guaranteed_facts(&constraint, &mut function_assumptions);
-            if let Some(constraints) = ParamDecl::generator_clause_constraints(&mut decls) {
-                constraints.push(constraint);
-            } else {
+            let clause = held(self.seam.clause(&constraint))?;
+            if !list.declare_generator_clause(clause) {
                 self.validate_declaration_constraint(name, &constraint)?;
             }
         }
+        let list = self.listed(list)?;
+        let decls = list.decls().to_vec();
         self.generic_parameters.borrow_mut().insert(
             mojito_checked::checked::GenericSite::Function {
                 module: stmt.module.clone(),
                 declaration: stmt.span,
                 syntax: stmt.syntax_id,
             },
-            decls.clone(),
+            list.handle(),
         );
         for (param, ty) in param_tys.iter().enumerate() {
             let ty = self.type_handle(ty)?;
@@ -4355,9 +4349,9 @@ impl Checker<'_> {
             .as_ref()
             .is_some_and(|ty| !self.is_never(self.asked(ty)));
         let initial_environment = if self.function_bases.is_empty() {
-            mojito_types::origin::CallableEnvironment::Thin
+            PayloadEnvironment::Thin
         } else {
-            mojito_types::origin::CallableEnvironment::Default
+            PayloadEnvironment::Default
         };
         self.declaration_effects.borrow_mut().insert(
             mojito_checked::checked::AnnotationSite::FunctionReturn {
@@ -4378,26 +4372,28 @@ impl Checker<'_> {
         );
         let argument_types =
             references.declared_arguments(self.ctx, self.type_handles(&referents)?);
-        let func = FuncTy {
-            environment: initial_environment,
-            params: self.held_types(argument_types)?,
-            names: caller_regular.iter().map(|p| p.name.clone()).collect(),
-            returns_reference: references.result.is_some(),
-            implicit_origins: references.implicit_origins,
-            ret: match &references.result {
-                Some(result) => self.held_type(result.handle(self.ctx))?,
-                None => ret_ty.clone(),
-            },
-            required,
-            variadic: variadic_idx.map(|vi| param_tys[vi].clone()),
-            variadic_convention: variadic_idx.and_then(|vi| params[vi].convention),
-            kw_variadic: kw_variadic_idx.map(|index| param_tys[index].clone()),
-            positional_only: pos_only,
-            keyword_only: FuncTy::keyword_only_start(kw_only, caller_regular.len()),
+        let collected = |at: &Option<usize>| self.optional_handle(at.map(|at| &param_tys[at]));
+        let types = SignatureTypes {
+            arguments: argument_types,
+            collector: collected(variadic_idx)?,
+            keywords: collected(kw_variadic_idx)?,
+            error: self.optional_handle(declared_error.as_ref())?,
+            result: Some(match &references.result {
+                Some(result) => AstType(result.handle(self.ctx)),
+                None => self.type_handle(&ret_ty)?,
+            }),
+        };
+        let names: Vec<String> = caller_regular.iter().map(|p| p.name.clone()).collect();
+        let conventions: Vec<_> = caller_regular.iter().map(|p| p.convention).collect();
+        let spelled = SpelledContract {
+            arguments: SpelledArgument::list(&names, &conventions, required, (pos_only, kw_only)),
+            collector: variadic_idx.and_then(|vi| params[vi].convention),
             raises: effect_raises,
-            error: declared_error.clone(),
-            conventions: caller_regular.iter().map(|p| p.convention).collect(),
-            defaults: None,
+            returns_reference: references.result.is_some(),
+            origins: FnOriginMetadata {
+                implicit_origins: references.implicit_origins,
+                environment: initial_environment,
+            },
         };
         let view_return = self.view_return_origins(
             value_result(ret_anno.as_ref(), ret_reference.as_ref()),
@@ -4442,12 +4438,9 @@ impl Checker<'_> {
                 .map(|(_, solved)| self.table_option(solved))
                 .collect::<Result<_, _>>()?,
         };
-        let fn_ty = if decls.is_empty() {
-            Ty::func(func)
-        } else {
-            Ty::func_generator(GenericFuncTy { decls, func })
-        };
-        let declared = self.type_handle(&fn_ty)?;
+        let func = AstType::function(self.ctx, &types, spelled);
+        let declared = self.function_over(&list, func);
+        let fn_ty = held(self.seam.table(declared))?;
         self.declaration_types.borrow_mut().insert(
             mojito_checked::checked::AnnotationSite::FunctionType {
                 module: stmt.module.clone(),
@@ -4458,6 +4451,7 @@ impl Checker<'_> {
         );
         Ok(DefSignature {
             symbol: name.clone(),
+            declared: list,
             decls: arguments,
             param_tys,
             ret_ty,
@@ -4483,10 +4477,10 @@ impl Checker<'_> {
             ));
         };
         if !lambda && !self.function_bases.is_empty() {
-            self.declare_nested_signature(name, &signature.fn_ty)?;
+            self.declare_nested_signature(name, signature.fn_ty.ty())?;
         }
         // A function's name is not a variable: assigning it is rejected.
-        self.declare_immutable(name, self.type_handle(&signature.fn_ty)?)?;
+        self.declare_immutable(name, signature.fn_ty.handle())?;
         if !lambda
             && !self.function_bases.is_empty()
             && let Some(owner) = self.lookup_owner(name)
@@ -4652,7 +4646,7 @@ impl Checker<'_> {
             }
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &contract);
-        let params = self.table_params(storage.origin_parameters(&name, 0))?;
+        let params = self.listed(storage.origin_parameters(self.ctx, &name, 0))?;
         let fields = storage
             .fields
             .iter()
@@ -4672,7 +4666,13 @@ impl Checker<'_> {
             .map(|origin| self.origin_attribute(*origin))
             .collect::<Result<Vec<_>, _>>()?;
         let mut methods = MethodTable::default();
-        if let Some(call) = closure_call_method(self.ctx, &contract, storage.collector.as_ref())? {
+        let declared = match storage.contract.generic_func(self.ctx) {
+            Some(generator) => self.listed(ParamList::of(&generator))?,
+            None => TableParams::empty(self.ctx),
+        };
+        let call =
+            closure_call_method(self.ctx, (&contract, declared), storage.collector.as_ref())?;
+        if let Some(call) = call {
             methods
                 .entry("__call__".to_string())
                 .or_default()
@@ -4721,18 +4721,12 @@ impl Checker<'_> {
     pub(super) fn register_inflated_function(&self, signature: &Ty) -> Result<String, TypeError> {
         let name = mojito_symbol::symbol::inflated_function_name(signature);
         mojito_types::closure_trait::declare_closure_trait(&name, signature);
-        let callee = mojito_types::types::ParamDecl::Value {
-            id: mojito_types::param_expr::ParamId::new(&name, 0),
-            name: mojito_symbol::symbol::INFLATED_CALLEE.to_string(),
-            ty: signature.clone(),
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
+        let callee = ParamRef {
+            id: ParamId::new(&name, 0),
+            name: mojito_symbol::symbol::INFLATED_CALLEE.into(),
         };
-        let params = self.table_params(vec![callee])?;
+        let contract = self.type_handle(signature)?;
+        let params = self.sole_param(Parameter::of_value(&callee, contract.0))?;
         let conformance = self.table_type(signature.clone())?;
         self.structs.synthesize(&name, || super::StructInfo {
             params,
@@ -4794,12 +4788,12 @@ impl Checker<'_> {
     /// Each parameter's type, declared in the open signature scope
     /// ([`Self::in_signature_scope`]) as it resolves. A `Some[Trait]`
     /// parameter's binder becomes an infer-only binder of the declaration
-    /// `owner` declaring `decls`, appended to them ([`declare_existential`]).
+    /// `owner` declaring `declared`, appended to them ([`declare_existential`]).
     pub(super) fn param_tys(
         &mut self,
         params: &[mojito_ast::ast::FnParam],
         owner: &str,
-        decls: &mut Vec<ParamDecl>,
+        declared: &mut TableParams,
     ) -> Result<Vec<Ty>, TypeError> {
         params
             .iter()
@@ -4821,7 +4815,7 @@ impl Checker<'_> {
                     self.resolving_parameter_annotation.set(false);
                     resolved
                 };
-                let resolved = self.declare_existential(resolved?, owner, decls)?;
+                let resolved = self.declare_existential(resolved?, owner, declared)?;
                 // A runtime value of a parametric function type is the
                 // closure a reference materializes, so its open parameters
                 // are origins alone, each call inferring them.
@@ -4931,27 +4925,30 @@ impl Checker<'_> {
         };
         // The whole declared list, as upstream's generator declares it: an
         // application binds an origin binder in its slot.
-        let mut decls = self.classify_param_list(name, type_params)?;
-        let compiled = self.in_param_scope(&decls, |this| {
+        let mut params = self.classify_param_list(name, type_params)?;
+        let compiled = self.in_param_scope(&params, |this| {
             where_clauses
                 .iter()
                 .map(|condition| this.compile_where_clause(condition))
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        for constraint in compiled {
-            let Some(constraints) = ParamDecl::clause_constraints(&mut decls) else {
-                return Err(TypeError::Unsupported(
-                    "a where clause requires compile-time parameters".to_string(),
-                ));
-            };
-            constraints.push(constraint);
+        if !compiled.is_empty() {
+            let mut list = params.list(self.ctx);
+            for constraint in compiled {
+                if !list.declare_clause(self.ctx, held(self.seam.clause(&constraint))?) {
+                    return Err(TypeError::Unsupported(
+                        "a where clause requires compile-time parameters".to_string(),
+                    ));
+                }
+            }
+            params = self.listed(list)?;
         }
         // A body evaluates to a type, a Bool proposition (a predicate alias),
         // or a compile-time value, lowered to its template over the alias's
         // binders, as is any body a value annotation declares.
         // A generic origin value's attribute holds its binder, which only
         // an application closes.
-        let origin_value = !decls.is_empty() && self.origin_values.contains_key(name);
+        let origin_value = !params.is_empty() && self.origin_values.contains_key(name);
         // The body is evaluated to the alias's attribute, as upstream folds a
         // `comptime` declaration's body and emits no op for it: what the
         // evaluation types on syntax no node holds (a generator's spelled
@@ -4963,9 +4960,9 @@ impl Checker<'_> {
             }
             // A `Bool` annotation admits a proposition as well as a value.
             if let Some(declared) = &declared {
-                return match self.lower_parametric_value(&decls, value, Some(declared.ty())) {
+                return match self.lower_parametric_value(&params, value, Some(declared.ty())) {
                     Ok(body) => Ok(AliasBody::Value(body)),
-                    Err(error) => match self.compile_predicate_alias_body(&decls, value) {
+                    Err(error) => match self.compile_predicate_alias_body(&params, value) {
                         Ok(constraint) if declared.ty().kind().is_bool() => {
                             Ok(AliasBody::Predicate(Box::new(constraint)))
                         }
@@ -4975,29 +4972,24 @@ impl Checker<'_> {
             }
             // Without one, the body is evaluated under its binders, and a
             // type result is the alias's type, as upstream keeps it.
-            let type_error = match self.lower_parameterized_member(
-                name,
-                &decls,
-                self.type_scope(&decls)?,
-                type_params,
-                value,
-            ) {
-                Ok(template) => return Ok(AliasBody::Type(self.table_row(template)?)),
-                Err(MemberBodyError::NotAType) => None,
-                Err(MemberBodyError::Failed(type_error)) => Some(type_error),
-            };
+            let type_error =
+                match self.lower_parameterized_member(name, &params, type_params, value) {
+                    Ok(template) => return Ok(AliasBody::Type(self.table_row(template)?)),
+                    Err(MemberBodyError::NotAType) => None,
+                    Err(MemberBodyError::Failed(type_error)) => Some(type_error),
+                };
             // A declared metatype converts a value body, which no value
             // converts to.
             if let Some(CtMemberReq::Type { bounds, .. }) = &requirement {
                 return Err(type_error
-                    .or_else(|| self.parameterized_value_mismatch(&decls, value, bounds))
+                    .or_else(|| self.parameterized_value_mismatch(&params, value, bounds))
                     .unwrap_or_else(|| MemberBodyError::NotAType.into_error()));
             }
-            let predicate_error = match self.compile_predicate_alias_body(&decls, value) {
+            let predicate_error = match self.compile_predicate_alias_body(&params, value) {
                 Ok(constraint) => return Ok(AliasBody::Predicate(Box::new(constraint))),
                 Err(predicate_error) => predicate_error,
             };
-            let value_error = match self.lower_parametric_value(&decls, value, None) {
+            let value_error = match self.lower_parametric_value(&params, value, None) {
                 Ok(body) => return Ok(AliasBody::Value(body)),
                 Err(value_error) => value_error,
             };
@@ -5024,12 +5016,11 @@ impl Checker<'_> {
         let predicate_value = matches!(body, AliasBody::Predicate(_))
             .then(|| {
                 self.evaluating(|| {
-                    self.lower_parametric_value(&decls, value, Some(&Ty::bool()))
+                    self.lower_parametric_value(&params, value, Some(&Ty::bool()))
                         .ok()
                 })
             })
             .flatten();
-        let params = self.table_params(decls)?;
         self.comptime_aliases.insert(
             name.to_string(),
             ComptimeAlias {
@@ -5236,6 +5227,8 @@ struct DefSignature {
     /// The symbol the declaration lowers to: its name, or an overload's
     /// signature-qualified symbol.
     symbol: String,
+    /// Its declared list.
+    declared: TableParams,
     /// The argument view of its declared list
     /// ([`ParamDecl::argument_binders`]), which its body and its calls bind.
     decls: Vec<ParamDecl>,
@@ -5246,7 +5239,7 @@ struct DefSignature {
     /// parameters each binder it names is bound through.
     declared_error: Option<Ty>,
     unavailable: Option<String>,
-    fn_ty: Ty,
+    fn_ty: TableType,
     origin_signature: CallableOriginSignature,
 }
 
@@ -5342,22 +5335,18 @@ fn alias_dependency_order(stmts: &[Stmt]) -> Vec<usize> {
 
 /// The `__call__` a closure's storage struct declares, as upstream's
 /// `emitClosure` declares the storage method its call node resolves: the
-/// closure's own signature, `contract`, its type parameters the method's,
+/// closure's own signature, `contract` over the parameters `declared`,
 /// its positional collector `collector`, which the function type does not
 /// spell, and its `**kwargs` collector last. `None` when `contract` is no
 /// callable.
 fn closure_call_method(
     ctx: &Context,
-    contract: &Ty,
+    (contract, declared): (&Ty, TableParams),
     collector: Option<&mojito_checked::checked::CheckedCollector>,
 ) -> Result<Option<MethodSig>, TypeError> {
     let Some(func) = contract.kind().callable() else {
         return Ok(None);
     };
-    let decls = contract
-        .kind()
-        .as_generic_func()
-        .map_or_default(|generic| generic.decls.to_vec());
     let ty = |ty: &Ty| super::table_type(ctx, ty.clone());
     // A `*args` collector closes the positional parameters: the regular
     // ones after it are keyword-only.
@@ -5366,7 +5355,7 @@ fn closure_call_method(
         .as_ref()
         .map(|_| func.keyword_only.unwrap_or(func.params.len()));
     Ok(Some(MethodSig {
-        declared: super::table_params(ctx, decls)?,
+        declared,
         names: func.names.clone(),
         required: func.required.clone(),
         defaults: func

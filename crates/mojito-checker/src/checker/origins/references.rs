@@ -8,10 +8,13 @@
 //! parameter is deduced from the `ref` arguments typed over it, so it is
 //! numbered here as one more implicit origin of each.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, SignatureTypes, SpelledContract};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::parameter_replacer::Replacing;
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, place_owner,
     root_and_path, substitute_implicit, union,
@@ -19,12 +22,11 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_types::param_expr::ParamBindings;
 use pliron::context::Context;
-use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use super::{
-    ArgConvention, FuncTy, HashMap, MethodSig, ParamDecl, Ty, bind_origin_operands,
-    rebase_self_origin, substitute_origin_params, try_substitute_origin_params,
+    ArgConvention, FuncTy, HashMap, MethodSig, ParamDecl, bind_origin_operands, rebase_self_origin,
+    substitute_origin_params, try_substitute_origin_params,
 };
 
 /// One argument of a callee.
@@ -504,44 +506,46 @@ impl CallReferences {
     }
 }
 
-/// Type each bare `ref` argument of `func` over an implicit origin of its own
-/// at a mutability its call lends, as a function type spells it
-/// ([`ImplicitOrigins::with_bare_references`]), where a method types it over
-/// the binders of `decls` it declares (`x_is_mut`, `x_is_origin`).
+/// Type each bare `ref` argument of the signature `types` and `spelled` over an
+/// implicit origin of its own at a mutability its call lends, as a function type
+/// spells it ([`ImplicitOrigins::with_bare_references`]), where a method types it
+/// over the parameters of `declared` it declares (`x_is_mut`, `x_is_origin`).
 ///
 /// # Errors
 ///
-/// What [`Seam`] refuses.
+/// A reference the evaluator refuses.
 pub(in crate::checker) fn infer_bare_references(
-    seam: &Seam<'_>,
-    func: &mut FuncTy,
-    decls: &[ParamDecl],
+    ctx: &Context,
+    (types, spelled): (&mut SignatureTypes, &mut SpelledContract),
+    declared: &DeclaredParams<'_>,
 ) -> Result<(), String> {
-    let ctx = seam.ctx();
     let mut own = ParameterEvaluator::new();
-    let mut declared = false;
-    for decl in decls {
-        let ParamDecl::Origin {
-            origin, mutability, ..
-        } = decl
-        else {
+    let mut bare = false;
+    for param in declared.params() {
+        let DeclExtra::Origin { origin, .. } = param.decl else {
             continue;
         };
-        if mojito_ast::ast::ref_binder_owner(decl.name()).is_none() {
+        if mojito_ast::ast::ref_binder_owner(&param.pog.name).is_none() {
             continue;
         }
-        declared = true;
-        own.set_origin_binding(origin.0, implicit_origin(ctx, func.implicit_origins));
-        func.implicit_origins += 1;
-        if let mojito_types::types::OriginMutability::Binder(binder) = mutability {
+        bare = true;
+        let implicit = &mut spelled.origins.implicit_origins;
+        own.set_origin_binding(*origin, implicit_origin(ctx, *implicit));
+        *implicit += 1;
+        if let Some(OriginMutSlot::Expr(read)) = param.declared_mutability(ctx)
+            && let Some(binder) = read_binder(ctx, read)
+        {
             let unsolved = OriginMutSlot::unsolved(ctx).argument(ctx);
-            own.set_decl_binding(&binder.id.owner, binder.id.slot as u64, unsolved);
+            own.set_decl_binding(&binder.owner, binder.slot, unsolved);
         }
     }
-    if !declared {
+    if !bare {
         return Ok(());
     }
-    rewrite_references(seam, func, &|reference| {
+    let inferred = |ty: &mut AstType| {
+        let Some(reference) = ty.dyn_cast::<RefType>(ctx).map(|held| held.clone()) else {
+            return Ok(());
+        };
         let origin = Replacing::new(ctx, &own)
             .origin(reference.origin.origin)
             .map_err(|error| error.to_string())?;
@@ -550,14 +554,25 @@ pub(in crate::checker) fn infer_bare_references(
                 .and_then(|read| OriginMutSlot::of_argument(ctx, read)),
             _ => None,
         };
-        Ok(match mutability {
+        let reference = match mutability {
             Some(mutability) => RefType {
                 origin: TypedOrigin::new(ctx, origin, mutability),
                 ..reference
             },
             None => at_origin(reference, origin),
-        })
-    })
+        };
+        *ty = AstType(reference.handle(ctx));
+        Ok::<_, String>(())
+    };
+    for (ty, argument) in types.arguments.iter_mut().zip(&spelled.arguments) {
+        if argument.convention == Some(ArgConvention::Ref) {
+            inferred(ty)?;
+        }
+    }
+    if spelled.returns_reference {
+        types.result.as_mut().map_or(Ok(()), inferred)?;
+    }
+    Ok(())
 }
 
 /// The implicit origin `*[0,index]` of a signature.
@@ -574,40 +589,6 @@ pub(in crate::checker) const fn at_origin(reference: RefType, origin: OriginKey)
         },
         ..reference
     }
-}
-
-/// Replace each `ref` argument's `!lit.ref` type of `func`, and its `ref`
-/// result's.
-fn rewrite_references(
-    seam: &Seam<'_>,
-    func: &mut FuncTy,
-    rewrite: &dyn Fn(RefType) -> Result<RefType, String>,
-) -> Result<(), String> {
-    let ctx = seam.ctx();
-    let rewritten = |held: RefType| {
-        let RefType {
-            referent,
-            origin,
-            address_space,
-        } = rewrite(held)?;
-        let ty: TypeHandle = RefType::get(ctx, referent, origin, address_space).into();
-        seam.ty(AstType(ty))
-    };
-    for at in 0..func.params.len() {
-        let argument = (func.ref_argument(at))
-            .map(|held| rewritten(seam.held_ref(held)?))
-            .transpose()?;
-        if let Some(ty) = argument {
-            func.params[at] = ty;
-        }
-    }
-    let result: Option<Ty> = (func.ref_result())
-        .map(|held| rewritten(seam.held_ref(held)?))
-        .transpose()?;
-    if let Some(ty) = result {
-        func.ret = ty;
-    }
-    Ok(())
 }
 
 /// The signature [`CallReferences`] reads.

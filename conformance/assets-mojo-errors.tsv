@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1632
+# swept-count	1633
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -393,6 +393,7 @@ assets/parse_error/generator_type_missing_result.mojo	compile-reject	agree	error
 assets/parse_error/guard_module_level.mojo	compile-reject	agree	error: 'guard' must be contained in a function
 assets/parse_error/guard_reserved_keyword.mojo	compile-reject	agree	error: unexpected token in expression
 assets/parse_error/guard_same_line_suite.mojo	compile-reject	agree	error: 'guard' statement must be on its own line
+assets/parse_error/infer_only_marker_after_star.mojo	compile-reject	agree	error: cannot specify '//' marker after '*' marker in parameter list
 assets/parse_error/lambda_missing_colon.mojo	compile-reject	agree	error: unknown function effect 'x', expected 'raises' or 'thin'
 assets/parse_error/lambda_unparenthesized_args.mojo	compile-reject	agree	error: lambda is not fully typed, add missing type annotations on arguments and parameters
 assets/parse_error/match_mapping_pattern.mojo	compile-reject	agree	error: expression is not a valid match pattern; use '==' to compare against its value

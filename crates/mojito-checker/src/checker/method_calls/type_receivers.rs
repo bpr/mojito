@@ -38,7 +38,8 @@ impl Checker<'_> {
         if let ExprKind::Identifier(name) = &object.kind
             && name == "Self"
             && let Some(ty) = self
-                .self_decls
+                .self_params
+                .decls()
                 .iter()
                 .filter(|declaration| declaration.name() == method)
                 .find_map(|declaration| self.type_parameter(declaration).ok().flatten())

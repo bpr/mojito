@@ -254,7 +254,7 @@ impl Checker<'_> {
                 let index = pack_index_expression(&index, expression.span)
                     .or_else(|| self.comptime_alias_spelling(&index, expression.span))
                     .ok_or_else(unspellable)?;
-                let own = ParamDecl::type_pack_list(&self.self_decls, &pack).is_some();
+                let own = ParamDecl::type_pack_list(self.self_params.decls(), &pack).is_some();
                 let callee = if own {
                     ExprKind::Member {
                         object: Box::new(Expr::new(
@@ -1365,7 +1365,8 @@ impl Checker<'_> {
         let name = binder.name.clone();
         let binds = |declared: &ParamId| is_declared_by(&binder, declared);
         if self
-            .self_decls
+            .self_params
+            .decls()
             .iter()
             .any(|declaration| matches!(declaration, ParamDecl::Type { id, .. } if binds(id)))
         {

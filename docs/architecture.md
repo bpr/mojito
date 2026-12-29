@@ -260,7 +260,15 @@ is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
 stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
 declaration's parameter list is a `TableParams`, the same pair: its handle is
 the generator that declares the list over nothing, as a struct's op holds its
-own, with the `ParamDecl`s beside it.
+own, with the `ParamDecl`s read back from it beside it.
+
+The check builds a parameter list in the generator's own arrays as it reads each
+parameter, as upstream's `TypeCheckedParamList` does
+(`mojito_dialect::kgen::param_list::ParamList`). A later parameter's annotation,
+default, and clause read the real ones before it (`Checker::classifying_params`),
+and a function's list closes over its signature type (`ParamList::over`). A
+parameter is named by its declaration and slot, so a list that moves one moves
+every reference to it (`kgen::param::renaming::Renaming`).
 
 Inference solves a declaration's parameters over handles
 (`checker/generics/unify.rs`). What it solves for the type parameters is a
@@ -284,9 +292,11 @@ is therefore read in the context it ran in, and nowhere else. The last step of t
 check, which rewrites each type naming a closure, does so on handles
 (`checked/rewrite_types.rs`), and a package unit writes its types in the
 dialects' own section and reads them into its importer's context
-(`Package::unit`). Four things a fact holds are still Rust values: a parameter
-declaration, an origin with the `RefTy` that holds one, a parameter expression,
-and a compile-time value.
+(`Package::unit`). A declaration's parameter list is its generator's handle
+(`CheckedSignature::parameters`, `CheckedProgram::generic_parameters_at`), which
+the emitter reads through `Seam::declared`. Three things a fact holds are still
+Rust values: the parameter list of a call's callee, a parameter expression, and
+a compile-time value.
 
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
@@ -5339,7 +5349,7 @@ and trait comptime members, and comptime declarations.
 Associated-member constraints are validated at concrete projection; a
 conditional-conformance failure feeds its retained reason into lifecycle and
 trait diagnostics. A function's clauses attach to its whole declared list's
-last type or value binder (`ParamDecl::generator_clause_constraints`), an
+last type or value binder (`ParamList::declare_generator_clause`), an
 origin's `mut=` binder included, as upstream's clause is the generator's; a
 call checks a `mut=` binder's clauses against its solved arguments over the
 whole list (`Checker::validate_mutability_clauses`), and a method's
@@ -7494,7 +7504,7 @@ A function type is typed as a declaration is, in the check (`FuncTy`) and in
 `kgen.func`: `params` and `ret` hold each `!lit.ref`, `returns_reference` is
 upstream's `refresult`, and `implicit_origins` its `numImplicitOriginDecls`. The
 expression's (`function_signature_type`), a `def`'s, and a method value's
-(`method_func_ty`) all come from `Checker::reference_types`. A reader of the
+(`method_contract`) all come from `Checker::reference_types`. A reader of the
 values goes through `FuncTy::{value_ty, value_types, result_ty}` or
 `call_contract::{value_types, reference_contracts}`. Two function types compare
 their value types, then their `ref` arguments' and results' `!lit.ref`s with

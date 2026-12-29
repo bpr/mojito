@@ -83,17 +83,8 @@ impl Checker<'_> {
         self.edit_innermost_value_scope(|scope| {
             scope.insert(key.clone(), binder);
         });
-        let index = mojito_types::types::ParamDecl::Value {
-            id: reference.id.clone(),
-            name: reference.name.to_string(),
-            ty: iterator_ty,
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        };
+        let iterator = self.type_handle(&iterator_ty)?;
+        let index = Parameter::of_value(&reference, iterator.0);
         let result = self
             .declare_immutable(var, self.type_handle(&element_ty)?)
             .and_then(|()| {

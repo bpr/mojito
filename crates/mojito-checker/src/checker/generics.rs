@@ -8,19 +8,24 @@ use super::constraints::LACKING_EVIDENCE;
 use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, SpelledArgument};
+use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::boolean::read_binder;
+use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
     OriginParamId, OriginPayload, OwnerId, cast_parts, is_symbolic_cast, mut_cast, place_owner,
     pointer_parts, root_and_path, static_mutability, symbolic_cast, uncast, union,
 };
+use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::types::{OriginType, TraitType};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::same_space;
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
+use mojito_types::types::{FuncGeneratorTy, FuncTy};
 pub(super) use replace::{
     SolvedTypes, StructArguments, holds_instances, replaced, replaced_types, resolve_values,
     rewritten,
@@ -342,14 +347,14 @@ fn unify_operator_pattern(
 impl Checker<'_> {
     /// The origin binder `name` names in the declared list `params`,
     /// classified by its annotation's resolved type as the check classifies
-    /// the list ([`Self::origin_binder_at`]): its [`ParamDecl::Origin`] and
-    /// the [`OriginParamId`](OriginParamId) its
-    /// position in `params` is. An `OriginSet` binder is one too.
+    /// the list ([`Self::origin_binder_at`]), and the
+    /// [`OriginParamId`](OriginParamId) its position in `params` is. An
+    /// `OriginSet` binder is one too.
     pub(super) fn origin_binder(
         &self,
         params: &[mojito_ast::ast::TypeParam],
         name: &str,
-    ) -> Option<(ParamDecl, OriginParamId)> {
+    ) -> Option<(Parameter, OriginParamId)> {
         params
             .iter()
             .enumerate()
@@ -364,14 +369,14 @@ impl Checker<'_> {
             })
     }
 
-    /// The [`ParamDecl::Origin`] `params[index]` declares, `None` for any
+    /// The origin parameter `params[index]` declares, `None` for any
     /// other binder: its annotation resolves with its siblings in scope, so
     /// an `Origin[mut=m]` names its list's `m` wherever the list is read.
     pub(super) fn origin_binder_at(
         &self,
         params: &[mojito_ast::ast::TypeParam],
         index: usize,
-    ) -> Option<ParamDecl> {
+    ) -> Option<Parameter> {
         let param = params.get(index)?;
         self.push_empty_param_scope();
         let unresolved: Vec<&str> = params
@@ -394,24 +399,25 @@ impl Checker<'_> {
         }
         // The raw sibling its `_mlir_origin` names is an origin binder too,
         // declared ahead of it.
-        let raw: Vec<ParamDecl> = params[..index]
-            .iter()
-            .enumerate()
-            .filter(|(_, sibling)| {
-                param.type_keyword_name("_mlir_origin").as_ref() == Some(&sibling.name)
-            })
-            .filter_map(|(slot, sibling)| {
-                self.origin_binder_decl(sibling, slot, ParamId::new("$origin_binder", slot))
-                    .ok()
-                    .flatten()
-            })
-            .collect();
-        let outer = self.classifying_param_decls.replace(raw);
-        let decl = self
-            .origin_binder_decl(param, index, ParamId::new("$origin_binder", index))
+        let binder = |slot: usize, name: &str| ParamRef {
+            id: ParamId::new("$origin_binder", slot),
+            name: name.into(),
+        };
+        let mut raw = ParamList::new(self.ctx);
+        for (slot, sibling) in params[..index].iter().enumerate() {
+            if param.type_keyword_name("_mlir_origin").as_ref() == Some(&sibling.name)
+                && let Ok(Some(sibling)) =
+                    self.origin_binder_decl(sibling, slot, &binder(slot, &sibling.name))
+            {
+                raw.declare(sibling);
+            }
+        }
+        let outer = self.classifying_params.replace(raw);
+        let declared = self
+            .origin_binder_decl(param, index, &binder(index, &param.name))
             .ok()
             .flatten();
-        self.classifying_param_decls.replace(outer);
+        self.classifying_params.replace(outer);
         self.pop_param_scope();
         // Leave no dead value level behind: a caller writing into the
         // innermost value scope writes into its own.
@@ -419,7 +425,7 @@ impl Checker<'_> {
         let depth = scopes.types.len();
         scopes.values.truncate(depth);
         scopes.packs.truncate(depth);
-        decl
+        declared
     }
 
     /// The index among `params` of the origin binder whose mutability the
@@ -434,13 +440,7 @@ impl Checker<'_> {
     ) -> Option<usize> {
         (0..params.len()).find(|candidate| {
             !params[*candidate].is_raw_origin_binder(params)
-                && matches!(
-                    self.origin_binder_at(params, *candidate),
-                    Some(ParamDecl::Origin {
-                        mutability: OriginMutability::Binder(named),
-                        ..
-                    }) if *named.name == *binder
-                )
+                && self.names_mutability(params, *candidate, binder)
         })
     }
 
@@ -458,15 +458,28 @@ impl Checker<'_> {
             return false;
         };
         self.origin_binder_at(params, index).is_some()
-            || (0..params.len()).filter(|peer| *peer != index).any(|peer| {
-                matches!(
-                    self.origin_binder_at(params, peer),
-                    Some(ParamDecl::Origin {
-                        mutability: OriginMutability::Binder(binder),
-                        ..
-                    }) if *binder.name == *param.name
-                )
-            })
+            || (0..params.len())
+                .any(|peer| peer != index && self.names_mutability(params, peer, &param.name))
+    }
+
+    /// Whether `params[index]` is an origin binder whose `mut=` names the
+    /// binder `binder` (`o: Origin[mut=m]`).
+    fn names_mutability(
+        &self,
+        params: &[mojito_ast::ast::TypeParam],
+        index: usize,
+        binder: &str,
+    ) -> bool {
+        self.origin_binder_at(params, index)
+            .and_then(|origin| self.origin_mutability_binder(&origin.declared()))
+            .is_some_and(|named| *named.name == *binder)
+    }
+
+    /// The binder the origin parameter `param` names as its mutability, one
+    /// that names nothing in scope included.
+    pub(super) fn origin_mutability_binder(&self, param: &DeclaredParam<'_>) -> Option<ParamRef> {
+        let origin = AstType(param.input).dyn_cast::<OriginType>(self.ctx)?;
+        self.mutability_binder(&origin.0)
     }
 
     /// Whether any binder of `params` is origin metadata
@@ -688,15 +701,16 @@ impl Checker<'_> {
                     return Some(OriginMutSlot::Known(false));
                 }
                 // A sibling of the list being classified is declared already.
-                let sibling = self
-                    .classifying_param_decls
-                    .borrow()
-                    .iter()
-                    .find(|decl| matches!(decl, ParamDecl::Origin { origin, .. } if *origin == id))
-                    .cloned();
+                let sibling = (self.classifying_params.borrow().params(self.ctx))
+                    .origin(id.0)
+                    .and_then(|param| self.declared_origin_mutability(param));
+                let enclosing = || {
+                    let origin =
+                        self.origin_binder_at(&self.enclosing_type_params, id.0 as usize)?;
+                    self.declared_origin_mutability(&origin.declared())
+                };
                 sibling
-                    .or_else(|| self.origin_binder_at(&self.enclosing_type_params, id.0 as usize))
-                    .and_then(|decl| self.declared_origin_mutability(&decl, id))
+                    .or_else(enclosing)
                     .or_else(|| self.enclosing_origin_mutability(id))
             }
             _ => None,
@@ -842,27 +856,21 @@ impl Checker<'_> {
 
     /// The type of the method of `sig`, a member of `owner`, as a function
     /// value: its receiver the first parameter, an initializer's the result.
-    fn method_value_ty(&self, sig: &MethodSig, owner: &Ty) -> Result<Ty, TypeError> {
-        let receiver = (sig.receiver_type(self.ctx, self.type_handle(owner)?))
-            .map(|receiver| self.held_type(receiver))
-            .transpose()?;
-        let mut func = method_func_ty(sig, mojito_types::origin::CallableEnvironment::Thin);
+    fn method_value_ty(&self, sig: &MethodSig, owner: AstType) -> AstType {
+        let (mut types, mut spelled) = method_contract(sig, PayloadEnvironment::Thin);
         if is_initializer_sig(sig) {
-            func.ret = sig
-                .refined_self
-                .as_ref()
-                .map_or(owner, TableType::ty)
-                .clone();
-        } else if let Some(receiver) = receiver {
-            func = with_receiver_parameter(func, sig.self_convention, receiver);
+            types.result = Some(sig.refined_self.as_ref().map_or(owner, TableType::handle));
+        } else if let Some(receiver) = sig.receiver_type(self.ctx, owner) {
+            types.arguments.insert(0, receiver);
+            let receiver = SpelledArgument {
+                name: "self".to_string(),
+                convention: sig.self_convention,
+                passing: PassingKind::Pos,
+                required: true,
+            };
+            spelled.arguments.insert(0, receiver);
         }
-        if sig.declared.decls().is_empty() {
-            return Ok(Ty::func(func));
-        }
-        Ok(Ty::func_generator(GenericFuncTy {
-            decls: sig.declared.decls().to_vec(),
-            func,
-        }))
+        self.function_over(&sig.declared, AstType::function(self.ctx, &types, spelled))
     }
 
     /// `callable` with the origins its bracket bound substituted into its
@@ -1020,6 +1028,7 @@ impl Checker<'_> {
             // infer-only binder leaves one open.
             Some(generic) => {
                 let decls = generic.decls.to_vec();
+                let declared = self.type_handle(&callable)?;
                 let BoundCallableValue {
                     contract,
                     declared: bound,
@@ -1027,11 +1036,15 @@ impl Checker<'_> {
                     ..
                 } = self.bind_generic_callable_value(name, callable, arguments)?;
                 reject_unspelled_origins(name, (&decls, arguments), &open)?;
-                let contract = match contract.as_func() {
-                    Some(func) if !open.is_empty() => Ty::func_generator(GenericFuncTy {
-                        decls: open,
-                        func: func.clone(),
-                    }),
+                let contract = match declared.generic_func(self.ctx) {
+                    Some(generator) if !open.is_empty() && contract.as_func().is_some() => {
+                        let open: Vec<ParamId> =
+                            open.iter().map(|decl| decl.id().clone()).collect();
+                        let left = ParamList::of(&generator)
+                            .filtered(self.ctx, |param| param.is_among(&open));
+                        let contract = self.type_handle(&contract)?;
+                        self.held_type(AstType(left.over(self.ctx, contract.0)))?
+                    }
                     _ => contract,
                 };
                 Ok((contract, bound))
@@ -1770,124 +1783,104 @@ impl Checker<'_> {
         info: &StructInfo,
         targs: &[TyArg],
     ) -> Result<Option<MethodSig>, TypeError> {
-        if targs.is_empty()
-            || !signature.declared.decls().iter().any(|decl| {
-                matches!(
-                    decl,
-                    ParamDecl::Value { .. }
-                        | ParamDecl::Type {
-                            default: Some(_),
-                            ..
-                        }
-                        | ParamDecl::Type {
-                            callable_bound: Some(_),
-                            ..
-                        }
-                        | ParamDecl::Type {
-                            trait_param: Some(_),
-                            ..
-                        }
-                        | ParamDecl::Origin {
-                            mutability: OriginMutability::Binder(_),
-                            ..
-                        }
-                )
-            })
-        {
+        if targs.is_empty() {
             return Ok(None);
         }
-        let view = info.view_arguments(targs);
-        let owner_values = owner_value_bindings(&info.decls(), &view);
-        let mut declared = signature.declared.decls().to_vec();
-        let mut retyped = false;
-        for decl in &mut declared {
-            match decl {
-                ParamDecl::Value { ty, default, .. } => {
-                    // A value parameter typed by the struct's own type binder
-                    // (`[v: Self.T]`) takes the receiver's argument for it.
-                    let at_receiver =
-                        rewritten(&self.seam, ty, |ty| Ok(self.substitute_at(ty, info, targs)));
-                    retyped |= at_receiver != *ty;
-                    *ty = at_receiver;
-                    // A default reading the struct's own binder
-                    // (`[n: Int = Self.k]`) reads the receiver's argument.
-                    if let Some(value) = default
-                        && let Ok(replaced) = mojito_types::param_expr::ParamContext::shared()
-                            .replace(value, &owner_values)
-                        && replaced != *value
-                    {
-                        *value = replaced;
-                        retyped = true;
-                    }
-                }
-                ParamDecl::Type {
-                    bounds,
-                    trait_param,
-                    default,
-                    callable_bound,
-                    ..
-                } => {
-                    // A binder bounded by the struct's trait-valued binder
-                    // (`Some[Self.Tr]`) is bounded by the trait the
-                    // receiver binds it to.
-                    if let Some(binder) = trait_param
-                        && let Some(CtValue::Trait(traits)) = info
-                            .params
-                            .decls()
-                            .iter()
-                            .position(|decl| decl.id() == &binder.id)
-                            .and_then(|slot| targs.get(slot))
-                            .and_then(TyArg::as_value)
-                    {
-                        bounds.clone_from(traits);
-                        *trait_param = None;
-                        retyped = true;
-                    }
-                    for ty in callable_bound.iter_mut().chain(default.iter_mut()) {
-                        let at_receiver = rewritten(&self.seam, ty, |ty| {
-                            let ty = self.substitute_at(ty, info, targs);
-                            Ok(resolve_values(&self.seam, ty, &owner_values).unwrap_or(ty))
-                        });
-                        retyped |= at_receiver != *ty;
-                        *ty = at_receiver;
-                    }
-                }
-                // An origin binder typed by the struct's own `Bool` binder
-                // (`[t: Origin[mut=Self.mut]]`) takes the receiver's
-                // argument for it: a `Bool`, or the caller's binder that
-                // decides it (`Origin[mut=m]` through a `Pointer[T, o]`
-                // over `o: Origin[mut=m]`).
-                ParamDecl::Origin { mutability, .. } => {
-                    let OriginMutability::Binder(binder) = mutability else {
-                        continue;
-                    };
-                    let argument = info
-                        .params
-                        .decls()
-                        .iter()
-                        .position(|decl| decl.id() == &binder.id)
-                        .and_then(|slot| targs.get(slot));
-                    let receiver = argument.and_then(|argument| match argument.as_value() {
-                        Some(CtValue::Bool(fixed)) => Some(OriginMutability::Fixed(*fixed)),
-                        _ => argument
-                            .as_decl_ref()
-                            .map(|read| OriginMutability::Binder(read.clone())),
-                    });
-                    if let Some(receiver) = receiver.filter(|receiver| receiver != mutability) {
-                        *mutability = receiver;
-                        retyped = true;
-                    }
-                }
-            }
+        let list = signature.declared.list(self.ctx);
+        let mut retyped = list.clone();
+        for (at, param) in list.params(self.ctx).params().iter().enumerate() {
+            retyped.redeclare(at, self.param_at_receiver(param, info, targs)?);
         }
-        retyped
+        (retyped != list)
             .then(|| {
                 Ok(MethodSig {
-                    declared: self.table_params(declared)?,
+                    declared: self.listed(retyped)?,
                     ..signature.clone()
                 })
             })
             .transpose()
+    }
+
+    /// A member's own parameter `param` at the receiver's `targs`.
+    fn param_at_receiver(
+        &self,
+        param: &DeclaredParam<'_>,
+        info: &StructInfo,
+        targs: &[TyArg],
+    ) -> Result<Parameter, TypeError> {
+        let mut at_receiver = Parameter::of(param);
+        let receiver_argument = |binder: &PayloadBinder| {
+            let declared = info.params.generator(self.ctx);
+            (declared.decls.iter())
+                .position(|decl| decl.id() == (binder.owner.as_str(), binder.slot))
+                .and_then(|slot| targs.get(slot))
+        };
+        let values = owner_value_bindings(&info.decls(), &info.view_arguments(targs));
+        let resolved = |ty: TypeHandle| {
+            let ty = self.substitute_at(AstType(ty), info, targs);
+            resolve_values(&self.seam, ty, &values).unwrap_or(ty).0
+        };
+        match &mut at_receiver.decl {
+            // A value parameter typed by the struct's own type binder
+            // (`[v: Self.T]`) takes the receiver's argument for it.
+            DeclExtra::Value { .. } => {
+                at_receiver.input = self.substitute_at(AstType(param.input), info, targs).0;
+            }
+            DeclExtra::Type {
+                trait_param,
+                callable_bound,
+                ..
+            } => {
+                // A binder bounded by the struct's trait-valued binder
+                // (`Some[Self.Tr]`) is bounded by the trait the receiver
+                // binds it to.
+                if let OptionalBinder::Some(binder) = trait_param
+                    && let Some(CtValue::Trait(traits)) =
+                        receiver_argument(binder).and_then(TyArg::as_value)
+                {
+                    at_receiver.input = TraitType::get(self.ctx, traits.clone()).into();
+                    *trait_param = OptionalBinder::Absent;
+                }
+                if let OptionalType::Some(bound) = callable_bound {
+                    *bound = resolved(*bound);
+                }
+            }
+            // An origin binder typed by the struct's own `Bool` binder
+            // (`[t: Origin[mut=Self.mut]]`) takes the receiver's argument for
+            // it: a `Bool`, or the caller's binder that decides it
+            // (`Origin[mut=m]` through a `Pointer[T, o]` over `o:
+            // Origin[mut=m]`).
+            DeclExtra::Origin { .. } => {
+                let argument = match param.declared_mutability(self.ctx) {
+                    Some(OriginMutSlot::Expr(read)) => {
+                        read_binder(self.ctx, read).and_then(receiver_argument)
+                    }
+                    _ => None,
+                };
+                let mutability = argument.and_then(|argument| match argument.as_value() {
+                    Some(CtValue::Bool(fixed)) => Some(Ok(OriginMutSlot::Known(*fixed))),
+                    _ => (argument.as_decl_ref()).map(|read| self.binder_mutability(read.clone())),
+                });
+                if let Some(mutability) = mutability {
+                    at_receiver.input = OriginType::get(self.ctx, mutability?).into();
+                }
+            }
+        }
+        match &mut at_receiver.pog.default {
+            // A default reading the struct's own binder (`[n: Int = Self.k]`)
+            // reads the receiver's argument.
+            PogDefault::Value(default) => {
+                let value = held(self.seam.param(*default))?;
+                if let Ok(replaced) = ParamContext::shared().replace(&value, &values)
+                    && replaced != value
+                {
+                    *default = held(self.seam.key(&replaced))?;
+                }
+            }
+            PogDefault::Type(default) => *default = resolved(*default),
+            _ => {}
+        }
+        Ok(at_receiver)
     }
 
     /// `ty` with its member reads on concrete subjects
@@ -2074,21 +2067,17 @@ impl Checker<'_> {
         // An initializer's `out self` is its result, as upstream's
         // `__init__` is a function returning the struct it initializes; an
         // instance method's receiver is its first parameter.
-        let instance = held(
-            self.seam
-                .applied(owner, receiver)
-                .and_then(|instance| self.seam.ty(instance)),
-        )?;
+        let instance = held(self.seam.applied(owner, receiver))?;
         let statics = signatures.iter().collect::<Vec<_>>();
         let info = self.structs.get(owner);
         let mut types = statics
             .iter()
             .map(|sig| {
-                let ty = self.method_value_ty(sig, &instance)?;
-                Ok(match info {
-                    Some(info) if !receiver.is_empty() => rewritten(&self.seam, &ty, |ty| {
-                        Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, receiver)))
-                    }),
+                let ty = self.method_value_ty(sig, instance);
+                self.held_type(match info {
+                    Some(info) if !receiver.is_empty() => {
+                        self.resolve_assoc_ty(self.substitute_at(ty, info, receiver))
+                    }
                     _ => ty,
                 })
             })
@@ -2159,19 +2148,13 @@ impl Checker<'_> {
                 };
                 let declared = |params: &[mojito_ast::ast::TypeParam]| {
                     self.origin_binder_at(params, *id as usize)
-                        .and_then(|decl| match decl {
-                            ParamDecl::Origin {
-                                mutability: OriginMutability::Binder(binder),
-                                ..
-                            } => Some(binder.name),
-                            _ => None,
-                        })
+                        .and_then(|origin| self.origin_mutability_binder(&origin.declared()))
                 };
                 let own = self.callable_type_params.borrow().last().cloned();
                 read.as_decl_ref().is_some_and(|read| {
                     own.and_then(|own| declared(&own))
                         .or_else(|| declared(&self.enclosing_type_params))
-                        .is_some_and(|binder| binder == read.name)
+                        .is_some_and(|binder| binder.name == read.name)
                 })
             }
         }
@@ -2587,23 +2570,6 @@ pub(super) fn origin_mutability_literal(
         },
         ParamArg::Named { .. } => Ok(None),
     }
-}
-
-/// `func`, a method's call surface, with its `self` receiver declared as
-/// `receiver` and passed under `convention` as the leading positional
-/// parameter.
-fn with_receiver_parameter(
-    mut func: FuncTy,
-    convention: Option<mojito_ast::ast::ArgConvention>,
-    receiver: Ty,
-) -> FuncTy {
-    func.params.insert(0, receiver);
-    func.names.insert(0, "self".to_string());
-    func.required.insert(0, true);
-    func.conventions.insert(0, convention);
-    func.positional_only = Some(func.positional_only.map_or(1, |count| count + 1));
-    func.keyword_only = func.keyword_only.map(|index| index + 1);
-    func
 }
 
 /// Whether `sig` is an initializer, whose `out self` receiver is its result.

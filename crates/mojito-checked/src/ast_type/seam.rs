@@ -19,10 +19,11 @@ use std::cell::RefCell;
 
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
+use mojito_dialect::kgen::param_list::ParamList;
+use mojito_dialect::kgen::pog::{ConstraintKey, import_constraint};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
-use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
 use mojito_dialect::pop::types as pop;
@@ -31,11 +32,12 @@ use mojito_dialect::types::{
     isa,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OriginSeg, RefTy};
+use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, GenericConstraint, OriginKind, ParamDecl,
+    SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -44,7 +46,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use super::{AstType, SignatureTypes, TableType};
+use super::{AstType, SignatureTypes, TableParams, TableType};
 
 /// The two forms of the types a check's rules have been asked of, each made
 /// from the other once.
@@ -124,6 +126,28 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::ty`].
     pub fn table(&self, handle: AstType) -> Result<TableType, String> {
         self.ty(handle).map(|ty| TableType::paired(handle, ty))
+    }
+
+    /// `list` as a declaration table holds it, with the `ParamDecl`s its
+    /// parameters are.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn params(&self, list: ParamList) -> Result<TableParams, String> {
+        let handle = AstType(list.finish(self.ctx));
+        Ok(TableParams::paired(handle, self.declared(handle)?))
+    }
+
+    /// The `ParamDecl`s of the parameters `list` declares, a parameter list's
+    /// handle ([`TableParams::handle`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn declared(&self, list: AstType) -> Result<Vec<ParamDecl>, String> {
+        let list = self.ty(list)?;
+        Ok(list.generator_params().map_or_default(<[_]>::to_vec))
     }
 
     /// The struct `symbol` applied to `arguments`.
@@ -262,21 +286,6 @@ impl<'c> Seam<'c> {
         import_meta(self.ctx, meta).map_err(|error| error.disp(self.ctx).to_string())
     }
 
-    /// What a signature's type says of its captures and of how many implicit
-    /// origins it declares.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn signature_origins(
-        &self,
-        environment: &CallableEnvironment,
-        implicit_origins: u32,
-    ) -> Result<FnOriginMetadata, String> {
-        FnOriginMetadata::import(self.ctx, environment, implicit_origins)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
     /// The reference `ty` is the type of. `None` for a type that is no
     /// `!lit.ref`.
     #[must_use]
@@ -350,6 +359,15 @@ impl<'c> Seam<'c> {
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 
+    /// `constraint`, a `where` clause, as the dialects hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn clause(&self, constraint: &GenericConstraint) -> Result<ConstraintKey, String> {
+        import_constraint(self.ctx, constraint).map_err(|error| error.disp(self.ctx).to_string())
+    }
+
     /// `origin` as the dialects hold it.
     ///
     /// # Errors
@@ -416,19 +434,6 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::handle`].
     pub fn path_steps(&self, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>, String> {
         import_path(self.ctx, path).map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// The environment of a `Ty` signature that `environment` is.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn callable_environment(
-        &self,
-        environment: &PayloadEnvironment,
-    ) -> Result<CallableEnvironment, String> {
-        self.environment(environment)
-            .map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// `origin` as a reference of the permission `mutability` holds it.

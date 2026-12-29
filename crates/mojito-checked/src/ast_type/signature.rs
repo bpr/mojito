@@ -95,33 +95,36 @@ impl SignatureTypes {
 
     /// The function type of these types that says nothing else of them.
     pub(super) fn function(&self, ctx: &Context) -> TypeHandle {
-        declared(ctx, self.signature(ctx))
+        declared(ctx, self.signature(ctx, self.arguments.len()))
     }
 
-    /// The signature [`Self::function`] is the type of.
-    fn signature(&self, ctx: &Context) -> FuncType {
-        let (pogs, inputs): (Vec<PogMetadata>, Vec<TypeHandle>) = (self
-            .arguments
-            .iter()
-            .map(|ty| (VariadicKind::NotVararg, ty)))
-        .chain(
-            self.collector
-                .iter()
-                .map(|ty| (VariadicKind::PosVararg, ty)),
-        )
-        .chain(self.keywords.iter().map(|ty| (VariadicKind::KwVararg, ty)))
-        .map(|(variadic, ty)| (PassingKind::PosOrKw, variadic, ty))
-        .chain((self.error.iter()).map(|ty| (PassingKind::Implicit, VariadicKind::NotVararg, ty)))
-        .map(|(passing, variadic, ty)| {
-            let pog = PogMetadata {
-                name: String::new(),
-                passing,
-                variadic,
-                default: PogDefault::Absent,
-            };
-            (pog, ty.0)
-        })
-        .unzip();
+    /// The signature [`Self::function`] is the type of, its positional
+    /// collector ahead of the regular argument at `collector`.
+    fn signature(&self, ctx: &Context, collector: usize) -> FuncType {
+        let regular = |ty| (VariadicKind::NotVararg, ty);
+        let (before, after) = self.arguments.split_at(collector);
+        let (pogs, inputs): (Vec<PogMetadata>, Vec<TypeHandle>) = (before.iter().map(regular))
+            .chain(
+                self.collector
+                    .iter()
+                    .map(|ty| (VariadicKind::PosVararg, ty)),
+            )
+            .chain(after.iter().map(regular))
+            .chain(self.keywords.iter().map(|ty| (VariadicKind::KwVararg, ty)))
+            .map(|(variadic, ty)| (PassingKind::PosOrKw, variadic, ty))
+            .chain(
+                (self.error.iter()).map(|ty| (PassingKind::Implicit, VariadicKind::NotVararg, ty)),
+            )
+            .map(|(passing, variadic, ty)| {
+                let pog = PogMetadata {
+                    name: String::new(),
+                    passing,
+                    variadic,
+                    default: PogDefault::Absent,
+                };
+                (pog, ty.0)
+            })
+            .unzip();
         let metadata = FnMetadata {
             conventions: vec![PayloadConvention::Unspelled; inputs.len()],
             effects: FnEffects {
@@ -146,14 +149,52 @@ impl SignatureTypes {
     }
 }
 
-/// What a function-type expression spells beside the types of its signature
-/// ([`SignatureTypes`]).
+/// What a signature spells of a regular argument beside its type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpelledArgument {
+    pub name: String,
+    pub convention: Option<ArgConvention>,
+    /// How a call passes it.
+    pub passing: PassingKind,
+    /// Whether a call passes it, for want of a default.
+    pub required: bool,
+}
+
+impl SpelledArgument {
+    /// The regular arguments of the names, conventions, and `required` flags
+    /// given, those before the position `positional_only` passed by position
+    /// alone and those from `keyword_only` by name alone.
+    #[must_use]
+    pub fn list(
+        names: &[String],
+        conventions: &[Option<ArgConvention>],
+        required: &[bool],
+        (positional_only, keyword_only): (Option<usize>, Option<usize>),
+    ) -> Vec<Self> {
+        (names.iter().zip(conventions).zip(required).enumerate())
+            .map(|(at, ((name, convention), required))| Self {
+                name: name.clone(),
+                convention: *convention,
+                passing: if positional_only.is_some_and(|end| at < end) {
+                    PassingKind::Pos
+                } else if keyword_only.is_some_and(|start| at >= start) {
+                    PassingKind::Kw
+                } else {
+                    PassingKind::PosOrKw
+                },
+                required: *required,
+            })
+            .collect()
+    }
+}
+
+/// What a signature spells beside its types ([`SignatureTypes`]).
 #[derive(Clone, Debug)]
 pub struct SpelledContract {
-    /// Each regular argument's name and convention.
-    pub arguments: Vec<(String, Option<ArgConvention>)>,
+    pub arguments: Vec<SpelledArgument>,
     /// The positional collector's convention.
     pub collector: Option<ArgConvention>,
+    pub raises: bool,
     /// Whether its result is a `ref` one, typed `!lit.ref`.
     pub returns_reference: bool,
     pub origins: FnOriginMetadata,
@@ -165,12 +206,18 @@ fn declared(ctx: &Context, func: FuncType) -> TypeHandle {
 }
 
 impl AstType {
-    /// The function type a function-type expression spells, of the declared
-    /// types `spelled` under `contract`: a by-address argument's and a `ref`
-    /// result's is its `!lit.ref`.
+    /// The function type of the declared types `spelled` under `contract`, a
+    /// function-type expression's or a declaration's: a by-address argument's
+    /// and a `ref` result's is its `!lit.ref`.
+    ///
+    /// The arguments after a positional collector are those passed by name
+    /// alone.
     #[must_use]
     pub fn function(ctx: &Context, spelled: &SignatureTypes, contract: SpelledContract) -> Self {
-        let mut func = spelled.signature(ctx);
+        let collector = (contract.arguments.iter())
+            .position(|argument| argument.passing == PassingKind::Kw)
+            .unwrap_or(spelled.arguments.len());
+        let mut func = spelled.signature(ctx, collector);
         let mut regular = contract.arguments.into_iter();
         let conventions = &mut func.metadata.conventions;
         for (pog, convention) in func.args.pogs.iter_mut().zip(conventions) {
@@ -180,9 +227,15 @@ impl AstType {
                     *convention = PayloadConvention::ByrefError;
                 }
                 (_, VariadicKind::NotVararg) => {
-                    if let Some((name, declared)) = regular.next() {
-                        pog.name = name;
-                        *convention = PayloadConvention::import(declared);
+                    if let Some(argument) = regular.next() {
+                        pog.name = argument.name;
+                        pog.passing = argument.passing;
+                        pog.default = if argument.required {
+                            PogDefault::Absent
+                        } else {
+                            PogDefault::Elided
+                        };
+                        *convention = PayloadConvention::import(argument.convention);
                     }
                 }
                 (_, VariadicKind::PosVararg) => {
@@ -191,9 +244,32 @@ impl AstType {
                 (_, VariadicKind::KwVararg | VariadicKind::PackVararg) => {}
             }
         }
-        func.metadata.effects.refresult = contract.returns_reference;
+        func.metadata.effects = FnEffects {
+            throws: contract.raises,
+            refresult: contract.returns_reference,
+        };
         func.metadata.origins = contract.origins;
         Self(declared(ctx, func))
+    }
+
+    /// This function type, generic or not, of the capture environment
+    /// `environment`; any other type itself.
+    #[must_use]
+    pub fn in_environment(self, ctx: &Context, environment: PayloadEnvironment) -> Self {
+        let Some(mut func) = self.callable(ctx) else {
+            return self;
+        };
+        func.metadata.origins.environment = environment;
+        let body = declared(ctx, func);
+        Self(self.generic_func(ctx).map_or(body, |generator| {
+            declared_type(
+                ctx,
+                GeneratorType {
+                    body,
+                    ..generator.clone()
+                },
+            )
+        }))
     }
 
     /// Whether two generic functions take arguments of the same types over the

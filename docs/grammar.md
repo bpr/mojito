@@ -457,6 +457,10 @@ param_decl: ['*'] NAME ':' expression ['=' expression]
                                              # a type/callable parameter (or pack), or a value parameter
 ```
 
+A `//` after a bare `*` or after a pack is the pin's "cannot specify '//' marker
+after '*' marker in parameter list". The other orders the pin rejects are not
+checked.
+
 A bound is one expression, as upstream parses it (`|`, `==`, `not`, and a
 ternary are inside it), converted in the type context as an annotation is
 and classified:

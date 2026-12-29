@@ -1133,7 +1133,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         }
     }
 
-    fn callable_default(
+    pub(in crate::kgen) fn callable_default(
         &mut self,
         default: CallableDefaultKey,
     ) -> Result<CallableDefaultKey, ParamError> {

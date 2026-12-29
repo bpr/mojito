@@ -32,7 +32,8 @@ use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKin
 
 use super::{
     DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_ty, error_or_record,
-    fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
+    fieldwise_declaration, or_record, params_or_record, runtime_variadic_index,
+    synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{
@@ -45,14 +46,18 @@ use crate::storage_binders::StorageBinders;
 /// The binders in scope of the nested declaration `node`, declared where
 /// `enclosing` are: those, the indices of the `comptime for` loops around
 /// it, and its own.
+///
+/// # Errors
+///
+/// Those of [`Seam::declared`].
 pub fn nested_binders(
+    seam: &Seam<'_>,
     enclosing: &EnclosingBinders,
     node: &NestedNode,
     signature: &CheckedSignature,
-) -> EnclosingBinders {
-    enclosing
-        .with_loops(&node.loop_indices)
-        .with(signature.argument_binders())
+) -> Result<EnclosingBinders, String> {
+    let own = signature.argument_decls(seam)?;
+    Ok(enclosing.with_loops(&node.loop_indices).with(&own))
 }
 
 /// The default of each regular parameter of the nested declaration `node`,
@@ -247,7 +252,11 @@ fn declare_nested(
     let info = scope.registry.get(&node.binding);
     let storage = info.and_then(|info| info.storage.as_ref());
     let symbol = info.map_or(&node.mangled, |info| &info.mangled);
-    let binders = nested_binders(scope.binders, node, &def.signature);
+    let binders = or_record(
+        nested_binders(seam, scope.binders, node, &def.signature),
+        &format!("function '{symbol}'"),
+        invariant_errors,
+    );
     let from = Declared::at(declarations);
     if let Some(storage) = storage {
         declare_storage(
@@ -443,7 +452,12 @@ fn nested_declaration(
             .map(|index| leading + index),
         keyword_only: effective_keyword_only_index(params, *keyword_only, variadic_index)
             .map(|index| leading + index),
-        param_decls: signature.parameters.clone(),
+        param_decls: params_or_record(
+            seam,
+            signature.parameters,
+            &format!("function '{symbol}'"),
+            invariant_errors,
+        ),
         has_receiver: method,
         receiver_convention: None,
         param_conventions: std::iter::repeat_n(Some(ArgConvention::Ref), leading)
