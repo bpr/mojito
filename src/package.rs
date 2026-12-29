@@ -409,7 +409,8 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
             (name.clone(), entry.deref(&ctx).get_num_arguments())
         })
         .collect();
-    let units = packaged_units(&compiled).map_err(|error| CompilerError::Verify(vec![error]))?;
+    let units =
+        packaged_units(&ctx, &compiled).map_err(|error| CompilerError::Verify(vec![error]))?;
     // The checker encodes its residues inside the package's type encoding,
     // so they refer to the package's type section as its other records do.
     let records = || {
@@ -457,11 +458,12 @@ fn refuse_install_paths(bytes: &[u8], root: &LibraryRoot) -> Result<(), Compiler
 /// function the library emits of it, unless an earlier unit emits the
 /// same one.
 fn packaged_units(
+    ctx: &Context,
     compiled: &crate::compiler::CompiledProgram,
 ) -> Result<Vec<(crate::checked_unit::CheckedUnit, Vec<String>)>, String> {
     Ok(compiled
         .checked()
-        .units()?
+        .units(ctx)?
         .into_iter()
         .zip(compiled.unit_functions())
         .collect())
@@ -1059,7 +1061,7 @@ mod tests {
         for form in &forms.structs {
             let declared = DeclaredStruct {
                 declaration: package.structure(&form.name).expect("declared").clone(),
-                types: form.types(),
+                types: form.types(&ctx),
             };
             assert_eq!(*form, StructForm::of(&ctx, &declared).expect("imports"));
         }
@@ -1068,6 +1070,7 @@ mod tests {
             let declaration = package.trait_declaration(&form.name).expect("declared");
             let declared = DeclaredTrait {
                 declaration: declaration.clone(),
+                param_list: form.params,
                 requirements: form.types(&ctx, declaration).expect("reads"),
             };
             assert_eq!(*form, TraitForm::of(&ctx, &declared).expect("imports"));

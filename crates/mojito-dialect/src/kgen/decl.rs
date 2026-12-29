@@ -2,7 +2,7 @@
 //!
 //! The declaration crosses as upstream's slots wherever one holds it:
 //!
-//! - `funcTypeGenerator`, a `!kgen.generator` of its `param_decls` over the
+//! - `funcTypeGenerator`, a `!kgen.generator` of its `param_list` over the
 //!   `!kgen.func` of its signature ([`super::func`]). A method's receiver is
 //!   the function's first input, named `self` and typed as it is declared, or
 //!   `kgen.param<Self>` when it declares no type of its own, as upstream's
@@ -36,24 +36,25 @@ use pliron::r#type::TypeHandle;
 
 use crate::declaration::{
     DeclaredCollector, DeclaredFunction, FunctionDeclaration, FunctionProvenance, FunctionTypes,
-    InlineLevel,
+    InlineLevel, ReceiverPassing,
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
 use mojito_types::types::FuncTy;
 
-use super::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument, import_generator};
+use super::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
 use super::ops::{Signature, signature_func};
+use super::param::generator::{declared_type, signature_of};
+use super::param_list::ParamList;
 use super::pog::{
-    BodyConstraint, ConstraintOwner, PassingKind, PogDefault, PogMetadata, VariadicKind,
-    import_constraint,
+    BodyConstraint, ConstraintKey, ConstraintOwner, PassingKind, PogDefault, PogMetadata,
+    VariadicKind,
 };
 use super::types::{FuncType, GeneratorType, NoneType};
-use crate::lit::origin::TypedOrigin;
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::RefType;
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::{PayloadAddressSpace, dyn_cast};
+use crate::types::dyn_cast;
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
@@ -89,7 +90,10 @@ impl FunctionForm {
     ///
     /// A signature that is not `declaration`'s.
     pub fn types(&self, ctx: &Context, declaration: &FunctionDeclaration) -> Result<FunctionTypes> {
-        signature_types(ctx, &self.signature, declaration)
+        Ok(FunctionTypes {
+            region_binders: self.extra.region_binders,
+            ..signature_types(ctx, &self.signature, declaration)?
+        })
     }
 }
 
@@ -109,7 +113,8 @@ pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {
 }
 
 /// The types `declaration` is declared with, which `signature` signs: what
-/// [`import_declaration`] made the signature of.
+/// [`import_declaration`] made the signature of. It has no region binders, which
+/// a signature does not hold.
 ///
 /// # Errors
 ///
@@ -132,7 +137,12 @@ pub fn signature_types(
             declaration.lowered_name
         );
     };
-    let mut types = FunctionTypes::positional(Vec::new(), result);
+    let (param_list, availability) = declared_generics(ctx, signature.func_type_generator)?;
+    let mut types = FunctionTypes {
+        param_list,
+        availability,
+        ..FunctionTypes::positional(ctx, Vec::new(), result)
+    };
     let slots = (func.args.pogs.iter().zip(&func.metadata.conventions)).zip(inputs);
     for ((pog, convention), ty) in slots {
         match pog.variadic {
@@ -142,10 +152,7 @@ pub fn signature_types(
                 types.error = Some(ty);
             }
             VariadicKind::NotVararg if declaration.has_receiver && types.receiver.is_none() => {
-                types.receiver = Some(match dyn_cast::<RefType>(ctx, ty) {
-                    Some(held) if declaration.receiver_ref.is_some() => held.referent,
-                    _ => ty,
-                });
+                types.receiver = Some(ty);
             }
             VariadicKind::NotVararg => {
                 types.parameters.push(ty);
@@ -182,29 +189,18 @@ pub fn import_declaration(
             .push(PayloadConvention::ByrefResult);
     }
     let body = FuncType::get(ctx, body.values, body.metadata, body.args).into();
-    let generator = import_generator(ctx, &declaration.param_decls, body)?;
-    let func_type_generator = if declaration.availability.is_empty() {
-        generator
-    } else {
-        let Some(mut generator) = dyn_cast::<GeneratorType>(ctx, generator).map(|ty| ty.clone())
-        else {
-            return input_err_noloc!("parameter declarations import as a `!kgen.generator`");
-        };
-        for constraint in &declaration.availability {
-            generator.params.body_constraints.push(BodyConstraint {
-                decl: ConstraintOwner::Function,
-                constraint: import_constraint(ctx, constraint)?,
-            });
-        }
-        GeneratorType::get(
-            ctx,
-            generator.inputs,
-            generator.body,
-            generator.params,
-            generator.decls,
-        )
-        .into()
+    let Some(mut generator) = signature_of(ctx, types.param_list) else {
+        return input_err_noloc!(
+            "declaration `{}`'s compile-time parameters are a `!kgen.generator`",
+            declaration.lowered_name
+        );
     };
+    let clauses = types.availability.iter().map(|clause| BodyConstraint {
+        decl: ConstraintOwner::Function,
+        constraint: *clause,
+    });
+    generator.params.body_constraints.extend(clauses);
+    let func_type_generator = declared_type(ctx, GeneratorType { body, ..generator });
     let extra = FnDeclAttr {
         method: declaration.has_receiver,
         synthesized: declaration.provenance == FunctionProvenance::Synthesized,
@@ -212,11 +208,7 @@ pub fn import_declaration(
             .enclosing
             .clone()
             .map_or(OptionalName::Absent, OptionalName::Some),
-        region_binders: import_generator(
-            ctx,
-            &declaration.region_binders,
-            NoneType::get(ctx).into(),
-        )?,
+        region_binders: types.region_binders,
     };
     let signature = Signature {
         symbol: declaration.lowered_name.clone(),
@@ -311,7 +303,7 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
     let func = FuncType::get(ctx, func.values, func.metadata, func.args).into();
     Ok(Signature {
         symbol: name.to_string(),
-        func_type_generator: import_generator(ctx, &[], func)?,
+        func_type_generator: ParamList::new(ctx).over(ctx, func),
         inline: InlineLevel::default(),
     })
 }
@@ -435,29 +427,46 @@ fn declared_signature(
     })
 }
 
-/// The input a receiver of `declaration` declared `ty` is: a by-address one's
-/// is a reference to it.
+/// The compile-time parameters the generator `signature` declares, over
+/// nothing, and the function's own `where` clauses.
+fn declared_generics(
+    ctx: &Context,
+    signature: TypeHandle,
+) -> Result<(TypeHandle, Vec<ConstraintKey>)> {
+    let Some(mut generator) = signature_of(ctx, signature) else {
+        return input_err_noloc!("a declaration's `funcTypeGenerator` is a `!kgen.generator`");
+    };
+    let constraints = std::mem::take(&mut generator.params.body_constraints);
+    let (own, declared): (Vec<_>, Vec<_>) =
+        (constraints.into_iter()).partition(|held| held.decl == ConstraintOwner::Function);
+    generator.params.body_constraints = declared;
+    let list = ParamList::of(&generator).over(ctx, NoneType::get(ctx).into());
+    Ok((list, own.into_iter().map(|held| held.constraint).collect()))
+}
+
+/// The input the receiver of `declaration`, of the type `ty`, is, refused when
+/// it is taken by address and `ty` is no `!lit.ref`, or one a receiver other
+/// than a `ref` does not have.
 fn receiver_input(
     ctx: &Context,
     declaration: &FunctionDeclaration,
     ty: TypeHandle,
 ) -> Result<TypeHandle> {
-    let Some(reference) = &declaration.receiver_ref else {
+    if declaration.receiver_passing == ReceiverPassing::Value {
         return Ok(ty);
+    }
+    let name = &declaration.lowered_name;
+    let Some(reference) = dyn_cast::<RefType>(ctx, ty) else {
+        return input_err_noloc!(
+            "declaration `{name}` types a receiver taken by address as no `!lit.ref`"
+        );
     };
     if declaration.receiver_convention != Some(ArgConvention::Ref)
-        && !reference.over_implicit_origin()
+        && !reference.over_implicit_origin(ctx)
     {
         return input_err_noloc!(
-            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
-            declaration.lowered_name
+            "declaration `{name}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin"
         );
     }
-    Ok(RefType::get(
-        ctx,
-        ty,
-        TypedOrigin::import(ctx, &reference.origin, &reference.mutability)?,
-        PayloadAddressSpace::import(ctx, &reference.address_space)?,
-    )
-    .into())
+    Ok(ty)
 }

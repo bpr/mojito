@@ -61,9 +61,12 @@ use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::constant::ParamConstantOp;
+use mojito::dialect::kgen::declared_params::DeclaredParams;
 use mojito::dialect::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, load_package,
 };
+use mojito::dialect::kgen::param_list::ParamList;
+use mojito::dialect::kgen::pog::{DeclExtra, OptionalNumber};
 use mojito::dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito::dialect::lit::var::RefLoadOp;
 use mojito::dialect::location::{RegSpan, op_spans};
@@ -78,8 +81,6 @@ use mojito::dialect::pliron::printable::Printable;
 use mojito::dialect::transforms::pre_elaboration::check_lit_pipeline;
 use mojito::dialect::transforms::verify_parameters::verify_parameters;
 use mojito::emit::{EmitInput, emit_unit};
-use mojito::origin::OriginParamId;
-use mojito::types::ParamDecl;
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -2010,13 +2011,18 @@ def main():
     assert_eq!(members, ["__call__"]);
     // Everything lifted under the storage names the storage's parameter, and
     // everything else the enclosing declaration's.
-    let binder = |name: &str| {
-        let declaration = declarations.function(name).expect("the function declares");
-        declaration.param_decls[0].id().clone()
+    let first = |list| {
+        let list = ParamList::held(&ctx, list);
+        list.params(&ctx).params()[0].param_id()
     };
-    let own = storage.param_decls[0].id();
-    assert_ne!(*own, binder("outer"));
-    assert_eq!(binder("$default$outer$cap$__storage.cap$x"), *own);
+    let binder = |name: &str| {
+        let types = declarations.function_types(&ctx, name).unwrap();
+        first(types.expect("the function declares").param_list)
+    };
+    let types = declarations.struct_types(&ctx, "outer$cap$__storage");
+    let own = first(types.unwrap().unwrap().param_list);
+    assert_ne!(own, binder("outer"));
+    assert_eq!(binder("$default$outer$cap$__storage.cap$x"), own);
     assert_eq!(binder("$default$outer$plain$x"), binder("outer"));
 }
 
@@ -2043,23 +2049,29 @@ def main():
     print(v.p[], read[n=1](Pointer(to=x)))
 ",
     );
+    let (ctx, _) = compiled.module_at(ModuleStage::Lifetimes).unwrap();
     let declarations = compiled.declarations();
-    let names = |parameters: &[ParamDecl]| {
-        parameters
-            .iter()
-            .map(|parameter| parameter.name().to_string())
+    let names = |params: &DeclaredParams<'_>| {
+        (params.params().iter())
+            .map(|param| param.pog.name.clone())
             .collect::<Vec<_>>()
     };
-    let view = declarations.structure("View").expect("`View` is declared");
-    assert_eq!(names(&view.param_decls), ["mut", "$_mlir_origin_o", "o"]);
-    assert!(view.argument_binders().next().is_none());
-    let function = |name: &str| declarations.function(name).expect("the function declares");
+    let view = declarations.struct_types(&ctx, "View").unwrap();
+    let view = ParamList::held(&ctx, view.expect("`View` is declared").param_list);
+    let view = view.params(&ctx);
+    assert_eq!(names(&view), ["mut", "$_mlir_origin_o", "o"]);
+    assert_eq!(names(&view.argument_view()), Vec::<String>::new());
+    let function = |name: &str| {
+        let types = declarations.function_types(&ctx, name).unwrap();
+        ParamList::held(&ctx, types.expect("the function declares").param_list)
+    };
     assert_eq!(
-        names(&function("View.__init__").param_decls),
+        names(&function("View.__init__").params(&ctx)),
         ["mut", "$_mlir_origin_o", "o"]
     );
     let read = function("read");
-    assert_eq!(names(&read.param_decls), ["$_mlir_origin_o", "o", "n"]);
+    let read = read.params(&ctx);
+    assert_eq!(names(&read), ["$_mlir_origin_o", "o", "n"]);
     assert_eq!(names(&read.argument_view()), ["n"]);
 }
 
@@ -2071,26 +2083,26 @@ fn an_origin_binder_records_its_raw_sibling() {
     let compiled = compile(include_str!(
         "../assets/ok/origin_alias_binder_mutability.mojo"
     ));
+    let (ctx, _) = compiled.module_at(ModuleStage::Lifetimes).unwrap();
     for callee in ["by_ref", "by_pointer", "spelled"] {
-        let parameters = &compiled
-            .declarations()
-            .function(callee)
-            .expect("the function declares")
-            .param_decls;
+        let types = compiled.declarations().function_types(&ctx, callee);
+        let types = types.unwrap().expect("the function declares");
+        let list = ParamList::held(&ctx, types.param_list);
+        let declared = &list.generator().decls;
         assert!(
             matches!(
-                parameters.as_slice(),
+                declared.as_slice(),
                 [
-                    ParamDecl::Value { .. },
-                    ParamDecl::Origin { lit: true, .. },
-                    ParamDecl::Origin {
+                    DeclExtra::Value { .. },
+                    DeclExtra::Origin { lit: true, .. },
+                    DeclExtra::Origin {
                         lit: false,
-                        mlir_origin: Some(OriginParamId(1)),
+                        mlir_origin: OptionalNumber::Some(1),
                         ..
                     },
                 ]
             ),
-            "{callee} declares {parameters:?}"
+            "{callee} declares {declared:?}"
         );
     }
 }

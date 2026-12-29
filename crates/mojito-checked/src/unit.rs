@@ -16,10 +16,10 @@ use crate::package::{ProgramConstants, ProgramOverloads};
 use mojito_common::token::SyntaxId;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::param_list::ParamList;
+use mojito_dialect::kgen::pog::always;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::package_declarations::LibraryRoot;
 use mojito_types::origin::encoding_packaged_owners;
-use mojito_types::types::GenericConstraint;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -183,7 +183,7 @@ impl<'a> MemberOwner<'a> {
     /// declared ones, a trait's `_Self`.
     pub fn binders(&self, ctx: &Context, checked: &CheckedProgram) -> ParamList {
         match self {
-            Self::Trait { name, .. } => trait_scope(ctx, name),
+            Self::Trait { name, .. } => TraitDeclaration::self_list(ctx, name),
             Self::Struct { module, name } => {
                 let declared = checked.generic_parameters_at(&GenericSite::Struct {
                     module: module.cloned(),
@@ -206,13 +206,6 @@ impl<'a> MemberOwner<'a> {
             }
         }
     }
-}
-
-/// The list the scope of trait `name` declares, its one parameter `_Self`.
-pub fn trait_scope(ctx: &Context, name: &str) -> ParamList {
-    let mut list = ParamList::new(ctx);
-    list.declare(TraitDeclaration::self_parameter(ctx, name));
-    list
 }
 
 impl CheckedProgram {
@@ -240,8 +233,8 @@ impl CheckedProgram {
     /// destroying a value of it may run a field's destructor. A struct
     /// whose every field's destruction runs no code gets none, as nothing
     /// would call it.
-    pub fn synthesizes_destructor(&self, declaration: &CheckedStruct) -> bool {
-        self.synthesizes_lifecycle_member(declaration, "__deinit__", "Deinitable")
+    pub fn synthesizes_destructor(&self, ctx: &Context, declaration: &CheckedStruct) -> bool {
+        self.synthesizes_lifecycle_member(ctx, declaration, "__deinit__", "Deinitable")
     }
 
     /// Whether the compiler synthesizes `declaration`'s copy constructor,
@@ -252,8 +245,8 @@ impl CheckedProgram {
     /// a value of it may run a field's copy constructor. A struct whose
     /// every field copies without running code gets none: its copy is the
     /// value itself.
-    pub fn synthesizes_copy_constructor(&self, declaration: &CheckedStruct) -> bool {
-        self.synthesizes_lifecycle_member(declaration, "__copyinit__", "Copyable")
+    pub fn synthesizes_copy_constructor(&self, ctx: &Context, declaration: &CheckedStruct) -> bool {
+        self.synthesizes_lifecycle_member(ctx, declaration, "__copyinit__", "Copyable")
     }
 
     /// Whether the compiler synthesizes `declaration`'s move constructor,
@@ -262,8 +255,8 @@ impl CheckedProgram {
     /// `__moveinit__`, may conform to `Movable`, and its synthesized
     /// `IsTriviallyMovable` conformance is not unconditional, so moving a
     /// value of it may run a field's move constructor.
-    pub fn synthesizes_move_constructor(&self, declaration: &CheckedStruct) -> bool {
-        self.synthesizes_lifecycle_member(declaration, "__moveinit__", "Movable")
+    pub fn synthesizes_move_constructor(&self, ctx: &Context, declaration: &CheckedStruct) -> bool {
+        self.synthesizes_lifecycle_member(ctx, declaration, "__moveinit__", "Movable")
     }
 
     /// Whether the compiler synthesizes the lifecycle member `member` of
@@ -273,6 +266,7 @@ impl CheckedProgram {
     /// not unconditional, so the member may run a field's.
     fn synthesizes_lifecycle_member(
         &self,
+        ctx: &Context,
         declaration: &CheckedStruct,
         member: &str,
         capability: &str,
@@ -294,15 +288,15 @@ impl CheckedProgram {
         };
         row(capability).is_some_and(|conditions| !conditions.is_empty())
             && row(&format!("IsTrivially{capability}"))
-                .is_some_and(|conditions| conditions != [GenericConstraint::Bool(true)])
+                .is_some_and(|conditions| conditions != [always(ctx)])
     }
 
     /// Every lowering unit of the program, in the order it lowers them: its
     /// statements' declarations in order, each struct's methods before its
     /// wrappers and its synthesized fieldwise constructor, copy
     /// constructor, move constructor, and destructor, and every module
-    /// constant last.
-    pub fn lowering_units(&self) -> Vec<LoweringUnit<'_>> {
+    /// constant last. The program's types are nodes of `ctx`.
+    pub fn lowering_units(&self, ctx: &Context) -> Vec<LoweringUnit<'_>> {
         let mut units = Vec::new();
         let mut constants = Vec::new();
         for root in self.tables().roots() {
@@ -341,13 +335,13 @@ impl CheckedProgram {
                     if self.synthesizes_fieldwise_constructor(declaration) {
                         units.push(LoweringUnit::FieldwiseConstructor { root });
                     }
-                    if self.synthesizes_copy_constructor(declaration) {
+                    if self.synthesizes_copy_constructor(ctx, declaration) {
                         units.push(LoweringUnit::CopyConstructor { root });
                     }
-                    if self.synthesizes_move_constructor(declaration) {
+                    if self.synthesizes_move_constructor(ctx, declaration) {
                         units.push(LoweringUnit::MoveConstructor { root });
                     }
-                    if self.synthesizes_destructor(declaration) {
+                    if self.synthesizes_destructor(ctx, declaration) {
                         units.push(LoweringUnit::Destructor { root });
                     }
                 }
@@ -404,12 +398,14 @@ impl CheckedProgram {
     /// member's own sites to the member; a struct's own sites belong to
     /// none, since its declaration holds them.
     ///
+    /// The program's types are nodes of `ctx`.
+    ///
     /// # Errors
     ///
     /// When a unit names a node the program's tables do not hold.
-    pub fn units(&self) -> Result<Vec<CheckedUnit>, String> {
+    pub fn units(&self, ctx: &Context) -> Result<Vec<CheckedUnit>, String> {
         let tables = self.tables();
-        let units = self.lowering_units();
+        let units = self.lowering_units(ctx);
         let mut owners = Owners::default();
         let mut syntax = Vec::with_capacity(units.len());
         let mut sliced: Vec<CheckedUnit> = units

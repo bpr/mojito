@@ -11,8 +11,8 @@
 //! ([`StorageReceiver::emit_call_witness`]).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::types::NoneType;
-use mojito_dialect::types::import_ty_args;
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::Context;
@@ -25,7 +25,6 @@ use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 use mojito_hir::hir::Cfg;
-use mojito_types::types::ParamDecl;
 
 use crate::closure_analysis::{CaptureSlots, ForwardedArgument, untracked_reference};
 use crate::closure_storage::StorageReceiver;
@@ -102,14 +101,9 @@ impl StorageReceiver<'_> {
             let Some(ty) = def.signature.param(position).copied() else {
                 return Err(refused(&name, "frame.unchecked"));
             };
-            let collectors = input.declarations.collector_decls();
             let forwarded = storage.forwarded_argument(index, parameter.convention);
             names.push(parameter.name.clone());
-            let ty = body_parameter_ty(ctx, parameter, ty, collectors);
-            let ty = ty.map_err(|message| EmitError::Failed {
-                body: name.clone(),
-                message,
-            })?;
+            let ty = body_parameter_ty(ctx, parameter, ty, input.types);
             arguments.push((ty, forwarded));
         }
         let error = def
@@ -166,15 +160,14 @@ impl Emitter<'_> {
         }
         let spread = (0..operands.len())
             .find(|slot| method.slot_parameter(*slot) == SlotParameter::Variadic);
-        let arguments: Vec<_> = method
-            .argument_binders()
-            .map(ParamDecl::own_argument)
-            .collect();
-        let arguments = import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?;
-        let callee = self.applied_symbol(ctx, &call.method, arguments)?;
         let Some(called) = self.callee(ctx, &call.method)? else {
             return self.refuse("call.undeclared");
         };
+        let arguments = (ParamList::held(ctx, called.signature).params(ctx))
+            .arguments_params()
+            .map(|param| param.own_argument(ctx))
+            .collect();
+        let callee = self.applied_symbol(ctx, &call.method, arguments)?;
         let returned = AstType(called.results.returned);
         let ty = if called.results.returns_reference {
             untracked_reference(ctx, returned, false)

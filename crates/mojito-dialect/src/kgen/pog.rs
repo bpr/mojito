@@ -28,6 +28,16 @@ use crate::types::{PayloadTyArg, import_ty_args, import_type};
 /// One constraint's node in a Pliron context.
 pub type ConstraintKey = Uniqued<ConstraintPayload>;
 
+/// The clause that holds everywhere, `True`.
+pub fn always(ctx: &Context) -> ConstraintKey {
+    ConstraintKey::new(ctx, ConstraintPayload::Bool(true))
+}
+
+/// Whether `clause` is [`always`]'s.
+pub fn is_always(ctx: &Context, clause: ConstraintKey) -> bool {
+    matches!(clause.get(ctx), ConstraintPayload::Bool(true))
+}
+
 /// One callable default's node in a Pliron context.
 pub type CallableDefaultKey = Uniqued<CallableDefaultPayload>;
 
@@ -129,7 +139,7 @@ pub enum ConstraintOwner {
     /// The parameter declaration at this index's.
     Decl(u64),
     /// The function's own, a struct member's availability
-    /// (`FunctionDeclaration::availability`).
+    /// ([`crate::declaration::FunctionTypes::availability`]).
     Function,
 }
 

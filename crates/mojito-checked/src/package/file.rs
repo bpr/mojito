@@ -32,7 +32,7 @@
 //! check holds the dialects' types (`docs/pliron-backend-pivot-plan.md`,
 //! stage W7): the dialects' own, which what each declaration's ops hold
 //! reads into a context ([`mojito_dialect::bytecode`]), and the one of the
-//! `Ty`s the check and the emitter read (`mojito_types::type_section`).
+//! `Ty`s a checker residue holds (`mojito_types::type_section`).
 //!
 //! The header names the package and the compiler that built it, and holds
 //! the payload ranges of the type sections and of the declaration directory
@@ -47,7 +47,7 @@
 //! package is an emitted op.
 
 use super::{PackageScope, ProgramConstants, ProgramOverloads};
-use crate::ast_type::TableParams;
+use crate::ast_type::AstType;
 use crate::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
 use mojito_dialect::bytecode::{SectionWriter, decoding, encoding};
@@ -64,7 +64,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 383";
+pub const PACKAGE_FORMAT: &str = "mojito-package 384";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -134,10 +134,8 @@ impl Package {
             Arc::new(ProgramConstants::importing(Some(scope))),
             &|name| {
                 declarations
-                    .structure(name)
-                    .map(|declaration| TableParams::new(ctx, &declaration.param_decls))
-                    .transpose()
-                    .map(|list| list.map(|list| list.handle()))
+                    .struct_types(ctx, name)
+                    .map(|types| types.map(|types| AstType(types.param_list)))
             },
         )?;
         Ok(PackageUnit {

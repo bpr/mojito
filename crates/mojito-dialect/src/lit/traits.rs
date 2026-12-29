@@ -53,7 +53,7 @@ use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
 use crate::kgen::decl::{import_declaration, signature_types};
 use crate::kgen::declared_signature::{verify_declared_parameters, verify_declared_signature};
-use crate::kgen::func::{PayloadConvention, import_generator};
+use crate::kgen::func::PayloadConvention;
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
 use crate::kgen::pog::{ConstraintOwner, VariadicKind};
 use crate::kgen::types::{GeneratorType, NoneType};
@@ -326,10 +326,11 @@ impl TraitForm {
     ///
     /// # Errors
     ///
-    /// Such a requirement, or a parameter that does not import.
+    /// Such a requirement.
     pub fn of(ctx: &Context, declared: &DeclaredTrait) -> Result<Self> {
         let DeclaredTrait {
             declaration,
+            param_list,
             requirements,
         } = declared;
         if requirements.len() != declaration.requirements.len() {
@@ -340,7 +341,7 @@ impl TraitForm {
         }
         Ok(Self {
             name: declaration.name.clone(),
-            params: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
+            params: *param_list,
             immediate_parents: declaration.refines.clone(),
             requirements: declaration
                 .requirements
@@ -451,7 +452,6 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
             .then_some(DeclaredCollector { convention: None }),
         positional_only: requirement.positional_only,
         keyword_only: requirement.keyword_only,
-        param_decls: requirement.param_decls.clone(),
         has_receiver: true,
         receiver_convention: requirement.receiver_convention,
         param_conventions: requirement.param_conventions.clone(),
@@ -459,10 +459,8 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
         returns_reference: false,
         result_convention: ResultConvention::Direct,
         raises: false,
-        receiver_ref: requirement.receiver_ref.clone(),
-        availability: Vec::new(),
+        receiver_passing: requirement.receiver_passing,
         enclosing: None,
-        region_binders: Vec::new(),
         inline: InlineLevel::default(),
         provenance: FunctionProvenance::Source,
     }

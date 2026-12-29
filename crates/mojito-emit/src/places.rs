@@ -47,9 +47,7 @@ use mojito_dialect::slots::MATERIALIZED_SLOT;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::ParamDecl;
 
-use crate::call_defaults::declared_params;
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::{Uses, op_label};
@@ -472,13 +470,13 @@ impl Emitter<'_> {
         self.tables.expression(node)?.ty.map(|ty| ty.0)
     }
 
-    /// The parameters `decls` declare, as the input list of a generator.
-    pub fn imported_params(
-        &self,
-        ctx: &Context,
-        decls: &[ParamDecl],
-    ) -> Result<GeneratorType, EmitError> {
-        declared_params(ctx, decls).map_err(|error| self.failed(&error))
+    /// The parameters the struct `name` declares; an undeclared one is
+    /// refused.
+    pub fn struct_params(&self, ctx: &Context, name: &str) -> Result<GeneratorType, EmitError> {
+        let declared = self.types.module().lookup_struct(name);
+        declared
+            .and_then(|declaration| declaration.generator(ctx))
+            .map_or_else(|| self.refuse("call.undeclared"), Ok)
     }
 
     /// The type of slot `slot` as the walk has typed it, else the error type.

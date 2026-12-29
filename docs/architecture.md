@@ -301,8 +301,10 @@ dialects' own section and reads them into its importer's context
 the emitter reads as a `ParamList`. So is the list a call's fact holds of its
 callee, and a closure's of the parameters its body names. A parameter expression
 is the attribute the check compiled (`ast_type::TableParam`), and the emitter
-puts it in the op as it is. A lowered declaration still holds a `ParamDecl` list
-(R3781), which `Seam::declared` gives the emitter.
+puts it in the op as it is. A lowered declaration holds that handle, with its
+clauses and its members' values, beside its types (`FunctionTypes::param_list`,
+`StructTypes`, `DeclaredTrait`), and code below the check reads a parameter list
+off the declaration's op.
 
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
@@ -486,9 +488,9 @@ import (every compilation that links the bundled library):
   through `Declarations::function_types`), as nodes of the context it runs in,
   as upstream's importer reads them off the op.
 - **The type section** (`mojito_types::type_section`) holds every `Ty`
-  a declaration's record holds once. No checked fact holds one, and a lowered
-  declaration holds one only in its parameters, its receiver's reference, and
-  its members' values, so the section goes with those (R3781, R3784). A record
+  a package's record holds once. No checked fact and no lowered declaration
+  holds one, only a `TableType` of the checker's residue (R3761), so the section
+  goes with those (R3784). A record
   refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
@@ -1207,7 +1209,7 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   which the elaborator resolves to that instance's closure, as upstream's
   bracket names the specialization. One declared inside a kept `comptime for`
   is a generator over the loop's index too
-  (`FunctionDeclaration::region_binders`), instantiated once per unrolled copy
+  (`FunctionTypes::region_binders`), instantiated once per unrolled copy
   of the loop (`Specializer::region_reference`). Every statement-declared `def`
   with a non-empty capture list (`CheckedDef::capture_list`) builds its
   closure's storage struct at its declaration (`NestedInfo::storage`,
@@ -1259,8 +1261,8 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   `CheckedClosureStorage::origin_parameters`). The declaration pass declares
   the storage, its members, its method, and everything nested in it over the
   struct's binders at once (`declare::nested::own_storage_binders`), and once
-  the closure is emitted, `Emitter::own_storage_binders`, by the rule both
-  share (`mojito_emit::storage_binders::StorageBinders`), moves every reference
+  the closure is emitted, `Emitter::own_storage_binders`, by the policy both
+  share (`mojito_emit::storage_binders::StorageReplacement`), moves every reference
   in those bodies to them, while the declaration names the storage at the
   enclosing binders and passes them to the `__init__` as its compile-time
   arguments. The struct is register-passable (and trivially so) by the meet
@@ -2929,9 +2931,8 @@ binders its body (or a body nested in it) reads beside the argument view's
 `remove-unused-params` removes an unread one (`candidate_parameters`,
 `mojito_dialect::parameter_reads`), so only a body that reads one has an
 instance per mutability. Code that aligns a declaration's binders with its
-arguments reads that view: in the check `DeclaredParams::argument_view`, below it
-`FunctionDeclaration::argument_view` and `StructDeclaration::argument_view`
-(`declaration.rs`), which the verifiers, the passes, and the elaborator read. A
+arguments reads that view, `DeclaredParams::argument_view`: the check, the
+verifiers, the passes, and the elaborator alike. A
 lowered call's `param_decls` (a method call's, an indirect call's, a
 subscript's, and the selected contract's `CheckedCallContract::param_decls`) is
 the generator of the callee's whole declared list, and an explicit origin
@@ -4261,8 +4262,7 @@ bound satisfies its ancestors. Trait defaults follow upstream's
 requirement's binder owner, signature-qualified when overloaded), a method of
 its trait over the trait's `Self`: the trait's one compile-time parameter
 `_Self` (`TraitDeclaration::self_binder`, owner the trait, slot 0, which
-`TraitDeclaration::param_decls` carries in the ops as a struct's declaration
-carries its binders), enclosing the member as a struct's binders enclose its
+`DeclaredTrait::param_list` declares, as a struct's list declares its binders), enclosing the member as a struct's binders enclose its
 methods, so the member's own parameter list does not hold it and its receiver
 `self: _Self` binds it. It stays in its trait statement: the elaborator
 elaborates its body in place as its trait's method's, and the check checks it
@@ -5365,8 +5365,8 @@ value: lowering it as an expression is an explicit `Unsupported`.
 
 Trailing `where` clauses compile once into the dialects' `ConstraintKey`, a
 `ConstraintPayload` (`kgen/pog.rs`) whose algebra is `kgen/constraint.rs`. A
-checked fact and a lowered declaration still hold it as a Rust
-`GenericConstraint` (R3781), which `Seam::constraint` gives.
+checked fact, a lowered declaration (`FunctionTypes::availability`,
+`StructConformance`), and an op hold that one form.
 The `(condition, "message")` form becomes a `WithMessage` wrapper, and
 a function type's clause a `Located` one over it, which type equality reads:
 evaluation, implication, conformance assumptions, and specialization-closure
@@ -6153,7 +6153,7 @@ which the elaborator substitutes like any slot type. The ops' verifiers reject
 a `lit.ref_load` or `mojito.destroy` slot with no type.
 
 A struct's compile-time value members ride beside them:
-`StructDeclaration.associated_values` holds each member's value as a parameter
+`StructTypes::associated_values` holds each member's value as a parameter
 expression over the struct's own binders
 (`ConformanceFacts::associated_values`, text schema 1.36). A read of a member
 through a type that is still a parameter (`T.K`, `Self.T.K`) is a
@@ -6171,8 +6171,7 @@ application, as upstream's substitution reads the witness's attribute. A field
 read off such a member (`T.V.a`) is a `ParamKind::Field` over the read, as for
 a compile-time binding, so only the field crosses. A read on a closed type
 (`A.K`, `B[4].K`, `Self.K`) folds in the checker. A parameterized value member,
-upstream's generator, rides in
-`StructDeclaration.parameterized_associated_values`
+upstream's generator, rides in `StructTypes::parameterized_values`
 (`ConformanceFacts::parameterized_values`, text schema 1.80): its body over the
 struct's binders and its own parameters. A read through a bound (`T.get[0]`) is
 a `TypeMember` node carrying the arguments the checker bound against the
@@ -7520,7 +7519,7 @@ binder or origin the clause names (a bare `ref`'s implicit `x_is_origin`, a
 struct binder as `MethodSig::owner_origin_binder` reads it), and its mutability the
 clause's, that binder's `mut=` binder where it has one. The declaration holds
 it as the argument's type (`FunctionTypes::parameters`, a receiver's as
-`receiver_ref`), every reader of the value type taking the reference's referent
+`FunctionTypes::receiver`), every reader of the value type taking the reference's referent
 (`call_contract::value_types`). A `mut` argument, and a `read` one of a type
 not proven register-passable, a receiver included, is typed
 `!lit.ref<T, *[0,k]>` over an implicit origin of the signature
@@ -9992,7 +9991,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   instance (`Specializer::bind_static_receiver`). A body lifted from a
   compile-time expression (`$comptime$f$…`, `$default$f$…`) is a generator over
   every binder it declares, whoever owns it (R911): its candidates are its
-  declaration's `param_decls`, and the elaborator keys its instances, and the
+  declaration's `param_list`, and the elaborator keys its instances, and the
   evaluations cached by instance name, on the binders it kept
   (`Specializer::demand_application`), still
   binding a removed one, as a call's instance does. The pass follows nested and

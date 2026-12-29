@@ -14,6 +14,7 @@ use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 
 use super::*;
+use crate::kgen::pog::always;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::import_type;
@@ -37,10 +38,7 @@ fn written() -> WrittenStruct {
             .map(|(left, right)| (left.to_string(), right.to_string()))
             .collect()
     };
-    let conformance = |trait_name: &str, conditions| StructConformance {
-        trait_name: trait_name.to_string(),
-        conditions,
-    };
+    let conformance = |trait_name: &str, conditions| (trait_name.to_string(), conditions);
     let table = |trait_name: &str, witnesses: &[(&str, &str)]| WitnessTable {
         trait_name: trait_name.to_string(),
         witnesses: strings(witnesses)
@@ -61,7 +59,6 @@ fn written() -> WrittenStruct {
     let declaration = StructDeclaration {
         name: "S".to_string(),
         module: "probe".to_string(),
-        param_decls: vec![value_param("S", "n")],
         explicit_destructors: HashMap::from([
             ("close".to_string(), true),
             ("abandon".to_string(), false),
@@ -74,6 +71,32 @@ fn written() -> WrittenStruct {
                 .into_iter()
                 .collect(),
         }),
+        register_passable: true,
+        transparent_wrapper: true,
+        members: strings(&[("__del__", "S.__del__"), ("copy", "S.copy")])
+            .into_iter()
+            .map(|(member, symbol)| StructMember { member, symbol })
+            .collect(),
+        witness_tables: vec![
+            table("Copyable", &[("Copyable.copy", "S.copy")]),
+            table("Empty", &[]),
+            table("Writable", &[("Writable.write_to", "S.write_to")]),
+        ],
+    };
+    WrittenStruct {
+        declaration,
+        param_decls: vec![value_param("S", "n")],
+        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
+        associated: vec![("Element".to_string(), Ty::int())],
+        parameterized: vec![(
+            "Iter".to_string(),
+            vec![
+                PayloadAssociatedParameter::Value(own(0, "mut")),
+                PayloadAssociatedParameter::Origin(3),
+                PayloadAssociatedParameter::Type(own(2, "T")),
+            ],
+            Ty::bool(),
+        )],
         conformances: vec![
             conformance("Copyable", vec![holds.clone()]),
             conformance(
@@ -88,37 +111,8 @@ fn written() -> WrittenStruct {
             conformance("Writable", vec![holds]),
             conformance("Copyable", Vec::new()),
         ],
-        register_passable: true,
-        transparent_wrapper: true,
         associated_values: vec![("K".to_string(), n.clone())],
-        parameterized_associated_values: vec![ParameterizedAssociatedValue {
-            name: "get".to_string(),
-            params: vec![value_param("S.get", "idx")],
-            body: n,
-        }],
-        members: strings(&[("__del__", "S.__del__"), ("copy", "S.copy")])
-            .into_iter()
-            .map(|(member, symbol)| StructMember { member, symbol })
-            .collect(),
-        witness_tables: vec![
-            table("Copyable", &[("Copyable.copy", "S.copy")]),
-            table("Empty", &[]),
-            table("Writable", &[("Writable.write_to", "S.write_to")]),
-        ],
-    };
-    WrittenStruct {
-        declaration,
-        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
-        associated: vec![("Element".to_string(), Ty::int())],
-        parameterized: vec![(
-            "Iter".to_string(),
-            vec![
-                PayloadAssociatedParameter::Value(own(0, "mut")),
-                PayloadAssociatedParameter::Origin(3),
-                PayloadAssociatedParameter::Type(own(2, "T")),
-            ],
-            Ty::bool(),
-        )],
+        parameterized_values: vec![("get".to_string(), vec![value_param("S.get", "idx")], n)],
     }
 }
 
@@ -166,7 +160,7 @@ fn a_declaration_crosses_with_every_field() {
     for (structure, written) in structs.into_iter().zip([written(), plain]) {
         let declared = written.declared(&ctx);
         assert_eq!(
-            StructForm::of(&ctx, &declared).unwrap().types(),
+            StructForm::of(&ctx, &declared).unwrap().types(&ctx),
             declared.types
         );
         let made = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
@@ -189,13 +183,10 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
     let whole = written().declared(&ctx);
     let closed = import_type(&ctx, &Ty::int()).unwrap();
     let fields = vec![closed; whole.types.fields.len()];
-    let types = StructTypes {
-        fields: (whole.types.fields.iter())
-            .map(|(name, _)| (name.clone(), closed))
-            .collect(),
-        ..StructTypes::default()
-    };
-    let whole = whole.declaration;
+    let DeclaredStruct {
+        declaration: whole,
+        types: whole_types,
+    } = whole;
     for verdict in [Some(true), Some(false), None] {
         let decided = |rows: &[StructConformance]| -> Vec<StructConformance> {
             rows.iter()
@@ -203,24 +194,24 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
                     let holds = verdict?;
                     Some(StructConformance {
                         trait_name: row.trait_name.clone(),
-                        conditions: holds
-                            .then_some(GenericConstraint::Bool(true))
-                            .into_iter()
-                            .collect(),
+                        conditions: holds.then(|| always(&ctx)).into_iter().collect(),
                     })
                 })
                 .collect()
         };
         let mut declaration = StructDeclaration {
             name: "S$mono$TInt".to_string(),
-            param_decls: Vec::new(),
-            conformances: decided(&whole.conformances),
-            declared: decided(&whole.declared),
-            associated_values: Vec::new(),
-            parameterized_associated_values: Vec::new(),
             members: Vec::new(),
             witness_tables: Vec::new(),
             ..whole.clone()
+        };
+        let types = StructTypes {
+            fields: (whole_types.fields.iter())
+                .map(|(name, _)| (name.clone(), closed))
+                .collect(),
+            conformances: decided(&whole_types.conformances),
+            declared: decided(&whole_types.declared),
+            ..StructTypes::empty(&ctx)
         };
         let made = template
             .instantiate(&mut ctx, &declaration.name, &fields, &|_, _| verdict)
@@ -231,7 +222,6 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
         }
         let name = Legaliser::default().legalise(&declaration.name);
         made.set_symbol_name(&mut ctx, name);
-        let types = types.clone();
         let declared = DeclaredStruct { declaration, types };
         let expected = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
         assert_eq!(

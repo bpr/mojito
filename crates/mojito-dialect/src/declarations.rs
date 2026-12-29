@@ -21,11 +21,11 @@
 
 use crate::declaration::{
     DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
-    StructDeclaration, TraitDeclaration,
+    StructDeclaration, StructTypes, TraitDeclaration,
 };
+use crate::kgen::pog::is_always;
 use crate::package_declarations::{PackageDeclarations, ReachedFailures};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{CollectorDecls, GenericConstraint, ParamDecl};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use std::borrow::Cow;
@@ -52,11 +52,6 @@ pub struct Declarations {
     /// The imported package's declarations, attached by
     /// [`link_declarations`].
     pub imported: Option<ImportedDeclarations>,
-    /// The declared lists of the collectors a body binds, which lowering
-    /// spells a `*xs` parameter's body type over before the package links;
-    /// a phase after the link reads them through
-    /// [`Self::collector_decls`].
-    pub collectors: CollectorParams,
 }
 
 impl Declarations {
@@ -109,31 +104,21 @@ impl Declarations {
             .or_else(|| self.imported.as_ref()?.structure(name))
     }
 
-    /// The declared lists of `VariadicList` and `VariadicPack`, which a
-    /// collector's type is spelled over.
-    pub fn collector_decls(&self) -> mojito_types::types::CollectorDecls<'_> {
-        mojito_types::types::CollectorDecls {
-            list: self.struct_params(LangItem::VariadicList.linked()),
-            pack: self.struct_params(LangItem::VariadicPack.linked()),
+    /// The types of the struct declaration `name`, as nodes of `ctx`, as
+    /// [`Self::function_types`] gives a function's.
+    ///
+    /// # Errors
+    ///
+    /// As [`PackageDeclarations::struct_types`].
+    pub fn struct_types(&self, ctx: &Context, name: &str) -> Result<Option<StructTypes>, String> {
+        let own = (self.structs.iter()).find(|declared| declared.declaration.name == name);
+        match (own, &self.imported) {
+            (Some(own), _) => Ok(Some(own.types.clone())),
+            (None, Some(imported)) if imported.structure(name).is_some() => {
+                imported.package.struct_types(ctx, name)
+            }
+            (None, _) => Ok(None),
         }
-    }
-
-    /// The declared lists a `VariadicList`'s construction is spelled over:
-    /// the struct's and its `@implicit` constructor's.
-    pub fn list_decls(&self) -> ListDecls<'_> {
-        ListDecls {
-            list: self.struct_params(LangItem::VariadicList.linked()),
-            constructor: self
-                .function(mojito_ast::lang_items::LangMethod::VariadicListInit.symbol())
-                .map_or(&[][..], |declaration| declaration.param_decls.as_slice()),
-        }
-    }
-
-    /// The compile-time parameters the struct `name` declares, none for an
-    /// undeclared one.
-    pub fn struct_params(&self, name: &str) -> &[ParamDecl] {
-        self.structure(name)
-            .map_or(&[][..], |declaration| declaration.param_decls.as_slice())
     }
 
     /// The symbol of the lifecycle member `member` (`__deinit__`,
@@ -218,14 +203,14 @@ impl Declarations {
     /// Record each struct's declaration-level register-passability
     /// ([`StructDeclaration::register_passable`]) from its declared rows,
     /// before the elaborator decides any condition.
-    pub fn decide_register_passability(&mut self) {
+    pub fn decide_register_passability(&mut self, ctx: &Context) {
         let decided: Vec<bool> = self
             .structs
             .iter()
             .map(|declared| {
-                declared.declaration.declared.iter().any(|row| {
+                declared.types.declared.iter().any(|row| {
                     self.refines_register_passable(&row.trait_name)
-                        && matches!(row.conditions.as_slice(), [GenericConstraint::Bool(true)])
+                        && matches!(*row.conditions, [condition] if is_always(ctx, condition))
                 })
             })
             .collect();
@@ -261,7 +246,6 @@ impl Declarations {
             functions: self.functions.clone(),
             traits: self.traits.clone(),
             imported: None,
-            collectors: self.collectors.clone(),
         };
         if let Some(imported) = &self.imported {
             imported.materialize_into(ctx, &mut declarations)?;
@@ -370,7 +354,7 @@ impl ImportedDeclarations {
             {
                 declarations.structs.push(DeclaredStruct {
                     declaration: declaration.clone(),
-                    types: form.types(),
+                    types: form.types(ctx),
                 });
             }
         }
@@ -396,52 +380,13 @@ impl ImportedDeclarations {
             {
                 let declared = DeclaredTrait {
                     declaration: declaration.clone(),
+                    param_list: form.params,
                     requirements: form.types(ctx, declaration).map_err(refused)?,
                 };
                 declarations.traits.insert(position, declared);
             }
         }
         Ok(())
-    }
-}
-
-/// The declared lists a list's construction is spelled over:
-/// `VariadicList`'s, its instance's, and its `@implicit` constructor's
-/// whole list, the constructor's application's.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ListDecls<'a> {
-    pub list: &'a [ParamDecl],
-    pub constructor: &'a [ParamDecl],
-}
-
-/// The declared lists of the collectors a body binds, `VariadicList`'s and
-/// `VariadicPack`'s, which a body's lowering holds while the package
-/// declaring them is not yet linked.
-#[derive(Debug, Clone, Default)]
-pub struct CollectorParams {
-    list: Vec<ParamDecl>,
-    pack: Vec<ParamDecl>,
-}
-
-impl CollectorParams {
-    /// The lists `structure` gives the two structs, none for one it does
-    /// not declare.
-    pub fn of<'a>(structure: impl Fn(&str) -> Option<&'a [ParamDecl]>) -> Self {
-        let params = |item: mojito_ast::lang_items::LangItem| {
-            structure(item.linked()).map_or_default(<[ParamDecl]>::to_vec)
-        };
-        Self {
-            list: params(mojito_ast::lang_items::LangItem::VariadicList),
-            pack: params(mojito_ast::lang_items::LangItem::VariadicPack),
-        }
-    }
-
-    /// The lists, borrowed.
-    pub fn decls(&self) -> CollectorDecls<'_> {
-        CollectorDecls {
-            list: &self.list,
-            pack: &self.pack,
-        }
     }
 }
 

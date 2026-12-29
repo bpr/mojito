@@ -20,6 +20,7 @@ use mojito_dialect::types::import_type;
 use mojito_types::types::{ParamDecl, Ty};
 use pliron::context::Context;
 use pliron::printable::Printable;
+use pliron::r#type::TypeHandle;
 
 use super::AstType;
 
@@ -137,6 +138,13 @@ impl TableParams {
     #[must_use]
     pub fn of_recorded(ctx: &Context, list: Option<AstType>) -> Self {
         list.map_or_else(|| Self::empty(ctx), Self)
+    }
+
+    /// The list a lowered declaration holds as `list`
+    /// ([`mojito_dialect::declaration::FunctionTypes::param_list`]).
+    #[must_use]
+    pub const fn of_declared(list: TypeHandle) -> Self {
+        Self(AstType(list))
     }
 
     /// The list as the dialects hold it, a [`GeneratorType`].

@@ -807,7 +807,7 @@ impl Checker<'_> {
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
                 ref_result: sig.ref_result(self.ctx),
-                availability: self.declared_clauses(&sig.availability)?,
+                availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },

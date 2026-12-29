@@ -55,7 +55,7 @@ impl Emitter<'_> {
         };
         self.at(Some(location.clone()), |this| {
             let init = LangMethod::StringDictInit.symbol();
-            let arguments = constructed_arguments(ctx, init, ty, this.declarations)
+            let arguments = constructed_arguments(ctx, init, ty, this.types.module())
                 .map_err(|error| this.failed(&error))?;
             let none = AstType::none(ctx).0;
             let built = this.library_call(ctx, (init, arguments), Vec::new(), (ty, location))?;

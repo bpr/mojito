@@ -14,7 +14,6 @@
 
 use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
-use pliron::input_err_noloc;
 use pliron::result::Result as BuildResult;
 use pliron::r#type::TypeHandle;
 
@@ -22,27 +21,26 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::ArgSlot;
 use mojito_dialect::call_bindings::by_address_parameter;
 use mojito_dialect::call_contract::CallShape;
-use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, holds_place};
-use mojito_dialect::kgen::func::import_generator;
-use mojito_dialect::kgen::module::Callee;
+use mojito_dialect::kgen::module::{Callee, KgenModule};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::kgen::param::generator::signature_of;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal};
+use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, DeclExtra, OptionalType, PogDefault,
 };
-use mojito_dialect::kgen::types::{GeneratorType, NoneType, TypeType};
+use mojito_dialect::kgen::types::{GeneratorType, TypeType};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::type_facts::{names_abstract_self, replace_abstract_self};
-use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
-use mojito_types::types::ParamDecl;
 
 use crate::call_shape::ShapedCallee;
 
@@ -164,17 +162,10 @@ pub enum OmittedDefault {
     Constant(ArgDefaultKey),
 }
 
-/// What the program and its module declare, which the rules read.
-#[derive(Clone, Copy)]
-pub struct Declared<'a> {
-    pub declarations: &'a Declarations,
-    pub types: &'a TypeDeclInfo,
-}
-
 /// The arguments a call leaves out of a callee of `shape`, in slot order.
 ///
 /// The call passes `positional` operands and the keyword operands
-/// `keywords` names; each slot it leaves out takes its default under
+/// `keywords` names, and `types` reads the module that declares the callee; each slot it leaves out takes its default under
 /// `bindings`, and an error names the first slot the call cannot fill.
 ///
 /// # Errors
@@ -187,7 +178,7 @@ pub fn omitted_arguments(
     shape: &CallShape,
     bindings: &DefaultBindings,
     (positional, keywords): (usize, &[&str]),
-    declared: Declared<'_>,
+    types: &TypeDeclInfo,
 ) -> Result<Vec<Omitted>, String> {
     let matched = shape
         .match_slots(0, positional, keywords)
@@ -197,7 +188,7 @@ pub fn omitted_arguments(
         .iter()
         .enumerate()
         .filter(|(_, kind)| matches!(kind, ArgSlot::Default))
-        .map(|(slot, _)| omitted_argument(ctx, shape, bindings, slot, declared))
+        .map(|(slot, _)| omitted_argument(ctx, shape, bindings, slot, types))
         .collect()
 }
 
@@ -211,8 +202,8 @@ pub fn passes_positionally(shape: &CallShape, positional: usize, slot: usize) ->
     slot == positional && slot < shape.keyword_only.unwrap_or(shape.names.len())
 }
 
-/// The arguments a call of `callee`, resolved as `name`, binds its binders,
-/// and those in scope around it, to.
+/// The arguments a call of `callee`, resolved as `name` in `module`, binds its
+/// binders, and those in scope around it, to.
 ///
 /// They are its own ([`passed_bindings`]). For a declared one, they are then a
 /// method's struct's from `receiver`, the receiver's type (`Self`'s binders
@@ -225,14 +216,14 @@ pub fn passes_positionally(shape: &CallShape, positional: usize, slot: usize) ->
 ///
 /// # Errors
 ///
-/// A declaration around the callee whose parameters have no dialect form.
+/// A declaration around the callee whose op does not read.
 pub fn bindings_of(
     ctx: &Context,
     (name, callee, shape): (&str, &ShapedCallee<'_>, &CallShape),
     receiver: Option<TypeHandle>,
     instantiated: &[PayloadTyArg],
     caller: &str,
-    declarations: &Declarations,
+    module: &KgenModule,
 ) -> BuildResult<DefaultBindings> {
     let receiver = receiver.map(|ty| referent(ctx, ty).unwrap_or(ty));
     let own = shape.params.as_ref().map_or_default(|params| {
@@ -240,18 +231,15 @@ pub fn bindings_of(
     });
     Ok(match callee {
         ShapedCallee::Declared(callee) => {
-            let around = around_bindings(ctx, (name, callee), receiver, caller, declarations)?;
+            let around = around_bindings(ctx, (name, callee), receiver, caller, module)?;
             DefaultBindings {
                 bound: [own, around].concat(),
                 self_type: None,
             }
         }
         ShapedCallee::Required { trait_name, .. } => {
-            let declaring = declarations.trait_declaration(trait_name);
-            let of_trait = match receiver.zip(declaring) {
-                Some((receiver, declaring)) => {
-                    trait_self_bindings(ctx, &declaring.param_decls, receiver)?
-                }
+            let of_trait = match receiver {
+                Some(receiver) => trait_self_bindings(ctx, trait_name, receiver, module)?,
                 None => Vec::new(),
             };
             DefaultBindings {
@@ -280,7 +268,7 @@ pub fn value_bindings(
     (function, arguments): (&str, &[PayloadTyArg]),
     (callee, shape): (&Callee, &CallShape),
     caller: &str,
-    declarations: &Declarations,
+    module: &KgenModule,
 ) -> BuildResult<DefaultBindings> {
     let own = shape.params.as_ref();
     let around = arguments
@@ -288,7 +276,7 @@ pub fn value_bindings(
         .saturating_sub(own.map_or(0, |own| own.decls.len()));
     let (around, own) = arguments.split_at(around);
     let receiver = mojito_symbol::symbol::split_method_symbol(function)
-        .filter(|(owner, _)| declarations.structure(owner).is_some())
+        .filter(|(owner, _)| module.lookup_struct(owner).is_some())
         .map(|(owner, _)| StructType::get(ctx, owner.to_string(), around.to_vec()).into());
     bindings_of(
         ctx,
@@ -296,7 +284,7 @@ pub fn value_bindings(
         receiver,
         own,
         caller,
-        declarations,
+        module,
     )
 }
 
@@ -371,38 +359,23 @@ pub fn literal_constant(ctx: &Context, literal: ArgDefaultKey) -> BuildResult<Co
 ///
 /// # Errors
 ///
-/// As [`declared_params`].
+/// A constructor whose op does not read.
 pub fn constructed_arguments(
     ctx: &Context,
     constructor: &str,
     ty: TypeHandle,
-    declarations: &Declarations,
+    module: &KgenModule,
 ) -> BuildResult<Vec<PayloadTyArg>> {
     let Some(instance) = declared_struct(ctx, ty) else {
         return Ok(Vec::new());
     };
     let mut arguments = instance.args.clone();
-    if let Some(declaration) = declarations.function(constructor) {
-        let params = declared_params(ctx, &declaration.param_decls)?;
+    if let Some(params) = function_params(ctx, constructor, module)? {
         let further = DeclaredParams::new(ctx, &params);
         let further = further.params().iter().skip(arguments.len());
         arguments.extend(further.map(|param| param.deferred(ctx)));
     }
     Ok(arguments)
-}
-
-/// The compile-time parameters `decls` declare, as the input list of a
-/// generator.
-///
-/// # Errors
-///
-/// A parameter whose type or default has no dialect form.
-pub fn declared_params(ctx: &Context, decls: &[ParamDecl]) -> BuildResult<GeneratorType> {
-    let generator = import_generator(ctx, decls, NoneType::get(ctx).into())?;
-    match dyn_cast::<GeneratorType>(ctx, generator) {
-        Some(params) => Ok(params.clone()),
-        None => input_err_noloc!("parameter declarations import as a `!kgen.generator`"),
-    }
 }
 
 /// The default a callee of `shape` declares at `slot`, bound by `bindings`.
@@ -411,10 +384,7 @@ fn omitted_argument(
     shape: &CallShape,
     bindings: &DefaultBindings,
     slot: usize,
-    Declared {
-        declarations,
-        types,
-    }: Declared<'_>,
+    types: &TypeDeclInfo,
 ) -> Result<Omitted, String> {
     let (Some(name), Some(input)) = (shape.names.get(slot), shape.operands.parameters.get(slot))
     else {
@@ -439,26 +409,27 @@ fn omitted_argument(
             function,
             arguments,
         } => {
-            let thunk = declarations
-                .function(function)
+            let thunk = (types.module().callee(ctx, function))
+                .map_err(|error| error.err.to_string())?
                 .ok_or_else(|| format!("default function '{function}' is not declared"))?;
-            if thunk.raises {
+            if thunk.results.raises {
                 return Err(format!("the default of '{name}' raises"));
             }
             let closed = if arguments.is_empty() {
-                thunk
-                    .application_view()
-                    .iter()
-                    .map(|decl| {
+                let declared = ParamList::held(ctx, thunk.signature);
+                declared
+                    .params(ctx)
+                    .instance_params()
+                    .map(|param| {
                         bindings
                             .bound
                             .iter()
-                            .find(|bound| bound.is(declared_id(decl)))
+                            .find(|bound| bound.is(param.id()))
                             .map(|bound| bound.argument.clone())
                             .ok_or_else(|| {
                                 format!(
                                     "the default of '{name}' reads `{}`, which the call binds no argument for",
-                                    decl.name()
+                                    param.pog.name
                                 )
                             })
                     })
@@ -549,30 +520,20 @@ fn around_bindings(
     (name, callee): (&str, &Callee),
     receiver: Option<TypeHandle>,
     caller: &str,
-    declarations: &Declarations,
+    module: &KgenModule,
 ) -> BuildResult<Vec<BoundParam>> {
-    let mut bound = Vec::new();
-    if let Some(enclosing) = callee.enclosing.as_deref()
-        && declared_within(caller, enclosing, declarations)
-    {
-        for binder in scope_binders(name, enclosing, declarations) {
-            let argument = import_ty_args(ctx, &[binder.own_argument()])?;
-            let (owner, slot) = declared_id(binder);
-            bound.extend(argument.into_iter().map(|argument| BoundParam {
-                owner: owner.to_string(),
-                slot,
-                argument,
-                own: true,
-            }));
+    let mut bound = match callee.enclosing.as_deref() {
+        Some(enclosing) if declared_within(ctx, caller, enclosing, module)? => {
+            scope_bindings(ctx, name, enclosing, module)?
         }
-    }
+        _ => Vec::new(),
+    };
     let Some(receiver) = receiver else {
         return Ok(bound);
     };
     if let Some(instance) = declared_struct(ctx, receiver)
-        && let Some(owner) = declarations.structure(&instance.symbol)
+        && let Some(params) = struct_params(ctx, &instance.symbol, module)
     {
-        let params = declared_params(ctx, &owner.param_decls)?;
         let params = DeclaredParams::new(ctx, &params);
         bound.extend(
             params
@@ -583,84 +544,107 @@ fn around_bindings(
     }
     // A trait member's receiver binds its trait's `_Self`, which its
     // defaults read as a method's read its struct's binders.
-    if let Some(owner) = mojito_symbol::symbol::split_method_symbol(name)
-        .and_then(|(owner, _)| declarations.trait_declaration(owner))
-    {
-        bound.extend(trait_self_bindings(ctx, &owner.param_decls, receiver)?);
+    if let Some((owner, _)) = mojito_symbol::symbol::split_method_symbol(name) {
+        bound.extend(trait_self_bindings(ctx, owner, receiver, module)?);
     }
     Ok(bound)
 }
 
-/// The binding of `decls`, a trait's `_Self`, to the receiver type `ty`.
+/// The binding of the `_Self` the trait `name` declares to the receiver type
+/// `ty`; none for a name that is no trait's.
 fn trait_self_bindings(
     ctx: &Context,
-    decls: &[ParamDecl],
+    name: &str,
     ty: TypeHandle,
+    module: &KgenModule,
 ) -> BuildResult<Vec<BoundParam>> {
-    let params = declared_params(ctx, decls)?;
-    Ok(DeclaredParams::new(ctx, &params)
-        .params()
-        .iter()
-        .map(|param| BoundParam::new(ctx, param, PayloadTyArg::Ty(ty)))
-        .collect())
-}
-
-/// The identity of the parameter `decl` declares, as the dialects hold it.
-fn declared_id(decl: &ParamDecl) -> (&str, u64) {
-    let id = decl.id();
-    (&id.owner, id.slot as u64)
+    let params = module
+        .lookup_trait(name)?
+        .and_then(|declaration| declaration.generator(ctx));
+    Ok(params.map_or_default(|params| {
+        DeclaredParams::new(ctx, &params)
+            .params()
+            .iter()
+            .map(|param| BoundParam::new(ctx, param, PayloadTyArg::Ty(ty)))
+            .collect()
+    }))
 }
 
 /// The binders in scope around the function `name`, nested in `enclosing`,
-/// beside its own: its struct's, for a method, then each enclosing
-/// function's and its struct's, innermost first.
-fn scope_binders<'d>(
+/// beside its own, each standing for itself: its struct's, for a method, then
+/// each enclosing function's and its struct's, innermost first.
+fn scope_bindings(
+    ctx: &Context,
     name: &str,
     enclosing: &str,
-    declarations: &'d Declarations,
-) -> Vec<&'d ParamDecl> {
+    module: &KgenModule,
+) -> BuildResult<Vec<BoundParam>> {
     let owned = |name: &str| {
         mojito_symbol::symbol::split_method_symbol(name)
-            .and_then(|(owner, _)| declarations.structure(owner))
-            .into_iter()
-            .flat_map(mojito_dialect::declaration::StructDeclaration::argument_binders)
+            .and_then(|(owner, _)| struct_params(ctx, owner, module))
     };
-    let mut binders: Vec<&ParamDecl> = owned(name).collect();
-    let mut scope = declarations.function(enclosing);
-    while let Some(declaration) = scope {
-        binders.extend(declaration.argument_binders());
-        binders.extend(owned(&declaration.lowered_name));
-        scope = declaration
-            .enclosing
-            .as_deref()
-            .and_then(|enclosing| declarations.function(enclosing));
+    let mut lists: Vec<GeneratorType> = owned(name).into_iter().collect();
+    let mut scope = module.callee(ctx, enclosing)?;
+    while let Some(callee) = scope {
+        lists.extend(signature_of(ctx, callee.signature));
+        lists.extend(owned(&callee.symbol));
+        scope = match callee.enclosing.as_deref() {
+            Some(enclosing) => module.callee(ctx, enclosing)?,
+            None => None,
+        };
     }
-    binders
+    Ok((lists.iter())
+        .flat_map(|list| {
+            DeclaredParams::new(ctx, list)
+                .arguments_params()
+                .map(|param| BoundParam::new(ctx, param, param.own_argument(ctx)))
+                .collect::<Vec<_>>()
+        })
+        .collect())
 }
 
 /// Whether `caller` is the function `enclosing` or a body nested under it,
 /// where `enclosing`'s binders stand for themselves.
-fn declared_within(caller: &str, enclosing: &str, declarations: &Declarations) -> bool {
+fn declared_within(
+    ctx: &Context,
+    caller: &str,
+    enclosing: &str,
+    module: &KgenModule,
+) -> BuildResult<bool> {
     let mut scope = Some(caller);
     while let Some(name) = scope {
         if name == enclosing {
-            return true;
+            return Ok(true);
         }
-        scope = declarations
-            .function(name)
-            .and_then(|declaration| declaration.enclosing.as_deref());
+        scope = module
+            .callee(ctx, name)?
+            .and_then(|callee| callee.enclosing.as_deref());
     }
-    false
+    Ok(false)
+}
+
+/// The parameters the function `name` declares.
+fn function_params(
+    ctx: &Context,
+    name: &str,
+    module: &KgenModule,
+) -> BuildResult<Option<GeneratorType>> {
+    let callee = module.callee(ctx, name)?;
+    Ok(callee.and_then(|callee| signature_of(ctx, callee.signature)))
+}
+
+/// The parameters the struct `name` declares.
+fn struct_params(ctx: &Context, name: &str, module: &KgenModule) -> Option<GeneratorType> {
+    module.lookup_struct(name)?.generator(ctx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Declared, DefaultBindings, OmittedDefault, literal_constant, literal_type,
-        omitted_arguments, passes_positionally,
+        DefaultBindings, OmittedDefault, literal_constant, literal_type, omitted_arguments,
+        passes_positionally,
     };
     use mojito_common::literal::IntLiteral;
-    use mojito_dialect::declarations::Declarations;
     use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
     use mojito_dialect::value::Const;
@@ -675,16 +659,12 @@ mod tests {
     fn each_slot_left_out_takes_its_literal_default_at_its_type() {
         let ctx = context();
         let shape = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, None, false));
-        let declared = Declared {
-            declarations: &Declarations::default(),
-            types: &TypeDeclInfo::default(),
-        };
         let omitted = omitted_arguments(
             &ctx,
             &shape,
             &DefaultBindings::default(),
             (1, &["c"]),
-            declared,
+            &TypeDeclInfo::default(),
         )
         .expect("the call binds");
         let [default] = omitted.as_slice() else {
@@ -710,16 +690,12 @@ mod tests {
     fn operands_that_do_not_bind_are_an_error() {
         let ctx = context();
         let shape = shape(&ctx, &declaration(&ctx, &NAMES, &REQUIRED, None, false));
-        let declared = Declared {
-            declarations: &Declarations::default(),
-            types: &TypeDeclInfo::default(),
-        };
         let bound = omitted_arguments(
             &ctx,
             &shape,
             &DefaultBindings::default(),
             (1, &["z"]),
-            declared,
+            &TypeDeclInfo::default(),
         );
         assert!(bound.is_err());
     }

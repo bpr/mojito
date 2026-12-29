@@ -4353,7 +4353,7 @@ impl Checker<'_> {
                 raises: effect_raises,
                 error: self.optional_handle(declared_error.as_ref().filter(|_| effect_raises))?,
                 ref_result: references.result.clone(),
-                availability: Vec::new(),
+                availability: Vec::new().into(),
                 ref_arguments: mojito_checked::checked::DeclarationEffect::ref_arguments(
                     references.arguments.iter().cloned(),
                 ),

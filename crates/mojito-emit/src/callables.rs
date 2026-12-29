@@ -361,7 +361,7 @@ impl Emitter<'_> {
                 (&source.symbol, &source.arguments),
                 (declared, shape),
                 self.name,
-                self.declarations,
+                self.types.module(),
             )
             .map_err(|error| self.failed(&error))?,
             _ => DefaultBindings::default(),

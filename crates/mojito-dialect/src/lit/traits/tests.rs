@@ -3,16 +3,18 @@
 //! accepts and refuses is a case under `tests/dialect_verifier/lit/`.
 
 use mojito_ast::ast::ArgConvention;
-use mojito_types::origin::{Mutability, RefTy};
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::param_expr::{ParamId, ParamRef};
+use mojito_types::types::Ty;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
 use super::*;
+use crate::declaration::ReceiverPassing;
 use crate::kgen::call::tests::first;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{ArgDefaultKey, ArgDefaultPayload};
 use crate::kgen::types::{ParamType, ParamTypeBody};
+use crate::lit::types::RefType;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::import_type;
@@ -36,13 +38,11 @@ fn written(ctx: &Context) -> [DeclaredTrait; 2] {
         variadic: None,
         has_kw_variadic: false,
         receiver_convention: None,
-        receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable)),
+        receiver_passing: ReceiverPassing::Address,
         implicit_origins: 1,
-        param_decls: Vec::new(),
     };
     let declaration = |name: &str, refines: &[&str], requirements| TraitDeclaration {
         name: name.to_string(),
-        param_decls: vec![TraitDeclaration::self_binder(name)],
         refines: refines.iter().map(ToString::to_string).collect(),
         requirements,
     };
@@ -50,7 +50,6 @@ fn written(ctx: &Context) -> [DeclaredTrait; 2] {
         param_conventions: vec![Some(ArgConvention::Var), None],
         required: vec![true, false],
         receiver_convention: Some(ArgConvention::Mut),
-        receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
         ..requirement("get", "get$ov$Int", 2, &["at", "fill"])
     };
     let elided = TraitRequirement {
@@ -61,43 +60,41 @@ fn written(ctx: &Context) -> [DeclaredTrait; 2] {
         variadic: Some(DeclaredCollector { convention: None }),
         variadic_index: Some(1),
         keyword_only: Some(1),
-        param_decls: vec![ParamDecl::Value {
-            id: ParamId::new("__trait_dispatch.each", 0),
-            name: "n".to_string(),
-            ty: Ty::int(),
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        }],
         ..requirement("each", "each", 1, &["first"])
     };
     let own = ParamType::get(ctx, ParamTypeBody::SelfType).into();
-    let types = |count| FunctionTypes {
-        receiver: Some(own),
-        ..FunctionTypes::positional(vec![int; count], own)
+    let types = |mutable, count| FunctionTypes {
+        receiver: Some(RefType::implicit(ctx, own, 0, mutable)),
+        ..FunctionTypes::positional(ctx, vec![int; count], own)
     };
+    let mut each_list = ParamList::new(ctx);
+    let n = ParamRef {
+        id: ParamId::new("__trait_dispatch.each", 0),
+        name: "n".into(),
+    };
+    each_list.declare(Parameter::of_value(&n, int));
     let three = ArgDefaultPayload::Int("3".to_string());
     let requirements = vec![
         FunctionTypes {
             defaults: vec![None, Some(ArgDefaultKey::new(ctx, three))],
-            ..types(2)
+            ..types(true, 2)
         },
-        types(1),
+        types(false, 1),
         FunctionTypes {
             variadic: Some(int),
-            ..types(1)
+            param_list: each_list.finish(ctx),
+            ..types(false, 1)
         },
     ];
     [
         DeclaredTrait {
             declaration: declaration("T", &["Movable", "Copyable"], vec![get, elided, each]),
+            param_list: TraitDeclaration::self_list(ctx, "T").finish(ctx),
             requirements,
         },
         DeclaredTrait {
             declaration: declaration("U", &[], Vec::new()),
+            param_list: TraitDeclaration::self_list(ctx, "U").finish(ctx),
             requirements: Vec::new(),
         },
     ]
@@ -117,6 +114,7 @@ fn a_declaration_crosses_with_every_field() {
         let DeclaredTrait {
             declaration,
             requirements,
+            ..
         } = &declared;
         let form = TraitForm::of(&ctx, &declared).unwrap();
         assert_eq!(&form.types(&ctx, declaration).unwrap(), requirements);
@@ -157,10 +155,10 @@ fn a_witness_finds_its_requirement_through_the_parents() {
     let child = DeclaredTrait {
         declaration: TraitDeclaration {
             name: "V".to_string(),
-            param_decls: vec![TraitDeclaration::self_binder("V")],
             refines: vec!["U".to_string(), "T".to_string()],
             requirements: Vec::new(),
         },
+        param_list: TraitDeclaration::self_list(&ctx, "V").finish(&ctx),
         requirements: Vec::new(),
     };
     let op = import_trait(&mut ctx, &mut Legaliser::default(), &child).unwrap();

@@ -7,7 +7,7 @@
 //! body is emitted. The declaration pass declares what it finds
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
-use mojito_checked::ast_type::{AstType, Seam, TableParams};
+use mojito_checked::ast_type::{AstType, TableParams};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
@@ -19,6 +19,7 @@ use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
@@ -30,7 +31,6 @@ use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_types::origin::{OriginParamId, OwnerId};
-use mojito_types::types::ParamDecl;
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
 
@@ -103,11 +103,12 @@ pub struct ClosureStorage {
     /// check collected them (`CheckedClosureUses::binders`), which
     /// [`crate::storage_binders`] moves to its own once its members are
     /// emitted, then the origin parameter each reference field
-    /// refers through, already its own.
-    pub param_decls: Vec<ParamDecl>,
-    /// `param_decls` declared as the struct's own
+    /// refers through, already its own. It is a declaration's
+    /// ([`mojito_dialect::declaration::StructTypes::param_list`]).
+    pub param_list: TypeHandle,
+    /// `param_list` declared as the struct's own
     /// (`CheckedClosureUses::parameters`).
-    pub parameters: Vec<ParamDecl>,
+    pub parameters: TypeHandle,
     /// The body as the struct's `read`-self method
     /// ([`mojito_symbol::symbol::closure_method_name`]), as upstream's
     /// `liftClosureIntoMethod` makes every closure body.
@@ -123,7 +124,7 @@ impl ClosureStorage {
     /// as its own, so its members, its method, and every function lifted
     /// from it move their references to them once lowered.
     pub fn moves_binders(&self) -> bool {
-        self.param_decls != self.parameters
+        self.param_list != self.parameters
     }
 
     /// The parameters of its fieldwise `__init__`, which the closure's
@@ -260,16 +261,6 @@ pub struct NestedNode {
 }
 
 impl NestedNode {
-    /// The binders of the regions the declaration is declared in.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Seam::declared`].
-    pub fn region_binders(&self, seam: &Seam<'_>) -> Result<Vec<ParamDecl>, String> {
-        let list = LoopIndex::list(seam.ctx(), &self.loop_indices);
-        seam.declared(TableParams::of(seam.ctx(), list).handle())
-    }
-
     /// The checked default node of the parameter at `index`.
     pub fn default(&self, index: usize) -> Option<CheckedNodeId> {
         self.defaults.get(index).copied().flatten()
@@ -722,17 +713,12 @@ fn closure_storage<S: BuildHasher>(
         (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
     declared_list.extend(own_origins.generator());
     let ty = applied(own(&declared_list));
-    let seam = Seam::new(ctx);
-    let param_decls = seam
-        .declared(TableParams::of(ctx, declared_list).handle())
-        .ok()?;
-    let parameters = seam.declared(parameters.handle()).ok()?;
     Some(ClosureStorage {
         ty,
         instance_ty: applied(arguments),
         fields,
-        param_decls,
-        parameters,
+        param_list: declared_list.finish(ctx),
+        parameters: parameters.handle().0,
         method: mojito_symbol::symbol::closure_method_name(&child.mangled, &child.source_name),
         declared: declared.clone(),
     })

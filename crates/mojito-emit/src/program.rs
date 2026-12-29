@@ -76,7 +76,7 @@ pub fn emit_program(
             }
             start..functions.len()
         };
-    let units = checked.lowering_units();
+    let units = checked.lowering_units(ctx);
     let constants = units
         .iter()
         .position(|unit| matches!(unit, LoweringUnit::Constant { .. }))

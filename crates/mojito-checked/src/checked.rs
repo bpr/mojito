@@ -1,6 +1,6 @@
 //! Checked semantic handoff between the frontend and lowering.
 
-use crate::ast_type::{AstType, TableParam, TableParams};
+use crate::ast_type::{AstType, TableClauses, TableParam, TableParams};
 use mojito_ast::ast::{
     ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
     PrefixOp,
@@ -19,7 +19,7 @@ pub use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
-use mojito_dialect::mojito::PayloadAssociatedType;
+use mojito_dialect::mojito::{PayloadAssociatedType, PayloadAssociatedValue};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
@@ -5812,10 +5812,10 @@ pub struct ConformanceFacts {
     /// type conforms to none of them by its shape.
     pub traits: Vec<mojito_dialect::declaration::DeclaredTrait>,
     /// Each struct's synthesized lifecycle rows; see
-    /// [`mojito_dialect::declaration::StructDeclaration::conformances`].
+    /// [`mojito_dialect::declaration::StructTypes::conformances`].
     pub structs: HashMap<String, Vec<StructConformance>>,
     /// Each struct's declared conformances; see
-    /// [`mojito_dialect::declaration::StructDeclaration::declared`].
+    /// [`mojito_dialect::declaration::StructTypes::declared`].
     pub declared: HashMap<String, Vec<StructConformance>>,
     /// Each struct's unparameterized associated types (`Element` of `List`),
     /// sorted by member, each over the struct's own binders. The elaborator
@@ -5832,9 +5832,8 @@ pub struct ConformanceFacts {
     pub associated_values: HashMap<String, Vec<(String, TableParam)>>,
     /// Each struct's parameterized compile-time value members (`get` of
     /// `comptime get[idx: Int]: Int`), sorted by member; see
-    /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_values`].
-    pub parameterized_values:
-        HashMap<String, Vec<mojito_dialect::declaration::ParameterizedAssociatedValue>>,
+    /// [`mojito_dialect::declaration::StructTypes::parameterized_values`].
+    pub parameterized_values: HashMap<String, Vec<PayloadAssociatedValue>>,
     /// Each own `@fieldwise_init` struct's synthesized `__init__`
     /// parameter conventions, one per field in order, as upstream's
     /// `StructEmitter::synthesizeFieldwiseInit` declares them from each
@@ -5998,7 +5997,7 @@ pub struct DeclarationEffect {
     /// over the owner's and the member's binders. A clause that does not
     /// hold under an instance's arguments leaves the member out of that
     /// instance.
-    pub availability: Vec<mojito_types::types::GenericConstraint>,
+    pub availability: TableClauses,
     /// The `!lit.ref<T, o>` type each by-address argument is declared at,
     /// as upstream types it, per runtime parameter, the receiver first when
     /// the declaration has one, `None` for one typed by its value. A `ref`

@@ -1326,10 +1326,10 @@ package's checked syntax.
 | W7.18d | R3778 (landed 2026-12-29) | The checker applies, reflects, and records `ParamExpr`s. Landed with the compile-time call, the reflection queries, an op's attributes, and an address space over the dialects' forms. What was found is below. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
 | W7.19 | R3584 (landed 2026-12-29) | The checker holds a compile-time value as a `CtValue`. Landed with module constants, defaults, `__mlir_attr`s, and function symbols over the dialects' `PayloadValue`. What was found is below. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 (landed 2026-12-29) | The emitter imports the parameters, values, and origins the check hands it. Landed with every checked fact holding the dialects' attributes, and with the emitter's constants, binders, and conditions built of them. The rest is W7.20b to W7.20e. What was found is below. | No checked fact holds a `ParamExpr`, a `CtValue`, or a `ParamDecl`, and the emitter imports only what a lowered declaration holds. | W7.17, W7.19 |
-| W7.20b | R3781 | A lowered declaration holds its parameter list, its members' values, and its receiver's reference as Rust values. | `declaration.rs` names no type of `mojito-types`'s lattice. | W7.14d |
+| W7.20b | R3781 (landed 2026-12-29) | A lowered declaration holds its parameter list, its members' values, and its receiver's reference as Rust values. Landed with every reader of a list below the check asking the declaration's op. What was found is below. | `declaration.rs` names no type of `mojito-types`'s lattice. | W7.14d |
 | W7.20c | R3782 | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. | `kgen::param::domain::closed_type` is gone. | Nothing |
-| W7.20d | R3783 | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. | `mojito-comptime` names no type of the lattice. | W7.20b |
-| W7.20e | R3784 | The seam, the second type section, and each `import_*` stay for their last callers. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20b to W7.20d |
+| W7.20d | R3783 | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. | `mojito-comptime` names no type of the lattice. | Nothing |
+| W7.20e | R3784 | The seam, the second type section, and each `import_*` stay for their last callers. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
 
@@ -2600,7 +2600,7 @@ package's checked syntax.
       made of them (R3766);
     - a `FuncTy`'s captures and a `ParamDecl`'s mutability (R3750);
     - a bracket's `TyArg` (R3763), and a lowered declaration's `receiver_ref`
-      (R3781).
+      (R3781, landed 2026-12-29).
   - The checked facts had to move with their writers. A reference fact is a
     `RefType`, a capture a `PayloadCapture`, and an interior an `OriginKey`, so
     the emitter's imports of them are gone and the package format is 375.
@@ -2637,7 +2637,7 @@ package's checked syntax.
   - A `//` after a `*` marker was accepted, and is refused as at the pin.
   - What still holds a Rust form, and the entry that ends each: a default and a
     `where` clause's operands as they are read (R3777), a generator argument's
-    value (R3584), and a package's lowered declaration (R3761, R3781).
+    value (R3584), and a package's lowered declaration (R3761; R3781, landed).
 - What R3773 (W7.14f) found, on 2026-12-29:
   - The check and the emitter need one reading of a callee's function type, so
     `CallShape` moved from `mojito-emit` to `mojito-dialect`
@@ -2723,8 +2723,8 @@ package's checked syntax.
     programs sampled changes in the two ways above alone.
 - What R3776 (W7.18b) found, on 2026-12-29:
   - A clause's algebra is `mojito_dialect::kgen::constraint`. The copy in
-    `mojito-types` still serves a lowered declaration (R3781), so a change to
-    one goes in both.
+    `mojito-types` served a lowered declaration until R3781 landed. The seam
+    and the imports alone read it now.
   - A clause binds an erased parameter by its declaration and slot. A binding by
     name (`constraint_bindings`) is gone.
   - Two nodes of one meaning are not one key, so an assumption, a repeated
@@ -2830,6 +2830,23 @@ package's checked syntax.
     takes 180 ms and took 179.
   - `run` and `emit-mir` over 19 fixtures of closures, defaults, collectors, and
     associated types print what they did.
+- What R3781 (W7.20b) found, on 2026-12-29:
+  - What a lowered declaration kept without a context is its names,
+    conventions, markers, and rows. Its parameter list, clauses, members'
+    values, and receiver's type are beside its types, so a package's record
+    holds none of them twice.
+  - A receiver has one type, as upstream's argument 0 does. `receiver_ref` was
+    a second one, and is now that type with a `ReceiverPassing` beside it.
+  - The emitter read a callee's binders from the declaration table, and asks the
+    callee's op now, as upstream's emitter does.
+  - A storage's list, its members, and its body were moved to its own binders by
+    two rules, one over `ParamDecl`s. One policy of the dialects' replacer does
+    both.
+  - The package's `Ty` section still holds 32 KB. All of it is the `TableType`s
+    of the checker's residue, so it goes with R3761. The debug library's package
+    is 4.23 MB and was 4.57, and its format is 384.
+  - `run` and `emit-mir` over 81 fixtures print what they did, in the time they
+    took.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

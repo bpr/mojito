@@ -140,6 +140,13 @@ impl RefType {
         self.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))
     }
 
+    /// Whether it is the type a declaration gives an argument it takes by
+    /// address without a `ref` clause: a reference over the argument's own
+    /// implicit origin ([`Self::implicit`]).
+    pub fn over_implicit_origin(&self, ctx: &Context) -> bool {
+        matches!(self.origin.origin.get(ctx), OriginPayload::Implicit { .. })
+    }
+
     /// The reference with its permission immutable, its origin and address
     /// space kept.
     pub fn immutable(&self, ctx: &Context) -> TypeHandle {

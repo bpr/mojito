@@ -6,9 +6,9 @@
 //! origin's among them. Mojito's may leave an origin, or an origin's `mut=`
 //! parameter, out ([`DeclaredParams::aligned`]).
 //!
-//! The check asks each of these here. `mojito_types::types::ParamDecl` has
-//! copies of those that a lowered declaration, whose list is still one of
-//! `ParamDecl`s, asks too, and a change to one goes in both.
+//! Every phase asks each of these here. `mojito_types::types::ParamDecl` has
+//! copies of some, which the dialects' closed types and the tests still ask, and
+//! a change to one goes in both.
 
 use std::borrow::Cow;
 

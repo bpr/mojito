@@ -51,7 +51,7 @@ use crate::declare::DefaultSite;
 use crate::declare::nested::nested_binders;
 use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
 use crate::origin_loans::anchors_call_arguments;
-use crate::storage_binders::StorageBinders;
+use crate::storage_binders::StorageReplacement;
 use crate::thunks::emit_defaults;
 
 /// The closures a body sees: the binders its declaration begins with,
@@ -451,7 +451,7 @@ impl Emitter<'_> {
             Err(message) => functions.push(failed(&info.mangled, message)),
         }
         if let Some(storage) = info.storage.as_ref().filter(|it| it.moves_binders()) {
-            self.own_storage_binders(ctx, storage, &mut functions);
+            Self::own_storage_binders(ctx, storage, &mut functions);
         }
         self.closures.push((place, functions));
     }
@@ -461,26 +461,8 @@ impl Emitter<'_> {
     /// upstream's `liftClosure` replaces them: every reference in a value's
     /// type or an op's attribute, and one to a parameter such a binder
     /// types. The storages declared in its method moved theirs already.
-    fn own_storage_binders(
-        &self,
-        ctx: &mut Context,
-        storage: &ClosureStorage,
-        functions: &mut [Emitted],
-    ) {
-        let mut binders = StorageBinders::new(&storage.param_decls, &storage.parameters);
-        binders.retype(
-            functions
-                .iter()
-                .filter_map(|(name, _)| self.declarations.function(name))
-                .flat_map(|declaration| {
-                    declaration
-                        .param_decls
-                        .iter()
-                        .chain(&declaration.region_binders)
-                }),
-        );
-        let message = |error: pliron::result::Error| error.err.to_string();
-        let binders = binders.replacement(ctx).map_err(message);
+    fn own_storage_binders(ctx: &mut Context, storage: &ClosureStorage, functions: &mut [Emitted]) {
+        let replacement = StorageReplacement::new(ctx, storage.param_list, storage.parameters);
         for (name, body) in functions {
             let Ok(op) = *body else {
                 continue;
@@ -488,13 +470,9 @@ impl Emitter<'_> {
             let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
                 continue;
             };
-            let replaced = binders
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|binders| replace_generator(ctx, generator, binders).map_err(message));
-            if let Err(message) = replaced {
+            if let Err(error) = replace_generator(ctx, generator, &replacement) {
                 Operation::erase(op, ctx);
-                *body = failed(name, message).1;
+                *body = failed(name, error.err.to_string()).1;
             }
         }
     }

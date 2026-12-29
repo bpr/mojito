@@ -25,9 +25,10 @@ use crate::checked::{
     CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables,
     ComptimeIteration, FunctionReference, GenericSite, WalkResult, Walked,
 };
-use crate::unit::{LoweringUnit, trait_scope};
+use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
 
+use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::value::PayloadValue;
@@ -366,7 +367,7 @@ impl CheckedProgram {
                 found: Vec::new(),
                 references: HashMap::new(),
             };
-            for unit in self.lowering_units() {
+            for unit in self.lowering_units(ctx) {
                 self.collect_unit(unit, &mut collector)?;
             }
             let toplevel = self.module_initializer();
@@ -516,7 +517,7 @@ impl CheckedProgram {
                     defaults(&method.params),
                     &method.symbol,
                     &outside
-                        .with(&trait_scope(ctx, &declaration.name))
+                        .with(&TraitDeclaration::self_list(ctx, &declaration.name))
                         .with(&method.signature.argument_list(ctx)),
                     &HashMap::new(),
                 )?;

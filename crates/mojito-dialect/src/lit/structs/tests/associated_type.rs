@@ -142,7 +142,7 @@ fn boxed(value: bool) -> WrittenStruct {
             .into(),
         )],
     );
-    boxed.declaration.param_decls = vec![ParamDecl::Type {
+    boxed.param_decls = vec![ParamDecl::Type {
         id: t.id,
         name: "T".into(),
         bounds: Vec::new(),

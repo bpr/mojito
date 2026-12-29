@@ -55,7 +55,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::lang_items::LangMethod;
+use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::CallShape;
@@ -66,6 +66,7 @@ use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::order::same_type;
+use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -179,7 +180,7 @@ impl Emitter<'_> {
         if element_types.len() != elements.len() {
             return self.refuse("call.variadic.unbound");
         }
-        let pack = self.imported_params(ctx, self.declarations.collector_decls().pack)?;
+        let pack = self.struct_params(ctx, LangItem::VariadicPack.linked())?;
         let pack_ty = variadic_pack_type(
             ctx,
             &DeclaredParams::new(ctx, &pack),
@@ -326,15 +327,15 @@ impl Emitter<'_> {
         (element, owned, length): (TypeHandle, bool, usize),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let decls = self.declarations.list_decls();
-        let list = self.imported_params(ctx, decls.list)?;
+        let list = self.struct_params(ctx, LangItem::VariadicList.linked())?;
         let list = DeclaredParams::new(ctx, &list);
         let origin = element_origin(ctx, owned);
         let list_ty = variadic_list_type(ctx, &list, element, (owned, owned), origin);
-        let constructor = self.imported_params(ctx, decls.constructor)?;
-        let constructor = DeclaredParams::new(ctx, &constructor);
-        let arguments = list_constructor_args(ctx, &constructor, element, owned, length);
-        let constructor = (LangMethod::VariadicListInit.symbol(), arguments);
+        let symbol = LangMethod::VariadicListInit.symbol();
+        let constructor = ParamList::held(ctx, self.signature(ctx, symbol)?);
+        let params = constructor.params(ctx);
+        let arguments = list_constructor_args(ctx, &params, element, owned, length);
+        let constructor = (symbol, arguments);
         let (list, _) = self.library_call(ctx, constructor, vec![array], (list_ty, location))?;
         Ok(list)
     }
@@ -415,7 +416,7 @@ impl Emitter<'_> {
         self.define_filled(ctx, op, &[references]);
         let references = op.deref(ctx).get_result(0);
         self.value_tys.insert(references, references_ty);
-        let pack = self.imported_params(ctx, self.declarations.collector_decls().pack)?;
+        let pack = self.struct_params(ctx, LangItem::VariadicPack.linked())?;
         let pack = DeclaredParams::new(ctx, &pack);
         let pack_ty = concatenation.pack_type(ctx, &pack, element, mutable);
         self.pack_over(ctx, references, pack_ty, referents, location)

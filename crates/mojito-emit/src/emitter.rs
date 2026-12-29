@@ -1454,8 +1454,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
             );
             position += usize::from(regular);
             names.push(param.name().to_string());
-            let collectors = input.declarations.collector_decls();
-            entry.push(body_parameter_ty(ctx, param, *ty, collectors).map_err(failed)?);
+            entry.push(body_parameter_ty(ctx, param, *ty, input.types));
         }
         let result_name = params
             .iter()

@@ -18,7 +18,6 @@ mod signatures;
 use std::cell::RefCell;
 
 use mojito_dialect::kgen::param::{ParamKey, import_param};
-use mojito_dialect::kgen::pog::{ConstraintKey, import_constraint};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
 use mojito_dialect::lit::types as lit;
@@ -31,8 +30,8 @@ use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, GenericConstraint, OriginKind, ParamDecl,
-    SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty,
+    TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -217,25 +216,6 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::ty`].
     pub fn param(&self, key: ParamKey) -> Result<ParamExpr, String> {
         self.exported_param(key)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// `constraint`, a `where` clause, as the dialects hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn clause(&self, constraint: &GenericConstraint) -> Result<ConstraintKey, String> {
-        import_constraint(self.ctx, constraint).map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// The `where` clause that `clause` is the node of.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn constraint(&self, clause: ConstraintKey) -> Result<GenericConstraint, String> {
-        self.exported_constraint(clause)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 

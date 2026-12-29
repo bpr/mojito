@@ -1451,36 +1451,8 @@ Track: `waist-w7c`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, and what still holds a parameter or a value as
 a Rust value. The checked facts hold the dialects' attributes (R3585,
-2026-12-29). The `waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3781 A lowered declaration holds its parameter list and its members'
-  values as Rust values**
-
-  Slice W7.20b of `docs/pliron-backend-pivot-plan.md`. A checked fact holds the
-  dialects' attributes (R3585), and the emitter makes Rust values of them only to
-  fill a declaration, whose op imports them again. Its types are handles already
-  (R3762, 2026-12-29).
-  - `declaration.rs` holds a `ParamDecl` list for a function, a struct, a trait,
-    and a requirement, a `ParamExpr` for an associated value, a
-    `GenericConstraint` for a clause, and a `RefTy` for `receiver_ref`.
-  - Filled at: `Seam::{declared, param, constraint, reference_record}` in the
-    emitter's `declare.rs`, `declare/nested.rs`, `closure_analysis.rs`
-    (`ClosureStorage`), and `storage_binders.rs`.
-  - Read at: `declared_params` and `around_bindings` (`call_defaults.rs`),
-    `Emitter::imported_params` (`places.rs`), `storage_members.rs`,
-    `checker/interface.rs`, `mojito-dialect`'s `declarations.rs`, and the ops'
-    imports (`kgen/decl.rs`, `lit/structs.rs`, `lit/traits.rs`).
-  - Two `Ty`s in `declare.rs` are made for a `ParamDecl` alone: the element a
-    collector's lists are applied to (`body_parameter_ty`), and an inflated
-    function's signature (`inflated_function_declarations`).
-  - `copy_initializer_requirement` names `Ty::self_type()` to key its dispatch
-    symbol.
-  - Hold them where the types are, beside the facts no context owns
-    (`FunctionTypes` and `StructTypes`): the list's generator, a `ParamKey`, and
-    a `ConstraintKey`, or have the reader ask the op.
-  - Done when `declaration.rs` names no type of `mojito-types`'s lattice.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+2026-12-29), and so does a lowered declaration (R3781, 2026-12-29). The
+`waist-w7a` track's intro holds the stage's rules.
 
 - [ ] **R3782 A rule of the dialects spells a closed type as a Rust `Ty` and
   imports it**
@@ -1513,7 +1485,10 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
   - `mojito-comptime` may take an edge to `mojito-dialect`, approved for R3584,
     which did not need it.
   - Done when no file of `mojito-comptime` names a type of the lattice.
-  - Depends on R3781 (W7.20b), which changes what the package holds.
+  - A package's struct and alias lists are `TableParams` (R3781, 2026-12-29).
+    `InstalledInterfaces::{struct_parameters, parametric_alias_parameters}`
+    turns them into `ParamDecl`s for it, through `Seam::declared`.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3784 The way between a Rust type and its node stays for its last
@@ -1527,8 +1502,13 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
     `import_generator`, `import_reference`, `import_ty_args`, `import_meta`, and
     `import_constraint`, with the tests that compare an import with the check's
     form.
-  - `mojito_types::type_section`, a package's second type section, which its
-    declarations alone use. The package format changes.
+  - `mojito_types::type_section`, a package's second type section, which the
+    `TableType`s of a checker residue alone use since R3781 (2026-12-29). The
+    package format changes.
+  - `TableParams::new` and `declaration/tests.rs`, whose callers are tests that
+    write a declaration's parameters and types as Rust ones.
+  - `Checker::variadic_collector_ty`, which makes a collector's type over a `Ty`,
+    where the emitter asks `mojito_dialect::variadic_list`.
   - The entry points of `mojito-symbol` that take a `Ty` or a `CtValue`
     (`symbol.rs`, and `TyForm` in `type_key.rs`).
   - Done when no `import_*` of a type or an attribute has a caller.

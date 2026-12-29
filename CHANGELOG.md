@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A lowered declaration holds its parameter list, `where` clauses, members'
+  values, and receiver's type as the nodes its op holds (R3781), where it held
+  Rust `ParamDecl`s, `GenericConstraint`s, `ParamExpr`s, and a `RefTy` that the
+  op's import converted. They are in `FunctionTypes`, `StructTypes`, and
+  `DeclaredTrait`, and `FunctionDeclaration::receiver_passing` says how a
+  receiver is passed. The emitter reads a callee's parameters off its op. The
+  package format is 384. No program's output changes.
+
 - A lowered declaration holds its types as the handles its op holds (R3762),
   where it held Rust `Ty`s that the emitter made of handles and the op's import
   made handles again. They sit beside the facts that belong to no context
@@ -26,8 +34,7 @@ to evolve under the `0.x` compatibility rules.
   parser puts them in an op, where it held a Rust `ParamExpr`, `CtValue`, or
   `ParamDecl` that the emitter imported. The emitter's constants, conditions,
   and binders in scope are built of them, and the Rust copies of an op's index,
-  mask, and call argument are gone. A lowered declaration still holds Rust values
-  (R3781). The package format is 382. No program's output changes.
+  mask, and call argument are gone. The package format is 382. No program's output changes.
 
 - The checker holds a compile-time value as the constant the dialects hold
   (R3584), as upstream's parser does, where it held a Rust `CtValue`. This

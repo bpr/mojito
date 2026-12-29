@@ -7026,21 +7026,6 @@ pub fn reown_as_own_parameters(
     })
 }
 
-/// The bindings moving a reference to each of `decls` to the binder of the
-/// same position in `own`, the declarations [`reown_as_own_parameters`]
-/// gave them as another declaration's own.
-pub fn own_parameter_bindings(decls: &[ParamDecl], own: &[ParamDecl]) -> ParamBindings {
-    let mut bindings = ParamBindings::new();
-    for (decl, own) in decls.iter().zip(own) {
-        bind_reowned(&mut bindings, decl, &own.binder());
-        // `own`'s contract is over the reowned binders (`F: def() -> T`).
-        if let (ParamDecl::Type { .. }, TyArg::Ty(ty)) = (decl, own.own_argument()) {
-            bindings.bind_type(decl.id().clone(), ty);
-        }
-    }
-    bindings
-}
-
 /// The substitution mapping a struct's type-parameter names to an instance's
 /// type arguments (`[T] @ [Int]` ⟹ `{T: Int}`), for [`substitute`].
 ///

@@ -19,7 +19,7 @@ use mojito_checked::ast_type::{Seam, SignatureTypes, SpelledArgument, SpelledCon
 use mojito_common::literal::IntLiteral;
 use mojito_dialect::declaration::{
     DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
-    StructDeclaration, StructTypes,
+    ReceiverPassing, StructDeclaration, StructTypes,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 pub(super) use mojito_dialect::package_declarations::InterfaceTable as Table;
@@ -27,7 +27,6 @@ use mojito_dialect::package_declarations::{
     DeclarationForms, DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
-use mojito_types::types::GenericConstraint;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -803,16 +802,6 @@ pub(super) struct ModuleBinding {
 }
 
 impl<'c> Checker<'c> {
-    /// `clauses` as a checked fact and a lowered declaration hold them.
-    pub(super) fn declared_clauses(
-        &self,
-        clauses: &[ConstraintKey],
-    ) -> Result<Vec<GenericConstraint>, TypeError> {
-        (clauses.iter())
-            .map(|clause| held(self.seam.constraint(*clause)))
-            .collect()
-    }
-
     /// The interface of every library declaration `program` makes, from
     /// this checker's tables after it checked `program` whole.
     ///
@@ -1268,9 +1257,9 @@ impl<'a> Lowered<'a> {
     }
 
     /// The struct declaration `name`, with its types.
-    fn structure(self, name: &str) -> Option<(&'a StructDeclaration, StructTypes)> {
+    fn structure(self, ctx: &Context, name: &str) -> Option<(&'a StructDeclaration, StructTypes)> {
         let position = struct_index(self.declarations, name)?;
-        let types = self.forms.structs.get(position)?.types();
+        let types = self.forms.structs.get(position)?.types(ctx);
         Some((&self.declarations.structs[position], types))
     }
 
@@ -1313,7 +1302,7 @@ impl DeclarationInterface {
     fn project(&mut self, ctx: &Context, lowered: Lowered<'_>) -> Result<(), String> {
         self.project_constants(lowered.declarations)?;
         for (name, info) in &mut self.structs {
-            let Some((declaration, types)) = lowered.structure(name) else {
+            let Some((declaration, types)) = lowered.structure(ctx, name) else {
                 continue;
             };
             let row = self
@@ -1321,7 +1310,7 @@ impl DeclarationInterface {
                 .iter()
                 .find(|(owner, _)| owner == name)
                 .map(|(_, row)| row);
-            if let Some(fact) = struct_projection_differs(ctx, info, row, (declaration, &types)) {
+            if let Some(fact) = struct_projection_differs(info, row, (declaration, &types)) {
                 return Err(format!(
                     "the lowered declaration of struct `{name}` says other than its check of \
                      its {fact}"
@@ -1357,7 +1346,7 @@ impl DeclarationInterface {
             ) else {
                 continue;
             };
-            let restored = projected.clone().ty(ctx, declaration, &types)?;
+            let restored = projected.clone().ty(ctx, declaration, &types);
             if (binding.value.ty()).is_none_or(|checked| checked.0 != restored.0) {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",
@@ -1408,14 +1397,14 @@ impl DeclarationInterface {
         for projected in std::mem::take(&mut self.projected_structs) {
             let name = projected.name;
             let (declaration, types) = lowered
-                .structure(&name)
+                .structure(ctx, &name)
                 .ok_or_else(|| format!("struct `{name}` has no lowered declaration"))?;
             let (_, info) = self
                 .structs
                 .iter_mut()
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
-            info.params = TableParams::new(ctx, &declaration.param_decls)?;
+            info.params = TableParams::of_declared(types.param_list);
             info.fields.replace(table_fields(ctx, &types.fields)?);
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
@@ -1473,7 +1462,7 @@ impl DeclarationInterface {
                 ctx,
                 declaration,
                 &types,
-            )?)?);
+            ))?);
         }
         Ok(())
     }
@@ -1611,7 +1600,6 @@ impl DeclarationInterface {
 /// The first fact of a struct's row (`info`, and its explicit-destruction
 /// `row`) its lowered `declaration` does not say, or `None`.
 fn struct_projection_differs(
-    ctx: &Context,
     info: &StructInfo,
     row: Option<&mojito_dialect::declaration::ExplicitDestroyInfo>,
     (declaration, types): (&StructDeclaration, &StructTypes),
@@ -1623,8 +1611,7 @@ fn struct_projection_differs(
     [
         (
             "parameters",
-            TableParams::new(ctx, &declaration.param_decls)
-                .is_ok_and(|declared| info.params == declared),
+            info.params == TableParams::of_declared(types.param_list),
         ),
         (
             "fields",
@@ -1675,19 +1662,11 @@ fn method_projection_differs(
     [
         (
             "parameters",
-            own_params(ctx, method, owner_count, declaration).is_ok_and(|own| sig.declared == own)
+            sig.declared == own_params(ctx, method, owner_count, types)
                 && (!mojito_symbol::symbol::is_initializer_member(method)
-                    || declaration
-                        .param_decls
-                        .get(..owner_count)
-                        .and_then(|prefix| TableParams::new(ctx, prefix).ok())
-                        .is_some_and(|prefix| *owner == prefix)),
+                    || *owner == params_at(ctx, types, |at| at < owner_count)),
         ),
-        (
-            "availability",
-            table_clauses(ctx, &declaration.availability)
-                .is_ok_and(|declared| *sig.availability == *declared),
-        ),
+        ("availability", *sig.availability == *types.availability),
         (
             "receiver",
             sig.has_self == (declaration.has_receiver || out_self_result(method, declaration)),
@@ -1743,9 +1722,11 @@ fn method_projection_differs(
         ),
         (
             "receiver type",
-            checked_receiver_ref(ctx, declaration).is_ok_and(|declared| {
-                same_reference(ctx, sig.receiver_ref.as_ref(), declared.as_ref())
-            }),
+            same_reference(
+                ctx,
+                sig.receiver_ref.as_ref(),
+                checked_receiver_ref(ctx, declaration, types).as_ref(),
+            ),
         ),
         ("raises", sig.raises == declaration.raises),
         ("error", alike(&sig.error, types.error)),
@@ -1781,19 +1762,17 @@ fn checked_result(
 }
 
 /// The `!lit.ref` type over `Self` the check gives the receiver of the method
-/// whose lowered declaration is `declaration`, when it takes one by address.
-///
-/// # Errors
-///
-/// One that does not import into `ctx`.
+/// whose lowered declaration is `declaration` over `types`, when it takes one
+/// by address.
 fn checked_receiver_ref(
     ctx: &Context,
     declaration: &FunctionDeclaration,
-) -> Result<Option<RefType>, String> {
-    let held = (declaration.receiver_ref.as_ref())
-        .map(|reference| Seam::new(ctx).held_ref(reference))
-        .transpose()?;
-    Ok(held.map(|reference| over(reference, AstType::self_type(ctx))))
+    types: &FunctionTypes,
+) -> Option<RefType> {
+    let receiver =
+        (types.receiver).filter(|_| declaration.receiver_passing == ReceiverPassing::Address)?;
+    let reference = AstType(receiver).dyn_cast::<RefType>(ctx)?.clone();
+    Some(over(reference, AstType::self_type(ctx)))
 }
 
 /// The receiver convention the check gives `method`, whose lowered
@@ -1896,8 +1875,8 @@ impl MethodResidue {
         let seam = Seam::new(ctx);
         let row = |ty: TypeHandle| seam.table(AstType(ty));
         Ok(MethodSig {
-            declared: own_params(ctx, method, owner_count, declaration)?,
-            availability: table_clauses(ctx, &declaration.availability)?,
+            declared: own_params(ctx, method, owner_count, types),
+            availability: types.availability.clone().into(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
             arguments: types
                 .parameters
@@ -1927,7 +1906,7 @@ impl MethodResidue {
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
-            receiver_ref: checked_receiver_ref(ctx, declaration)?,
+            receiver_ref: checked_receiver_ref(ctx, declaration, types),
             view_return_interior: self.view_return_interior,
             view_return: self.view_return,
             default_solves: self.default_solves,
@@ -1955,16 +1934,13 @@ impl ProjectedBinding {
 
     /// The binding's type, whose lowered declaration is `declaration` over
     /// `types`.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`TableParams::new`].
     fn ty(
         self,
         ctx: &Context,
         declaration: &FunctionDeclaration,
         types: &FunctionTypes,
-    ) -> Result<AstType, String> {
+    ) -> AstType {
+        let param_list = types.param_list;
         let types = SignatureTypes {
             arguments: types.parameters.iter().copied().map(AstType).collect(),
             collector: types.variadic.map(AstType),
@@ -1989,10 +1965,9 @@ impl ProjectedBinding {
         };
         let func = AstType::function(ctx, &types, spelled);
         if !self.generic {
-            return Ok(func);
+            return func;
         }
-        let declared = TableParams::new(ctx, &declaration.param_decls)?;
-        Ok(AstType(declared.list(ctx).over(ctx, func.0)))
+        AstType(ParamList::held(ctx, param_list).over(ctx, func.0))
     }
 }
 
@@ -2022,37 +1997,29 @@ fn struct_index(lowered: &LoweredDeclaration, name: &str) -> Option<usize> {
         .ok()
 }
 
-/// The parameters `method`'s lowered `declaration` declares itself: an
-/// initializer's declaration declares its struct's `owner_count` first.
-///
-/// # Errors
-///
-/// Those of [`TableParams::new`].
+/// The parameters `method`, whose lowered declaration is over `types`, declares
+/// itself: an initializer's declaration declares its struct's `owner_count`
+/// first.
 fn own_params(
     ctx: &Context,
     method: &str,
     owner_count: usize,
-    declaration: &FunctionDeclaration,
-) -> Result<TableParams, String> {
-    let declared = if mojito_symbol::symbol::is_initializer_member(method) {
-        declaration
-            .param_decls
-            .get(owner_count..)
-            .unwrap_or_default()
+    types: &FunctionTypes,
+) -> TableParams {
+    if mojito_symbol::symbol::is_initializer_member(method) {
+        params_at(ctx, types, |at| at >= owner_count)
     } else {
-        &declaration.param_decls
-    };
-    TableParams::new(ctx, declared)
+        TableParams::of_declared(types.param_list)
+    }
 }
 
-/// The `where` clauses `declared` of a lowered declaration, nodes of `ctx`.
-///
-/// # Errors
-///
-/// What [`Seam::clause`] refuses.
-fn table_clauses(ctx: &Context, declared: &[GenericConstraint]) -> Result<TableClauses, String> {
-    let seam = Seam::new(ctx);
-    declared.iter().map(|clause| seam.clause(clause)).collect()
+/// The parameters a lowered declaration over `types` declares at the positions
+/// `keep` holds for.
+fn params_at(ctx: &Context, types: &FunctionTypes, keep: impl Fn(usize) -> bool) -> TableParams {
+    let mut positions = 0..;
+    let list = ParamList::held(ctx, types.param_list);
+    let kept = list.filtered(ctx, |_| positions.next().is_some_and(&keep));
+    TableParams::of(ctx, kept)
 }
 
 /// The function declaration `name` among `lowered`'s.
@@ -2222,7 +2189,7 @@ mod tests {
 
     /// The method `lowered_name` declares, a receiver its one argument.
     fn method_function(ctx: &Context, lowered_name: &str) -> DeclaredFunction {
-        let positional = DeclaredFunction::positional(lowered_name, [], AstType::none(ctx).0);
+        let positional = DeclaredFunction::positional(ctx, lowered_name, [], AstType::none(ctx).0);
         DeclaredFunction {
             declaration: FunctionDeclaration {
                 has_receiver: true,
@@ -2317,22 +2284,17 @@ mod tests {
         let declaration = StructDeclaration {
             name: "S".to_string(),
             module: String::new(),
-            param_decls: Vec::new(),
             explicit_destructors: HashMap::new(),
             provided_defaults: Vec::new(),
             explicit_destroy: None,
-            conformances: Vec::new(),
-            declared: Vec::new(),
             register_passable: false,
             transparent_wrapper: false,
-            associated_values: Vec::new(),
-            parameterized_associated_values: Vec::new(),
             witness_tables: Vec::new(),
             members: Vec::new(),
         };
         let structure = DeclaredStruct {
             declaration,
-            types: StructTypes::default(),
+            types: StructTypes::empty(ctx),
         };
         (
             DeclarationInterface {
@@ -2434,7 +2396,7 @@ mod tests {
             required: vec![true; 2],
             param_conventions: vec![None, Some(ArgConvention::Ref)],
             receiver_convention: Some(ArgConvention::Mut),
-            receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
+            receiver_passing: ReceiverPassing::Address,
             returns_reference: true,
             implicit_origins: 2,
             ..method.declaration
@@ -2444,9 +2406,11 @@ mod tests {
             Origin::union([implicit(0), implicit(1)]),
             Mutability::Immutable,
         );
+        let receiver = RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable);
         let types = FunctionTypes {
-            receiver: method.types.receiver,
+            receiver: Some(held_ty(Ty::lit_ref(receiver.clone()))),
             ..FunctionTypes::positional(
+                &ctx,
                 vec![
                     held_ty(declared.clone()),
                     held_ty(Ty::lit_ref(over(
@@ -2469,10 +2433,7 @@ mod tests {
         // Each `!lit.ref` type is read where it stands, and only the `ref`
         // argument has a clause.
         let held = |reference: &RefTy| Some(seam.held_ref(reference).expect("imports"));
-        assert_eq!(
-            sig.receiver_ref,
-            (function.declaration.receiver_ref.as_ref()).and_then(held)
-        );
+        assert_eq!(sig.receiver_ref, held(&receiver));
         assert_eq!(sig.receiver_clause(), None);
         let declared = declared.argument_reference(None);
         assert_eq!(sig.ref_argument(&ctx, 0), declared.and_then(held));

@@ -12,8 +12,8 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::declaration::{
-    DeclaredCollector, DeclaredTrait, FunctionTypes, StructConformance, TraitDeclaration,
-    TraitRequirement, Witness, WitnessTable,
+    DeclaredCollector, DeclaredTrait, FunctionTypes, ReceiverPassing, StructConformance,
+    TraitDeclaration, TraitRequirement, Witness, WitnessTable,
 };
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
@@ -1790,7 +1790,7 @@ impl Checker<'_> {
                     .filter(|_| sig.raises)
                     .map(|error| error.handle()),
                 ref_result: sig.ref_result(self.ctx),
-                availability: self.declared_clauses(&sig.availability)?,
+                availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(sig.addresses(self.ctx)),
                 implicit_origins: sig.implicit_origins,
             },
@@ -3100,33 +3100,27 @@ impl Checker<'_> {
     /// struct's declared conformances and synthesized lifecycle rows. No
     /// struct is answered here for any other trait; a package struct's
     /// declaration carries the same facts.
-    pub(super) fn conformance_facts(
-        &self,
-    ) -> Result<mojito_checked::checked::ConformanceFacts, TypeError> {
+    pub(super) fn conformance_facts(&self) -> mojito_checked::checked::ConformanceFacts {
         let mut traits = self
             .traits
             .own()
             .iter()
             .map(|(name, info)| {
-                let requirements = info
-                    .requirements
-                    .iter()
-                    .map(|(name, arity, overload)| {
-                        self.declared_requirement((name, *arity), &info.methods[name][*overload])
-                    })
-                    .collect::<Result<Vec<_>, TypeError>>()?;
-                let (requirements, types) = requirements.into_iter().unzip();
-                Ok(DeclaredTrait {
+                let requirements = info.requirements.iter().map(|(name, arity, overload)| {
+                    self.declared_requirement((name, *arity), &info.methods[name][*overload])
+                });
+                let (requirements, types) = requirements.unzip();
+                DeclaredTrait {
+                    param_list: TraitDeclaration::self_list(self.ctx, name).finish(self.ctx),
                     declaration: TraitDeclaration {
                         name: name.clone(),
-                        param_decls: vec![TraitDeclaration::self_binder(name)],
                         refines: info.refines.clone(),
                         requirements,
                     },
                     requirements: types,
-                })
+                }
             })
-            .collect::<Result<Vec<_>, TypeError>>()?;
+            .collect::<Vec<_>>();
         traits.sort_by(|left, right| left.declaration.name.cmp(&right.declaration.name));
         let own = self.structs.own();
         let structs = own
@@ -3135,23 +3129,19 @@ impl Checker<'_> {
                 let rows = LIFECYCLE_TRAITS
                     .iter()
                     .filter_map(|required| {
-                        let conditions =
-                            self.struct_conformance_conditions(name, info, required)?;
-                        Some(self.declared_clauses(&conditions).map(|conditions| {
-                            StructConformance {
-                                trait_name: (*required).to_string(),
-                                conditions,
-                            }
-                        }))
+                        Some(StructConformance {
+                            trait_name: (*required).to_string(),
+                            conditions: self.struct_conformance_conditions(name, info, required)?,
+                        })
                     })
-                    .collect::<Result<Vec<_>, TypeError>>()?;
-                Ok((name.clone(), rows))
+                    .collect::<Vec<_>>();
+                (name.clone(), rows)
             })
-            .collect::<Result<_, TypeError>>()?;
+            .collect();
         let declared = own
             .iter()
-            .map(|(name, info)| Ok((name.clone(), self.declared_conformances(info)?)))
-            .collect::<Result<_, TypeError>>()?;
+            .map(|(name, info)| (name.clone(), self.declared_conformances(info)))
+            .collect();
         let associated = own
             .iter()
             .map(|(name, info)| {
@@ -3208,13 +3198,13 @@ impl Checker<'_> {
                 let mut members = info
                     .parameterized_associated
                     .iter()
-                    .map(|(member, declared)| declared.checked_value_fact(&self.seam, member))
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|(member, declared)| declared.checked_value_fact(self.ctx, member))
+                    .collect::<Vec<_>>();
                 members.sort_by(|left, right| left.name.cmp(&right.name));
-                Ok((name.clone(), members))
+                (name.clone(), members)
             })
-            .filter(|members| !matches!(members, Ok((_, members)) if members.is_empty()))
-            .collect::<Result<_, TypeError>>()?;
+            .filter(|(_, members)| !members.is_empty())
+            .collect();
         let fieldwise_conventions = own
             .iter()
             .filter(|(_, info)| info.fieldwise_init)
@@ -3225,7 +3215,7 @@ impl Checker<'_> {
             .filter(|(_, info)| !info.witness_tables.is_empty())
             .map(|(name, info)| (name.clone(), info.witness_tables.clone()))
             .collect();
-        Ok(mojito_checked::checked::ConformanceFacts {
+        mojito_checked::checked::ConformanceFacts {
             traits,
             structs,
             declared,
@@ -3235,7 +3225,7 @@ impl Checker<'_> {
             parameterized_values,
             fieldwise_conventions,
             witness_tables,
-        })
+        }
     }
 
     /// The requirement `name` of `arity` parameters whose signature is `sig`,
@@ -3245,7 +3235,7 @@ impl Checker<'_> {
         &self,
         (name, arity): (&str, usize),
         sig: &MethodSig,
-    ) -> Result<(TraitRequirement, FunctionTypes), TypeError> {
+    ) -> (TraitRequirement, FunctionTypes) {
         let handle = |ty: &TableType| ty.handle().0;
         let requirement = TraitRequirement {
             name: name.to_string(),
@@ -3262,22 +3252,24 @@ impl Checker<'_> {
             }),
             has_kw_variadic: sig.kw_variadic.is_some(),
             receiver_convention: sig.self_convention,
-            receiver_ref: (sig.receiver_ref.as_ref())
-                .map(|reference| held(self.seam.reference_record(reference)))
-                .transpose()?,
+            receiver_passing: ReceiverPassing::address_if(sig.receiver_ref.is_some()),
             implicit_origins: sig.implicit_origins,
-            param_decls: held(self.seam.declared(sig.declared.handle()))?,
         };
+        let own = AstType::self_type(self.ctx);
+        let receiver = (sig.receiver_ref.clone())
+            .map_or(own.0, |reference| over(reference, own).handle(self.ctx));
         let types = FunctionTypes {
             variadic: sig.variadic.as_ref().map(handle),
             kw_variadic: sig.kw_variadic.as_ref().map(handle),
-            receiver: Some(AstType::self_type(self.ctx).0),
+            receiver: Some(receiver),
+            param_list: sig.declared.handle().0,
             ..FunctionTypes::positional(
+                self.ctx,
                 sig.arguments.iter().map(handle).collect(),
                 sig.result_handle(self.ctx).0,
             )
         };
-        Ok((requirement, types))
+        (requirement, types)
     }
 
     /// The parameter conventions of the fieldwise `__init__` synthesized
@@ -3347,16 +3339,12 @@ impl Checker<'_> {
     /// The struct's declared conformances, in declaration order, each with its
     /// compiled condition (`True` when it states none). One whose condition
     /// did not compile proves nothing, so it is left out.
-    fn declared_conformances(
-        &self,
-        info: &StructInfo,
-    ) -> Result<Vec<StructConformance>, TypeError> {
+    fn declared_conformances(&self, info: &StructInfo) -> Vec<StructConformance> {
         (info.conforms.iter())
-            .filter_map(|declared| Some((declared, declared_condition(self.ctx, info, declared)?)))
-            .map(|(declared, condition)| {
-                Ok(StructConformance {
+            .filter_map(|declared| {
+                Some(StructConformance {
                     trait_name: declared.clone(),
-                    conditions: self.declared_clauses(&[condition])?,
+                    conditions: vec![declared_condition(self.ctx, info, declared)?],
                 })
             })
             .collect()

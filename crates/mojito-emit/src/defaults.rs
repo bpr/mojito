@@ -42,8 +42,8 @@ use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 
 use crate::call_defaults::{
-    Declared, DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments,
-    literal_constant, literal_type, omitted_arguments, passes_positionally,
+    DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments, literal_constant,
+    literal_type, omitted_arguments, passes_positionally,
 };
 use crate::call_shape::{ShapedCallee, Unplaced, place_operands};
 use crate::collector_rules::{Bound, CollectedOperands, collected_keywords};
@@ -349,7 +349,7 @@ impl Emitter<'_> {
             receiver,
             instantiated,
             self.name,
-            self.declarations,
+            self.types.module(),
         )
         .map_err(|error| self.failed(&error))
     }
@@ -403,11 +403,7 @@ impl Emitter<'_> {
         bindings: &DefaultBindings,
         passed: (usize, &[&str]),
     ) -> Result<Vec<Omitted>, EmitError> {
-        let declared = Declared {
-            declarations: self.declarations,
-            types: self.types,
-        };
-        omitted_arguments(ctx, shape, bindings, passed, declared)
+        omitted_arguments(ctx, shape, bindings, passed, self.types)
             .or_else(|_| self.refuse("call.omitted"))
     }
 
@@ -462,7 +458,7 @@ impl Emitter<'_> {
         };
         let (argument, _) = self.evaluate_constant(ctx, arg, at, location)?;
         let arguments = if arguments.is_empty() {
-            constructed_arguments(ctx, &target, ty, self.declarations)
+            constructed_arguments(ctx, &target, ty, self.types.module())
                 .map_err(|error| self.failed(&error))?
         } else {
             arguments

@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::declaration::tests::WrittenStruct;
+use crate::declaration::tests::{WrittenRow, WrittenStruct};
 use crate::declaration::{
-    DeclaredTrait, ExplicitDestroyObligation, StructConformance, StructMember, TraitDeclaration,
+    DeclaredTrait, ExplicitDestroyObligation, StructMember, TraitDeclaration,
 };
 use crate::declarations::Declarations;
 use mojito_ast::ast::{Dtype, InfixOp};
@@ -79,11 +79,8 @@ fn over(name: &str, types: &[&Ty]) -> Ty {
     )
 }
 
-fn row(trait_name: &str, conditions: Vec<GenericConstraint>) -> StructConformance {
-    StructConformance {
-        trait_name: trait_name.to_string(),
-        conditions,
-    }
+fn row(trait_name: &str, conditions: Vec<GenericConstraint>) -> WrittenRow {
+    (trait_name.to_string(), conditions)
 }
 
 fn holds() -> Vec<GenericConstraint> {
@@ -112,15 +109,10 @@ fn message() -> ExplicitDestroyObligation {
     }
 }
 
-fn refining(name: &str, parents: &[&str]) -> DeclaredTrait {
-    let declaration = TraitDeclaration {
+fn refining(name: &str, parents: &[&str]) -> TraitDeclaration {
+    TraitDeclaration {
         name: name.to_string(),
-        param_decls: vec![TraitDeclaration::self_binder(name)],
         refines: parents.iter().map(ToString::to_string).collect(),
-        requirements: Vec::new(),
-    };
-    DeclaredTrait {
-        declaration,
         requirements: Vec::new(),
     }
 }
@@ -132,13 +124,19 @@ struct Asked {
 }
 
 impl Asked {
-    fn of(structs: Vec<WrittenStruct>, mut traits: Vec<DeclaredTrait>) -> Self {
-        traits.sort_by(|left, right| left.declaration.name.cmp(&right.declaration.name));
+    fn of(structs: Vec<WrittenStruct>, mut traits: Vec<TraitDeclaration>) -> Self {
+        traits.sort_by(|left, right| left.name.cmp(&right.name));
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
         let declarations = Declarations {
             structs: structs.iter().map(|own| own.declared(&ctx)).collect(),
-            traits,
+            traits: (traits.into_iter())
+                .map(|declaration| DeclaredTrait {
+                    param_list: TraitDeclaration::self_list(&ctx, &declaration.name).finish(&ctx),
+                    declaration,
+                    requirements: Vec::new(),
+                })
+                .collect(),
             ..Declarations::default()
         };
         let module = GeneratorModule::declaring(&mut ctx, &declarations)
@@ -569,7 +567,7 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
             ],
             &[],
         );
-        declared.declaration.declared = vec![row(passed, vec![condition])];
+        declared.declared = vec![row(passed, vec![condition])];
         Asked::of(
             vec![declared, structure("Owned", Vec::new(), &[])],
             vec![refining(passed, &[])],
@@ -630,7 +628,7 @@ fn a_trivial_struct_is_copied_by_identity() {
     let trivial = LangItem::TrivialRegisterPassable.linked();
     let declaring = |name: &str, fields: &[(&str, Ty)]| {
         let mut declared = structure(name, vec![type_param(name, 0, "T", false)], fields);
-        declared.declaration.declared = vec![row("Near", holds())];
+        declared.declared = vec![row("Near", holds())];
         declared
     };
     let mut plain = declaring("Plain", &[("held", bounded("Plain", 0, "T", &[]))]);
@@ -638,7 +636,7 @@ fn a_trivial_struct_is_copied_by_identity() {
     let mut dropped = declaring("Dropped", &[]);
     dropped.declaration.members = vec![member("__deinit__")];
     let mut conditional = declaring("Conditional", &[]);
-    conditional.declaration.declared = vec![row(
+    conditional.declared = vec![row(
         trivial,
         vec![GenericConstraint::Bool(true), GenericConstraint::Bool(true)],
     )];
@@ -679,7 +677,7 @@ fn a_struct_s_drop_is_its_row_s_or_its_fields() {
             vec![type_param("S", 0, "T", false)],
             &[("held", bounded("S", 0, "T", &[]))],
         );
-        declared.declaration.conformances = conditions.map(drop_row).into_iter().collect();
+        declared.conformances = conditions.map(drop_row).into_iter().collect();
         declared.declaration.explicit_destroy = linear.then(message);
         declared.declaration.members = destroyed
             .then(|| member("__deinit__"))
@@ -720,9 +718,9 @@ fn an_argument_is_borrowed_in_a_register_when_dropping_it_runs_no_code() {
     let declared = |name: &str, passable: bool, trivial: Vec<GenericConstraint>| {
         let mut declared = structure(name, Vec::new(), &[("v", Ty::int())]);
         if passable {
-            declared.declaration.declared = vec![row(LangItem::RegisterPassable.linked(), holds())];
+            declared.declared = vec![row(LangItem::RegisterPassable.linked(), holds())];
         }
-        declared.declaration.conformances = vec![row("IsTriviallyDeinitable", trivial)];
+        declared.conformances = vec![row("IsTriviallyDeinitable", trivial)];
         declared
     };
     let asked = Asked::of(

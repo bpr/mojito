@@ -8,6 +8,7 @@ mod module_ops;
 
 use mojito::Ty;
 use mojito::declarations::Declarations;
+use mojito::dialect::kgen::param_list::ParamList;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::symbol_ref::SymbolRef;
@@ -58,6 +59,17 @@ fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
 fn declared(ctx: &mut Context, program: &[mojito::Stmt]) -> Declarations {
     let checked = mojito::check_program(ctx, program).expect("type error");
     mojito::emit::declare_program(ctx, &checked, None).declarations
+}
+
+/// The declaration that owns each parameter the function `symbol` declares.
+fn binder_owners(ctx: &Context, declarations: &Declarations, symbol: &str) -> Vec<String> {
+    let types = declarations.function_types(ctx, symbol).expect("reads");
+    let types = types.unwrap_or_else(|| panic!("{symbol} declared"));
+    let list = ParamList::held(ctx, types.param_list);
+    let params = list.params(ctx);
+    (params.params().iter())
+        .map(|param| param.id().0.to_string())
+        .collect()
 }
 
 #[test]
@@ -202,22 +214,17 @@ fn overloaded_trait_requirements_get_qualified_names() {
          \x20       return b.copy()\n\
          \x20   def size(self) -> Int:\n\
          \x20       return 0\n";
-    let declarations = declared(&mut registered_context(), &linked_program(src));
+    let mut ctx = registered_context();
+    let declarations = declared(&mut ctx, &linked_program(src));
     for symbol in [
         "Picker.pick$ov$T$Copyable",
         "Picker.pick$ov$T$Copyable$T$Copyable",
         "Picker.size",
     ] {
-        let declaration = declarations
-            .function(symbol)
-            .unwrap_or_else(|| panic!("{symbol} declared"));
+        let owners = binder_owners(&ctx, &declarations, symbol);
         assert!(
-            declaration
-                .param_decls
-                .iter()
-                .all(|decl| &*decl.id().owner == symbol),
-            "{symbol}: {:?}",
-            declaration.param_decls
+            owners.iter().all(|owner| owner == symbol),
+            "{symbol}: {owners:?}"
         );
     }
 }
@@ -236,17 +243,15 @@ fn overloaded_struct_methods_own_distinct_binders_numbered_past_origins() {
          \x20       return a.copy()\n\
          \x20   def view[o: Origin, U: Copyable](self, a: U) -> U:\n\
          \x20       return a.copy()\n";
-    let declarations = declared(&mut registered_context(), &linked_program(src));
+    let mut ctx = registered_context();
+    let declarations = declared(&mut ctx, &linked_program(src));
     let owners: Vec<String> = ["Box.pick$ov$T$Copyable", "Box.pick$ov$T$Copyable$Int"]
         .into_iter()
         .map(|symbol| {
-            let declaration = declarations
-                .function(symbol)
-                .unwrap_or_else(|| panic!("{symbol} declared"));
-            let [decl] = declaration.param_decls.as_slice() else {
-                panic!("{symbol}: {:?}", declaration.param_decls);
+            let owners = binder_owners(&ctx, &declarations, symbol);
+            let [owner] = owners.as_slice() else {
+                panic!("{symbol}: {owners:?}");
             };
-            let owner = &*decl.id().owner;
             assert!(
                 mojito::symbol::owns_binder(symbol, owner),
                 "{symbol}: {owner}"
@@ -615,13 +620,14 @@ fn overloaded_generic_binders_are_declaration_relative() {
     // signature is typed; the symbol its typed signature spells names the
     // declaration and owns no binder.
     for src in [STRUCT_ARGUMENT_PAIRS, STRUCT_ALIAS_OVERLOADS] {
-        let declarations = declared(&mut registered_context(), &linked_program(src));
+        let mut ctx = registered_context();
+        let declarations = declared(&mut ctx, &linked_program(src));
         let mut overloads = 0;
         for declared in &declarations.functions {
             let declaration = &declared.declaration;
             let name = &declaration.lowered_name;
-            for decl in &declaration.param_decls {
-                let owner = &*decl.id().owner;
+            let owners = binder_owners(&ctx, &declarations, name);
+            for owner in &owners {
                 // A declaration nested in an overload (a lambda an
                 // overloaded initializer's body lifts, or the storage of a
                 // nested `def` it closes over) is named under that
@@ -638,15 +644,13 @@ fn overloaded_generic_binders_are_declaration_relative() {
                 continue;
             };
             let base = &name[..name.len() - qualifier.len()];
-            let own: Vec<_> = declaration
-                .param_decls
-                .iter()
-                .filter(|decl| mojito::symbol::owns_binder(name, &decl.id().owner))
+            let own: Vec<_> = (owners.iter())
+                .filter(|owner| mojito::symbol::owns_binder(name, owner))
                 .collect();
             overloads += usize::from(!own.is_empty());
-            for decl in own {
+            for owner in own {
                 assert_eq!(
-                    mojito::symbol::declaration_owner_name(&decl.id().owner),
+                    mojito::symbol::declaration_owner_name(owner),
                     Some(base),
                     "'{name}' owns a binder of another declaration"
                 );

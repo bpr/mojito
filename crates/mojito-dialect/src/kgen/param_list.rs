@@ -16,7 +16,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::{ParamError, ParamId, ParamRef};
 
 use super::declared_params::{Clauses, DeclaredParam, DeclaredParams};
-use super::param::generator::{closed, declared_type, retaining};
+use super::param::generator::{closed, declared_type, retaining, signature_of};
 use super::param::renaming::{Identity, Renamed, Renaming};
 use super::pog::{
     BodyConstraint, ConstraintKey, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber,
@@ -127,6 +127,12 @@ impl ParamList {
     /// The list `generator` declares, to be added to or edited.
     pub fn of(generator: &GeneratorType) -> Self {
         Self(generator.clone())
+    }
+
+    /// The list a declaration holds as `list` ([`Self::finish`]), to be added to
+    /// or edited; the empty one for a type that is no generator's.
+    pub fn held(ctx: &Context, list: TypeHandle) -> Self {
+        signature_of(ctx, list).map_or_else(|| Self::new(ctx), Self)
     }
 
     pub const fn len(&self) -> usize {

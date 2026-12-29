@@ -56,7 +56,7 @@ use pliron::uniqued_any::Uniqued;
 use pliron::{input_err_noloc, verify_err};
 
 use crate::declaration::{
-    DeclaredStruct, ParameterizedAssociatedValue, StructDeclaration, StructTypes, Witness,
+    DeclaredStruct, StructConformance, StructDeclaration, StructTypes, Witness,
     spells_function_type,
 };
 
@@ -65,13 +65,11 @@ use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::declared_signature::verify_declared_parameters;
-use crate::kgen::func::import_generator;
-use crate::kgen::param::{
-    ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, PayloadField, import_param,
-};
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, PayloadField};
+use crate::kgen::param_list::ParamList;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
-use crate::kgen::pog::{ConstraintKey, ConstraintPayload, import_constraint};
+use crate::kgen::pog::{ConstraintKey, ConstraintPayload};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
     ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
@@ -79,7 +77,6 @@ use crate::mojito::{
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
 use crate::types::{PayloadTyArg, dyn_cast, isa};
-use mojito_types::types::GenericConstraint;
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -448,7 +445,7 @@ impl StructDeclOp {
                 Some((trait_name, Conditions { conditions }))
             })
             .unzip();
-        let params = import_generator(ctx, &[], NoneType::get(ctx).into())?;
+        let params = ParamList::new(ctx).finish(ctx);
         let canonical = TraitType::get(ctx, traits).into();
         let extra = StructDeclAttr {
             declared,
@@ -794,8 +791,7 @@ impl StructForm {
     ///
     /// # Errors
     ///
-    /// Such a declaration, or one with a parameter or a value that does not
-    /// import.
+    /// Such a declaration.
     pub fn of(ctx: &Context, declared: &DeclaredStruct) -> Result<Self> {
         let DeclaredStruct { declaration, types } = declared;
         let members = |members: &[(String, TypeHandle)]| {
@@ -809,10 +805,10 @@ impl StructForm {
         };
         Ok(Self {
             name: declaration.name.clone(),
-            params: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
+            params: types.param_list,
             canonical_trait: TraitType::get(
                 ctx,
-                declaration
+                types
                     .declared
                     .iter()
                     .map(|row| row.trait_name.clone())
@@ -825,36 +821,52 @@ impl StructForm {
                 .explicit_destroy
                 .as_ref()
                 .map(|obligation| obligation.message.clone()),
-            extra: struct_extra(ctx, declared)?,
+            extra: struct_extra(declared),
             fields: members(&types.fields),
             associated_types: members(&types.associated),
-            associated_values: declaration
+            associated_values: types
                 .associated_values
                 .iter()
-                .map(|(name, value)| {
-                    Ok(PayloadField {
-                        name: name.clone(),
-                        value: import_param(ctx, value)?.0,
-                    })
+                .map(|(name, value)| PayloadField {
+                    name: name.clone(),
+                    value: *value,
                 })
-                .collect::<Result<_>>()?,
-            conformances: conformance_forms(ctx, declaration)?,
+                .collect(),
+            conformances: conformance_forms(declaration, &types.conformances)?,
         })
     }
 
     /// The types of the declaration whose form this is: what [`Self::of`]
     /// made the form of.
-    pub fn types(&self) -> StructTypes {
+    pub fn types(&self, ctx: &Context) -> StructTypes {
         let members = |members: &[MemberForm]| {
             (members
                 .iter()
                 .map(|member| (member.name.clone(), member.ty)))
             .collect()
         };
+        let row = |trait_name: &String, conditions: &[ConstraintKey]| StructConformance {
+            trait_name: trait_name.clone(),
+            conditions: conditions.to_vec(),
+        };
+        let traits = dyn_cast::<TraitType>(ctx, self.canonical_trait);
         StructTypes {
+            param_list: self.params,
             fields: members(&self.fields),
             associated: members(&self.associated_types),
             parameterized: self.extra.parameterized_associated_types.clone(),
+            conformances: (self.conformances.iter())
+                .filter_map(|table| Some(row(&table.trait_name, table.conditions.as_ref()?)))
+                .collect(),
+            declared: traits.map_or_default(|traits| {
+                (traits.0.iter().zip(&self.extra.declared))
+                    .map(|(trait_name, held)| row(trait_name, &held.conditions))
+                    .collect()
+            }),
+            associated_values: (self.associated_values.iter())
+                .map(|member| (member.name.clone(), member.value))
+                .collect(),
+            parameterized_values: self.extra.parameterized_associated_values.clone(),
         }
     }
 
@@ -1034,16 +1046,15 @@ fn member_binder(owner: &str, index: usize, member: &str) -> PayloadBinder {
     }
 }
 
-/// The conformance tables of `declaration`: one per synthesized answer, in
-/// its order, holding its trait's witness table if there is one, then one
+/// The conformance tables of `declaration`: one per synthesized answer of
+/// `conformances`, in its order, holding its trait's witness table if there is one, then one
 /// per remaining witness table, in its order.
 fn conformance_forms(
-    ctx: &Context,
     declaration: &StructDeclaration,
+    conformances: &[StructConformance],
 ) -> Result<Vec<ConformanceForm>> {
     let StructDeclaration {
         name,
-        conformances,
         witness_tables,
         ..
     } = declaration;
@@ -1063,14 +1074,12 @@ fn conformance_forms(
     }
     let mut tables: Vec<ConformanceForm> = conformances
         .iter()
-        .map(|row| {
-            Ok(ConformanceForm {
-                trait_name: row.trait_name.clone(),
-                conditions: Some(import_conditions(ctx, &row.conditions)?),
-                witnesses: Vec::new(),
-            })
+        .map(|row| ConformanceForm {
+            trait_name: row.trait_name.clone(),
+            conditions: Some(row.conditions.clone()),
+            witnesses: Vec::new(),
         })
-        .collect::<Result<_>>()?;
+        .collect();
     for table in witness_tables {
         match tables
             .iter_mut()
@@ -1096,7 +1105,7 @@ fn conformance_forms(
 }
 
 /// What `declared` keeps beyond its op's slots and body.
-fn struct_extra(ctx: &Context, declared: &DeclaredStruct) -> Result<StructDeclAttr> {
+fn struct_extra(declared: &DeclaredStruct) -> StructDeclAttr {
     let DeclaredStruct { declaration, types } = declared;
     let mut destructors: Vec<_> = declaration
         .explicit_destructors
@@ -1125,17 +1134,15 @@ fn struct_extra(ctx: &Context, declared: &DeclaredStruct) -> Result<StructDeclAt
                 )
             });
     fields.sort_by(|left, right| left.field.cmp(&right.field));
-    Ok(StructDeclAttr {
+    StructDeclAttr {
         module: declaration.module.clone(),
-        declared: declaration
+        declared: types
             .declared
             .iter()
-            .map(|row| {
-                Ok(Conditions {
-                    conditions: import_conditions(ctx, &row.conditions)?,
-                })
+            .map(|row| Conditions {
+                conditions: row.conditions.clone(),
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         members: declaration
             .members
             .iter()
@@ -1156,33 +1163,8 @@ fn struct_extra(ctx: &Context, declared: &DeclaredStruct) -> Result<StructDeclAt
             })
             .collect(),
         parameterized_associated_types: types.parameterized.clone(),
-        parameterized_associated_values: declaration
-            .parameterized_associated_values
-            .iter()
-            .map(|member| import_associated_value(ctx, member))
-            .collect::<Result<_>>()?,
-    })
-}
-
-fn import_conditions(
-    ctx: &Context,
-    conditions: &[GenericConstraint],
-) -> Result<Vec<ConstraintKey>> {
-    conditions
-        .iter()
-        .map(|condition| import_constraint(ctx, condition))
-        .collect()
-}
-
-fn import_associated_value(
-    ctx: &Context,
-    member: &ParameterizedAssociatedValue,
-) -> Result<PayloadAssociatedValue> {
-    Ok(PayloadAssociatedValue {
-        name: member.name.clone(),
-        params: import_generator(ctx, &member.params, NoneType::get(ctx).into())?,
-        body: import_param(ctx, &member.body)?.0,
-    })
+        parameterized_associated_values: types.parameterized_values.clone(),
+    }
 }
 
 #[cfg(test)]

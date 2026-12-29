@@ -1711,25 +1711,30 @@ fn a_conformer_inherits_a_trait_default_as_a_forwarding_wrapper() {
         .expect("the trait member is declared");
     assert_eq!(declaration.param_names, ["k"]);
     assert!(declaration.has_receiver, "the member is its trait's method");
+    assert_eq!(compiler.execute(&compiled).unwrap().output, "6 15\n");
     // `_Self` is its trait's binder, enclosing the member, as upstream's
     // instance names it only in the enclosing-parameter suffix.
-    assert!(
-        declaration.param_decls.is_empty(),
-        "the member declares no `_Self` of its own: {:?}",
-        declaration.param_decls
-    );
-    let trait_declaration = declarations
-        .trait_declaration("T")
+    let compiled = compiler.compile_unlinked(&program).unwrap();
+    let (ctx, _) = compiled
+        .module_at(mojito::compiler::ModuleStage::Lifetimes)
+        .expect("the program's module");
+    let declarations = compiled.declarations();
+    let names = |list| {
+        let list = mojito::dialect::kgen::param_list::ParamList::held(&ctx, list);
+        let params = list.params(&ctx);
+        (params.params().iter())
+            .map(|param| (param.pog.name.clone(), param.id().0.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let member = declarations.function_types(&ctx, "T.d").unwrap().unwrap();
+    assert_eq!(names(member.param_list), []);
+    let declared = (declarations.traits.iter())
+        .find(|declared| declared.declaration.name == "T")
         .expect("the trait is declared");
     assert_eq!(
-        trait_declaration
-            .param_decls
-            .iter()
-            .map(|decl| (decl.name(), decl.id().owner.to_string()))
-            .collect::<Vec<_>>(),
-        [("_Self", "T".to_string())]
+        names(declared.param_list),
+        [("_Self".to_string(), "T".to_string())]
     );
-    assert_eq!(compiler.execute(&compiled).unwrap().output, "6 15\n");
 }
 
 #[test]

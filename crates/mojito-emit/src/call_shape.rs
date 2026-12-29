@@ -231,7 +231,7 @@ pub mod tests {
         let int = closed_type(ctx, &Ty::int());
         let two = ArgDefaultKey::new(ctx, (&CheckedConst::Int(IntLiteral::from(2))).into());
         let params = names.iter().map(|name| ((*name).to_string(), int));
-        let positional = DeclaredFunction::positional("f", params, int);
+        let positional = DeclaredFunction::positional(ctx, "f", params, int);
         DeclaredFunction {
             declaration: FunctionDeclaration {
                 required: required.to_vec(),

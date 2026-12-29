@@ -46,7 +46,7 @@
 use crate::bytecode;
 use crate::declaration::{
     CallThroughEffect, DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration,
-    FunctionTypes, StructDeclaration, TraitDeclaration, TransferEffect,
+    FunctionTypes, StructDeclaration, StructTypes, TraitDeclaration, TransferEffect,
 };
 use crate::kgen::decl::FunctionForm;
 use crate::lit::structs::StructForm;
@@ -1281,6 +1281,25 @@ impl PackageDeclarations {
         form.types(ctx, declaration)
             .map(Some)
             .map_err(|error| error.disp(ctx).to_string())
+    }
+
+    /// The types of the struct `name`'s declaration, as nodes of `ctx`, as
+    /// [`Self::function_types`] gives a function's; `None` where
+    /// [`Self::structure`] is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::function_types`].
+    pub fn struct_types(&self, ctx: &Context, name: &str) -> Result<Option<StructTypes>, String> {
+        let position = self.struct_position(name);
+        let Some(position) = position.filter(|_| self.structure(name).is_some()) else {
+            return Ok(None);
+        };
+        let word = |column| self.directory.word(Section::Structs, position, column) as usize;
+        let forms = self.forms_at(ctx, word(1))?;
+        let form = (forms.structs.get(word(2)))
+            .ok_or_else(|| format!("no record holds what the op of `{name}` holds"))?;
+        Ok(Some(form.types(ctx)))
     }
 
     /// The dialects' section the package's forms read their types from, when

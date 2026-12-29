@@ -11,6 +11,7 @@ use mojito_dialect::call_contract::{
 use mojito_dialect::kgen::constraint::{condition_and_message, map_operands};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{PassingKind, VariadicKind};
+pub(super) use mojito_dialect::kgen::pog::{always, is_always};
 use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::mangling::HandleForm;
 use mojito_dialect::types::PayloadTyArg;
@@ -286,16 +287,6 @@ pub(super) fn fold_constraint_conjunction(
             ConstraintKey::new(ctx, ConstraintPayload::And(constraint, rest))
         })
         .unwrap_or_else(|| always(ctx))
-}
-
-/// The clause that holds everywhere, `True`.
-pub(super) fn always(ctx: &Context) -> ConstraintKey {
-    ConstraintKey::new(ctx, ConstraintPayload::Bool(true))
-}
-
-/// Whether `clause` is [`always`]'s.
-pub(super) fn is_always(ctx: &Context, clause: ConstraintKey) -> bool {
-    matches!(clause.get(ctx), ConstraintPayload::Bool(true))
 }
 
 pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {

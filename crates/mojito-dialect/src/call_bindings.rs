@@ -674,7 +674,7 @@ mod tests {
         let ctx = &Context::new();
         let param = import_type(ctx, &param).expect("imports");
         let none = import_type(ctx, &Ty::none()).expect("imports");
-        let mut declared = DeclaredFunction::positional("f", [("x".to_owned(), param)], none);
+        let mut declared = DeclaredFunction::positional(ctx, "f", [("x".to_owned(), param)], none);
         declared.declaration.param_conventions[0] = convention;
         let (signature, extra) = import_declaration(ctx, &declared).expect("imports");
         let generator = signature.func_type_generator;

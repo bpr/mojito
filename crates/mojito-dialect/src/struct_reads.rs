@@ -795,9 +795,7 @@ mod tests {
                 applied("Arr", TyArg::expr(length)),
             ],
         );
-        view.declaration
-            .param_decls
-            .extend([element, origin, width]);
+        view.param_decls.extend([element, origin, width]);
         let mut structs = structs();
         structs.push(view);
         let held = Held::of(&structs);

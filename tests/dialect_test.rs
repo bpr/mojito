@@ -1637,7 +1637,7 @@ fn a_package_loaded_twice_keeps_its_struct_ops() {
 
     let declared = DeclaredStruct {
         declaration: imported.structure(STRING).unwrap().clone(),
-        types: StructTypes::default(),
+        types: StructTypes::empty(&ctx),
     };
     let own = import_struct(&mut ctx, &mut Legaliser::default(), &declared).unwrap();
     own.get_operation()
@@ -1700,6 +1700,7 @@ fn a_linked_function_and_trait_are_found_as_ops() {
             requirements: Vec::new(),
             ..declaration.clone()
         },
+        param_list: TraitDeclaration::self_list(&ctx, &declaration.name).finish(&ctx),
         requirements: Vec::new(),
     };
     let own = import_trait(&mut ctx, legalizer, &requirementless).unwrap();

@@ -65,7 +65,9 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mangling::contract_target;
-use mojito_dialect::mojito::{ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType};
+use mojito_dialect::mojito::{
+    ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
+};
 use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_types::param_expr::domain::BoolDomain;
@@ -319,7 +321,7 @@ fn check_program_carrying(
     }
     let conformances = {
         let _conformances = timing::span("conformances");
-        checker.conformance_facts()?
+        checker.conformance_facts()
     };
     let _carry = timing::span("carry");
     Ok(checker.into_handoff(explicit_destroy_types, conformances))
@@ -4863,17 +4865,13 @@ impl ParameterizedMember {
     /// through a bound or a still-symbolic generator from (`T.get[0]`,
     /// `g[1]` over `comptime g = S[*Ts].B`); the check answers a read
     /// through a closed struct itself.
-    fn checked_value_fact(
-        &self,
-        seam: &Seam<'_>,
-        name: &str,
-    ) -> Result<mojito_dialect::declaration::ParameterizedAssociatedValue, TypeError> {
-        let (params, body) = self.generator_view(seam.ctx());
-        Ok(mojito_dialect::declaration::ParameterizedAssociatedValue {
+    fn checked_value_fact(&self, ctx: &Context, name: &str) -> PayloadAssociatedValue {
+        let (params, body) = self.generator_view(ctx);
+        PayloadAssociatedValue {
             name: name.to_string(),
-            params: held(seam.declared(params.handle()))?,
-            body: held(seam.param(body))?,
-        })
+            params: params.handle().0,
+            body,
+        }
     }
 }
 

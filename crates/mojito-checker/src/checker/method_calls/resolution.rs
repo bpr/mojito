@@ -871,7 +871,7 @@ fn member_at_receiver(
 ) -> Result<MethodSig, TypeError> {
     let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
     let mut subst = SolvedTypes::default();
-    subst.bind(binder.id().clone(), receiver);
+    subst.bind(binder.id, receiver);
     member
         .clone()
         .with_types(seam, |ty| subst.rebound_type(seam.ctx(), ty))

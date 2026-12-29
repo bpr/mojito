@@ -14,17 +14,19 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
+use mojito_types::origin::OriginParamId;
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::struct_template;
 
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::boolean::bool_constant;
-use crate::kgen::param::list::known_types;
+use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
-use crate::kgen::types::{self as kgen, ParamType, ParamTypeBody};
+use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
 use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
@@ -120,6 +122,42 @@ pub fn variadic_list_type(
     StructType::get(ctx, LangItem::VariadicList.linked().to_string(), arguments).into()
 }
 
+/// The type a positional collector of `element`s (`*xs: element`), passed by
+/// `convention`, has in its callee's body, over the parameters `declared` gives
+/// its struct.
+///
+/// A heterogeneous one (`*args: *Ts`) is upstream's `VariadicPack` over the
+/// pack, and a homogeneous one its `VariadicList` of the element. The origin of
+/// either is the callable's implicit pack origin
+/// ([`OriginParamId::pack_binder`]), and a `var` collector owns its elements.
+/// `mojito_types::types::variadic_collector_type` is the check's copy.
+pub fn variadic_collector_type(
+    ctx: &Context,
+    declared: impl FnOnce(LangItem) -> Option<GeneratorType>,
+    element: TypeHandle,
+    convention: Option<ArgConvention>,
+) -> TypeHandle {
+    let owned = matches!(convention, Some(ArgConvention::Var));
+    let mutable = matches!(convention, Some(ArgConvention::Var | ArgConvention::Mut));
+    let origin = OriginPayload::Binder(OriginParamId::pack_binder().0);
+    let origin = OriginKey::new(ctx, origin);
+    let types = dyn_cast::<RuntimePackType>(ctx, element)
+        .map(|pack| PayloadTyArg::Val(type_list(ctx, &pack.0)))
+        .or_else(|| spreads_pack(ctx, element).then_some(PayloadTyArg::Ty(element)));
+    let collector = if types.is_some() {
+        LangItem::VariadicPack
+    } else {
+        LangItem::VariadicList
+    };
+    let generator = declared(collector);
+    let params =
+        (generator.as_ref()).map_or_default(|generator| DeclaredParams::new(ctx, generator));
+    match types {
+        Some(types) => pack_over(ctx, &params, (element, types), (mutable, owned), origin),
+        None => variadic_list_type(ctx, &params, element, (mutable, owned), origin),
+    }
+}
+
 /// Whether `ty` is a `VariadicList[T, is_owned]`, an elaborated instance
 /// included.
 pub fn is_variadic_list(ctx: &Context, ty: TypeHandle) -> bool {
@@ -148,27 +186,8 @@ pub fn variadic_pack_type(
     (element, list): (TypeHandle, PayloadTyArg),
     (mutable, is_owned): (bool, bool),
 ) -> TypeHandle {
-    let flag = |value| PayloadTyArg::Val(flag(ctx, value));
-    let visible = PayloadValue::Struct {
-        name: LangItem::TypeList.linked().to_string(),
-        fields: Vec::new(),
-    };
-    let visible_ty = StructType::get(ctx, LangItem::TypeList.linked().to_string(), Vec::new());
-    let arguments = pack.apply_named(
-        ctx,
-        &[
-            ("elt_is_mutable", flag(mutable)),
-            ("origin", origin(element_origin(ctx, mutable))),
-            ("element_trait", pack_trait(ctx, element)),
-            ("Ts.values", list),
-            ("is_owned", flag(is_owned)),
-            (
-                "Ts",
-                PayloadTyArg::Val(constant(ctx, visible_ty.into(), visible)),
-            ),
-        ],
-    );
-    StructType::get(ctx, LangItem::VariadicPack.linked().to_string(), arguments).into()
+    let origin = element_origin(ctx, mutable);
+    pack_over(ctx, pack, (element, list), (mutable, is_owned), origin)
 }
 
 /// The `element_trait` a `VariadicPack` of the type pack `element` holds: the
@@ -235,6 +254,37 @@ pub fn pack_spread(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
         })
 }
 
+/// The [`variadic_pack_type`] whose origin is `pack_origin`.
+fn pack_over(
+    ctx: &Context,
+    pack: &DeclaredParams<'_>,
+    (element, list): (TypeHandle, PayloadTyArg),
+    (mutable, is_owned): (bool, bool),
+    pack_origin: OriginKey,
+) -> TypeHandle {
+    let flag = |value| PayloadTyArg::Val(flag(ctx, value));
+    let visible = PayloadValue::Struct {
+        name: LangItem::TypeList.linked().to_string(),
+        fields: Vec::new(),
+    };
+    let visible_ty = StructType::get(ctx, LangItem::TypeList.linked().to_string(), Vec::new());
+    let arguments = pack.apply_named(
+        ctx,
+        &[
+            ("elt_is_mutable", flag(mutable)),
+            ("origin", origin(pack_origin)),
+            ("element_trait", pack_trait(ctx, element)),
+            ("Ts.values", list),
+            ("is_owned", flag(is_owned)),
+            (
+                "Ts",
+                PayloadTyArg::Val(constant(ctx, visible_ty.into(), visible)),
+            ),
+        ],
+    );
+    StructType::get(ctx, LangItem::VariadicPack.linked().to_string(), arguments).into()
+}
+
 /// What a `VariadicList` of `element`s binds, by its parameters' names.
 fn list_arguments(
     ctx: &Context,
@@ -269,8 +319,8 @@ mod tests {
     use mojito_types::origin::Origin;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::types::{
-        ParamDecl, Ty, TyArg, TyKind, bound_variadic_pack_type, spread_variadic_pack_type,
-        variadic_pack_elements, variadic_pack_owned,
+        CollectorDecls, ParamDecl, Ty, TyArg, TyKind, bound_variadic_pack_type,
+        spread_variadic_pack_type, variadic_pack_elements, variadic_pack_owned,
     };
 
     use crate::kgen::func::import_generator;
@@ -369,6 +419,63 @@ mod tests {
         let list = PayloadTyArg::Ty(import_type(&ctx, &list).expect("imports"));
         let built = variadic_pack_type(&ctx, &params, (handle, list), (false, false));
         assert_eq!(built, import_type(&ctx, &checked).expect("imports"));
+    }
+
+    /// A `VariadicList` declared as the library's is, of the parameters
+    /// [`list_arguments`] names.
+    fn declared_list() -> Vec<ParamDecl> {
+        let mut list = declared();
+        list.truncate(2);
+        list.push(ParamDecl::Type {
+            id: ParamId::new("VariadicList", 2),
+            name: "T".to_string(),
+            bounds: vec!["AnyType".to_string()],
+            trait_param: None,
+            callable_bound: None,
+            default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: false,
+            constraints: Vec::new(),
+        });
+        list
+    }
+
+    #[test]
+    fn a_collector_is_the_type_the_check_gives_it() {
+        let ctx = context();
+        let (list, pack_params) = (declared_list(), declared());
+        let decls = CollectorDecls {
+            list: &list,
+            pack: &pack_params,
+        };
+        let generator = |collector| {
+            let declared = match collector {
+                LangItem::VariadicPack => &pack_params,
+                _ => &list,
+            };
+            let generator = import_generator(&ctx, declared, NoneType::get(&ctx).into());
+            let generator = generator.expect("declares");
+            Some(dyn_cast::<GeneratorType>(&ctx, generator)?.clone())
+        };
+        let bound = TyKind::RuntimePack(vec![Ty::int(), Ty::bool()]).into();
+        for element in [Ty::int(), pack(&["Writable"]), bound] {
+            let handle = import_type(&ctx, &element).expect("imports");
+            for convention in [
+                None,
+                Some(ArgConvention::Imm),
+                Some(ArgConvention::Mut),
+                Some(ArgConvention::Var),
+            ] {
+                let checked = mojito_types::types::variadic_collector_type(
+                    decls,
+                    element.clone(),
+                    convention,
+                );
+                let built = variadic_collector_type(&ctx, generator, handle, convention);
+                assert_eq!(built, import_type(&ctx, &checked).expect("imports"));
+            }
+        }
     }
 
     #[test]
