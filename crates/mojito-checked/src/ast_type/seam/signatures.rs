@@ -117,7 +117,7 @@ impl Seam<'_> {
                     "a function's own `where` clauses are its declaration's, not its parameters'"
                 );
             };
-            constraints[slot(*at)?].push(self.constraint(body.constraint)?);
+            constraints[slot(*at)?].push(self.exported_constraint(body.constraint)?);
         }
         let params = (generator.inputs.iter())
             .zip(&generator.params.pogs)
@@ -221,7 +221,7 @@ impl Seam<'_> {
                 let (default, callable_default) = match &pog.default {
                     PogDefault::Absent => (None, None),
                     PogDefault::Value(key) => (Some(self.exported_param(*key)?), None),
-                    PogDefault::Callable(key) => (None, Some(self.callable_default(*key)?)),
+                    PogDefault::Callable(key) => (None, Some(self.exported_callable(*key)?)),
                     _ => return refused(),
                 };
                 ParamDecl::Value {
@@ -291,9 +291,9 @@ impl Seam<'_> {
         })
     }
 
-    fn constraint(&self, key: ConstraintKey) -> Result<GenericConstraint> {
+    pub(super) fn exported_constraint(&self, key: ConstraintKey) -> Result<GenericConstraint> {
         let operand = |operand: &PayloadOperand| self.operand(operand);
-        let child = |key: ConstraintKey| self.constraint(key).map(Box::new);
+        let child = |key: ConstraintKey| self.exported_constraint(key).map(Box::new);
         Ok(match key.get(self.ctx).clone() {
             ConstraintPayload::WithMessage { condition, message } => {
                 GenericConstraint::WithMessage(child(condition)?, message)
@@ -367,7 +367,7 @@ impl Seam<'_> {
         })
     }
 
-    fn callable_default(&self, key: CallableDefaultKey) -> Result<CallableDefault> {
+    pub(super) fn exported_callable(&self, key: CallableDefaultKey) -> Result<CallableDefault> {
         Ok(match key.get(self.ctx).clone() {
             CallableDefaultPayload::Symbol { symbol, arguments } => {
                 CallableDefault::Symbol(FuncSymbolRef {
@@ -384,8 +384,8 @@ impl Seam<'_> {
                 else_value,
             } => CallableDefault::If {
                 condition: self.exported_param(condition)?,
-                then_value: Box::new(self.callable_default(then_value)?),
-                else_value: Box::new(self.callable_default(else_value)?),
+                then_value: Box::new(self.exported_callable(then_value)?),
+                else_value: Box::new(self.exported_callable(else_value)?),
             },
         })
     }

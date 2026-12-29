@@ -64,7 +64,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 377";
+pub const PACKAGE_FORMAT: &str = "mojito-package 378";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -135,7 +135,7 @@ impl Package {
             &|name| {
                 declarations
                     .structure(name)
-                    .map(|declaration| TableParams::new(ctx, declaration.param_decls.clone()))
+                    .map(|declaration| TableParams::new(ctx, &declaration.param_decls))
                     .transpose()
                     .map(|list| list.map(|list| list.handle()))
             },

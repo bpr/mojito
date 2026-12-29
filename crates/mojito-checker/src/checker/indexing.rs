@@ -1326,8 +1326,10 @@ impl Checker<'_> {
                 let name = applied.symbol.as_str();
                 let arguments = self.seam.arguments(&applied.args).ok()?;
                 let info = self.structs.get(name)?;
+                let params = info.params.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params);
                 let substitution =
-                    SolvedTypes::of_instance(&self.seam, info.params.decls(), &arguments).ok()?;
+                    SolvedTypes::of_instance(&self.seam, &params, &arguments).ok()?;
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
@@ -1425,26 +1427,16 @@ impl Checker<'_> {
             if let Some(self_ty) = self.self_type() {
                 self.record_at(object.source_span()).ty = Some(self.type_handle(self_ty)?);
             }
-            return match self
-                .self_params
-                .decls()
-                .iter()
-                .find(|d| d.name() == field)
-                .or_else(|| self.self_pack_visible(field))
-            {
+            return match self.self_value_read(field) {
                 // A value parameter reads as its declared type: upstream's
                 // `kgen.param.constant` of the binder, never a read of a
                 // `Self` value. A pack's is its visible `ParameterList[T,
-                // vs.values]` or `TypeList[Tr, Ts.values]` binder.
-                Some(decl @ ParamDecl::Value { ty, .. }) => {
-                    self.record_member_value(span, super::annotations::value_parameter_expr(decl));
-                    self.type_handle(ty)
-                }
-                // An origin binder reads alike, as a value of its `Origin`
-                // type.
-                None if let Some((decl, ty)) = self.self_origin_value(field) => {
-                    self.record_member_value(span, super::annotations::value_parameter_expr(decl));
-                    self.type_handle(&ty)
+                // vs.values]` or `TypeList[Tr, Ts.values]` binder. An origin
+                // binder reads alike, as a value of its `Origin` type.
+                Some(read) => {
+                    let ty = self.value_type(&read);
+                    self.record_member_value(span, read);
+                    ty.ok_or_else(|| TypeError::UnknownSelfParam(field.to_string()))
                 }
                 _ => self
                     .read_type_member(span, object, field)
@@ -1659,7 +1651,7 @@ impl Checker<'_> {
         } else {
             let applied = self.nominal_struct(subject)?;
             let info = self.structs.get(applied.symbol.as_str())?;
-            !info.declares_member(field) && info.methods.contains_key(HOOK)
+            !info.declares_member(self.ctx, field) && info.methods.contains_key(HOOK)
         };
         hooked.then(|| {
             let callee = super::initializer_list::spelled_node(
@@ -1844,9 +1836,22 @@ impl Checker<'_> {
                 .non_pointer_struct(self.ctx)
                 .and_then(|applied| self.structs.get(applied.symbol.as_str()))
                 .is_some_and(|info| {
-                    info.params.decls().iter().any(|decl| decl.name() == field)
+                    (info.params.generator(self.ctx).params.pogs.iter())
+                        .any(|pog| pog.name == field)
                         && !info.fields.iter().any(|(name, _)| name == field)
                 }),
+        }
+    }
+
+    /// The enclosing struct's value parameter, or pack, that `Self.<field>`
+    /// reads, or its origin parameter ([`Self::self_origin_value`]).
+    fn self_value_read(&self, field: &str) -> Option<ParamExpr> {
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        match (params.params().iter()).find(|param| param.pog.name == field) {
+            Some(param) if param.is_value() => self.param_read(param).ok(),
+            Some(_) => None,
+            None => (self.self_pack_visible(field)).or_else(|| self.self_origin_value(field)),
         }
     }
 
@@ -2222,10 +2227,14 @@ impl Checker<'_> {
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(false);
         };
-        let substitution = SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments)?;
+        let struct_params = info.params.generator(self.ctx);
+        let struct_params = DeclaredParams::new(self.ctx, &struct_params);
+        let struct_view = struct_params.argument_view();
+        let substitution = SolvedTypes::of_instance(&self.seam, &struct_params, arguments)?;
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
-            &info.decls(),
-            &info.view_arguments(arguments),
+            self.ctx,
+            &struct_view,
+            &struct_params.view(arguments),
         )
         .into_owned();
         let mut viable = Vec::new();
@@ -2243,8 +2252,10 @@ impl Checker<'_> {
                     .skip(3)
                     .all(|(required, name)| !required || name == "__slice_literal__")
         }) {
-            let mut environment = ConstraintEnvironment::declared(&signature.decls(), &[]);
-            environment.bind_declared(&info.decls(), &struct_arguments);
+            let declared = signature.declared.generator(self.ctx);
+            let declared = DeclaredParams::new(self.ctx, &declared);
+            let mut environment = ConstraintEnvironment::declared(&declared.argument_view(), &[]);
+            environment.bind_declared(&struct_view, &struct_arguments);
             if signature.availability.iter().any(|constraint| {
                 self.validate_constraint_in_environment(name, constraint, &environment)
                     .is_err()

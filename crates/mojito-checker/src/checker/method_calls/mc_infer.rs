@@ -32,13 +32,11 @@ impl Checker<'_> {
         let mut conformers: Vec<String> = self
             .structs_declaring(method)
             .filter(|(name, info)| {
-                let implementation = self.seam.applied(name, &info.self_arguments());
-                implementation.is_ok_and(|implementation| {
-                    (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
-                })
+                let implementation = info.self_instance(self.ctx, name);
+                (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
             })
             .flat_map(|(name, info)| {
-                let self_ty = self.seam.applied(name, &info.self_arguments()).ok();
+                let self_ty = Some(info.self_instance(self.ctx, name));
                 info.methods[method]
                     .iter()
                     .map(|signature| {

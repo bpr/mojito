@@ -526,7 +526,7 @@ impl Checker<'_> {
             .into_iter()
             .zip(default_overloads)
             .map(|(shape, (overload, member, declared))| {
-                shape.at_requirement(overload, member, declared.decls())
+                shape.at_requirement(overload, member, self.ctx, &declared)
             })
             .collect();
         self.traits.insert(
@@ -618,7 +618,7 @@ impl Checker<'_> {
             .replace((module.cloned(), trait_name.to_string()));
         self.push_param_scope(&declared)?;
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared)?;
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
         let checked = self
             .check_parameter_defaults(&m.params, &types, &declared)
             .and_then(|solves| {
@@ -696,7 +696,7 @@ impl Checker<'_> {
         let saved_type_params = self.enclosing_type_params.clone();
         let saved_decls = self.enclosing_params.clone();
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared)?;
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
         let signature = self.in_signature_scope(Some(&Ty::self_type()), |this| {
             this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref())), &m.params);
             if let Some(annotation) = &m.self_type {
@@ -1022,11 +1022,9 @@ impl Checker<'_> {
         if pending.is_empty() {
             return Ok(());
         }
-        let params = self.argument_params(&info.params)?;
+        let params = self.argument_params(&info.params);
         for (trait_name, condition) in pending {
-            match self.in_param_scope(&params, |this| {
-                this.compile_condition(params.decls(), &condition)
-            }) {
+            match self.in_param_scope(&params, |this| this.compile_condition(&params, &condition)) {
                 Ok(compiled) => {
                     if let Some(info) = self.structs.get_mut(name) {
                         info.conformance_conditions
@@ -1134,8 +1132,8 @@ impl Checker<'_> {
             ))
         })?;
         let params = info.params.clone();
-        let self_params = self.argument_params(&params)?;
-        let self_row = self.table_row(self.struct_instance_type(name, &info.self_arguments())?)?;
+        let self_params = self.argument_params(&params);
+        let self_row = self.table_row(info.self_instance(self.ctx, name))?;
         let self_ty = self_row.ty().clone();
         let saved = SavedStructScope {
             type_params: std::mem::replace(
@@ -1183,7 +1181,7 @@ impl Checker<'_> {
             keyword_only: false,
             default: None,
         };
-        let params = self.trait_self_params(name)?;
+        let params = self.trait_self_params(name);
         let saved = SavedStructScope {
             type_params: std::mem::replace(&mut self.enclosing_type_params, vec![binder]),
             params: std::mem::replace(&mut self.enclosing_params, params),
@@ -1273,12 +1271,11 @@ impl Checker<'_> {
                 "struct '{name}' was not registered before applying its where clauses"
             ))
         })?;
-        let params = self.argument_params(&declared.params)?;
+        let params = self.argument_params(&declared.params);
         for condition in declaration.where_clauses {
-            let constraint = self.in_param_scope(&params, |this| {
-                this.compile_condition(params.decls(), condition)
-            })?;
-            if params.is_empty() && declaration.type_params.is_empty() {
+            let constraint =
+                self.in_param_scope(&params, |this| this.compile_condition(&params, condition))?;
+            if params.is_empty(self.ctx) && declaration.type_params.is_empty() {
                 self.validate_declaration_constraint(name, &constraint)?;
             }
             let clause = held(self.seam.clause(&constraint))?;
@@ -1288,7 +1285,7 @@ impl Checker<'_> {
                 .expect("struct existence checked above");
             let mut list = info.params.list(self.ctx);
             if list.declare_clause(self.ctx, clause) {
-                info.params = held(self.seam.params(list))?;
+                info.params = TableParams::of(self.ctx, list);
             }
         }
         let updated = self
@@ -1901,7 +1898,7 @@ impl Checker<'_> {
             .enclosing_struct_type_params
             .replace(saved_method_type_params.len());
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params)?;
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
         // The method's own `where` clause refines its signature exactly as
         // it refines its body: a conditionally available method may name
         // types its receiver's bare bounds do not admit.
@@ -2169,7 +2166,9 @@ impl Checker<'_> {
                 return Ok(());
             };
             let arguments = held(checker.seam.arguments(&applied.args))?;
-            let subst = SolvedTypes::of_instance(&checker.seam, info.params.decls(), &arguments)?;
+            let params = info.params.generator(checker.ctx);
+            let params = DeclaredParams::new(checker.ctx, &params);
+            let subst = SolvedTypes::of_instance(&checker.seam, &params, &arguments)?;
             for (_, field_ty) in &info.fields {
                 let field_ty = subst.rebound_type(checker.ctx, field_ty.handle());
                 visit_field(checker, root, field_ty, visiting)?;
@@ -2256,7 +2255,7 @@ impl Checker<'_> {
                     })?;
             for req_sig in req_sigs {
                 let want = self.requirement_at(
-                    &own_origins_past(&self.seam, req_sig, struct_info.params.decls().len())?,
+                    &own_origins_past(&self.seam, req_sig, struct_info.params.len(self.ctx))?,
                     self_ty,
                 )?;
                 let satisfies = |got: &MethodSig| {
@@ -2319,26 +2318,27 @@ impl Checker<'_> {
             // A requirement's clause is stated over its own binders (those
             // of the trait declaring it); the witness's are over the
             // member's, slot by slot.
-            let witness_decls = struct_info.parameterized_associated.get(member).map(
-                |definition| match &definition.template {
+            let witness = (struct_info.parameterized_associated.get(member)).map(|definition| {
+                match &definition.template {
                     MemberTemplate::Value { decls, .. } | MemberTemplate::Type { decls, .. } => {
-                        decls.decls()
+                        decls.generator(self.ctx)
                     }
-                },
-            );
+                }
+            });
+            let witness =
+                (witness.as_deref()).map(|witness| DeclaredParams::new(self.ctx, witness));
             let requirement_premise = trait_info
                 .comptime_constraints
                 .get(member)
                 .map(|premises| fold_constraint_conjunction(premises))
-                .map(|premise| match witness_decls {
-                    Some(decls) => self
-                        .requirement_binder_owners(tr, member)
-                        .iter()
-                        .fold(premise, |premise, owner| {
-                            rebind_slots(&premise, owner, decls)
+                .map(|premise| match &witness {
+                    Some(witness) => (self.requirement_binder_owners(tr, member).iter())
+                        .try_fold(premise, |premise, owner| {
+                            rebind_slots(&self.seam, &premise, owner, witness)
                         }),
-                    None => premise,
-                });
+                    None => Ok(premise),
+                })
+                .transpose()?;
             for constraint in witness_constraints {
                 if matches!(constraint, GenericConstraint::Bool(true)) {
                     continue;
@@ -2372,7 +2372,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(&self.seam, decls.decls(), body, expected) {
+                    if !generator_witnesses(&self.seam, decls, body, expected.handle())? {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -2488,8 +2488,8 @@ impl Checker<'_> {
     ) -> Result<bool, TypeError> {
         // A witness may spell its own binders as it likes, so a clause names
         // them by position on both sides.
-        let required_availability = canonical_availability(required);
-        let availability_is_covered = canonical_availability(got)
+        let required_availability = canonical_availability(&self.seam, required)?;
+        let availability_is_covered = canonical_availability(&self.seam, got)?
             .iter()
             .zip(&got.availability)
             .all(|(canonical, constraint)| {
@@ -2614,9 +2614,12 @@ impl Checker<'_> {
         let Ok(arguments) = self.seam.arguments(&applied.args) else {
             return false;
         };
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let own = params.argument_view();
         let arguments =
-            positional_pack_arguments(&info.decls(), &info.view_arguments(&arguments)).into_owned();
-        let environment = ConstraintEnvironment::declared(&info.decls(), &arguments);
+            positional_pack_arguments(self.ctx, &own, &params.view(&arguments)).into_owned();
+        let environment = ConstraintEnvironment::declared(&own, &arguments);
         if let Some(methods) = info.methods.get("__copyinit__") {
             // A declared copy initializer suppresses the fieldwise copy
             // path. Its method availability is therefore the real
@@ -2786,9 +2789,12 @@ impl Checker<'_> {
                 let Ok(args) = self.seam.arguments(&applied.args) else {
                     return false;
                 };
-                let args = positional_pack_arguments(&info.decls(), &info.view_arguments(&args))
-                    .into_owned();
-                let environment = ConstraintEnvironment::declared(&info.decls(), &args);
+                let params = info.params.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params);
+                let own = params.argument_view();
+                let args =
+                    positional_pack_arguments(self.ctx, &own, &params.view(&args)).into_owned();
+                let environment = ConstraintEnvironment::declared(&own, &args);
                 self.eval_constraint_under_assumption(condition, &environment, assumption, visiting)
             })
         });
@@ -3189,7 +3195,7 @@ impl Checker<'_> {
                                     .map(|reference| held(self.seam.reference_record(reference)))
                                     .transpose()?,
                                 implicit_origins: sig.implicit_origins,
-                                param_decls: sig.declared.decls().to_vec(),
+                                param_decls: held(self.seam.declared(sig.declared.handle()))?,
                                 return_type: sig.result_ty().clone(),
                             })
                         })
@@ -3261,7 +3267,7 @@ impl Checker<'_> {
                     .parameterized_associated
                     .iter()
                     .filter_map(|(member, declared)| {
-                        declared.checked_fact(member, |params, index| {
+                        declared.checked_fact(self.ctx, member, |params, index| {
                             self.origin_binder_at(params, index).is_some()
                         })
                     })
@@ -3277,13 +3283,13 @@ impl Checker<'_> {
                 let mut members = info
                     .parameterized_associated
                     .iter()
-                    .map(|(member, declared)| declared.checked_value_fact(member))
-                    .collect::<Vec<_>>();
+                    .map(|(member, declared)| declared.checked_value_fact(&self.seam, member))
+                    .collect::<Result<Vec<_>, _>>()?;
                 members.sort_by(|left, right| left.name.cmp(&right.name));
-                (name.clone(), members)
+                Ok((name.clone(), members))
             })
-            .filter(|(_, members)| !members.is_empty())
-            .collect();
+            .filter(|members| !matches!(members, Ok((_, members)) if members.is_empty()))
+            .collect::<Result<_, TypeError>>()?;
         let fieldwise_conventions = own
             .iter()
             .filter(|(_, info)| info.fieldwise_init)
@@ -3343,7 +3349,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(declaration.name) else {
             return Ok(());
         };
-        let params = self.argument_params(&info.params)?;
+        let params = self.argument_params(&info.params);
         for trait_name in repeated {
             let written = trait_entry_names(declaration.conforms)
                 .filter(|listed| *listed == trait_name)
@@ -3353,10 +3359,8 @@ impl Checker<'_> {
                 .iter()
                 .filter(|(conditioned, _)| conditioned.identifier() == Some(trait_name))
                 .map(|(_, condition)| {
-                    self.in_param_scope(&params, |this| {
-                        this.compile_condition(params.decls(), condition)
-                    })
-                    .map(|compiled| self.fold_closed_constraint(compiled).canonical())
+                    self.in_param_scope(&params, |this| this.compile_condition(&params, condition))
+                        .map(|compiled| self.fold_closed_constraint(compiled).canonical())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let unconditioned =
@@ -3592,9 +3596,11 @@ impl Checker<'_> {
         };
         // A sole variadic parameter binds every positional argument as one
         // pack.
-        let arguments =
-            positional_pack_arguments(&info.decls(), &info.view_arguments(&args)).into_owned();
-        let environment = ConstraintEnvironment::declared(&info.decls(), &arguments);
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let own = params.argument_view();
+        let arguments = positional_pack_arguments(self.ctx, &own, &params.view(&args)).into_owned();
+        let environment = ConstraintEnvironment::declared(&own, &arguments);
         match self.constraint_verdict(condition, &environment) {
             Ok(ConstraintVerdict::Proven) => Conformance::Proven,
             Ok(ConstraintVerdict::Residual(proposition))
@@ -4692,21 +4698,19 @@ impl Checker<'_> {
     }
 
     /// The parameterized value requirement `member` of a bound trait
-    /// (`comptime get[idx: Int]: Int`): its declared parameters and result
-    /// type.
+    /// (`comptime get[idx: Int]: Int`): the generator type it declares.
     pub(super) fn lookup_trait_generator(
         &self,
         bounds: &[String],
         member: &str,
-    ) -> Option<(&[ParamDecl], Ty)> {
+    ) -> Option<AstType> {
         bounds
             .iter()
             .filter_map(|b| self.traits.get(b))
             .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Value(ty)) => ty
-                    .ty()
-                    .as_generator()
-                    .map(|generator| (generator.params.as_slice(), generator.yielded())),
+                Some(CtMemberReq::Value(ty)) => {
+                    (ty.handle().value_generator(self.ctx)).map(|_| ty.handle())
+                }
                 _ => None,
             })
     }
@@ -5101,7 +5105,7 @@ fn is_lifecycle_trait(name: &str) -> bool {
 /// and complete for the accepted subset: only the direct self-rooted field
 /// subscript form is a legal write target through such a field (alias forms
 /// stay rejected by the reborrow rules), so no checked facts are needed.
-/// Whether the parameterized value member over `decls` whose body is
+/// Whether the parameterized value member over `params` whose body is
 /// `body` witnesses the generator-typed requirement `expected`: the
 /// generator it declares converts to it ([`generator_converts`]), and a
 /// literal body takes the requirement's result type, as upstream's
@@ -5109,38 +5113,40 @@ fn is_lifecycle_trait(name: &str) -> bool {
 /// for `comptime get[idx: Int]: Int`).
 fn generator_witnesses(
     seam: &Seam<'_>,
-    decls: &[ParamDecl],
+    params: &TableParams,
     body: &ParamExpr,
-    expected: &TableType,
-) -> bool {
+    expected: AstType,
+) -> Result<bool, TypeError> {
     let ctx = seam.ctx();
     let actual = mojito_types::ct::GeneratorValue {
-        params: decls.to_vec(),
+        params: held(seam.declared(params.handle()))?,
         body: body.clone(),
     }
     .ty();
     let Ok(actual) = seam.handle(&actual) else {
-        return false;
+        return Ok(false);
     };
-    let Some(required) = expected.ty().as_generator() else {
-        return false;
+    let Some(value) = body.as_constant() else {
+        return Ok(actual.generator_converts(ctx, expected));
     };
-    match body.as_constant() {
-        Some(value) => {
-            (expected.handle().value_generator(ctx))
-                .zip(actual.value_generator(ctx))
-                .is_some_and(|(required, actual)| same_signature(ctx, &required, &actual))
-                && value
-                    .clone()
-                    .materialize_as(&rebind_generator_result(
-                        &required.yielded(),
-                        &required.params,
-                        decls,
-                    ))
-                    .is_some()
-        }
-        None => actual.generator_converts(ctx, expected.handle()),
-    }
+    let Some((required, actual)) = (expected.value_generator(ctx)).zip(actual.value_generator(ctx))
+    else {
+        return Ok(false);
+    };
+    let Ok(result) = mojito_dialect::kgen::param::generator::yielded(ctx, required.body) else {
+        return Ok(false);
+    };
+    let params = params.generator(ctx);
+    let result = rebind_generator_result(
+        ctx,
+        result,
+        &DeclaredParams::new(ctx, &required),
+        &DeclaredParams::new(ctx, &params),
+    );
+    Ok(same_signature(ctx, &required, &actual)
+        && (value.clone())
+            .materialize_as(&held(seam.ty(AstType(result)))?)
+            .is_some())
 }
 
 /// The outer checker scope saved while a struct's members resolve at the
@@ -5320,42 +5326,36 @@ impl Checker<'_> {
     /// Whether a parameter of `params` has a default its struct type is yet to
     /// convert ([`unconverted_struct_default`]).
     fn awaits_struct_default(&self, params: &TableParams) -> bool {
-        (params.decls().iter()).any(|decl| unconverted_struct_default(&self.seam, decl))
+        let params = params.generator(self.ctx);
+        (DeclaredParams::new(self.ctx, &params).params().iter())
+            .any(|param| unconverted_struct_default(self.ctx, param))
     }
 
     /// The one parameter `_Self` the scope of trait `name` declares.
-    pub(super) fn trait_self_params(&self, name: &str) -> Result<TableParams, TypeError> {
+    pub(super) fn trait_self_params(&self, name: &str) -> TableParams {
         use mojito_dialect::declaration::TraitDeclaration;
-        let decl = TraitDeclaration::self_binder(name);
+        let binder = TraitDeclaration::self_binder(name).binder();
         let mut list = ParamList::new(self.ctx);
         let bounds = vec![name.to_string()];
-        list.declare(Parameter::of_type(self.ctx, &decl.binder(), bounds));
-        self.listed(list)
+        list.declare(Parameter::of_type(self.ctx, &binder, bounds));
+        TableParams::of(self.ctx, list)
     }
 }
 
-/// Whether `decl` is a value parameter whose default is a value of another
+/// Whether `param` is a value parameter whose default is a value of another
 /// type than its declared struct type, which an `@implicit` constructor
 /// converts once it classifies.
-fn unconverted_struct_default(seam: &Seam<'_>, decl: &ParamDecl) -> bool {
-    let ParamDecl::Value {
-        ty,
-        default: Some(default),
-        ..
-    } = decl
-    else {
+fn unconverted_struct_default(ctx: &Context, param: &DeclaredParam<'_>) -> bool {
+    let PogDefault::Value(default) = param.pog.default else {
         return false;
     };
-    let ctx = seam.ctx();
-    (seam.handle(ty).ok())
-        .filter(|ty| ty.isa::<StructType>(ctx))
-        .is_some_and(|ty| {
-            default.meta().as_value().is_some_and(|found| {
-                !seam.handle(found).is_ok_and(|found| {
-                    (found.erase_origins(ctx)).is_equal_canon(ctx, ty.erase_origins(ctx))
-                })
-            })
-        })
+    let ty = AstType(param.input);
+    let found = AstType(default.get(ctx).ty);
+    param.is_value()
+        && ty.isa::<StructType>(ctx)
+        && !found
+            .erase_origins(ctx)
+            .is_equal_canon(ctx, ty.erase_origins(ctx))
 }
 
 /// The mutability an origin rooted at the receiver of the requirement

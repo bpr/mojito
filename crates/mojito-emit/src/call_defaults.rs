@@ -582,8 +582,8 @@ fn around_bindings(
         bound.extend(
             params
                 .arguments_params()
-                .zip(params.view(&instance.args))
-                .map(|(param, argument)| BoundParam::new(ctx, param, argument)),
+                .zip(params.view(&instance.args).iter())
+                .map(|(param, argument)| BoundParam::new(ctx, param, argument.clone())),
         );
     }
     // A trait member's receiver binds its trait's `_Self`, which its

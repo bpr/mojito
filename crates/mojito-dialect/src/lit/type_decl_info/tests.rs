@@ -246,10 +246,17 @@ impl Asked {
 fn tuple() -> StructDeclaration {
     let name = LangItem::Tuple.linked();
     let elements = TyKind::Tuple(vec![bounded(name, 0, "*Ts", &[])]).into();
-    let mut params = Vec::new();
+    let mut list = type_param(name, 0, "Ts.values", true);
+    if let ParamDecl::Type { infer_only, .. } = &mut list {
+        *infer_only = true;
+    }
     let any = TyArg::Ty(TyKind::AnyTrait(vec!["AnyType".to_string()]).into());
-    ParamDecl::push_type_pack(&mut params, type_param(name, 0, "*Ts", true), &any);
-    structure(name, params, &[("storage", elements)])
+    let types = vec![any, TyArg::expr(list.list_reference(list.id()))];
+    let mut visible = value_param(name, 1, "*Ts", applied(LangItem::TypeList.linked(), types));
+    if let ParamDecl::Value { variadic, .. } = &mut visible {
+        *variadic = true;
+    }
+    structure(name, vec![list, visible], &[("storage", elements)])
 }
 
 /// A pack binds to the types an application spells one by one, and to the pack

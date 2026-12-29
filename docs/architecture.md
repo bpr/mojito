@@ -259,12 +259,12 @@ Every type in a row of the checker's declaration tables is a
 `TableType`: the type's `AstType` in the compile's context, made when the row
 is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
 stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
-declaration's parameter list is a `TableParams`, the same pair: its handle is
-the generator that declares the list over nothing, as a struct's op holds its
-own, with the `ParamDecl`s read back from it beside it. The rules of a call read
-the generator (`TableParams::generator`,
-`kgen::declared_params::DeclaredParams`), and those of a bracket and a
-declaration still read the `ParamDecl`s.
+declaration's parameter list is a `TableParams`, a handle alone: the generator
+that declares the list over nothing, as a struct's op holds its own. Every rule
+of the check reads its parameters through
+`kgen::declared_params::DeclaredParams` (`TableParams::generator`), and `Seam`
+makes the `ParamDecl`s `mojito-comptime` asks for
+(`InstalledInterfaces::{struct_parameters, parametric_alias_parameters}`).
 
 The check builds a parameter list in the generator's own arrays as it reads each
 parameter, as upstream's `TypeCheckedParamList` does
@@ -2899,7 +2899,7 @@ and a synthesized member's. A body's value scope binds every value binder of
 the whole list, an origin's `mut=` binder included
 (`Checker::declare_value_parameters`), as upstream's body reads it; the rest of
 a body's scope (`Checker::classify_params`, `closure_uses`) is the argument
-view (`ParamDecl::argument_binders`), which leaves out the origin binders and
+view (`DeclaredParams::argument_view`), which leaves out the origin binders and
 their `mut=` binders, because an instance carries its origins as a tail (a
 call's recorded application holds the whole list, and a construction's struct
 prefix is the constructed instance's own arguments,
@@ -2909,8 +2909,7 @@ binders its body (or a body nested in it) reads beside the argument view's
 `remove-unused-params` removes an unread one (`candidate_parameters`,
 `mojito_dialect::parameter_reads`), so only a body that reads one has an
 instance per mutability. Code that aligns a declaration's binders with its
-arguments reads that view: in the check `StructInfo::decls`, `MethodSig::decls`,
-and, for a rule of a call, `DeclaredParams::argument_view`; below it
+arguments reads that view: in the check `DeclaredParams::argument_view`, below it
 `FunctionDeclaration::argument_view` and `StructDeclaration::argument_view`
 (`declaration.rs`), which the verifiers, the passes, and the elaborator read. A
 lowered call's `param_decls` (a method call's, an indirect call's, a
@@ -2926,7 +2925,7 @@ sibling's declared `_mlir_origin=` names, as every origin binder's implicit
 `DeclaredParams::raw_origin_source`, as upstream infers it from `o`'s type), a
 construction's struct origins from the instance it builds (a struct's raw binder
 at its sibling's origin there too, and in every placed instance and `Self`,
-`ParamDecl::place_raw_origins`), an implicit conversion's struct prefix from the
+`DeclaredParams::place_raw_origins`), an implicit conversion's struct prefix from the
 instance its constructor builds (its refined `out self` under the own solution,
 a view source's place, a `mut=` slot the target leaves open at the mutability
 the source lends, `Checker::conversion_constructed`), a converted default's the
@@ -2938,7 +2937,7 @@ included (`Mutability::mut_argument`), as upstream's call reads the caller's
 implicit `self_is_mut` (the instance type keeps the callee's own deferred
 binder), and a call the emitter synthesizes from an instance type takes that
 instance's arguments, one per struct parameter, before its constructor's own
-(`ParamDecl::constructor_call_arguments`). The verifier rejects a call whose
+(`lifecycle_rules::constructor_call_arguments`). The verifier rejects a call whose
 solved arguments bind any other list (`kgen/call/verify.rs`, over `kgen.call`,
 `mojito.call_method`, a `def[...]` bound's call, a checker-instantiated
 `kgen.call_indirect`, and a subscript's): a call to a generic callee carries one
@@ -2974,7 +2973,7 @@ struct's copy or move restates its pack as its construction binds it, and a
 checked method-call contract carries its application
 (`CheckedCallContract::instantiated_args`). Each reader indexes a declared slot
 directly; a reader keyed by the argument view (a nested body's generator scope)
-takes the view's solutions (`ParamDecl::argument_view_arguments`). The shared
+takes the view's solutions (`DeclaredParams::whole_view`). The shared
 `CtValue` model carries integers, booleans, strings, tuples/lists, types,
 residual parameter expressions, and zero-sized reflection handles. The check and
 the elaborator fold through `param_expr::fold`.
@@ -4288,7 +4287,7 @@ struct's declaration records each dropped stub
 count it. A surviving stub becomes the wrapper the check builds, as
 `synthesizeDefaultTraitMethodWrapper` builds one from the trait function's
 resolved signature: it registers its signature from the default's, with `Self`
-the conformer and its binders owned by the wrapper (`reown_generic_signature`),
+the conformer and its binders owned by the wrapper (`ParamList::owned_by`),
 and, after every trait member, checks its body, one method call of the trait's
 member on the receiver, which binds the trait's `_Self`, with every argument
 and forwarded binder passed on (`populateDefaultedTraitFunction`). The wrapper
@@ -4382,10 +4381,9 @@ per captured reference after the enclosing binders it is applied to
 (`CheckedClosureStorage::origin_parameters`), so its instance's captured
 origins sit at their binders as any struct's do. The checker builds an instance
 over the struct's generator under `Checker::origin_mutability_slot`
-(`Checker::place_struct_origins`); a phase below it, which knows no place's
-owner, through `ParamDecl::place_origins`
-(`ParamDecl::static_mutability_slot`). Every phase reads a `mut=` binder's
-value from its governing origin binder (`ParamDecl::governing_origin`): the
+(`Checker::place_struct_origins`). Every phase reads a `mut=` binder's
+value from its governing origin binder
+(`DeclaredParams::governed_origin_position`): the
 first origin binder naming it that is no raw `_mlir_origin` binder, since the
 raw binder's `LITOrigin[m]` names `m` too but only holds what its sibling
 decides. Because the checker relates bound origins by its own rule (an
@@ -4397,13 +4395,13 @@ still decides, so a mutable span converts through the implicit immutable-view
 constructor, as upstream's does; an unsolved value agrees with any
 (`types::coerces`), and no `mut=` value changes a layout
 (`Declarations::translated_type`, the checker's rebind check). Every reader
-below the checker pairs a list of binders with an instance's arguments by kind
-(`ParamDecl::aligned_pairs`, `aligned_argument`): an argument view, which
+pairs a list of binders with an instance's arguments by kind
+(`DeclaredParams::aligned`): an argument view, which
 declares no origin binder, skips the instance's origins, and a list that
 declares them in place reads them where they sit. The whole declared list pairs
 with an instance of any shape, an erased one (no origin) or a call's argument
 view (no `mut=` slot), so a reader keyed by the argument view takes an
-instance's arguments through `ParamDecl::instance_argument_view`
+instance's arguments through `DeclaredParams::view`
 (`StructInfo::view_arguments`, `StructDeclaration::view_arguments`) rather than
 skipping arguments by kind. An elaborated instance keeps each `mut=` slot, as
 upstream's `Q[True, o]` and `Q[False, o]` are distinct types: the elaborator
@@ -4428,8 +4426,8 @@ pack element by element (R3532). It rejects an application to no argument of
 any struct declaring parameters, unless the struct is keyed on one type pack
 (`Tuple()`): a member's receiver, like every own-type spelling in its body, is
 upstream's `Self`, the struct at every declared parameter
-(`ParamDecl::self_arguments`, which `StructDeclaration::self_type` and the
-checker's `StructInfo::self_arguments` share), so no bare spelling stands for
+(`ParamDecl::self_arguments` for `StructDeclaration::self_type`,
+`DeclaredParams::own_arguments` for the checker's `StructInfo::self_instance`), so no bare spelling stands for
 the owner. A call of a member is checked against its declared types at the
 owner instance its `Self`-typed operand carries (`kgen/call/verify.rs`), so
 `Counter[length]`'s method building a `Counter[length + 1]` passes it to
@@ -5413,7 +5411,7 @@ overload, a conditional conformance) reads `eval_generic_constraint`, which is
 `is_proven()`; method availability discharges a residual against the store and
 reports one it cannot as lacking evidence. Top-level comptime aliases, generic
 or not, lower once into the checker's alias registry
-(`Checker::comptime_aliases`: classified `ParamDecl`s plus a symbolic template
+(`Checker::comptime_aliases`: a classified `TableParams` plus a symbolic template
 shared with parameterized associated members, and the declaration's parameter
 expression) and expand per application in type resolution through the same
 `resolve_use_params` contract as a struct application; the elaborator neither

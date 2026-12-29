@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind};
 use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot};
 use mojito_dialect::lit::application::{dtype_slot, width_slot};
@@ -189,27 +188,13 @@ impl Checker<'_> {
         )
     }
 
-    /// The type a use of the type binder `decl` has. `None` for a value
-    /// binder.
-    pub(super) fn type_parameter(&self, decl: &ParamDecl) -> Result<Option<AstType>, TypeError> {
-        let ParamDecl::Type {
-            bounds,
-            callable_bound,
-            trait_param,
-            ..
-        } = decl
-        else {
-            return Ok(None);
-        };
-        let body = ParamTypeBody::Binder {
-            binder: PayloadBinder::from_ref(&decl.binder()),
-            bounds: bounds.clone(),
-            callable_bound: self
-                .optional_handle(callable_bound.as_ref())?
-                .map(TypeHandle::from),
-            trait_param: trait_param.as_ref().map(PayloadBinder::from_ref),
-        };
-        Ok(Some(AstType::param(self.ctx, body)))
+    /// The type a use of the type parameter `param` has. `None` for a value
+    /// parameter.
+    pub(super) fn type_parameter(&self, param: &DeclaredParam<'_>) -> Option<AstType> {
+        match param.own_argument(self.ctx) {
+            PayloadTyArg::Ty(ty) => Some(AstType(ty)),
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+        }
     }
 
     /// `ty`, a parameter's whole type, with a `Some[Trait]` it spells bound
@@ -257,7 +242,7 @@ impl Checker<'_> {
             };
         };
         let own = ParamRef {
-            id: ParamId::new(&binder_owner(owner), declared.len()),
+            id: ParamId::new(&binder_owner(owner), declared.len(ctx)),
             name: binder.name.into(),
         };
         let mut existential = Parameter::of_type(ctx, &own, bounds).passed(PassingKind::Inferred);
@@ -276,7 +261,7 @@ impl Checker<'_> {
         };
         let mut list = declared.list(ctx);
         list.declare(existential);
-        *declared = self.listed(list)?;
+        *declared = TableParams::of(self.ctx, list);
         Ok(bound)
     }
 }
@@ -292,22 +277,6 @@ pub(super) fn scalar_type_name(ctx: &Context, name: &str) -> Option<AstType> {
         ScalarKind::Bool => Some(AstType::bool(ctx)),
         ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral => None,
     }
-}
-
-/// A struct's own parameters, as the arguments they contribute to the struct's
-/// `Self` type while its body is checked: each a reference to its declaration.
-pub(super) fn params_as_args(decls: &[ParamDecl]) -> Vec<TyArg> {
-    ParamDecl::self_arguments(decls)
-}
-
-/// The reference to the value binder `decl`, at the meta-type it declares: a
-/// pack (`*values: Int`) or a raw list is a parameter list.
-pub(super) fn value_parameter_expr(decl: &ParamDecl) -> ParamExpr {
-    ParamContext::shared().decl_ref(
-        decl.id().clone(),
-        decl.name().trim_start_matches('*'),
-        decl.binder_meta(),
-    )
 }
 
 /// The binder `slot` of a parameterized associated member or generic alias
@@ -383,14 +352,6 @@ pub(super) fn param_error(error: mojito_types::param_expr::ParamError) -> TypeEr
         ParamError::Arithmetic(message) | ParamError::Unsupported(message) => message,
         other => other.to_string(),
     })
-}
-
-/// The reference to the implicit list binder (`vs.values`, `Ts.values`)
-/// the pack `decl` of `decls` declares, which an element, a length, or a
-/// forwarded list of the pack reads. `None` for any other binder.
-pub(super) fn pack_list_expr(decls: &[ParamDecl], decl: &ParamDecl) -> Option<ParamExpr> {
-    let list = ParamDecl::pack_list(decls, decl)?;
-    Some(list.list_reference(list.id()))
 }
 
 /// The owner spelling every [`synthetic_binder`] starts with.

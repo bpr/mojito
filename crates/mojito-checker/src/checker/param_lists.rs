@@ -5,61 +5,64 @@ use super::origins::MLIR_ORIGIN_BINDER;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
-use mojito_dialect::kgen::pog::{DeclExtra, PassingKind};
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamBindings;
 use mojito_types::types::OriginKind;
 
 impl Checker<'_> {
-    /// `list` as a declaration table holds it.
-    pub(super) fn listed(&self, list: ParamList) -> Result<TableParams, TypeError> {
-        held(self.seam.params(list))
-    }
-
     /// The parameters of `outer`, then those of `own`, as a declaration inside
     /// another names both.
-    pub(super) fn joined_params(
-        &self,
-        outer: &TableParams,
-        own: &TableParams,
-    ) -> Result<TableParams, TypeError> {
-        if own.is_empty() {
-            return Ok(outer.clone());
+    pub(super) fn joined_params(&self, outer: &TableParams, own: &TableParams) -> TableParams {
+        if own.is_empty(self.ctx) {
+            return outer.clone();
         }
         let mut list = outer.list(self.ctx);
         list.extend(&own.generator(self.ctx));
-        self.listed(list)
+        TableParams::of(self.ctx, list)
     }
 
     /// The parameters of `params` a call binds by position
     /// ([`DeclaredParam::is_argument`]).
-    pub(super) fn argument_params(&self, params: &TableParams) -> Result<TableParams, TypeError> {
+    pub(super) fn argument_params(&self, params: &TableParams) -> TableParams {
         let list = params.list(self.ctx);
         if (list.params(self.ctx).params().iter()).all(DeclaredParam::is_argument) {
-            return Ok(params.clone());
+            return params.clone();
         }
-        self.listed(list.filtered(self.ctx, DeclaredParam::is_argument))
+        TableParams::of(
+            self.ctx,
+            list.filtered(self.ctx, DeclaredParam::is_argument),
+        )
     }
 
     /// The type of a function of the signature type `func` that declares
     /// `params`: a generator over them, or `func` itself when there are none.
     pub(super) fn function_over(&self, params: &TableParams, func: AstType) -> AstType {
-        if params.is_empty() {
+        if params.is_empty(self.ctx) {
             return func;
         }
         AstType(params.list(self.ctx).over(self.ctx, func.0))
     }
 
     /// `parameter` alone, for a rule that reads a declared one.
-    pub(super) fn sole_param(&self, parameter: Parameter) -> Result<TableParams, TypeError> {
+    pub(super) fn sole_param(&self, parameter: Parameter) -> TableParams {
         let mut list = ParamList::new(self.ctx);
         list.declare(parameter);
-        self.listed(list)
+        TableParams::of(self.ctx, list)
+    }
+
+    /// A use of the parameter `param`'s value ([`DeclaredParam::read`]).
+    pub(super) fn param_read(&self, param: &DeclaredParam<'_>) -> Result<ParamExpr, TypeError> {
+        held(self.seam.param(param.read(self.ctx)))
     }
 
     /// What a value of the parameter `param` is.
     pub(super) fn binder_meta(&self, param: &DeclaredParam<'_>) -> Result<MetaTy, TypeError> {
-        held(self.seam.param(param.own_read(self.ctx))).map(|read| read.meta().clone())
+        (self.param_read(param)).map(|read| read.meta().clone())
+    }
+
+    /// The type of the value parameter `param`, or the trait of a type one.
+    pub(super) fn declared_type(&self, param: &DeclaredParam<'_>) -> Result<Ty, TypeError> {
+        self.held_type(AstType(param.input))
     }
 
     /// The argument that leaves `param` for a later one to decide
@@ -71,7 +74,81 @@ impl Checker<'_> {
     /// The argument that leaves the type or value parameter `param` for a later
     /// phase to bind ([`DeclaredParam::deferred`]).
     pub(super) fn deferred_argument(&self, param: &DeclaredParam<'_>) -> Result<TyArg, TypeError> {
-        held(self.seam.param(param.own_read(self.ctx))).map(TyArg::expr)
+        self.param_read(param).map(TyArg::expr)
+    }
+
+    /// The argument that is the parameter `param` itself
+    /// ([`DeclaredParam::own_argument`]).
+    pub(super) fn own_argument(&self, param: &DeclaredParam<'_>) -> Result<TyArg, TypeError> {
+        held(self.seam.arguments(&[param.own_argument(self.ctx)]))
+            .map(|mut arguments| arguments.remove(0))
+    }
+
+    /// The parameters themselves as arguments, upstream's `Self`
+    /// ([`DeclaredParams::own_arguments`]).
+    pub(super) fn own_arguments(
+        &self,
+        params: &DeclaredParams<'_>,
+    ) -> Result<Vec<TyArg>, TypeError> {
+        held(self.seam.arguments(&params.own_arguments(self.ctx)))
+    }
+
+    /// The `where` clauses the parameters of `params` carry.
+    pub(super) fn clauses(
+        &self,
+        params: &DeclaredParams<'_>,
+    ) -> Result<Vec<GenericConstraint>, TypeError> {
+        (params.params().iter())
+            .flat_map(DeclaredParam::clauses)
+            .map(|clause| held(self.seam.constraint(clause)))
+            .collect()
+    }
+
+    /// The argument `argument` binds the parameter `param` to, as an
+    /// application spells it: a type's shape, a value's constant, and an
+    /// origin's attribute, a value of the parameter's `Origin` type at that
+    /// origin, as upstream's `#kgen.bind_params` binds a `!lit.origin`.
+    pub(super) fn argument_expr(
+        &self,
+        param: &DeclaredParam<'_>,
+        argument: &TyArg,
+    ) -> Result<ParamExpr, TypeError> {
+        match argument {
+            TyArg::Ty(ty) => Ok(self.param_context.type_shape(ty.clone())),
+            TyArg::Val(_) => (argument.value_expr())
+                .ok_or_else(|| param_error(ParamError::NotConstant(argument.to_string()))),
+            TyArg::Origin(origin, ..) => {
+                let key = held(self.seam.origin_key(origin))?;
+                let ty = param.origin_argument_type(self.ctx, key).ok_or_else(|| {
+                    param_error(ParamError::TypeMismatch {
+                        operation: "parameter binding".to_string(),
+                        expected: format!("an origin binder for '{origin}'"),
+                        found: param.pog.name.clone(),
+                    })
+                })?;
+                let ty = self.held_type(AstType(ty))?;
+                Ok(self.param_context.origin(origin.clone(), ty))
+            }
+        }
+    }
+
+    /// `expr` with each origin parameter of `params` replaced by the origin
+    /// `arguments` binds it to: in its value's type, in an origin attribute it
+    /// is, and in a folded struct value's fields and spelling, as a
+    /// `#kgen.bind_params` binds the `!lit.origin` parameters a struct member's
+    /// value names.
+    pub(super) fn bind_declared_origins(
+        &self,
+        expr: ParamExpr,
+        params: &DeclaredParams<'_>,
+        arguments: &[TyArg],
+    ) -> ParamExpr {
+        let origins = (params.aligned(arguments).into_iter())
+            .filter_map(|(param, argument)| {
+                Some((origin_number(param)?.0, argument.as_origin()?.clone()))
+            })
+            .collect();
+        self.param_context.bind_value_origins(expr, &origins)
     }
 
     /// `origin` as the argument for the origin parameter `param`, of the
@@ -126,7 +203,7 @@ impl Checker<'_> {
         (params.params().iter())
             .filter(|param| !matches!(param.decl, DeclExtra::Type { .. }))
             .filter(|param| !param.is_pack_list() && !unplaced(param))
-            .map(|param| Ok((spelled(param), held(self.seam.param(param.read(ctx)))?)))
+            .map(|param| Ok((spelled(param), self.param_read(param)?)))
             .collect()
     }
 
@@ -142,7 +219,7 @@ impl Checker<'_> {
             .filter(|param| param.is_variadic() && !param.is_pack_list())
             .map(|param| {
                 let list = params.list_of(ctx, param).unwrap_or(param);
-                Ok((spelled(param), held(self.seam.param(list.read(ctx)))?))
+                Ok((spelled(param), self.param_read(list)?))
             })
             .collect()
     }
@@ -195,6 +272,34 @@ pub(super) fn bind_value_arguments(
     }
 }
 
+/// The bindings a struct application's `arguments` give the non-variadic
+/// parameters of `params`: a type parameter's its type, and a value parameter's
+/// its constant. An argument the elaborator removed binds nothing.
+pub(super) fn application_bindings(
+    context: &ParamContext,
+    params: &DeclaredParams<'_>,
+    arguments: &[TyArg],
+) -> ParamBindings {
+    let mut bindings = ParamBindings::new();
+    let bound = params.aligned(arguments).into_iter();
+    for (param, argument) in bound.filter(|(param, _)| !param.is_variadic()) {
+        let id = param.param_id();
+        match (param.decl, argument) {
+            (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
+                bindings.bind(id.clone(), context.type_shape(ty.clone()));
+                bindings.bind_type(id, ty.clone());
+            }
+            (DeclExtra::Value { .. }, TyArg::Val(_)) => {
+                if let Some(value) = argument.value_expr() {
+                    bindings.bind(id, value);
+                }
+            }
+            _ => {}
+        }
+    }
+    bindings
+}
+
 /// The parameter that holds the raw `_mlir_origin` of an `Origin`, whose list
 /// `params` is.
 pub(super) fn raw_origin_param<'p, 'g>(
@@ -221,6 +326,45 @@ pub(super) fn callable_names<C: FromIterator<String>>(ctx: &Context, params: &Ta
         .collect()
 }
 
+/// The first parameter of `params` a bare reference to the declaration leaves
+/// unbound ([`DeclaredParams::first_unbound`]), with the type it declares, as
+/// the pin's note on a parametric function used as a runtime value names it
+/// (`parameter 'T' of type 'Intable'`).
+pub(super) fn first_unbound(
+    seam: &Seam<'_>,
+    params: &DeclaredParams<'_>,
+) -> Option<(String, String)> {
+    let ctx = seam.ctx();
+    let param = params.first_unbound()?;
+    let pack = params.list_of(ctx, param).unwrap_or(param);
+    let declared = match pack.bounds(ctx) {
+        Some(bounds) if bounds.is_empty() => "AnyType".to_string(),
+        Some(bounds) => bounds.join(" & "),
+        None => {
+            let value = param.element_type(ctx).unwrap_or(param.input);
+            seam.ty(AstType(value)).ok()?.to_string()
+        }
+    };
+    let name = param.pog.name.as_str();
+    // An origin binder's implicit `$mut_o` is spelled as upstream's `Origin`
+    // declares it.
+    let name = mojito_ast::ast::ref_binder_display(name)
+        .or_else(|| mojito_ast::ast::auto_binder_owner(name, "mut").map(|_| "mut"))
+        .unwrap_or(name);
+    Some((name.to_string(), declared))
+}
+
+/// The value the visible parameter `param` of a pack always has
+/// ([`DeclaredParam::pack_value`]); `None` for any other parameter.
+pub(super) fn pack_value(ctx: &Context, param: &DeclaredParam<'_>) -> Option<CtValue> {
+    param.pack_list(ctx)?;
+    Some(if param.is_visible_type_pack(ctx) {
+        CtValue::type_list_value()
+    } else {
+        CtValue::parameter_list_value()
+    })
+}
+
 /// The number a signature names the origin parameter `param` by.
 pub(super) const fn origin_number(param: &DeclaredParam<'_>) -> Option<OriginParamId> {
     match param.decl {
@@ -231,5 +375,5 @@ pub(super) const fn origin_number(param: &DeclaredParam<'_>) -> Option<OriginPar
 
 /// The name `param` is read by, a pack's without its `*`.
 fn spelled(param: &DeclaredParam<'_>) -> String {
-    param.pog.name.trim_start_matches('*').to_string()
+    param.keyword().to_string()
 }

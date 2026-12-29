@@ -150,7 +150,7 @@ impl Checker<'_> {
     /// ([`Self::origin_of_reference`]), as a call binding a callee's
     /// `origin_of(x)` to such an argument leaves it.
     pub(in crate::checker) fn settle_implicit_origin_of(&self, ty: AstType) -> AstType {
-        if self.enclosing_params.is_empty() {
+        if self.enclosing_params.is_empty(self.ctx) {
             return ty;
         }
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
@@ -195,7 +195,7 @@ impl Checker<'_> {
             let Some(info) = self.structs.get(name) else {
                 return arguments;
             };
-            if arguments.len() != info.params.len() {
+            if arguments.len() != info.params.len(self.ctx) {
                 return arguments;
             }
             let params = info.params.generator(self.ctx);
@@ -689,15 +689,15 @@ impl Checker<'_> {
         }
         // A method's own compile-time parameters rank it exactly as a free
         // function's do: `s.m(String("t"))` selects a concrete `m(self, a:
-        // String)` over a generic `m[T: Writable](self, a: T)`. `decls` holds
+        // String)` over a generic `m[T: Writable](self, a: T)`. `declared` holds
         // the method's own bracket list only — a struct's parameters live in
-        // `StructInfo::decls` — and a parameter no per-call clone bakes does
+        // `StructInfo::params` — and a parameter no per-call clone bakes does
         // not make the candidate generic. Its origin binders count too,
         // the implicit one a `Pointer[T, _]` parameter declares among them,
         // so `p == q` over two pointers of one origin selects `__eq__(self,
         // rhs: Self)` beside `__eq__(self, rhs: Pointer[Self.T, _])`. The
         // implicit pair of a bare `ref` argument is left out (R2518).
-        let baked = baked_decl_count(&signature.decls())
+        let baked = baked_param_count(self.ctx, &signature.declared)
             + DeclaredParams::new(self.ctx, &signature.declared.generator(self.ctx))
                 .params()
                 .iter()

@@ -38,11 +38,13 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::known_dtype;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
-use mojito_dialect::kgen::pog::{PassingKind, PogDefault, VariadicKind};
+use mojito_dialect::kgen::pog::{
+    DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault, VariadicKind,
+};
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
 };
-use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OriginPayload, OwnerId, cast_parts, coerces_to,
 };
@@ -77,7 +79,8 @@ use mojito_ast::ast::{
     StructComptime, SubscriptArg, TStringPart, TraitComptime,
 };
 use mojito_ast::call::{
-    ArgSlot, CallVariadics, effective_keyword_only_index, match_call_slots, regular_marker_index,
+    ArgSlot, CallVariadics, CompileTimeParam, effective_keyword_only_index, match_call_slots,
+    regular_marker_index,
 };
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
@@ -87,9 +90,9 @@ use mojito_types::param_expr::{
     ParamOp, ParamRef, UNBOUND_BINDER_PREFIX,
 };
 use mojito_types::types::{
-    CallableDefault, ConstraintOperand, GenericConstraint, OriginMutability, ParamDecl, SimdDtype,
-    SimdWidth, Ty, TyArg, array_element, array_type, contains_infer, dict_elements, list_element,
-    simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
+    CallableDefault, ConstraintOperand, GenericConstraint, SimdDtype, SimdWidth, Ty, TyArg,
+    array_element, array_type, contains_infer, dict_elements, list_element, simd_slots,
+    tuple_elements, tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -1125,14 +1128,6 @@ impl<'c> Checker<'c> {
         matches!(origin.get(self.ctx), OriginPayload::Unbound)
     }
 
-    /// The mutability the origin binder `id` among `decls` declares
-    /// ([`ParamDecl::origin_mutability`]).
-    fn declared_mutability(&self, decls: &[ParamDecl], id: OriginParamId) -> Option<OriginMutSlot> {
-        (self.seam)
-            .mutability_slot(&ParamDecl::origin_mutability(decls, id)?)
-            .ok()
-    }
-
     /// How mutable `reference` is.
     fn reference_mutability(&self, reference: &RefType) -> OriginMutSlot {
         (reference.origin.mutability(self.ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx))
@@ -2157,12 +2152,11 @@ impl<'c> Checker<'c> {
         else {
             return false;
         };
-        let (Some(func), Ok(params)) = (
-            AstType(generic.body).dyn_cast::<FuncType>(ctx),
-            self.seam.callee_params(from),
-        ) else {
+        let Some(func) = AstType(generic.body).dyn_cast::<FuncType>(ctx) else {
             return false;
         };
+        let params = TableParams::of_callee(ctx, from);
+        let params = params.generator(ctx);
         let solved = |func: &FuncType| {
             let types = SignatureTypes::of(ctx, func);
             (types.arguments.into_iter())
@@ -2172,7 +2166,7 @@ impl<'c> Checker<'c> {
         let (patterns, actuals) = (solved(&func), solved(&expected));
         let Ok(BoundParameters { subst, .. }) = self.resolve_use_params(
             "<generic callable>",
-            params.decls(),
+            &DeclaredParams::new(ctx, &params),
             &[],
             &patterns,
             &actuals,
@@ -2238,7 +2232,9 @@ impl<'c> Checker<'c> {
         let info = self.structs.get(applied.symbol.as_str())?;
         let contract = info.callable_conformance.as_ref()?;
         let arguments = self.seam.arguments(&applied.args).ok()?;
-        SolvedTypes::of_instance(&self.seam, info.params.decls(), &arguments)
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        SolvedTypes::of_instance(&self.seam, &params, &arguments)
             .map(|subst| subst.rebound_type(self.ctx, contract.handle()))
             .ok()
     }
@@ -2246,31 +2242,31 @@ impl<'c> Checker<'c> {
     fn validate_callable_parameter_bounds(
         &self,
         generic_name: &str,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
     ) -> Result<(), TypeError> {
-        let subst = SolvedTypes::of_instance(&self.seam, decls, arguments)?;
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            let ParamDecl::Type {
-                name,
-                callable_bound: Some(bound),
+        let subst = SolvedTypes::of_instance(&self.seam, params, arguments)?;
+        for (param, argument) in params.aligned(arguments) {
+            let DeclExtra::Type {
+                callable_bound: OptionalType::Some(bound),
                 ..
-            } = decl
+            } = param.decl
             else {
                 continue;
             };
+            let name = &param.pog.name;
             let TyArg::Ty(actual) = argument else {
                 return Err(TypeError::Unsupported(format!(
                     "variadic callable type parameter '{}' in '{generic_name}'",
                     name.trim_start_matches('*')
                 )));
             };
-            let contract = subst.rebound_type(self.ctx, self.type_handle(bound)?);
+            let contract = subst.rebound_type(self.ctx, AstType(*bound));
             // A contract naming the call's value arguments (`def[w:
             // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
             // binders stay its own.
             let mut bindings = mojito_types::param_expr::ParamBindings::new();
-            bindings.bind_value_arguments(decls, arguments);
+            bind_value_arguments(&mut bindings, params, arguments);
             let contract = resolve_values(&self.seam, contract, &bindings).unwrap_or(contract);
             // A member read the substitution closed (`InnerIteratorType.
             // Element` at `_ListIter[Int, o]`) is the type it reads.
@@ -2316,20 +2312,19 @@ impl<'c> Checker<'c> {
     fn validate_trait_parameter_bounds(
         &self,
         generic_name: &str,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
     ) -> Result<(), TypeError> {
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            let ParamDecl::Type {
-                trait_param: Some(binder),
+        for (param, argument) in params.aligned(arguments) {
+            let DeclExtra::Type {
+                trait_param: OptionalBinder::Some(binder),
                 ..
-            } = decl
+            } = param.decl
             else {
                 continue;
             };
-            let Some(bound) = decls
-                .iter()
-                .position(|sibling| sibling.id() == &binder.id)
+            let Some(bound) = (params.params().iter())
+                .position(|sibling| sibling.is(binder))
                 .and_then(|index| arguments.get(index))
             else {
                 continue;
@@ -2362,7 +2357,7 @@ impl<'c> Checker<'c> {
             }) {
                 return Err(TypeError::ParamValueType {
                     callee: Some(generic_name.to_string()),
-                    param: decl.spelling().to_string(),
+                    param: param.read_name().to_string(),
                     expected: traits.join(" & "),
                     found: format!("AnyStruct[{ty}]"),
                 });
@@ -2524,10 +2519,12 @@ impl<'c> Checker<'c> {
         let Some((name, arguments)) = mojito_types::types::nominal_parts(&constructed) else {
             return Ok(Vec::new());
         };
-        let decls = info.decls();
-        let arguments = info.view_arguments(&arguments);
-        let arguments = comptime_validation::positional_pack_arguments(&decls, &arguments);
-        let solved: Vec<TyArg> = arguments[..decls.len().min(arguments.len())]
+        let params = info.params.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &params);
+        let view = declared.argument_view();
+        let arguments = declared.view(&arguments);
+        let arguments = comptime_validation::positional_pack_arguments(self.ctx, &view, &arguments);
+        let solved: Vec<TyArg> = arguments[..view.params().len().min(arguments.len())]
             .iter()
             .cloned()
             .chain(selected.own_arguments.iter().cloned())
@@ -2538,12 +2535,8 @@ impl<'c> Checker<'c> {
             (&selected.own_params, &selected.own_origins),
             &solved,
         )?;
-        let params = info.params.generator(self.ctx);
         let own = selected.own_params.generator(self.ctx);
-        let (declared, own) = (
-            DeclaredParams::new(self.ctx, &params),
-            DeclaredParams::new(self.ctx, &own),
-        );
+        let own = DeclaredParams::new(self.ctx, &own);
         for (param, argument) in (declared.params().iter())
             .chain(own.params())
             .zip(&mut instantiated)
@@ -2573,7 +2566,7 @@ impl<'c> Checker<'c> {
     ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
         let Some(applied) = (instance.dyn_cast::<StructType>(ctx))
-            .filter(|applied| applied.args.len() == params.len())
+            .filter(|applied| applied.args.len() == params.len(ctx))
         else {
             return Ok(instance);
         };
@@ -2702,21 +2695,16 @@ impl<'c> Checker<'c> {
         else {
             return false;
         };
-        let decls = self
-            .structs
-            .get(name)
-            .map_or_default(|info| info.params.decls());
+        let params = self.structs.get(name).map(|info| &info.params);
+        let params = params.map(|params| params.generator(self.ctx));
+        let params = (params.as_ref()).map(|params| DeclaredParams::new(self.ctx, params));
         // The `mut=` value `to` holds beside its origin at `index`: an
         // origin at an immutable slot is that origin's `ImmOrigin` cast.
-        let slot_mutability = |index: usize| match decls.get(index) {
-            Some(ParamDecl::Origin {
-                mutability: mojito_types::types::OriginMutability::Binder(binder),
-                ..
-            }) => decls
-                .iter()
-                .position(|decl| decl.id() == &binder.id)
-                .and_then(|slot| target.get(slot)?.as_bool()),
-            _ => None,
+        let slot_mutability = |index: usize| {
+            let params = params.as_ref()?.params();
+            let binder = params.get(index)?.mutability_binder(self.ctx)?;
+            let slot = params.iter().position(|param| param.is(binder))?;
+            target.get(slot)?.as_bool()
         };
         let slots = refinement.iter().zip(&binders).zip(&target).enumerate();
         for (index, ((defined, binder), argument)) in slots {
@@ -2769,17 +2757,15 @@ impl<'c> Checker<'c> {
         };
         // The declared binders form the argument prefix; an origin tail may
         // follow it.
-        if args.len() < info.decls().len() {
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if args.len() < params.arguments_params().count() {
             return Ok(None);
         }
-        let subst = SolvedTypes::of_instance(&self.seam, info.params.decls(), args)?;
+        let subst = SolvedTypes::of_instance(&self.seam, &params, args)?;
         // The value binders (`SIMD`'s `dtype` and `length`) bind too, so a
         // parameter spelled over them (`Scalar[Self.dtype]`) is the target's.
-        let bindings = mojito_types::types::struct_argument_bindings(
-            &self.param_context,
-            info.params.decls(),
-            args,
-        );
+        let bindings = application_bindings(&self.param_context, &params, args);
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(None);
         };
@@ -2797,10 +2783,11 @@ impl<'c> Checker<'c> {
                     && converts_one_argument(sig)
                     && sig.refined_self.as_ref().is_none_or(|refined| {
                         self.held_self_instance(name).is_some_and(|instance| {
+                            let own = sig.declared.generator(self.ctx);
                             self.refinement_admits(
                                 refined.ty(),
                                 &instance,
-                                sig.declared.decls(),
+                                &DeclaredParams::new(self.ctx, &own),
                                 &origins::declared_origin_binders(self.ctx, &sig.declared)
                                     .collect::<Vec<_>>(),
                                 &target,
@@ -2854,12 +2841,8 @@ impl<'c> Checker<'c> {
                     .and_then(|(_, id)| origins.bound_mutability(id, self)?.known());
                 // An own binder at a `mut=` the target fixes at `True` takes
                 // no place that lends less than a mutable reference.
-                let own_mutable = declarations::own_reference_binder_is_mutable(
-                    self.ctx,
-                    sig,
-                    info.params.decls(),
-                    args,
-                );
+                let own_mutable =
+                    declarations::own_reference_binder_is_mutable(self.ctx, sig, &params, args);
                 if own_mutable && lent_mutable == Some(false) {
                     return None;
                 }
@@ -3439,14 +3422,14 @@ impl<'c> Checker<'c> {
     /// declared lists of `VariadicList` and `VariadicPack`.
     fn variadic_collector_ty(&self, element: Ty, convention: Option<ArgConvention>) -> Ty {
         let params = |item: LangItem| {
-            self.structs
-                .get(item.linked())
-                .map_or(&[][..], |info| info.params.decls())
+            let list = self.structs.get(item.linked()).map(|info| &info.params);
+            list.and_then(|list| self.seam.declared(list.handle()).ok())
+                .unwrap_or_default()
         };
         mojito_types::types::variadic_collector_type(
             mojito_types::types::CollectorDecls {
-                list: params(LangItem::VariadicList),
-                pack: params(LangItem::VariadicPack),
+                list: &params(LangItem::VariadicList),
+                pack: &params(LangItem::VariadicPack),
             },
             element,
             convention,
@@ -3676,8 +3659,8 @@ struct ParamScopes {
 )]
 struct MethodSig {
     /// Its whole declared parameter list, in declared order, as upstream
-    /// declares it: each `Origin`/`OriginSet` parameter a
-    /// [`ParamDecl::Origin`] and the `Bool` binding one's `mut=` an
+    /// declares it: each `Origin`/`OriginSet` parameter
+    /// ([`DeclaredParam::is_origin`]) and the `Bool` binding one's `mut=`, an
     /// infer-only value binder ([`Checker::classify_param_list`]).
     declared: TableParams,
     availability: Vec<GenericConstraint>,
@@ -3849,13 +3832,6 @@ impl MethodSig {
         (!origins::declared_origin_binders(ctx, &self.declared).any(|own| own == id))
             .then(|| Some((id, reference.origin.mutability(ctx)?)))
             .flatten()
-    }
-
-    /// The parameters a call binds by position, in declared order
-    /// ([`ParamDecl::argument_binders`]): a call infers the origins from
-    /// places instead.
-    fn decls(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::argument_view(self.declared.decls())
     }
 
     /// The type of the value the regular argument at `index` passes: the
@@ -4241,47 +4217,38 @@ impl StructInfo {
     /// a compile-time member, or a method, registered or not. Only an
     /// undeclared name reaches upstream's attribute fallback
     /// (`__getattr_param__`).
-    fn declares_member(&self, name: &str) -> bool {
+    fn declares_member(&self, ctx: &Context, name: &str) -> bool {
         self.declared_member_names
             .iter()
             .any(|member| member == name)
-            || self.registered_member(name)
+            || self.registered_member(ctx, name)
     }
 
     /// Whether the struct's member `name` has registered: a field, a
     /// parameter, a compile-time member, or a method. A declaration reading
     /// a member that has not waits for the struct's members.
-    fn registered_member(&self, name: &str) -> bool {
+    fn registered_member(&self, ctx: &Context, name: &str) -> bool {
         self.declared_field_names.iter().any(|field| field == name)
             || self
                 .fields
                 .registered()
                 .iter()
                 .any(|(field, _)| field == name)
-            || self.params.decls().iter().any(|decl| decl.name() == name)
+            || (self.params.generator(ctx).params.pogs.iter()).any(|pog| pog.name == name)
             || self.associated.registered(name)
             || self.associated_value_types.registered(name)
             || self.parameterized_associated.registered(name)
             || self.methods.contains_key(name)
     }
 
-    /// The parameters an instance binds by position, in declared order
-    /// ([`ParamDecl::argument_binders`]): an instance carries its origins
-    /// as a tail after them instead.
-    fn decls(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::argument_view(self.params.decls())
-    }
-
-    /// The arguments `arguments`, an instance of the struct, give its
-    /// argument binders ([`Self::decls`]), position by position
-    /// ([`ParamDecl::instance_argument_view`]).
-    fn view_arguments<'a>(&self, arguments: &'a [TyArg]) -> std::borrow::Cow<'a, [TyArg]> {
-        ParamDecl::instance_argument_view(self.params.decls(), arguments)
-    }
-
-    /// [`Self::decls`], borrowed binder by binder.
-    fn argument_binders(&self) -> impl Iterator<Item = &ParamDecl> {
-        ParamDecl::argument_binders(self.params.decls())
+    /// The arguments `arguments`, an instance of the struct, give the
+    /// parameters a call binds by position ([`DeclaredParams::view`]).
+    fn view_arguments<'a>(
+        &self,
+        ctx: &Context,
+        arguments: &'a [TyArg],
+    ) -> std::borrow::Cow<'a, [TyArg]> {
+        DeclaredParams::new(ctx, &self.params.generator(ctx)).view(arguments)
     }
 
     /// Whether the typed `fields` have arrived: a struct's members resolve
@@ -4291,20 +4258,13 @@ impl StructInfo {
         self.fields.registered().len() == self.declared_field_names.len()
     }
 
-    /// The binders an application's bracket spells, in declared order: each
-    /// but the infer-only ones, a pack's implicit list binder among them.
-    fn explicit_params(&self) -> impl Iterator<Item = &ParamDecl> {
-        self.params
-            .decls()
-            .iter()
-            .filter(|decl| !mojito_ast::call::CompileTimeParam::infer_only(*decl))
-    }
-
-    /// The arguments of the struct's own `Self` type: every declared
+    /// The struct's own `Self` type, `name` its symbol: every declared
     /// parameter as itself, in place, as upstream spells `Self` over the
     /// struct's own parameters, an origin's `mut=` binder among them.
-    fn self_arguments(&self) -> Vec<TyArg> {
-        ParamDecl::self_arguments(self.params.decls())
+    fn self_instance(&self, ctx: &Context, name: &str) -> AstType {
+        let params = self.params.generator(ctx);
+        let own = DeclaredParams::new(ctx, &params).own_arguments(ctx);
+        AstType(declared_application(ctx, name, own))
     }
 
     /// The binder-to-origin map an instance's arguments bind, each origin
@@ -4319,8 +4279,10 @@ impl StructInfo {
         seam: &Seam<'_>,
         arguments: &[TyArg],
     ) -> Result<HashMap<OriginParamId, OriginKey>, String> {
-        ParamDecl::instance_origins(self.params.decls(), arguments)
-            .map(|(id, origin)| Ok((id, seam.origin_key(origin)?)))
+        let params = self.params.generator(seam.ctx());
+        (DeclaredParams::new(seam.ctx(), &params).origin_numbers())
+            .zip(arguments.iter().filter_map(TyArg::as_origin))
+            .map(|(id, origin)| Ok((OriginParamId(id), seam.origin_key(origin)?)))
             .collect()
     }
 
@@ -4339,32 +4301,31 @@ impl StructInfo {
         seam: &Seam<'_>,
         arguments: &[TyArg],
     ) -> Result<origins::OriginBindings, String> {
-        use mojito_types::types::OriginMutability;
-        let values: Vec<_> = ParamDecl::aligned_pairs(self.params.decls(), arguments)
-            .filter(|(decl, _)| matches!(decl, ParamDecl::Value { .. }))
-            .filter_map(|(decl, argument)| {
+        let ctx = seam.ctx();
+        let params = self.params.generator(ctx);
+        let params = DeclaredParams::new(ctx, &params);
+        let values: Vec<_> = (params.aligned(arguments).into_iter())
+            .filter(|(param, _)| param.is_value())
+            .filter_map(|(param, argument)| {
                 argument
                     .as_expr()
                     .filter(|value| {
                         value.as_bool().is_some()
-                            || value.as_decl_ref().is_some_and(|binder| {
-                                !self.params.decls().iter().any(|own| *own.id() == binder.id)
-                            })
+                            || value
+                                .as_decl_ref()
+                                .is_some_and(|binder| params.declaring(&binder.id).is_none())
                     })
-                    .map(|value| (decl.binder().id, value.clone()))
+                    .map(|value| (param, value))
             })
             .collect();
         let mut bindings =
             origins::OriginBindings::of_origins(self.instance_origin_bindings(seam, arguments)?);
-        for decl in self.params.decls() {
-            if let ParamDecl::Origin {
-                origin,
-                mutability: OriginMutability::Binder(binder),
-                ..
-            } = decl
-                && let Some((_, value)) = values.iter().find(|(id, _)| *id == binder.id)
+        for param in params.params() {
+            if let Some(id) = origin_number(param)
+                && let Some(binder) = param.mutability_binder(ctx)
+                && let Some((_, value)) = values.iter().find(|(param, _)| param.is(binder))
             {
-                bindings.mutabilities.insert(*origin, seam.key(value)?);
+                bindings.mutabilities.insert(id, seam.key(value)?);
             }
         }
         Ok(bindings)
@@ -4423,8 +4384,8 @@ fn explicit_destroy_types(
         .own()
         .iter()
         .filter_map(|(name, info)| {
-            let self_ty = checker.seam.applied(name, &info.self_arguments());
-            self_ty.is_ok_and(|ty| !checker.is_deinitable(ty)).then(|| {
+            let self_ty = info.self_instance(checker.ctx, name);
+            (!checker.is_deinitable(self_ty)).then(|| {
                 (
                     name.clone(),
                     mojito_dialect::declaration::ExplicitDestroyInfo {
@@ -4573,18 +4534,6 @@ fn converts_one_argument(sig: &MethodSig) -> bool {
     }
 }
 
-/// The origin binders of `params`, a struct's checked list, with their
-/// `OriginParamId`s: every `Origin` and `OriginSet` binder, infer-only ones
-/// included, in declared order, as upstream binds every declared origin. A
-/// struct instance's arguments carry one `TyArg::Origin` for each, at its
-/// declared position.
-fn struct_origin_decls(params: &[ParamDecl]) -> impl Iterator<Item = (OriginParamId, &ParamDecl)> {
-    params.iter().filter_map(|decl| match decl {
-        ParamDecl::Origin { origin, .. } => Some((*origin, decl)),
-        _ => None,
-    })
-}
-
 /// The argument `instance`, an instance of the struct declaring `params`,
 /// holds in the `mut=` binder governing its origin binder `id`, when one
 /// does.
@@ -4596,7 +4545,7 @@ fn governing_mutability_argument(
 ) -> Option<ParamKey> {
     let applied = instance
         .dyn_cast::<StructType>(ctx)
-        .filter(|applied| applied.args.len() == params.len())?;
+        .filter(|applied| applied.args.len() == params.len(ctx))?;
     let params = params.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
     let governing = params.governing_mutability(ctx, params.origin(id.0)?)?;
@@ -4694,7 +4643,7 @@ enum BodyResult {
 }
 
 /// A generic top-level alias (`comptime Alias[params] = Type` or a Bool
-/// proposition). The parameters are classified `ParamDecl`s — trailing `where`
+/// proposition). The parameters are classified — trailing `where`
 /// clauses attach to the last one — so each type-bodied application validates
 /// arity, bounds, defaults, and declaration constraints through the same
 /// `resolve_use_params` contract as a struct application. A type body is
@@ -4810,7 +4759,7 @@ enum MemberTemplate {
     /// A type body over the member's classified binders (`comptime
     /// Buf[n: Int] = Fixed[n]`), which an application binds by identity.
     /// `decls` are the binders an application binds by position
-    /// ([`ParamDecl::argument_view`]); `declared` is the whole list, an
+    /// ([`DeclaredParams::argument_view`]); `declared` is the whole list, an
     /// origin binder numbered as the template names it
     /// (`Origin::Param(param_base + k)`), over which the member read
     /// unapplied is a generator.
@@ -4831,7 +4780,7 @@ enum MemberTemplate {
 /// in scope, so the resulting `template` carries them symbolically
 /// (a type parameter, a residual, `Origin::Param`); concrete resolution
 /// substitutes an application's arguments into it. The raw
-/// `TypeParam`s are retained (rather than classified `ParamDecl`s) so the
+/// `TypeParam`s are retained (rather than classified parameters) so the
 /// argument-to-parameter binding can distinguish type, value, and origin kinds.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ParameterizedMember {
@@ -4855,13 +4804,13 @@ impl ParameterizedMember {
     /// The member read unapplied as the generator its declaration is,
     /// upstream's `#kgen.gen` over its whole declared list: a value
     /// member's body, or a type member's template as a type-valued body.
-    fn generator_view(&self) -> (&[ParamDecl], ParamExpr) {
+    fn generator_view(&self) -> (&TableParams, ParamExpr) {
         match &self.template {
-            MemberTemplate::Value { decls, body } => (decls.decls(), body.clone()),
+            MemberTemplate::Value { decls, body } => (decls, body.clone()),
             MemberTemplate::Type {
                 declared, template, ..
             } => (
-                declared.decls(),
+                declared,
                 ParamContext::shared().type_shape(template.ty().clone()),
             ),
         }
@@ -4876,6 +4825,7 @@ impl ParameterizedMember {
     /// ([`Checker::origin_binder_at`]).
     fn checked_fact(
         &self,
+        ctx: &Context,
         name: &str,
         is_origin: impl Fn(&[mojito_ast::ast::TypeParam], usize) -> bool,
     ) -> Option<mojito_dialect::declaration::ParameterizedAssociatedType> {
@@ -4887,10 +4837,14 @@ impl ParameterizedMember {
         else {
             return None;
         };
+        let list = declared.generator(ctx);
+        let list = DeclaredParams::new(ctx, &list);
         let is_value = |param: &mojito_ast::ast::TypeParam| {
             type_resolution::is_value_parameter(param)
-                || declared.decls().iter().any(|decl| {
-                    matches!(decl, ParamDecl::Value { name, variadic: false, .. } if *name == param.name)
+                || (list.params().iter()).any(|declared| {
+                    declared.is_value()
+                        && !declared.is_variadic()
+                        && declared.pog.name == param.name
                 })
         };
         let params = self
@@ -4925,14 +4879,15 @@ impl ParameterizedMember {
     /// through a closed struct itself.
     fn checked_value_fact(
         &self,
+        seam: &Seam<'_>,
         name: &str,
-    ) -> mojito_dialect::declaration::ParameterizedAssociatedValue {
-        let (decls, body) = self.generator_view();
-        mojito_dialect::declaration::ParameterizedAssociatedValue {
+    ) -> Result<mojito_dialect::declaration::ParameterizedAssociatedValue, TypeError> {
+        let (params, body) = self.generator_view();
+        Ok(mojito_dialect::declaration::ParameterizedAssociatedValue {
             name: name.to_string(),
-            params: decls.to_vec(),
+            params: held(seam.declared(params.handle()))?,
             body,
-        }
+        })
     }
 }
 
@@ -5565,11 +5520,10 @@ impl RaiseSiteKind {
 }
 
 /// The first declared binder of the generator `ty` a bare reference leaves
-/// unbound, read off its whole declared list ([`ParamDecl::first_unbound`]).
+/// unbound, read off its whole declared list ([`first_unbound`]).
 fn first_unbound_parameter(seam: &Seam, ty: AstType) -> Option<(String, String)> {
     let generator = ty.dyn_cast::<GeneratorType>(seam.ctx())?;
-    let params = held(seam.params(ParamList::of(&generator))).ok()?;
-    ParamDecl::first_unbound(params.decls())
+    first_unbound(seam, &DeclaredParams::new(seam.ctx(), &generator))
 }
 
 mod places;

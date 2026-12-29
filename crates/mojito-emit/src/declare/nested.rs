@@ -57,7 +57,7 @@ pub fn nested_binders(
     signature: &CheckedSignature,
 ) -> Result<EnclosingBinders, String> {
     let own = signature.argument_decls(seam)?;
-    Ok(enclosing.with_loops(&node.loop_indices).with(&own))
+    Ok(enclosing.with_loops(seam, &node.loop_indices)?.with(&own))
 }
 
 /// The default of each regular parameter of the nested declaration `node`,
@@ -476,7 +476,10 @@ fn nested_declaration(
         region_binders: if method {
             Vec::new()
         } else {
-            node.region_binders()
+            node.region_binders(seam).unwrap_or_else(|error| {
+                invariant_errors.push(format!("a loop index of '{symbol}': {error}"));
+                Vec::new()
+            })
         },
         inline: *inline,
         provenance: FunctionProvenance::Source,

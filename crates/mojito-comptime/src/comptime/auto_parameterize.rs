@@ -172,7 +172,7 @@ impl<'a> Declared<'a> {
         installed
             .struct_parameters(name)
             .or_else(|| installed.parametric_alias_parameters(name))
-            .map(|decls| Cow::Owned(Parameter::of_checked(decls, span)))
+            .map(|decls| Cow::Owned(Parameter::of_checked(&decls, span)))
     }
 
     /// The struct whose generator the alias `name` names: the program's own
@@ -203,7 +203,7 @@ impl<'a> Declared<'a> {
         // (`comptime MutPointer[T, origin: MutOrigin, …] = Pointer[…]`)
         // binds them, as the program's own does ([`Self::parameters`]).
         let installed = self.installed?;
-        if installed.parametric_alias_parameters(name).is_some() {
+        if installed.is_parametric_alias(name) {
             return None;
         }
         let (applied, args) = installed.alias_application(name)?;
@@ -250,7 +250,7 @@ impl<'a> Declared<'a> {
             return None;
         }
         let installed = self.installed?;
-        if installed.parametric_alias_parameters(name).is_some() {
+        if installed.is_parametric_alias(name) {
             return None;
         }
         let (applied, args) = installed.alias_application(name)?;

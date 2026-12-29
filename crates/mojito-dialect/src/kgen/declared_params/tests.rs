@@ -1,10 +1,14 @@
-//! What a declared parameter answers over handles is what the check's
-//! `ParamDecl` answers.
+//! What a declared parameter answers over handles, compared with `ParamDecl`'s
+//! answer where it has one.
 
+use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, Origin, OriginParamId};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-use mojito_types::types::{FuncTy, OriginMutability, ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{
+    ConstraintOperand, FuncTy, GenericConstraint, OriginMutability, ParamDecl, Ty, TyArg, TyKind,
+};
 
 use super::*;
 use crate::kgen::func::import_generator;
@@ -174,7 +178,8 @@ fn an_application_is_aligned_as_the_check_aligns_it() {
         assert_eq!(unimported, checked, "{kept:?}");
         for index in 0..=decls.len() {
             let source = declared.source_argument(&ctx, &arguments, index);
-            let checked = ParamDecl::source_argument(&decls, &arguments, index);
+            let mut paired = ParamDecl::aligned_pairs(&decls, &arguments);
+            let checked = paired.nth(index).map(|(_, argument)| argument);
             assert_eq!(source, checked, "{kept:?} {index}");
         }
     }
@@ -231,8 +236,6 @@ fn an_instance_binds_its_parameters() {
     assert_eq!(bound(known(), &[ty, origin, open]), None);
 }
 
-/// A type pack beside its visible parameter, and a value pack after a type
-/// parameter.
 /// A bracket binds a parameter by what the check's own list says of it: an
 /// origin is no pack, and a keyword-only parameter is not told apart.
 #[test]
@@ -263,35 +266,50 @@ fn a_bracket_binds_the_parameters_the_check_binds() {
                 "{name}"
             );
             assert!(!param.keyword_only(), "{name}");
-            assert_eq!(
-                declared.argument_position(index),
-                ParamDecl::argument_position(&decls, index),
-                "{name}"
-            );
-            if let ParamDecl::Origin { origin, .. } = decl {
+            let before = decls[..index].iter();
+            let before = before.filter(|decl| decl.is_argument_binder(&decls));
+            let position = (decl.is_argument_binder(&decls)).then(|| before.count());
+            assert_eq!(declared.argument_position(index), position, "{name}");
+            if decl.is_origin() {
                 let governing = declared.governing_mutability(&ctx, param);
-                let checked = ParamDecl::governing_mutability_binder(&decls, *origin);
-                assert_eq!(
-                    governing.map(DeclaredParam::param_id),
-                    checked.map(|decl| decl.id().clone()),
-                    "{name}"
-                );
+                let governing = governing.map(DeclaredParam::param_id);
+                assert_eq!(governing, Some(id(0)), "{name}");
             }
         }
     }
 }
 
+/// `[*Ts: AnyType]` and `[T, *vs: Int]`.
 fn pack_lists() -> [Vec<ParamDecl>; 2] {
-    let mut types = Vec::new();
+    let mut types = type_param(0, "Ts.values", true);
+    if let ParamDecl::Type { infer_only, .. } = &mut types {
+        *infer_only = true;
+    }
     let any = TyArg::pack_trait(vec!["AnyType".to_string()]);
-    ParamDecl::push_type_pack(&mut types, type_param(0, "Ts", true), &any);
-    let mut values = vec![type_param(0, "T", false)];
-    let mut visible = value_param(1, "vs", Ty::int());
+    let read = TyArg::expr(types.list_reference(types.id()));
+    let visible = visible_pack(1, "Ts", LangItem::TypeList, vec![any, read]);
+    [vec![types, visible], value_pack(Ty::int())]
+}
+
+/// `[T, *vs: element]`.
+fn value_pack(element: Ty) -> Vec<ParamDecl> {
+    let mut values = value_param(0, "vs.values", TyKind::ParamList(element.clone()).into());
+    if let ParamDecl::Value { infer_only, .. } = &mut values {
+        *infer_only = true;
+    }
+    let read = TyArg::expr(values.reference());
+    let arguments = vec![TyArg::Ty(element), read];
+    let visible = visible_pack(2, "vs", LangItem::ParameterList, arguments);
+    vec![values, type_param(1, "T", false), visible]
+}
+
+fn visible_pack(slot: usize, name: &str, item: LangItem, arguments: Vec<TyArg>) -> ParamDecl {
+    let ty = TyKind::Struct(SymbolRef::from(item), arguments);
+    let mut visible = value_param(slot, name, ty.into());
     if let ParamDecl::Value { variadic, .. } = &mut visible {
         *variadic = true;
     }
-    ParamDecl::push_value_pack(&mut values, visible);
-    [types, values]
+    visible
 }
 
 /// Each view of a list, a parameter's reference, a pack's value, and `Self`'s
@@ -332,8 +350,9 @@ fn a_list_answers_what_the_check_does() {
         assert_eq!(declared.restated_by(&declared.clone().past(1)), 0);
         let own = import_ty_args(&ctx, &ParamDecl::self_arguments(&decls)).expect("imports");
         assert_eq!(declared.own_arguments(&ctx), own);
-        let viewed = ParamDecl::argument_view_arguments(&decls, &ParamDecl::self_arguments(&decls));
-        let viewed = import_ty_args(&ctx, &viewed).expect("imports");
+        let arguments =
+            (decls.iter().zip(&own)).filter(|(decl, _)| decl.is_argument_binder(&decls));
+        let viewed: Vec<_> = arguments.map(|(_, own)| own.clone()).collect();
         assert_eq!(declared.whole_view(&own), viewed);
         for (param, decl) in declared.params().iter().zip(&decls) {
             let name = decl.name();
@@ -359,4 +378,173 @@ fn a_list_answers_what_the_check_does() {
             }
         }
     }
+}
+
+/// A parameter is found by its identity, and a type pack's list by the name of
+/// its pack with or without the `*`.
+#[test]
+fn a_parameter_is_found_by_its_id_and_a_type_pack_by_its_name() {
+    let ctx = context();
+    let [types, values] = pack_lists();
+    let origins = origin_list();
+    for decls in [&origins, &types, &values] {
+        let generator = generator(&ctx, decls);
+        let declared = DeclaredParams::new(&ctx, &generator);
+        for (param, decl) in declared.params().iter().zip(decls) {
+            let found = declared.declaring(decl.id()).map(DeclaredParam::param_id);
+            assert_eq!(found.as_ref(), Some(decl.id()));
+            assert!(param.has_id(decl.id()));
+            assert!(!param.has_id(&ParamId::new("R", decl.id().slot)));
+            assert_eq!(param.read_name(), decl.spelling());
+        }
+        assert!(declared.declaring(&id(9)).is_none());
+        let list = |name| {
+            let list = declared.type_pack_list(&ctx, name);
+            list.map(DeclaredParam::param_id)
+        };
+        let expected = std::ptr::eq(decls, &types).then(|| id(0));
+        assert_eq!(list("Ts"), expected);
+        assert_eq!(list("*Ts"), expected);
+        assert_eq!(list("vs"), None);
+        assert_eq!(list("T"), None);
+    }
+}
+
+/// A value pack's values have its element's type, which its visible parameter
+/// answers. Its list is one value, and a type pack, a type, and an origin bind
+/// none.
+#[test]
+fn a_parameter_answers_the_type_of_each_value_it_binds() {
+    let ctx = context();
+    let [types, values] = pack_lists();
+    let functions = value_pack(thin_function());
+    let int = import_type(&ctx, &Ty::int()).expect("imports");
+    let bool = import_type(&ctx, &Ty::bool()).expect("imports");
+    let function = import_type(&ctx, &thin_function()).expect("imports");
+    let list = |element| import_type(&ctx, &TyKind::ParamList(element).into()).expect("imports");
+    let [ints, defs] = [Ty::int(), thin_function()].map(list);
+    let cases = [
+        (origin_list(), vec![Some(bool), None, None, Some(int)]),
+        (types, vec![None, None]),
+        (values, vec![Some(ints), None, Some(int)]),
+        (functions, vec![Some(defs), None, Some(function)]),
+    ];
+    for (decls, expected) in cases {
+        let generator = generator(&ctx, &decls);
+        let declared = DeclaredParams::new(&ctx, &generator);
+        for ((param, decl), element) in declared.params().iter().zip(&decls).zip(expected) {
+            let name = decl.name();
+            assert_eq!(param.element_type(&ctx), element, "{name}");
+            assert_eq!(
+                param.takes_function(&ctx),
+                element == Some(function),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// Only a type parameter has bounds, and each `where` clause is the
+/// parameter's that carries it.
+#[test]
+fn a_parameter_answers_its_bounds_and_its_clauses() {
+    let ctx = context();
+    let mut decls = origin_list();
+    let ParamDecl::Type { bounds, .. } = &mut decls[1] else {
+        unreachable!("`T` is a type parameter");
+    };
+    bounds.push("Copyable".to_string());
+    let operand = ConstraintOperand::Param(decls[1].binder());
+    let clause = GenericConstraint::Conforms {
+        operand,
+        trait_name: "Movable".to_string(),
+    };
+    (decls[3].constraints_mut())
+        .expect("a value parameter carries clauses")
+        .push(clause);
+    let generator = generator(&ctx, &decls);
+    let declared = DeclaredParams::new(&ctx, &generator);
+    let bounds: Vec<_> = (declared.params().iter())
+        .map(|param| param.bounds(&ctx))
+        .collect();
+    let copyable = Some(vec!["Copyable".to_string()]);
+    assert_eq!(bounds, [None, copyable, None, None]);
+    let clauses: Vec<_> = (declared.params().iter())
+        .map(|param| param.clauses().count())
+        .collect();
+    assert_eq!(clauses, [0, 0, 0, 1]);
+}
+
+/// An origin parameter's type names its `mut=` parameter whether or not the
+/// list declares it, as a method's own list does not declare its struct's. The
+/// value it takes has the mutability its origin decides.
+#[test]
+fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
+    let ctx = context();
+    let whole = generator(&ctx, &origin_list());
+    let alone = generator(&ctx, &origin_list()[2..]);
+    let origins = [Origin::Static, Origin::Param(OriginParamId(7))].map(|origin| {
+        let argument = TyArg::origin(origin);
+        match import_ty_args(&ctx, &[argument])
+            .expect("imports")
+            .remove(0)
+        {
+            PayloadTyArg::Origin { origin, .. } => origin,
+            _ => unreachable!("an origin argument imports as one"),
+        }
+    });
+    for generator in [&whole, &alone] {
+        let declared = DeclaredParams::new(&ctx, generator);
+        let origin = declared.origin(7).expect("`o` is declared");
+        let binder = origin.mutability_binder(&ctx).expect("`mut=m` names `m`");
+        assert_eq!((binder.owner.as_str(), binder.slot), ("S", 0));
+        let taken = |bound| {
+            let ty = origin.origin_argument_type(&ctx, bound);
+            let ty = ty.expect("an origin parameter takes an origin");
+            dyn_cast::<StructType>(&ctx, ty)
+                .expect("an `Origin`")
+                .args
+                .clone()
+        };
+        let [
+            Some(PayloadTyArg::Val(decided)),
+            Some(PayloadTyArg::Origin { origin: held, .. }),
+        ] = [
+            taken(origins[0]).first().cloned(),
+            taken(origins[0]).get(1).cloned(),
+        ]
+        else {
+            panic!("`Origin` has a mutability and an origin");
+        };
+        assert_eq!(held, origins[0]);
+        let not_mutable = import_value(&ctx, &CtValue::Bool(false)).expect("imports");
+        let not_mutable = constant(&ctx, closed_type(&ctx, &Ty::bool()), not_mutable);
+        assert_eq!(decided, not_mutable);
+        let Some(PayloadTyArg::Val(open)) = taken(origins[1]).first().cloned() else {
+            panic!("`Origin` has a mutability");
+        };
+        assert_eq!(read_binder(&ctx, open), Some(binder));
+        for param in declared.params().iter().filter(|param| !param.is_origin()) {
+            assert!(param.mutability_binder(&ctx).is_none());
+            assert_eq!(param.origin_argument_type(&ctx, origins[0]), None);
+        }
+    }
+}
+
+/// A parameter with another's type or name keeps its own identity.
+#[test]
+fn a_parameter_is_restated_with_another_type_or_name() {
+    let ctx = context();
+    let [types, _] = pack_lists();
+    let generator = generator(&ctx, &types);
+    let declared = DeclaredParams::new(&ctx, &generator);
+    let [list, visible] = declared.params() else {
+        panic!("a pack is two parameters");
+    };
+    let int = import_type(&ctx, &Ty::int()).expect("imports");
+    let typed = visible.with_input(int);
+    assert_eq!((typed.input, typed.param_id()), (int, visible.param_id()));
+    let spelled = list.spelled_as(visible);
+    assert_eq!(spelled.keyword(), "Ts");
+    assert_eq!((spelled.input, spelled.param_id()), (list.input, id(0)));
 }

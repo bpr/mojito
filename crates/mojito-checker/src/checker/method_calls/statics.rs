@@ -125,9 +125,11 @@ impl Checker<'_> {
                 .transpose()?
         } else {
             let bracket = self.struct_bracket(sname, struct_targs)?;
+            let params = info.params.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
             self.resolve_explicit_use_params(
                 sname,
-                info.params.decls(),
+                &params,
                 (struct_targs, &bracket.explicit),
                 &[],
                 &[],
@@ -247,14 +249,11 @@ impl Checker<'_> {
         struct_targs: &[mojito_ast::ast::ParamArg],
         record: bool,
     ) -> Result<Vec<TyArg>, TypeError> {
-        let info = self.structs.get(sname).ok_or_else(|| {
-            TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
-        })?;
         let BoundParameters {
             arguments,
             attributes,
             ..
-        } = self.resolve_struct_use_args(sname, &info.decls(), struct_targs, &[], &[])?;
+        } = self.resolve_struct_use_args(sname, struct_targs, &[], &[])?;
         let receiver = StaticReceiver {
             arguments,
             attributes,
@@ -425,15 +424,17 @@ impl Checker<'_> {
                 attributes: bracket_attributes,
                 ..
             } = instantiated;
-            let instantiation = method_instantiation_arguments(sig, &method_arguments);
+            let instantiation = method_instantiation_arguments(self.ctx, sig, &method_arguments);
             let declared_instantiation =
-                method_declared_arguments(sig, &method_arguments, &declared_arguments);
+                method_declared_arguments(self.ctx, sig, &method_arguments, &declared_arguments);
+            let struct_params = info.params.generator(self.ctx);
+            let struct_params = DeclaredParams::new(self.ctx, &struct_params);
             if let Err(failure) = self.method_constraint_result(
                 sig,
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                info.params.decls(),
+                &struct_params,
                 tyargs,
             ) {
                 if single_candidate
@@ -832,13 +833,12 @@ impl Checker<'_> {
         // as a construction's instance does.
         let (patterns, actuals) =
             self.constructed_unification(sname, receiver, &patterns, &actuals);
-        let params = self
-            .structs
-            .get(sname)
-            .map_or(&[][..], |info| info.params.decls());
+        let params = self.struct_params(sname);
+        let params =
+            (params.as_deref()).map_or_default(|params| DeclaredParams::new(self.ctx, params));
         self.resolve_explicit_use_params(
             sname,
-            params,
+            &params,
             (struct_targs, &bracket.explicit),
             &patterns,
             &actuals,

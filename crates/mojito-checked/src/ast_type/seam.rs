@@ -17,11 +17,9 @@ mod signatures;
 
 use std::cell::RefCell;
 
-use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
-use mojito_dialect::kgen::param_list::ParamList;
-use mojito_dialect::kgen::pog::{ConstraintKey, import_constraint};
+use mojito_dialect::kgen::pog::{CallableDefaultKey, ConstraintKey, import_constraint};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
@@ -37,8 +35,8 @@ use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, GenericConstraint, OriginKind, ParamDecl,
-    SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, CallableDefault, DependentType, GenericConstraint, OriginKind,
+    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -47,7 +45,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use super::{AstType, SignatureTypes, TableParams, TableType};
+use super::{AstType, SignatureTypes, TableType};
 
 /// The two forms of the types a check's rules have been asked of, each made
 /// from the other once.
@@ -129,17 +127,6 @@ impl<'c> Seam<'c> {
         self.ty(handle).map(|ty| TableType::paired(handle, ty))
     }
 
-    /// `list` as a declaration table holds it, with the `ParamDecl`s its
-    /// parameters are.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn params(&self, list: ParamList) -> Result<TableParams, String> {
-        let handle = AstType(list.finish(self.ctx));
-        Ok(TableParams::paired(handle, self.declared(handle)?))
-    }
-
     /// The `ParamDecl`s of the parameters `list` declares, a parameter list's
     /// handle ([`TableParams::handle`]).
     ///
@@ -151,42 +138,13 @@ impl<'c> Seam<'c> {
         Ok(list.generator_params().map_or_default(<[_]>::to_vec))
     }
 
-    /// The parameters the function type `callee` declares, over nothing; none
-    /// for one that is not generic.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn callee_params(&self, callee: AstType) -> Result<TableParams, String> {
-        let Some(generic) = callee.generic_func(self.ctx) else {
-            return Ok(TableParams::empty(self.ctx));
-        };
-        self.recorded_params(Some(AstType(declared_binders(self.ctx, &generic))))
-    }
-
-    /// The parameters a checked fact records as `list`
-    /// ([`TableParams::recorded`]).
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn recorded_params(&self, list: Option<AstType>) -> Result<TableParams, String> {
-        list.map_or_else(
-            || Ok(TableParams::empty(self.ctx)),
-            |list| Ok(TableParams::paired(list, self.declared(list)?)),
-        )
-    }
-
     /// The struct `symbol` applied to `arguments`.
     ///
     /// # Errors
     ///
     /// Those of [`Self::handle`].
     pub fn applied(&self, symbol: &str, arguments: &[TyArg]) -> Result<AstType, String> {
-        arguments
-            .iter()
-            .map(|argument| self.argument(argument))
-            .collect::<Result<_, _>>()
+        self.argument_nodes(arguments)
             .map(|arguments| AstType(application(self.ctx, symbol, arguments)))
     }
 
@@ -345,6 +303,17 @@ impl<'c> Seam<'c> {
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 
+    /// `arguments` as the dialects hold them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn argument_nodes(&self, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, String> {
+        (arguments.iter())
+            .map(|argument| self.argument(argument))
+            .collect()
+    }
+
     /// The arguments that `arguments` are the nodes of.
     ///
     /// # Errors
@@ -393,6 +362,26 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::handle`].
     pub fn clause(&self, constraint: &GenericConstraint) -> Result<ConstraintKey, String> {
         import_constraint(self.ctx, constraint).map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The `where` clause that `clause` is the node of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn constraint(&self, clause: ConstraintKey) -> Result<GenericConstraint, String> {
+        self.exported_constraint(clause)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The default of a callable parameter that `default` is the node of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn callable_default(&self, default: CallableDefaultKey) -> Result<CallableDefault, String> {
+        self.exported_callable(default)
+            .map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// `origin` as the dialects hold it.

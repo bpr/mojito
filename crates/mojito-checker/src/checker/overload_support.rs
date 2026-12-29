@@ -160,7 +160,7 @@ pub(super) enum CtMemberReq {
     /// `params` is non-empty for a parameterized associated type such as
     /// `comptime IteratorType[iterable_mut: Bool, //, iterable_origin:
     /// Origin[mut=iterable_mut]]: Iterator`; the raw `TypeParam`s are retained
-    /// (rather than classified `ParamDecl`s) because `classify_params` erases
+    /// (rather than a declared list) because `classify_params` erases
     /// origin parameters, which the application arity check needs.
     Type {
         bounds: Vec<String>,

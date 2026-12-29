@@ -5,7 +5,7 @@ use mojito_types::origin::{
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, LitOriginMut, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, LitOriginMut, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
     address_space_ty, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
 };
 
@@ -164,7 +164,7 @@ fn an_application_shows_the_source_that_spells_it() {
     let t = binder(&params, 2, "T", MetaTy::Type);
     let mutable = binder(&params, 3, "$self_is_mut", MetaTy::bool());
     let space = params.value_argument(mojito_types::types::address_space_value(3));
-    let list = params.value_argument(ParamDecl::type_list_value());
+    let list = params.value_argument(CtValue::type_list_value());
     let int = params.type_shape(Ty::int());
     let functions = [
         "S.__add__$ov$Int",
@@ -248,7 +248,7 @@ fn a_vector_and_a_pack_show_their_arguments() {
     }
     let types = [CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())];
     let list = TyArg::value(CtValue::Tuple(types.to_vec()));
-    let visible = TyArg::value(ParamDecl::type_list_value());
+    let visible = TyArg::value(CtValue::type_list_value());
     let literal = TyArg::value(CtValue::PopFloatLiteral(
         mojito_common::literal::FloatLiteral::parse_exact("1/3").expect("a rational"),
     ));

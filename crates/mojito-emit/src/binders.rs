@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use pliron::context::Context;
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, TableParams};
 use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, WalkResult, Walked,
 };
@@ -87,15 +87,19 @@ impl EnclosingBinders {
 
     /// These binders, then the indices of the `comptime for` loops
     /// entered, outermost first.
-    #[must_use]
-    pub fn with_loops(&self, indices: &[LoopIndex]) -> Self {
-        let mut binders = self.with(indices.iter().map(|index| &index.declaration));
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn with_loops(&self, seam: &Seam<'_>, indices: &[LoopIndex]) -> Result<Self, String> {
+        let list = TableParams::of(seam.ctx(), LoopIndex::list(seam.ctx(), indices));
+        let mut binders = self.with(&seam.declared(list.handle())?);
         binders.loop_bindings.extend(
             indices
                 .iter()
-                .filter_map(|index| Some((index.binding?, index.declaration.binder()))),
+                .filter_map(|index| Some((index.binding?, index.binder.clone()))),
         );
-        binders
+        Ok(binders)
     }
 
     /// The `Bool` parameter value `value` of a compile-time test as its

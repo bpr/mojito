@@ -1316,7 +1316,7 @@ package's checked syntax.
 | W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14g |
 | W7.14f | R3773 (landed 2026-12-29) | A call reads its callee's parameter list as `ParamDecl`s. Landed with a callee's function type, its key, and its list read off their handles, and with every list a fact of a call holds its generator. What was found is below. | No file of `mojito-checker` names `FuncTy`, and no fact of a call holds a `ParamDecl`. | W7.14b |
-| W7.14g | R3774 | A bracket's and a declaration's rules read a list as `ParamDecl`s. | No file of `mojito-checker` names `ParamDecl` but the two functions `mojito-comptime` calls. | W7.14f |
+| W7.14g | R3774 (landed 2026-12-29) | A bracket's and a declaration's rules read a list as `ParamDecl`s. Landed with `TableParams` a handle alone, and the rules over a Rust list gone from `mojito-types`. What was found is below. | No file of `mojito-checker` names `ParamDecl` but the two functions `mojito-comptime` calls. | W7.14f |
 | W7.15 | R3580 (landed 2026-12-28) | A call's origins are solved over Rust `Origin`s. Landed with the types a call reads, their substitutions, and the solve over the dialects' attribute, in `origins/references.rs` as well. What was found is below. | `origins/{subst,solve,sig,references}.rs` name a Rust origin only where they read a `RefTy` a later entry owns, or read or write a `SigOrigin` (R3766). | W7.14a |
 | W7.16 | R3581 (landed 2026-12-28) | A construction's and an argument's origins are Rust values. Landed with the mutability rules, brackets, and scopes those files read. What was found is below. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 (landed 2026-12-28) | The rest of the checker reads Rust `Origin`s. | No origin the checker holds of its own is a `mojito_types::origin` type. What still names one, and the entry that ends each, is below. | W7.16 |
@@ -2653,6 +2653,23 @@ package's checked syntax.
   - What a call still reads as `ParamDecl`s it hands to a rule of W7.14g:
     `resolve_use_params` and the bracket's origins, `ConstraintEnvironment`,
     `SolvedTypes::of_instance`, and `DependentValues::own`.
+- What R3774 (W7.14g) found, on 2026-12-29:
+  - A generator constant has two lists of its parameters. Its body reads the
+    one its value holds, by name, and its type's names them by position, so a
+    partial application binds the first.
+  - `Self` spells a lone pack element by element (`declared_application`), and
+    an application that keeps the pack's visible value is another type.
+  - An initializer's refinement (`refinement_admits`) was given the whole list
+    at one caller and the argument view at the other, and each needs its own.
+  - `==` on a `TableParams` compares one node, since a context builds each type
+    once.
+  - `ParamDecl` keeps the readers a lowered declaration asks, whose list W10
+    ends, and the two functions `mojito-comptime` calls still make a list of
+    them.
+  - The package format is 378: a row holds its list's generator, an entry of the
+    package's type section, without the `ParamDecl`s beside it.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
+    397 programs sampled.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -653,35 +653,14 @@ impl ParamContext {
         }
     }
 
-    /// `expr` with each origin binder of `decls` replaced by the origin
-    /// `arguments`, one per declared binder, binds it to: in its value's
-    /// type, in an origin attribute it is, and in a folded struct value's
-    /// fields and spelling, as a `#kgen.bind_params` binds the `!lit.origin`
-    /// parameters a struct member's value names: `o._get_owned_interior
-    /// [name]`, typed `Origin[_mlir_origin=#lit.interior.origin<
-    /// Self._mlir_origin, …>]`, names `o`'s origin. A type is bound as
-    /// [`Self::bind_shape_origins`] binds it.
-    pub fn bind_declared_origins(
-        &self,
-        expr: ParamExpr,
-        decls: &[crate::types::ParamDecl],
-        arguments: &[crate::types::TyArg],
-    ) -> ParamExpr {
-        let origins = crate::types::ParamDecl::aligned_pairs(decls, arguments)
-            .filter_map(|(decl, argument)| match (decl, argument) {
-                (
-                    crate::types::ParamDecl::Origin { origin, .. },
-                    crate::types::TyArg::Origin(bound, ..),
-                ) => Some((origin.0, bound.clone())),
-                _ => None,
-            })
-            .collect();
-        self.bind_value_origins(expr, &origins)
-    }
-
-    /// [`Self::bind_declared_origins`] of the origin each binder takes, by its
-    /// slot.
-    fn bind_value_origins(
+    /// `expr` with each origin binder replaced by the origin `origins` gives
+    /// its slot: in its value's type, in an origin attribute it is, and in a
+    /// folded struct value's fields and spelling, as a `#kgen.bind_params`
+    /// binds the `!lit.origin` parameters a struct member's value names:
+    /// `o._get_owned_interior[name]`, typed `Origin[_mlir_origin=
+    /// #lit.interior.origin<Self._mlir_origin, …>]`, names `o`'s origin. A type
+    /// is bound as [`Self::bind_shape_origins`] binds it.
+    pub fn bind_value_origins(
         &self,
         expr: ParamExpr,
         origins: &HashMap<u32, crate::origin::Origin>,
@@ -724,33 +703,6 @@ impl ParamContext {
     /// `Origin[mut=m, _mlir_origin=origin]` type ([`ParamKind::Origin`]).
     pub fn origin(&self, origin: crate::origin::Origin, ty: Ty) -> ParamExpr {
         self.make(MetaTy::value(ty), ParamKind::Origin(origin))
-    }
-
-    /// The argument `argument` binds the generator parameter `decl` to, as
-    /// an application spells it: a type's shape, a value's constant, and an
-    /// origin's attribute, a value of the binder's `Origin` type at that
-    /// origin, as upstream's `#kgen.bind_params` binds a `!lit.origin`.
-    pub fn argument_expr(
-        &self,
-        decl: &ParamDecl,
-        argument: &crate::types::TyArg,
-    ) -> Result<ParamExpr, ParamError> {
-        match argument {
-            crate::types::TyArg::Ty(ty) => Ok(self.type_shape(ty.clone())),
-            crate::types::TyArg::Val(_) => argument
-                .value_expr()
-                .ok_or_else(|| ParamError::NotConstant(argument.to_string())),
-            crate::types::TyArg::Origin(origin, ..) => {
-                let ty =
-                    decl.origin_argument_ty(origin)
-                        .ok_or_else(|| ParamError::TypeMismatch {
-                            operation: "parameter binding".to_string(),
-                            expected: format!("an origin binder for '{origin}'"),
-                            found: decl.name().to_string(),
-                        })?;
-                Ok(self.origin(origin.clone(), ty))
-            }
-        }
     }
 
     /// Select one of a finite, already-checked sequence of types by an integer
@@ -6495,19 +6447,6 @@ impl ParamBindings {
 
     pub fn bind(&mut self, id: ParamId, value: ParamExpr) {
         self.by_id.insert(id, value);
-    }
-
-    /// Bind each value parameter of `decls` to its positional argument, as
-    /// its residual expression or its constant. A type, origin, or deferred
-    /// argument binds nothing.
-    pub fn bind_value_arguments(&mut self, decls: &[ParamDecl], arguments: &[crate::types::TyArg]) {
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            if let ParamDecl::Value { id, .. } = decl
-                && let Some(value) = argument.value_expr()
-            {
-                self.bind(id.clone(), value);
-            }
-        }
     }
 
     pub fn bind_name(&mut self, name: &str, value: ParamExpr) {

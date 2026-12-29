@@ -15,7 +15,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::{ParamError, ParamId, ParamRef};
 
-use super::declared_params::{DeclaredParam, DeclaredParams};
+use super::declared_params::{Clauses, DeclaredParam, DeclaredParams};
 use super::param::generator::{closed, declared_type, retaining};
 use super::param::renaming::{Identity, Renamed, Renaming};
 use super::pog::{
@@ -101,6 +101,7 @@ impl Parameter {
             decl: &self.decl,
             pog: &self.pog,
             is_mutability: false,
+            clauses: Clauses { list: &[], at: 0 },
         }
     }
 }

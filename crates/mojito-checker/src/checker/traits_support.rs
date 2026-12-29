@@ -63,25 +63,25 @@ pub(super) fn merge_associated_requirement(
 /// slot by slot, as a conformer's member restates a requirement's clause
 /// over its own parameters, names aside.
 pub(super) fn rebind_slots(
+    seam: &Seam<'_>,
     constraint: &GenericConstraint,
     from_owner: &str,
-    to: &[ParamDecl],
-) -> GenericConstraint {
+    to: &DeclaredParams<'_>,
+) -> Result<GenericConstraint, TypeError> {
     let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
-    for target in to {
-        renamed.bind(
-            ParamId::new(from_owner, target.id().slot),
-            context.decl_ref(target.id().clone(), target.name(), target.binder_meta()),
-        );
+    for target in to.params() {
+        let slot = target.param_id().slot;
+        let read = held(seam.param(target.read(seam.ctx())))?;
+        renamed.bind(ParamId::new(from_owner, slot), read);
     }
-    let binder = |reference: &ParamRef| match to
-        .iter()
-        .find(|target| target.id().slot == reference.id.slot)
+    let binder = |reference: &ParamRef| match (to.params().iter())
+        .map(|target| (target.param_id(), target))
+        .find(|(id, _)| id.slot == reference.id.slot)
     {
-        Some(target) if *reference.id.owner == *from_owner => ParamRef {
-            id: target.id().clone(),
-            name: target.name().into(),
+        Some((id, target)) if *reference.id.owner == *from_owner => ParamRef {
+            id,
+            name: target.pog.name.as_str().into(),
         },
         _ => reference.clone(),
     };
@@ -93,7 +93,7 @@ pub(super) fn rebind_slots(
         ),
         other => other.clone(),
     };
-    constraint.map(&binder, &operand)
+    Ok(constraint.map(&binder, &operand))
 }
 
 /// A generator's result type `result`, stated over the binders `from`,
@@ -101,17 +101,18 @@ pub(super) fn rebind_slots(
 /// their binder lists aligned by position (`comptime get[n: Int]:
 /// SIMD[DType.int32, n]` in a trait and in its conformer). A result that
 /// does not restate keeps its own binders.
-pub(super) fn rebind_generator_result(result: &Ty, from: &[ParamDecl], to: &[ParamDecl]) -> Ty {
-    let context = ParamContext::shared();
-    let mut renamed = mojito_types::param_expr::ParamBindings::new();
-    for (source, target) in from.iter().zip(to) {
-        renamed.bind(
-            source.id().clone(),
-            context.decl_ref(target.id().clone(), target.name(), target.binder_meta()),
-        );
+pub(super) fn rebind_generator_result(
+    ctx: &Context,
+    result: TypeHandle,
+    from: &DeclaredParams<'_>,
+    to: &DeclaredParams<'_>,
+) -> TypeHandle {
+    let mut renamed = ParameterEvaluator::new();
+    for (source, target) in from.params().iter().zip(to.params()) {
+        let (owner, slot) = source.id();
+        renamed.set_decl_binding(owner, slot, target.read(ctx));
     }
-    mojito_types::types::replace_parameters(&context, result, &renamed, 0)
-        .unwrap_or_else(|_| result.clone())
+    renamed.rebound_type(ctx, result).unwrap_or(result)
 }
 
 /// Whether two compile-time arguments are equal: values as the one folder
@@ -292,17 +293,10 @@ pub(super) fn own_origins_past(
     let ctx = seam.ctx();
     let shifted =
         |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
-    let origins: HashMap<OriginParamId, OriginKey> = requirement
-        .declared
-        .decls()
-        .iter()
-        .filter_map(|decl| match decl {
-            ParamDecl::Origin { origin, .. } => {
-                Some((*origin, binder_origin(ctx, shifted(*origin))))
-            }
-            _ => None,
-        })
-        .collect();
+    let origins: HashMap<OriginParamId, OriginKey> =
+        super::origins::declared_origin_binders(ctx, &requirement.declared)
+            .map(|origin| (origin, binder_origin(ctx, shifted(origin))))
+            .collect();
     if offset == 0 || origins.is_empty() {
         return Ok(requirement.clone());
     }
@@ -324,7 +318,7 @@ pub(super) fn own_origins_past(
         })?;
     let mut declared = shifted_sig.declared.list(ctx);
     declared.number_origins_past(offset);
-    shifted_sig.declared = held(seam.params(declared))?;
+    shifted_sig.declared = TableParams::of(seam.ctx(), declared);
     for view in &mut shifted_sig.view_return {
         view.sig.origin = held(super::origins::bind_sig_origin(
             seam,
@@ -399,13 +393,16 @@ pub(super) fn ref_return_within_subtree(
 /// position, as [`canonical_own_binder_reads`] names them in its signature: a
 /// binder an operand's expression reads (`d.is_floating_point()`) as well
 /// as a bare one.
-pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstraint> {
+pub(super) fn canonical_availability(
+    seam: &Seam<'_>,
+    method: &MethodSig,
+) -> Result<Vec<GenericConstraint>, TypeError> {
+    let params = method.declared.generator(seam.ctx());
+    let params = DeclaredParams::new(seam.ctx(), &params);
     let canonical_id = |index| ParamId::new(mojito_types::types::CONTRACT_BINDER_OWNER, index);
     let canonical = |reference: &ParamRef| {
-        method
-            .decls()
-            .iter()
-            .position(|decl| decl.id() == &reference.id)
+        (params.arguments_params())
+            .position(|param| param.has_id(&reference.id))
             .map_or_else(
                 || reference.clone(),
                 |index| ParamRef {
@@ -415,7 +412,7 @@ pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstrain
             )
     };
     let context = ParamContext::shared();
-    let renamed = canonical_binder_refs(method);
+    let renamed = canonical_binder_refs(seam, &params)?;
     let operand = |operand: &ConstraintOperand| match operand {
         ConstraintOperand::Expr(expr) => ConstraintOperand::Expr(
             context
@@ -424,11 +421,9 @@ pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstrain
         ),
         other => other.clone(),
     };
-    method
-        .availability
-        .iter()
+    Ok((method.availability.iter())
         .map(|constraint| constraint.map(&canonical, &operand))
-        .collect()
+        .collect())
 }
 
 impl Checker<'_> {
@@ -529,22 +524,25 @@ fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<Met
     let context = ParamContext::shared();
     let mut canonical = ParameterEvaluator::new();
     let mut renames = false;
-    for (id, slot) in own_origin_slots(method) {
+    for (id, slot) in own_origin_slots(ctx, method) {
         canonical.set_origin_binding(id.0, binder_origin(ctx, slot));
         renames = true;
     }
-    for (slot, decl) in method.declared.decls().iter().enumerate() {
-        if decl.is_origin_mutability_binder(method.declared.decls()) {
+    let params = method.declared.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
+    for (slot, param) in params.params().iter().enumerate() {
+        if param.is_mutability {
+            let read = held(seam.param(param.read(ctx)))?;
             let read = context.decl_ref(
                 ParamId::new(
                     mojito_types::types::CONTRACT_BINDER_OWNER,
                     CANONICAL_ORIGIN_BASE as usize + slot,
                 ),
                 &format!("${slot}"),
-                decl.binder_meta(),
+                read.meta().clone(),
             );
-            let id = decl.id();
-            canonical.set_decl_binding(&id.owner, id.slot as u64, held(seam.key(&read))?);
+            let (owner, own) = param.id();
+            canonical.set_decl_binding(owner, own, held(seam.key(&read))?);
             renames = true;
         }
     }
@@ -559,37 +557,35 @@ fn canonical_own_binder_reads(seam: &Seam<'_>, method: &MethodSig) -> Result<Met
 /// Each of `method`'s own origin binders with the canonical id its place
 /// among them gives it, above [`CANONICAL_ORIGIN_BASE`].
 fn own_origin_slots(
+    ctx: &Context,
     method: &MethodSig,
-) -> impl Iterator<Item = (OriginParamId, OriginParamId)> + '_ {
-    method
-        .declared
-        .decls()
-        .iter()
-        .filter_map(|decl| match decl {
-            ParamDecl::Origin { origin, .. } => Some(*origin),
-            _ => None,
-        })
+) -> impl Iterator<Item = (OriginParamId, OriginParamId)> {
+    super::origins::declared_origin_binders(ctx, &method.declared)
         .zip(0u32..)
         .map(|(id, index)| (id, OriginParamId(CANONICAL_ORIGIN_BASE + index)))
 }
 
-/// Each of `method`'s own argument binders as a reference to its
+/// Each argument binder of `params`, a method's own, as a reference to its
 /// position, the identity [`canonical_own_binder_reads`] and
 /// [`canonical_availability`] give it.
-fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamBindings {
+fn canonical_binder_refs(
+    seam: &Seam<'_>,
+    params: &DeclaredParams<'_>,
+) -> Result<mojito_types::param_expr::ParamBindings, TypeError> {
     let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
-    for (index, decl) in method.decls().iter().enumerate() {
+    for (index, param) in params.arguments_params().enumerate() {
+        let read = held(seam.param(param.read(seam.ctx())))?;
         // Its type may read the binders before it (`n: StringLiteral[value]`).
         let position = context.decl_ref(
             ParamId::new(mojito_types::types::CONTRACT_BINDER_OWNER, index),
             &format!("${index}"),
-            decl.binder_meta(),
+            read.meta().clone(),
         );
         let position = context.replace(&position, &renamed).unwrap_or(position);
-        renamed.bind(decl.id().clone(), position);
+        renamed.bind(param.param_id(), position);
     }
-    renamed
+    Ok(renamed)
 }
 
 /// The `ref` types of `method`, their referents left out, as two methods
@@ -602,7 +598,7 @@ fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamB
 /// What [`Seam`] refuses.
 fn canonical_references(seam: &Seam<'_>, method: &MethodSig) -> Result<CallReferences, String> {
     let ctx = seam.ctx();
-    let binders = OwnBinders::of(method);
+    let binders = OwnBinders::of(seam, method)?;
     let references = CallReferences::of_method(seam, method, &|_| false, &|_| Ok(None))?;
     let named = |index: u32| match references.owner(index) {
         Some(CalleeArgument::Receiver) => 0,
@@ -684,7 +680,7 @@ fn canonical_view_return(
             other => other.clone(),
         })
     }
-    let binders = OwnBinders::of(method);
+    let binders = OwnBinders::of(seam, method)?;
     (method.view_return.iter())
         .map(|view| {
             Ok(ViewReturnOrigin {
@@ -713,12 +709,15 @@ struct OwnBinders<'m> {
 }
 
 impl<'m> OwnBinders<'m> {
-    fn of(method: &'m MethodSig) -> Self {
-        Self {
+    fn of(seam: &Seam<'_>, method: &'m MethodSig) -> Result<Self, String> {
+        let ctx = seam.ctx();
+        let params = method.declared.generator(ctx);
+        Ok(Self {
             method,
-            origins: own_origin_slots(method).collect(),
-            values: canonical_binder_refs(method),
-        }
+            origins: own_origin_slots(ctx, method).collect(),
+            values: canonical_binder_refs(seam, &DeclaredParams::new(ctx, &params))
+                .map_err(|error| error.to_string())?,
+        })
     }
 
     fn key(&self, seam: &Seam<'_>, origin: OriginKey) -> OriginKey {
@@ -746,7 +745,9 @@ impl<'m> OwnBinders<'m> {
         mutability: &OriginMutSlot,
     ) -> Result<OriginMutSlot, String> {
         let own = super::mutability_binder(seam, mutability).and_then(|binder| {
-            (self.method.declared.decls().iter()).position(|decl| *decl.id() == binder.id)
+            let params = self.method.declared.generator(seam.ctx());
+            (DeclaredParams::new(seam.ctx(), &params).params().iter())
+                .position(|param| param.has_id(&binder.id))
         });
         let Some(slot) = own else {
             return Ok(mutability.clone());

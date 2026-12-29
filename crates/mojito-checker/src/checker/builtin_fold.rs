@@ -559,7 +559,7 @@ impl Checker<'_> {
             receiver,
             params,
         );
-        self.listed(slots.ok()?).ok()
+        Some(TableParams::of(self.ctx, slots.ok()?))
     }
 
     /// The `@always_inline("builtin")` callables `stmts` declare that fold
@@ -804,16 +804,18 @@ impl Checker<'_> {
             .filter(|param| !mojito_ast::ast::DeclaredParam::is_named_result(*param))
             .count()
             + usize::from(declaration.function.takes_self());
-        let runtime = slots.len().checked_sub(runtime)?;
-        let by_value = slots.decls()[runtime..]
+        let slots = slots.generator(self.ctx);
+        let slots = DeclaredParams::new(self.ctx, &slots);
+        let runtime = slots.params().len().checked_sub(runtime)?;
+        let by_value = slots.params()[runtime..]
             .iter()
             .filter_map(slot_ty)
             .chain(
                 result
                     .as_ref()
-                    .filter(|_| !declaration.function.constructs()),
+                    .filter(|_| !declaration.function.constructs())
+                    .map(|ty| self.asked(ty)),
             )
-            .map(|ty| self.asked(ty))
             .all(|ty| ty.isa::<NoneType>(self.ctx) || self.passes_in_register(ty));
         (!by_value).then(|| builtin_rejection("does not support this argument convention"))
     }
@@ -1069,22 +1071,23 @@ impl Checker<'_> {
             _ => (&[][..], None),
         };
         let slots = self.registered_slots(declaration, self.self_type())?;
-        let named = |typed: &dyn Fn(&Ty) -> bool| {
-            slots
-                .decls()
-                .iter()
+        let declared = slots.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &declared);
+        let named = |typed: &dyn Fn(AstType) -> bool| {
+            (declared.params().iter())
                 .filter(|slot| slot_ty(slot).is_some_and(typed))
-                .map(|slot| slot.name().to_string())
+                .map(|slot| slot.pog.name.clone())
                 .collect()
         };
         let mut operations = Operations {
             checker: self,
-            receivers: self
-                .self_type()
-                .map_or_default(|self_ty| named(&|ty| ty == self_ty)),
+            receivers: self.self_type().map_or_default(|self_ty| {
+                let self_ty = self.asked(self_ty);
+                named(&|ty| ty.is_equal_canon(self.ctx, self_ty))
+            }),
             methods,
             owner,
-            float_literals: named(&Ty::is_float_literal),
+            float_literals: named(&|ty| ty.is_float_literal(self.ctx)),
             operator: false,
             calls: Vec::new(),
         };
@@ -1169,21 +1172,18 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Option<()> {
         let slots = self.registered_slots(declaration, Some(self_ty))?;
-        if slots
-            .decls()
-            .iter()
-            .all(|slot| slot_ty(slot) != Some(self_ty))
-        {
+        let slots = slots.generator(self.ctx);
+        let slots = DeclaredParams::new(self.ctx, &slots);
+        let of_self = self.type_handle(self_ty).ok()?;
+        let mut receivers = (slots.params().iter())
+            .filter(|slot| slot_ty(slot).is_some_and(|ty| ty.is_equal_canon(self.ctx, of_self)))
+            .peekable();
+        if receivers.peek().is_none() {
             return Some(());
         }
         let fields = self.declared_fields(declaration)?;
-        for slot in slots.decls() {
-            if slot_ty(slot) != Some(self_ty) {
-                continue;
-            }
-            let name = slot.name();
-            let meta = MetaTy::value(self_ty.clone());
-            let operand = super::annotations::value_binder_expr(slot.id().clone(), name, meta);
+        for slot in receivers {
+            let operand = self.param_read(slot).ok()?;
             let read = fields
                 .iter()
                 .map(|(field, field_ty)| {
@@ -1197,7 +1197,7 @@ impl Checker<'_> {
             let value = self.param_context.construction(&read, &operand);
             self.local_comptime_parameters
                 .last_mut()?
-                .insert((*name).to_string(), (level, value));
+                .insert(slot.pog.name.clone(), (level, value));
         }
         Some(())
     }
@@ -1225,12 +1225,16 @@ impl Checker<'_> {
         let (owner, arguments) = mojito_types::types::nominal_parts(&refined)?;
         let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
         let info = self.structs.get(owner)?;
-        let fields = mojito_types::types::struct_field_types(
-            &info.decls(),
-            &info.view_arguments(&arguments),
-            &declared,
-        )?;
-        Some((refined.clone(), fields.into_owned()))
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let subst = SolvedTypes::of_instance(&self.seam, &params, &arguments).ok()?;
+        let fields = (declared.into_iter())
+            .map(|(name, ty)| {
+                let ty = subst.rebound_type(self.ctx, self.type_handle(&ty).ok()?);
+                Some((name, self.held_type(ty).ok()?))
+            })
+            .collect::<Option<_>>()?;
+        Some((refined.clone(), fields))
     }
 
     /// The fields the struct declaring `declaration` declares, in order,
@@ -1338,23 +1342,14 @@ impl Checker<'_> {
         let self_ty = self.self_type()?.clone();
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = self.listed_symbol(declaration)?;
-        let mut slots: Vec<ParamExpr> = self
-            .registered_slots(declaration, Some(&self_ty))?
-            .decls()
-            .iter()
-            .map(|slot| match slot {
-                ParamDecl::Value { id, name, ty, .. } => {
-                    let meta = MetaTy::value(ty.clone());
-                    Some(super::annotations::value_binder_expr(
-                        id.clone(),
-                        name,
-                        meta,
-                    ))
-                }
-                ParamDecl::Type { .. } => {
-                    (self.type_parameter(slot).ok()?).and_then(|ty| self.shape(ty).ok())
-                }
-                ParamDecl::Origin { .. } => None,
+        let declared_slots = self.registered_slots(declaration, Some(&self_ty))?;
+        let declared_slots = declared_slots.generator(self.ctx);
+        let declared_slots = DeclaredParams::new(self.ctx, &declared_slots);
+        let mut slots: Vec<ParamExpr> = (declared_slots.params().iter())
+            .map(|slot| match slot.decl {
+                DeclExtra::Type { .. } => self.shape(self.type_parameter(slot)?).ok(),
+                DeclExtra::Value { .. } => self.param_read(slot).ok(),
+                DeclExtra::Origin { .. } => None,
             })
             .collect::<Option<_>>()?;
         if !self.enclosing_type_params.is_empty() {
@@ -1860,10 +1855,10 @@ fn early_return() -> TypeError {
 /// holding a value; `None` for a type slot.
 ///
 /// [`ApplicableFunction::argument_slots`]: comptime_validation::ApplicableFunction::argument_slots
-const fn slot_ty(slot: &ParamDecl) -> Option<&Ty> {
-    match slot {
-        ParamDecl::Value { ty, .. } => Some(ty),
-        ParamDecl::Type { .. } | ParamDecl::Origin { .. } => None,
+const fn slot_ty(slot: &DeclaredParam<'_>) -> Option<AstType> {
+    match slot.decl {
+        DeclExtra::Value { .. } => Some(AstType(slot.input)),
+        DeclExtra::Type { .. } | DeclExtra::Origin { .. } => None,
     }
 }
 

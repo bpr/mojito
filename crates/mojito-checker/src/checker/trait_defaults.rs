@@ -20,15 +20,16 @@ use mojito_ast::visit::{MutVisitor, walk_block_mut};
 use mojito_checked::checked::{CheckedDefaultWrapper, CheckedTraitMember, SignatureParam};
 use mojito_common::error::TypeError;
 use mojito_common::token::{Span, SyntaxId};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::types::ParamDecl;
+use pliron::context::Context;
 
 use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent};
 use super::overload_support::method_lowered_name;
 use super::places::parameter_is_writable;
 use super::traits_support::{own_origins_past, same_resolved_shape};
 use super::{Checker, MethodSig, StructDeclaration, Ty};
-use mojito_checked::ast_type::{AstType, TableType};
+use mojito_checked::ast_type::{AstType, TableParams, TableType};
 use mojito_symbol::symbol::lifecycle_method_name;
 
 /// A trait's own default, as its declaration gives it: what a conformer
@@ -83,24 +84,23 @@ pub(super) struct DefaultShape {
 impl DefaultShape {
     /// This default, its requirement the `overload`-th signature of its
     /// name, which its trait's member `member` is named from, declaring
-    /// the classified binders `declared`: the forwarding call binds each
+    /// the parameters `declared`: the forwarding call binds each
     /// argument binder by name, as `populateDefaultedTraitFunction`
     /// forwards from the resolved signature.
     pub(super) fn at_requirement(
         self,
         overload: usize,
         member: String,
-        declared: &[ParamDecl],
+        ctx: &Context,
+        declared: &TableParams,
     ) -> Self {
         let unforwardable = self.unforwardable.or_else(|| {
-            declared
-                .iter()
-                .any(ParamDecl::is_origin)
-                .then(|| names_origin_reason(&self.method))
+            (declared.declares_origins(ctx)).then(|| names_origin_reason(&self.method))
         });
-        let forwarded = ParamDecl::argument_binders(declared)
-            .filter(|decl| !decl.infer_only() && !decl.variadic() && !decl.is_pack_list())
-            .map(|decl| decl.keyword().to_string())
+        let declared = declared.generator(ctx);
+        let forwarded = (DeclaredParams::new(ctx, &declared).arguments_params())
+            .filter(|param| !param.infer_only() && !param.is_variadic() && !param.is_pack_list())
+            .map(|param| param.keyword().to_string())
             .collect();
         Self {
             overload,
@@ -660,7 +660,7 @@ impl Checker<'_> {
             &own_origins_past(
                 &self.seam,
                 &self.default_requirement(wrapper)?,
-                info.params.decls().len(),
+                info.params.len(self.ctx),
             )?,
             self_ty,
         )?;
@@ -746,7 +746,7 @@ impl Checker<'_> {
                 (reowned(AstType(reference.handle(self.ctx))).dyn_cast::<RefType>(self.ctx))
                     .map_or(reference, |reowned| reowned.clone())
             })?;
-        sig.declared = self.listed(declared)?;
+        sig.declared = TableParams::of(self.ctx, declared);
         if let Some(gate) = &wrapper.gate {
             sig.availability
                 .extend(self.conformance_availability(name, gate)?);
@@ -881,7 +881,7 @@ impl Checker<'_> {
             .enclosing_struct_type_params
             .replace(saved_type_params.len());
         self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params)?;
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
         let signature = self.compiled_method_signature(trait_name, m, (owner, method_params));
         self.enclosing_type_params = saved_type_params;
         self.enclosing_params = saved_params;
@@ -953,7 +953,7 @@ impl Checker<'_> {
         let saved_site = self
             .method_site
             .replace((wrapper.module.clone(), declaration.to_string()));
-        self.push_param_scope(&self.argument_params(&signature.declared)?)?;
+        self.push_param_scope(&self.argument_params(&signature.declared))?;
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(self.enclosing_type_params.len());
@@ -961,7 +961,10 @@ impl Checker<'_> {
         for gate in &signature.availability {
             self.guaranteed_facts(gate, &mut assumptions);
         }
-        assumptions.extend(self.method_propositions(&signature.availability, &signature.decls()));
+        let declared = signature.declared.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &declared);
+        assumptions
+            .extend(self.method_propositions(&signature.availability, &declared.argument_view())?);
         self.push_assumptions(assumptions);
         let result = self.check_default_wrapper_body(self_ty, wrapper, &signature, effect_key);
         self.pop_assumptions();
@@ -983,7 +986,7 @@ impl Checker<'_> {
         self.raising_context
             .push(signature.error.as_ref().map(TableType::handle));
         let result = (|| {
-            self.declare_value_parameters(&self.argument_params(&signature.declared)?)?;
+            self.declare_value_parameters(&self.argument_params(&signature.declared))?;
             let self_writable = parameter_is_writable(&signature.self_convention);
             self.bind_receiver(self_ty, self_writable)?;
             let mut regular = signature.value_types();
@@ -1039,7 +1042,7 @@ impl Checker<'_> {
                 },
                 initializing: false,
                 effect_key,
-                method_decls: &signature.decls(),
+                declared: &signature.declared,
                 ref_return: (signature.returns_reference)
                     .then(|| signature.references(&self.seam))
                     .transpose()?,

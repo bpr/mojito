@@ -630,17 +630,17 @@ impl Checker<'_> {
         (params, declared): (&TableParams, &[TyArg]),
         arguments: &[TyArg],
     ) -> CallValues {
-        let whole = declared.len() == params.len();
+        let whole = declared.len() == params.len(self.ctx);
         let solved = if whole { declared } else { arguments };
-        let values = DependentValues::own(params.decls(), solved);
         let params = params.generator(self.ctx);
-        let open = (DeclaredParams::new(self.ctx, &params)
-            .params()
-            .iter()
-            .enumerate())
-        .filter(|(index, param)| param.is_mutability && (!whole || declared[*index].is_unsolved()))
-        .map(|(_, param)| param.param_id())
-        .collect();
+        let params = DeclaredParams::new(self.ctx, &params);
+        let values = DependentValues::own(self.ctx, &params, solved);
+        let open = (params.params().iter().enumerate())
+            .filter(|(index, param)| {
+                param.is_mutability && (!whole || declared[*index].is_unsolved())
+            })
+            .map(|(_, param)| param.param_id())
+            .collect();
         CallValues { values, open }
     }
 
@@ -692,19 +692,20 @@ impl Checker<'_> {
             .map(|resolved| self.defer_mutability_reads(resolved, &values.open))
     }
 
-    /// The value a struct application's `mut=` slot `decl` holds when it
+    /// The value a struct application's `mut=` slot `param` holds when it
     /// is unsolved ([`TyArg::unsolved`]), read as its governed origin's
     /// mutability, as `Origin[mut=mut]` ties the two: the `Bool` or
     /// binder read the origin decides. `None`
     /// where nothing decides it yet (an unbound origin's).
     pub(in crate::checker) fn deferred_mutability_value(
         &self,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
-        decl: &ParamDecl,
+        param: &DeclaredParam<'_>,
     ) -> Option<ParamExpr> {
-        let governing = decls[ParamDecl::governing_origin_position(decls, decl.id())?].id();
-        let (_, TyArg::Origin(origin, ..)) = ParamDecl::aligned_pairs(decls, arguments)
+        let governing = params.governed_origin_position(self.ctx, param)?;
+        let governing = params.params()[governing].id();
+        let (_, TyArg::Origin(origin, ..)) = (params.aligned(arguments).into_iter())
             .find(|(candidate, _)| candidate.id() == governing)?
         else {
             return None;

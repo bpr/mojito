@@ -1215,7 +1215,7 @@ impl Checker<'_> {
             let receiver = self.lent_receiver_origins(name, accessor, vt, source)?;
             for (index, element) in plan.iter_mut().enumerate() {
                 element.accessor = Some(format!("{name}.__getitem_param__"));
-                element.param_decls = accessor.declared.recorded();
+                element.param_decls = accessor.declared.recorded(self.ctx);
                 // The element's index is the accessor's one argument
                 // binder's value, as the call `t[index]` applies it.
                 let index = i64::try_from(index).map_err(|_| {
@@ -2859,8 +2859,10 @@ impl Checker<'_> {
         };
         let classified = self
             .classify_param_list_after(&owner, type_params, enclosing)
-            .and_then(|own| self.joined_params(&self.enclosing_params, &own))
-            .unwrap_or_else(|_| self.enclosing_params.clone());
+            .map_or_else(
+                |_| self.enclosing_params.clone(),
+                |own| self.joined_params(&self.enclosing_params, &own),
+            );
         let enclosing_params = std::mem::replace(&mut self.enclosing_params, classified);
         let saved_self_mutable = self.self_mutable;
         if params.iter().any(|param| param.name == "self") {
@@ -3438,7 +3440,9 @@ impl Checker<'_> {
         };
         // The body assumes every clause of its generator, a `mut=`
         // binder's included, over the whole declared list.
-        let mut known = self.declared_propositions(declared.decls());
+        let list = declared.generator(self.ctx);
+        let mut known = self.declared_propositions(&DeclaredParams::new(self.ctx, &list))?;
+        drop(list);
         known.extend(function_assumptions);
         self.push_assumptions(known);
         // A parameter typed by a dependent pack projection (`values.Ts[index]`
@@ -3710,7 +3714,7 @@ impl Checker<'_> {
                 if module_level {
                     self.pack_element_views.borrow_mut().clear();
                 }
-                count_body_inference(!arguments.is_empty(), || name.clone());
+                count_body_inference(!arguments.is_empty(self.ctx), || name.clone());
                 // A nested `def` or a lambda lifts under its enclosing
                 // declaration.
                 let enclosing = if module_level {
@@ -4287,7 +4291,7 @@ impl Checker<'_> {
                 self.validate_declaration_constraint(name, &constraint)?;
             }
         }
-        let list = self.listed(list)?;
+        let list = TableParams::of(self.ctx, list);
         self.generic_parameters.borrow_mut().insert(
             mojito_checked::checked::GenericSite::Function {
                 module: stmt.module.clone(),
@@ -4317,7 +4321,7 @@ impl Checker<'_> {
             },
             result,
         );
-        let arguments = self.argument_params(&list)?;
+        let arguments = self.argument_params(&list);
         let default_solves = self.check_parameter_defaults(params, &param_tys, &list)?;
         for (param, solved) in default_solves.iter().enumerate() {
             if let Some(solved) = solved {
@@ -4500,7 +4504,7 @@ impl Checker<'_> {
         param_tys: &[Ty],
         declared: &TableParams,
     ) -> Result<Vec<Option<Ty>>, TypeError> {
-        let arguments = self.argument_params(declared)?;
+        let arguments = self.argument_params(declared);
         let bind_values = {
             let arguments = arguments.generator(self.ctx);
             (DeclaredParams::new(self.ctx, &arguments).params().iter()).any(DeclaredParam::is_value)
@@ -4637,7 +4641,7 @@ impl Checker<'_> {
             }
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &self.held_type(contract)?);
-        let params = self.listed(storage.origin_parameters(self.ctx, &name, 0))?;
+        let params = TableParams::of(self.ctx, storage.origin_parameters(self.ctx, &name, 0));
         let fields = storage
             .fields
             .iter()
@@ -4658,7 +4662,7 @@ impl Checker<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut methods = MethodTable::default();
         let declared = match storage.contract.generic_func(self.ctx) {
-            Some(generator) => self.listed(ParamList::of(&generator))?,
+            Some(generator) => TableParams::of(self.ctx, ParamList::of(&generator)),
             None => TableParams::empty(self.ctx),
         };
         let call =
@@ -4717,7 +4721,7 @@ impl Checker<'_> {
             name: mojito_symbol::symbol::INFLATED_CALLEE.into(),
         };
         let contract = self.type_handle(signature)?;
-        let params = self.sole_param(Parameter::of_value(&callee, contract.0))?;
+        let params = self.sole_param(Parameter::of_value(&callee, contract.0));
         let conformance = self.table_type(signature.clone())?;
         self.structs.synthesize(&name, || super::StructInfo {
             params,
@@ -4932,14 +4936,14 @@ impl Checker<'_> {
                     ));
                 }
             }
-            params = self.listed(list)?;
+            params = TableParams::of(self.ctx, list);
         }
         // A body evaluates to a type, a Bool proposition (a predicate alias),
         // or a compile-time value, lowered to its template over the alias's
         // binders, as is any body a value annotation declares.
         // A generic origin value's attribute holds its binder, which only
         // an application closes.
-        let origin_value = !params.is_empty() && self.origin_values.contains_key(name);
+        let origin_value = !params.is_empty(self.ctx) && self.origin_values.contains_key(name);
         // The body is evaluated to the alias's attribute, as upstream folds a
         // `comptime` declaration's body and emits no op for it: what the
         // evaluation types on syntax no node holds (a generator's spelled
@@ -5048,7 +5052,7 @@ impl Checker<'_> {
             && self
                 .structs
                 .get(name)
-                .is_some_and(|info| !info.params.is_empty()))
+                .is_some_and(|info| !info.params.is_empty(self.ctx)))
         .then(|| name.clone())
     }
 

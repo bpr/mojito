@@ -425,16 +425,12 @@ impl Checker<'_> {
     /// `StringSpan`'s declared list at the static origin, its implicit
     /// `_mlir_origin` included, and its `mut` the immutable one.
     fn static_string_ty(&self) -> Result<AstType, TypeError> {
-        let params = self
-            .structs
-            .get(LangItem::StringSpan.linked())
-            .map_or(&[][..], |info| info.params.decls());
-        let storage = held(self.seam.origin(static_at(self.ctx, false).origin))?;
-        let origins = params
-            .iter()
-            .filter(|decl| decl.is_origin())
-            .map(|_| storage.clone());
-        let arguments = ParamDecl::place_origins(params, Vec::new(), origins);
+        let params = (self.structs.get(LangItem::StringSpan.linked()))
+            .map_or_else(|| TableParams::empty(self.ctx), |info| info.params.clone());
+        let storage = static_at(self.ctx, false).origin;
+        let origins = super::origins::declared_origin_binders(self.ctx, &params);
+        let origins = origins.map(|_| storage);
+        let arguments = self.place_struct_origins(&params, Vec::new(), origins, &[])?;
         let applied = self.seam.applied(LangItem::StringSpan.linked(), &arguments);
         held(applied)
     }

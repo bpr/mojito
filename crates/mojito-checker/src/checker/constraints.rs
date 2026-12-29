@@ -596,12 +596,14 @@ impl Checker<'_> {
                 .collect(),
         );
         let read = names_spelled(value);
+        let declared_params = info.params.generator(self.ctx);
+        let declared_params = DeclaredParams::new(self.ctx, &declared_params);
         let mut generator_params = Vec::new();
         for (index, keeps_default, _) in &open {
             let param = explicit[*index];
-            let erased = info.explicit_params().nth(*index).is_none_or(|decl| {
-                decl.is_origin() || decl.is_origin_mutability_binder(info.params.decls())
-            });
+            let erased = explicit_params(&declared_params)
+                .nth(*index)
+                .is_none_or(|(_, param)| !param.is_argument());
             if param.name.starts_with('*') || erased {
                 return Ok(None);
             }
@@ -875,9 +877,7 @@ impl Checker<'_> {
         let classified = self
             .classify_param_list_after(owner, params, saved)
             .unwrap_or_else(|_| TableParams::empty(self.ctx));
-        let enclosing = self
-            .joined_params(&self.enclosing_params, &classified)
-            .map_err(MemberBodyError::Failed)?;
+        let enclosing = self.joined_params(&self.enclosing_params, &classified);
         self.push_param_scope(declared)
             .map_err(MemberBodyError::Failed)?;
         self.enclosing_type_params.extend(params.iter().cloned());
@@ -975,7 +975,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Apply a parametric value template: `args` bound to `decls` through
+    /// Apply a parametric value template: `args` bound to `params` through
     /// the contract a struct application uses (arity, bounds, defaults,
     /// `where` clauses), substituted into `body` beside the `outer`
     /// bindings, and folded. A list leaving slots unbound (`Add[10, _]`)
@@ -985,26 +985,29 @@ impl Checker<'_> {
     pub(super) fn apply_parametric_value(
         &self,
         label: &str,
-        decls: &[ParamDecl],
+        params: &TableParams,
         body: &ParamExpr,
         args: &[mojito_ast::ast::ParamArg],
         mut bindings: mojito_types::param_expr::ParamBindings,
     ) -> Result<(ParamExpr, Vec<Option<TyArg>>), TypeError> {
-        let (arguments, unbound) = self.resolve_partial_use_params(label, decls, args)?;
+        let list = params.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &list);
+        let (arguments, unbound) = self.resolve_partial_use_params(label, &declared, args)?;
         let context = &self.param_context;
         if let Some(closed) = arguments.iter().cloned().collect::<Option<Vec<_>>>() {
-            self.bind_declared(&mut bindings, decls, &closed)?;
+            self.bind_declared(&mut bindings, &declared, &closed)?;
             // An origin binder binds in the value's type too, so an
             // `Origin`-valued body names its argument's origin.
             let value = context
                 .replace(body, &bindings)
                 .and_then(|replaced| context.fold(&replaced))
                 .map_err(param_error)?;
-            let value = context.bind_declared_origins(value, decls, &closed);
+            let value = self.bind_declared_origins(value, &declared, &closed);
             return Ok((value, arguments));
         }
         let body = context.replace(body, &bindings).map_err(param_error)?;
-        let generator = self.generator_constant(unbound_generator_params(decls, &unbound), body)?;
+        let open = unbound_generator_params(self.ctx, &list, &unbound);
+        let generator = self.generator_constant(open, body)?;
         let value = self.bind_generator(&generator, &arguments)?;
         Ok((value, arguments))
     }
@@ -1059,15 +1062,24 @@ impl Checker<'_> {
             ExprKind::Member { object, field } => self.type_member_value(object, field)?.ok()?,
             _ => return None,
         };
-        let params = generator.meta().as_value()?.generator_params()?.to_vec();
+        let list = self
+            .asked(generator.meta().as_value()?)
+            .dyn_cast::<GeneratorType>(self.ctx)?;
         let label = generator.to_string();
         Some((|| {
+            let params = DeclaredParams::new(self.ctx, &list);
             let (arguments, unbound) = self.resolve_partial_use_params(&label, &params, args)?;
             let generator = match generator.as_constant() {
-                Some(CtValue::Generator(value)) if unbound.any_open() => self.generator_constant(
-                    unbound_generator_params(&value.params, &unbound),
-                    value.body.clone(),
-                )?,
+                Some(CtValue::Generator(value)) if unbound.any_open() => {
+                    // The constant's own list, which its body reads, not its
+                    // type's, whose parameters are named by position.
+                    let own = held(TableParams::new(self.ctx, &value.params))?;
+                    let own = own.generator(self.ctx);
+                    self.generator_constant(
+                        unbound_generator_params(self.ctx, &own, &unbound),
+                        value.body.clone(),
+                    )?
+                }
                 _ => generator,
             };
             self.bind_generator(&generator, &arguments)
@@ -1087,6 +1099,8 @@ impl Checker<'_> {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
+        let params = alias.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
         let body = match &alias.body {
             AliasBody::Value(body) => body.clone(),
             AliasBody::OriginValue => {
@@ -1115,7 +1129,7 @@ impl Checker<'_> {
                 ));
             }
             AliasBody::Type(ty)
-                if mojito_ast::call::bracket_unbound_slots(alias.params.decls(), args)
+                if mojito_ast::call::bracket_unbound_slots(params.params(), args)
                     .is_ok_and(|unbound| unbound.any_open()) =>
             {
                 self.param_context.type_shape(ty.ty().clone())
@@ -1125,7 +1139,7 @@ impl Checker<'_> {
         Some(
             self.apply_parametric_value(
                 name,
-                alias.params.decls(),
+                &alias.params,
                 &body,
                 args,
                 mojito_types::param_expr::ParamBindings::new(),
@@ -1143,7 +1157,7 @@ impl Checker<'_> {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
-        if alias.params.is_empty() {
+        if alias.params.is_empty(self.ctx) {
             return None;
         }
         let body = match &alias.body {
@@ -1152,8 +1166,7 @@ impl Checker<'_> {
             AliasBody::Type(ty) => self.param_context.type_shape(ty.ty().clone()),
             AliasBody::Generator | AliasBody::OriginValue => return None,
         };
-        self.generator_constant(alias.params.decls().to_vec(), body)
-            .ok()
+        self.generator_constant(alias.params.handle(), body).ok()
     }
 
     /// Whether `expr` applies a value-bodied generic alias (`First[5, 6]`).
@@ -1186,22 +1199,16 @@ impl Checker<'_> {
     ) -> Option<Result<ParamExpr, TypeError>> {
         let subject = self.member_subject(object)?;
         if subject.type_binder(self.ctx).is_some() {
-            let (params, result) =
-                self.lookup_trait_generator(&self.refined_bound(subject)?, field)?;
-            return Some(self.generator_application(subject, field, params, &result, args));
+            let generator = self.lookup_trait_generator(&self.refined_bound(subject)?, field)?;
+            return Some(self.generator_application(subject, field, generator, args));
         }
         if subject.is_self_type(self.ctx) {
             let CtMemberReq::Value(ty) = self.trait_self_comptime.last()?.get(field)? else {
                 return None;
             };
-            let generator = ty.ty().as_generator()?;
-            return Some(self.generator_application(
-                subject,
-                field,
-                &generator.params,
-                &generator.yielded(),
-                args,
-            ));
+            let generator = ty.handle();
+            generator.value_generator(self.ctx)?;
+            return Some(self.generator_application(subject, field, generator, args));
         }
         // A pointer's members are the declared `Pointer`'s.
         let (name, arguments) = if subject.is_pointer(self.ctx) {
@@ -1221,24 +1228,24 @@ impl Checker<'_> {
                     .and_then(|ty| self.shape(ty)),
             );
         };
-        let decls = decls.decls();
         let label = format!("{}.{field}", self.spelled_type(subject));
         Some((|| {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
-            self.bind_declared(&mut outer, info.params.decls(), &arguments)?;
+            let params = info.params.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
+            self.bind_declared(&mut outer, &params, &arguments)?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
-            let value =
-                self.param_context
-                    .bind_declared_origins(value, info.params.decls(), &arguments);
+            let value = self.bind_declared_origins(value, &params, &arguments);
             // A partial binding's `where` clauses wait for its application.
             if let Some(bound) = bound.into_iter().collect::<Option<Vec<_>>>() {
+                let own = decls.generator(self.ctx);
+                let own = DeclaredParams::new(self.ctx, &own);
                 self.validate_member_availability(
                     &label,
                     &member.availability,
-                    &info.decls(),
-                    &info.view_arguments(&arguments),
-                    decls,
-                    decls.iter().map(ParamDecl::name).zip(&bound),
+                    (&params.argument_view(), &params.view(&arguments)),
+                    &own,
+                    (own.params().iter().map(|param| &*param.pog.name)).zip(&bound),
                 )?;
             }
             self.reject_generator_dependence(object, field, &value)?;
@@ -1255,29 +1262,29 @@ impl Checker<'_> {
         &self,
         subject: AstType,
         field: &str,
-        params: &[ParamDecl],
-        result: &Ty,
+        generator: AstType,
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<ParamExpr, TypeError> {
         let label = format!("{}.{field}", self.spelled_type(subject));
-        let (arguments, _) = self.resolve_partial_use_params(&label, params, args)?;
+        let params = generator.dyn_cast::<GeneratorType>(self.ctx);
+        let params =
+            (params.as_deref()).expect("a parameterized requirement's type is a generator");
+        let params = DeclaredParams::new(self.ctx, params);
+        let (arguments, _) = self.resolve_partial_use_params(&label, &params, args)?;
         let context = &self.param_context;
         let unapplied = context.type_member(
             &self.shape(subject)?,
             field,
             &[],
-            mojito_types::param_expr::MetaTy::value(Ty::generator(params.to_vec(), result.clone())),
+            MetaTy::value(self.held_type(generator)?),
         );
         self.bind_generator(&unapplied, &arguments)
     }
 
-    /// The constant generator over `params` whose body is `body`,
-    /// upstream's `#kgen.gen`.
-    fn generator_constant(
-        &self,
-        params: Vec<ParamDecl>,
-        body: ParamExpr,
-    ) -> Result<ParamExpr, TypeError> {
+    /// The constant generator over the parameters the generator type `list`
+    /// declares whose body is `body`, upstream's `#kgen.gen`.
+    fn generator_constant(&self, list: AstType, body: ParamExpr) -> Result<ParamExpr, TypeError> {
+        let params = held(self.seam.declared(list))?;
         self.param_context
             .constant(CtValue::Generator(Box::new(
                 mojito_types::ct::GeneratorValue { params, body },
@@ -1293,11 +1300,10 @@ impl Checker<'_> {
         arguments: &[Option<TyArg>],
     ) -> Result<ParamExpr, TypeError> {
         let context = &self.param_context;
-        let params = generator
-            .meta()
-            .as_value()
-            .and_then(|ty| ty.generator_params().map(<[ParamDecl]>::to_vec))
-            .unwrap_or_default();
+        let list = (generator.meta().as_value())
+            .and_then(|ty| self.asked(ty).dyn_cast::<GeneratorType>(self.ctx));
+        let params = (list.as_deref()).map(|list| DeclaredParams::new(self.ctx, list));
+        let params = params.as_ref().map_or(&[][..], DeclaredParams::params);
         let arguments = arguments
             .iter()
             .enumerate()
@@ -1305,15 +1311,14 @@ impl Checker<'_> {
                 argument
                     .as_ref()
                     .map(|argument| match params.get(index) {
-                        Some(decl) => context.argument_expr(decl, argument),
-                        None => Err(mojito_types::param_expr::ParamError::TypeMismatch {
+                        Some(param) => self.argument_expr(param, argument),
+                        None => Err(param_error(ParamError::TypeMismatch {
                             operation: "parameter binding".to_string(),
                             expected: format!("{} argument(s)", params.len()),
                             found: arguments.len().to_string(),
-                        }),
+                        })),
                     })
                     .transpose()
-                    .map_err(param_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
         context
@@ -1323,24 +1328,23 @@ impl Checker<'_> {
 
     /// Check a parameterized member's own `where` clauses at an
     /// application: the struct's arguments bound to its declarations, and
-    /// the member's to the member's own (`member_decls`), which its clauses
+    /// the member's to the member's own (`member_params`), which its clauses
     /// are bound to. A clause over arguments still symbolic is checked per
     /// instance.
     pub(super) fn validate_member_availability<'a>(
         &self,
         label: &str,
         availability: &[GenericConstraint],
-        struct_decls: &[ParamDecl],
-        struct_arguments: &'a [TyArg],
-        member_decls: &[ParamDecl],
+        (struct_params, struct_arguments): (&DeclaredParams<'_>, &'a [TyArg]),
+        member_params: &DeclaredParams<'_>,
         member_arguments: impl IntoIterator<Item = (&'a str, &'a TyArg)>,
     ) -> Result<(), TypeError> {
         if availability.is_empty() {
             return Ok(());
         }
-        let mut environment = ConstraintEnvironment::declared(struct_decls, struct_arguments);
+        let mut environment = ConstraintEnvironment::declared(struct_params, struct_arguments);
         for (name, argument) in member_arguments {
-            environment.bind_named(&[member_decls], name, argument);
+            environment.bind_named(self.ctx, member_params, name, argument);
         }
         if environment
             .arguments()
@@ -2028,17 +2032,20 @@ impl Checker<'_> {
         scopes.types.push(types);
     }
 
-    /// The list a type pack `decl` binds when its argument forwards a pack
+    /// The list a type pack `param` binds when its argument forwards a pack
     /// whole (`Len[*Ts]`): the forwarding declaration's own pack, or a list
     /// computed from packs (`*Ts.reverse()`). `None` for any other binding.
     pub(super) fn forwarded_type_pack(
         &self,
-        decl: &ParamDecl,
+        param: &DeclaredParam<'_>,
         argument: &TyArg,
     ) -> Option<ParamExpr> {
-        let (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(ty)) = (decl, argument) else {
+        let TyArg::Ty(ty) = argument else {
             return None;
         };
+        if !param.is_type_pack() {
+            return None;
+        }
         let ty = self.asked(ty);
         if let Some(list) = ty.list_spread(self.ctx) {
             return self.seam.param(list).ok();
@@ -2131,15 +2138,13 @@ impl Checker<'_> {
     /// per-instantiation clone, else the template's own symbolic binder
     /// ([`Self::self_param_expr`]).
     pub(super) fn self_param_value(&self, name: &str) -> Option<TyArg> {
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
         if let Some(arguments) = self.self_view_arguments()
-            && arguments.len() >= self.self_params.len()
-            && let Some(index) = self
-                .self_params
-                .decls()
-                .iter()
-                .position(|d| d.name() == name && matches!(d, ParamDecl::Value { .. }))
-            && let Some(bound) =
-                ParamDecl::source_argument(self.self_params.decls(), &arguments, index)
+            && arguments.len() >= params.params().len()
+            && let Some(index) = (params.params().iter())
+                .position(|param| param.pog.name == name && param.is_value())
+            && let Some(bound) = params.source_argument(self.ctx, &arguments, index)
             && (bound.as_value().is_some() || bound.type_list_elements().is_some())
         {
             return Some(bound.clone());
@@ -2150,50 +2155,33 @@ impl Checker<'_> {
     /// The template's own binder `Self.<name>` reads: a value binder's
     /// reference, or a type binder's shape.
     pub(super) fn self_param_expr(&self, name: &str) -> Option<ParamExpr> {
-        let type_shape = |decl| {
-            let ty = self.type_parameter(decl).ok()??;
-            self.shape(ty).ok()
+        let read = |param: &DeclaredParam<'_>| match self.type_parameter(param) {
+            Some(ty) => self.shape(ty).ok(),
+            None => self.param_read(param).ok(),
         };
-        self.self_params
-            .decls()
-            .iter()
-            .find_map(|decl| match decl {
-                // `Self.values` names the struct's value pack unstarred too.
-                ParamDecl::Value {
-                    name: n, variadic, ..
-                } if n == name || (*variadic && n.trim_start_matches('*') == name) => {
-                    // A pack's elements are its list binder's.
-                    match ParamDecl::pack_list(self.self_params.decls(), decl) {
-                        Some(list @ ParamDecl::Value { .. }) => Some(value_parameter_expr(list)),
-                        Some(list @ ParamDecl::Type { .. }) => type_shape(list),
-                        Some(ParamDecl::Origin { .. }) => None,
-                        None => Some(value_parameter_expr(decl)),
-                    }
-                }
-                // `Self.Ts` names the struct's pack by its unstarred spelling.
-                ParamDecl::Type {
-                    name: n, variadic, ..
-                } if n == name || (*variadic && n.trim_start_matches('*') == name) => {
-                    type_shape(decl)
-                }
-                _ => None,
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        (params.params().iter())
+            // `Self.values` names the struct's value pack unstarred too, and
+            // `Self.Ts` its type pack.
+            .filter(|param| {
+                !param.is_origin()
+                    && (param.pog.name == name || param.is_variadic() && param.keyword() == name)
             })
+            // A pack's elements are its list binder's.
+            .find_map(|param| read(params.list_of(self.ctx, param).unwrap_or(param)))
             // `Self.o` is the struct's origin binder, a value of its `Origin`
             // type as upstream's is; the argument view holds no origin.
-            .or_else(|| {
-                self.self_origin_value(name)
-                    .map(|(decl, _)| value_parameter_expr(decl))
-            })
+            .or_else(|| self.self_origin_value(name))
     }
 
-    /// The struct origin binder `Self.name` names, with the type of its
-    /// value ([`ParamDecl::origin_value_ty`]).
-    pub(super) fn self_origin_value(&self, name: &str) -> Option<(&ParamDecl, Ty)> {
-        self.enclosing_params
-            .decls()
-            .iter()
-            .filter(|decl| decl.is_origin() && decl.name() == name)
-            .find_map(|decl| decl.origin_value_ty().map(|ty| (decl, ty)))
+    /// The struct origin binder `Self.name` names, a value of its `Origin`
+    /// type ([`DeclaredParam::value_type`]).
+    pub(super) fn self_origin_value(&self, name: &str) -> Option<ParamExpr> {
+        let params = self.enclosing_params.generator(self.ctx);
+        (DeclaredParams::new(self.ctx, &params).params().iter())
+            .find(|param| param.is_origin() && param.pog.name == name)
+            .and_then(|param| self.param_read(param).ok())
     }
 
     /// The type value a name (with bracket arguments) denotes, `None` when
@@ -2253,12 +2241,12 @@ impl Checker<'_> {
     /// declared parameters, or — inside a value specialization's clone, whose
     /// body may still spell a baked value parameter bare — the template's.
     pub(super) fn is_enclosing_struct_param(&self, name: &str) -> bool {
-        let declares = |decls: &[ParamDecl]| {
-            decls
-                .iter()
-                .any(|decl| decl.name().trim_start_matches('*') == name)
+        let declares = |params: &TableParams| {
+            let params = params.generator(self.ctx);
+            (DeclaredParams::new(self.ctx, &params).arguments_params())
+                .any(|param| param.keyword() == name)
         };
-        if declares(self.self_params.decls()) {
+        if declares(&self.self_params) {
             return true;
         }
         let Some((struct_name, _)) = self
@@ -2270,7 +2258,7 @@ impl Checker<'_> {
         };
         mojito_symbol::symbol::specialization_template(struct_name)
             .and_then(|template| self.structs.get(template))
-            .is_some_and(|info| declares(&info.decls()))
+            .is_some_and(|info| declares(&info.params))
     }
 
     /// Upstream's rejection of `Self.<field>` in a compile-time position:
@@ -3960,7 +3948,7 @@ impl Checker<'_> {
         (!self
             .structs
             .get(applied.symbol.as_str())?
-            .registered_member(field))
+            .registered_member(self.ctx, field))
         .then(|| TypeError::NoTypeAttribute {
             type_name: self.spelled_type(subject),
             attribute: field.to_string(),
@@ -4885,8 +4873,10 @@ impl Checker<'_> {
         let (owner, arguments) = mojito_types::types::nominal_parts(base.meta().as_value()?)?;
         let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
         let info = self.structs.get(owner)?;
-        let (_, argument) = ParamDecl::aligned_pairs(info.params.decls(), &arguments)
-            .find(|(decl, _)| decl.name() == field)?;
+        let params = info.params.generator(self.ctx);
+        let (_, argument) = (DeclaredParams::new(self.ctx, &params).aligned(&arguments))
+            .into_iter()
+            .find(|(param, _)| param.pog.name == field)?;
         match argument {
             TyArg::Val(_) => argument.value_expr(),
             TyArg::Ty(ty) => Some(self.param_context.type_shape(ty.clone())),
@@ -4961,7 +4951,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(base) = &object.kind
             && let Some(member) = info.associated.get(field)
             && member.as_type().is_some()
-            && matches!(self.unbound_generator(base), Ok(Some(_)))
+            && self.unbound_generator(base).is_some()
             && let Err(error) = self
                 .value_argument(member)
                 .and_then(|member| self.reject_unbound_dependence(base, field, &member))
@@ -5097,10 +5087,10 @@ impl Checker<'_> {
     ) -> Option<AstType> {
         let member = (info.associated_value_types.get(field)).map(TableType::handle);
         let declared = member.or_else(|| {
-            info.params.decls().iter().find_map(|decl| match decl {
-                ParamDecl::Value { name, ty, .. } if name == field => self.type_handle(ty).ok(),
-                _ => None,
-            })
+            let params = info.params.generator(self.ctx);
+            (DeclaredParams::new(self.ctx, &params).params().iter())
+                .find(|param| param.is_value() && param.pog.name == field)
+                .map(|param| AstType(param.input))
         })?;
         Some(self.substitute_at(declared, info, arguments))
     }
@@ -5192,11 +5182,13 @@ impl Checker<'_> {
         arguments: &[TyArg],
         field: &str,
     ) -> Option<ParamExpr> {
-        let decls = info.decls();
-        let index = decls
-            .iter()
-            .position(|decl| matches!(decl, ParamDecl::Type { .. }) && decl.name() == field)?;
-        match ParamDecl::source_argument(&decls, &info.view_arguments(arguments), index)? {
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let (view, arguments) = (params.argument_view(), params.view(arguments));
+        let index = (view.params().iter()).position(|param| {
+            matches!(param.decl, DeclExtra::Type { .. }) && param.pog.name == field
+        })?;
+        match view.source_argument(self.ctx, &arguments, index)? {
             TyArg::Ty(ty) => Some(self.param_context.type_shape(ty.clone())),
             _ => None,
         }
@@ -5212,19 +5204,20 @@ impl Checker<'_> {
         arguments: &[TyArg],
         field: &str,
     ) -> Option<Result<mojito_types::ct::GeneratorValue, TypeError>> {
-        let (decls, body) = info.parameterized_associated.get(field)?.generator_view();
+        let (list, body) = info.parameterized_associated.get(field)?.generator_view();
         Some((|| {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
-            self.bind_declared(&mut outer, &info.decls(), &info.view_arguments(arguments))?;
+            let params = info.params.generator(self.ctx);
+            let params = DeclaredParams::new(self.ctx, &params);
+            self.bind_declared(&mut outer, &params.argument_view(), &params.view(arguments))?;
             let context = &self.param_context;
             let body = context
                 .replace(&body, &outer)
                 .and_then(|replaced| context.fold(&replaced))
-                .map(|folded| context.bind_declared_origins(folded, info.params.decls(), arguments))
                 .map_err(param_error)?;
             Ok(mojito_types::ct::GeneratorValue {
-                params: decls.to_vec(),
-                body,
+                params: held(self.seam.declared(list.handle()))?,
+                body: self.bind_declared_origins(body, &params, arguments),
             })
         })())
     }
@@ -5306,15 +5299,17 @@ impl Checker<'_> {
             .filter(|pack| pack.as_decl_ref().is_some())
     }
 
-    /// A condition of the declaration owning `decls` (a struct header's
-    /// conditional conformance or `where` clause), compiled with `decls`'
+    /// A condition of the declaration owning `params` (a struct header's
+    /// conditional conformance or `where` clause), compiled with `params`'
     /// binders open ([`Self::in_param_scope`]): a bare
-    /// `Ts.all_conforms_to[Trait]()` is read against `decls`' packs.
+    /// `Ts.all_conforms_to[Trait]()` is read against `params`' packs.
     pub(super) fn compile_condition(
         &self,
-        decls: &[ParamDecl],
+        params: &TableParams,
         condition: &Expr,
     ) -> Result<GenericConstraint, TypeError> {
+        let params = params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
         let compiled = match &condition.kind {
             ExprKind::TupleLit(elements) => match elements.as_slice() {
                 [
@@ -5324,12 +5319,12 @@ impl Checker<'_> {
                         ..
                     },
                 ] => GenericConstraint::WithMessage(
-                    Box::new(self.compile_declaration_proposition(decls, inner)?),
+                    Box::new(self.compile_declaration_proposition(&params, inner)?),
                     message.clone(),
                 ),
                 _ => self.compile_where_clause(condition)?,
             },
-            _ => self.compile_declaration_proposition(decls, condition)?,
+            _ => self.compile_declaration_proposition(&params, condition)?,
         };
         Ok(compiled)
     }
@@ -5342,7 +5337,7 @@ impl Checker<'_> {
         params: &TableParams,
         clauses: &[Expr],
     ) -> Result<Vec<GenericConstraint>, TypeError> {
-        if params.is_empty() {
+        if params.is_empty(self.ctx) {
             return clauses
                 .iter()
                 .map(|condition| self.compile_where_clause(condition))
@@ -5678,7 +5673,7 @@ impl Checker<'_> {
                     }) => {
                         if let Some(kind) = mojito_types::types::trivial_predicate_name(name) {
                             mojito_types::types::PackPredicateRef::Trivial(kind)
-                        } else if matches!(self.predicate_alias(name), Some((decls, _)) if decls.len() == 1)
+                        } else if matches!(self.predicate_alias(name), Some((params, _)) if params.len(self.ctx) == 1)
                         {
                             mojito_types::types::PackPredicateRef::Alias(name.clone())
                         } else {
@@ -6015,50 +6010,34 @@ impl Checker<'_> {
         params: &TableParams,
         value: &Expr,
     ) -> Result<GenericConstraint, TypeError> {
-        let decls = params.decls();
-        for decl in decls {
+        let list = params.generator(self.ctx);
+        let list = DeclaredParams::new(self.ctx, &list);
+        for param in list.params() {
             let unsupported = |what: &str| {
                 TypeError::Unsupported(format!("{what} on a Bool-bodied comptime alias parameter"))
             };
-            match decl {
-                ParamDecl::Type {
-                    bounds,
-                    callable_bound,
-                    default,
-                    variadic,
-                    ..
-                } => {
-                    if *variadic {
-                        return Err(unsupported("a variadic pack"));
-                    }
-                    if callable_bound.is_some() {
-                        return Err(unsupported("a callable bound"));
-                    }
-                    if default.is_some() {
-                        return Err(unsupported("a default"));
-                    }
-                    if bounds.iter().any(|bound| bound != "AnyType") {
-                        return Err(TypeError::Unsupported(
-                            "a Bool-bodied comptime alias parameter takes no bound beyond \
-                             AnyType; spell the requirement in the body"
-                                .to_string(),
-                        ));
-                    }
-                }
-                ParamDecl::Value {
-                    default,
-                    callable_default,
-                    variadic,
-                    ..
-                } => {
-                    if *variadic {
-                        return Err(unsupported("a variadic pack"));
-                    }
-                    if default.is_some() || callable_default.is_some() {
-                        return Err(unsupported("a default"));
-                    }
-                }
-                ParamDecl::Origin { .. } => return Err(unsupported("an origin parameter")),
+            if param.is_origin() {
+                return Err(unsupported("an origin parameter"));
+            }
+            if param.is_variadic() {
+                return Err(unsupported("a variadic pack"));
+            }
+            if let DeclExtra::Type {
+                callable_bound: OptionalType::Some(_),
+                ..
+            } = param.decl
+            {
+                return Err(unsupported("a callable bound"));
+            }
+            if param.pog.default != PogDefault::Absent {
+                return Err(unsupported("a default"));
+            }
+            if (param.bounds(self.ctx).iter().flatten()).any(|bound| bound != "AnyType") {
+                return Err(TypeError::Unsupported(
+                    "a Bool-bodied comptime alias parameter takes no bound beyond AnyType; \
+                     spell the requirement in the body"
+                        .to_string(),
+                ));
             }
         }
         let constraint = self
@@ -6074,9 +6053,8 @@ impl Checker<'_> {
                 }
                 _ => error,
             })?;
-        let declared: HashSet<&ParamId> = decls
-            .iter()
-            .map(mojito_types::types::ParamDecl::id)
+        let declared = (list.params().iter())
+            .map(DeclaredParam::param_id)
             .collect();
         validate_predicate_params(&constraint, &declared)?;
         Ok(constraint)
@@ -6155,10 +6133,10 @@ impl Checker<'_> {
 
     /// The compiled Bool body of a registered predicate alias, or `None` when
     /// the name is unknown or names a type- or value-bodied alias.
-    pub(super) fn predicate_alias(&self, name: &str) -> Option<(&[ParamDecl], &GenericConstraint)> {
+    pub(super) fn predicate_alias(&self, name: &str) -> Option<(&TableParams, &GenericConstraint)> {
         let alias = self.comptime_aliases.get(name)?;
         match &alias.body {
-            AliasBody::Predicate(constraint) => Some((alias.params.decls(), constraint)),
+            AliasBody::Predicate(constraint) => Some((&alias.params, constraint)),
             AliasBody::Type(_)
             | AliasBody::Value(_)
             | AliasBody::Generator
@@ -6175,21 +6153,22 @@ impl Checker<'_> {
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<GenericConstraint, TypeError> {
-        let (decls, template) = self
+        let (params, template) = self
             .predicate_alias(name)
             .expect("guarded by predicate_alias");
-        if args.len() != decls.len() {
+        let params = params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if args.len() != params.params().len() {
             return Err(TypeError::Unsupported(format!(
                 "{name}[...] takes exactly {} argument(s)",
-                decls.len()
+                params.params().len()
             )));
         }
-        let (decls, template) = (decls.to_vec(), template.clone());
         let mut bindings = HashMap::new();
-        for (decl, argument) in decls.iter().zip(args) {
-            bindings.insert(decl.id().clone(), self.predicate_operand(argument)?.0);
+        for (param, argument) in params.params().iter().zip(args) {
+            bindings.insert(param.param_id(), self.predicate_operand(argument)?.0);
         }
-        self.substitute_predicate(&template, &bindings)
+        self.substitute_predicate(template, &bindings)
     }
 
     /// Substitute predicate-alias application bindings through the compiled
@@ -6437,11 +6416,11 @@ impl Checker<'_> {
     pub(super) fn validate_generic_constraints(
         &self,
         name: &str,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
     ) -> Result<(), TypeError> {
-        let environment = ConstraintEnvironment::declared(decls, arguments);
-        for constraint in decls.iter().flat_map(ParamDecl::constraints) {
+        let environment = ConstraintEnvironment::declared(params, arguments);
+        for constraint in &self.clauses(params)? {
             self.validate_constraint_in_environment(name, constraint, &environment)?;
         }
         Ok(())
@@ -6450,20 +6429,13 @@ impl Checker<'_> {
     /// What a declaration assumes inside its own body: the conjuncts of each
     /// of its `where` clauses that is still a proposition once its own
     /// parameters stand for themselves.
-    pub(super) fn declared_propositions(&self, decls: &[ParamDecl]) -> Vec<ParamExpr> {
-        let arguments = params_as_args(decls);
-        let environment = ConstraintEnvironment::declared(decls, &arguments);
-        decls
-            .iter()
-            .flat_map(ParamDecl::constraints)
-            .filter_map(
-                |constraint| match self.constraint_verdict(constraint, &environment) {
-                    Ok(ConstraintVerdict::Residual(proposition)) => Some(conjuncts(&proposition)),
-                    _ => None,
-                },
-            )
-            .flatten()
-            .collect()
+    pub(super) fn declared_propositions(
+        &self,
+        params: &DeclaredParams<'_>,
+    ) -> Result<Vec<ParamExpr>, TypeError> {
+        let arguments = self.own_arguments(params)?;
+        let environment = ConstraintEnvironment::declared(params, &arguments);
+        Ok(self.assumed_conjuncts(&self.clauses(params)?, &environment))
     }
 
     /// [`Self::declared_propositions`] for a method: its own compiled,
@@ -6472,17 +6444,28 @@ impl Checker<'_> {
     pub(super) fn method_propositions(
         &self,
         constraints: &[GenericConstraint],
-        method_decls: &[ParamDecl],
+        method_params: &DeclaredParams<'_>,
+    ) -> Result<Vec<ParamExpr>, TypeError> {
+        let struct_params = self.self_params.generator(self.ctx);
+        let struct_params = DeclaredParams::new(self.ctx, &struct_params);
+        let struct_arguments = self.own_arguments(&struct_params)?;
+        let method_arguments = self.own_arguments(method_params)?;
+        let mut environment = ConstraintEnvironment::declared(&struct_params, &struct_arguments);
+        environment.bind_declared(method_params, &method_arguments);
+        Ok(self.assumed_conjuncts(constraints, &environment))
+    }
+
+    /// The conjuncts of each of `constraints` that is still a proposition in
+    /// `environment`.
+    fn assumed_conjuncts(
+        &self,
+        constraints: &[GenericConstraint],
+        environment: &ConstraintEnvironment<'_>,
     ) -> Vec<ParamExpr> {
-        let struct_decls = self.self_params.decls();
-        let struct_arguments = params_as_args(struct_decls);
-        let method_arguments = params_as_args(method_decls);
-        let mut environment = ConstraintEnvironment::declared(struct_decls, &struct_arguments);
-        environment.bind_declared(method_decls, &method_arguments);
         constraints
             .iter()
             .filter_map(
-                |constraint| match self.constraint_verdict(constraint, &environment) {
+                |constraint| match self.constraint_verdict(constraint, environment) {
                     Ok(ConstraintVerdict::Residual(proposition)) => Some(conjuncts(&proposition)),
                     _ => None,
                 },
@@ -6664,11 +6647,10 @@ impl Checker<'_> {
             .iter()
             .flat_map(HashMap::values)
             .filter_map(|value| declared(value).map(|id| (id, TyArg::expr(value.clone()))));
-        let arguments: Vec<(ParamId, TyArg)> = self
-            .self_params
-            .decls()
-            .iter()
-            .map(|decl| (decl.id().clone(), decl.own_argument()))
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let arguments: Vec<(ParamId, TyArg)> = (params.params().iter())
+            .filter_map(|param| Some((param.param_id(), self.own_argument(param).ok()?)))
             .chain(types)
             .chain(values)
             .collect();
@@ -6811,7 +6793,7 @@ impl Checker<'_> {
 
     /// Validate a constraint on a declaration with no generic argument list,
     /// such as a non-generic `comptime` constant. Parameterized declarations
-    /// attach the same constraint to their final [`ParamDecl`] instead so it is
+    /// attach the same constraint to their final parameter instead so it is
     /// evaluated against each concrete application. A closed declaration has
     /// no later instantiation, so its verdict must be concrete.
     pub(super) fn validate_declaration_constraint(
@@ -7148,16 +7130,17 @@ impl Checker<'_> {
                 self.is_trivially(*kind, self.asked(ty))
             }
             mojito_types::types::PackPredicateRef::Alias(name) => {
-                let Some((decls, template)) = self.predicate_alias(name) else {
+                let Some((params, template)) = self.predicate_alias(name) else {
                     return false;
                 };
-                let [only] = decls else {
+                let params = params.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params);
+                let [only] = params.params() else {
                     return false;
                 };
                 let bindings =
-                    HashMap::from([(only.id().clone(), ConstraintOperand::Type(ty.clone()))]);
-                let template = template.clone();
-                self.substitute_predicate(&template, &bindings)
+                    HashMap::from([(only.param_id(), ConstraintOperand::Type(ty.clone()))]);
+                self.substitute_predicate(template, &bindings)
                     .is_ok_and(|constraint| {
                         self.eval_generic_constraint(&constraint, &ConstraintEnvironment::default())
                     })
@@ -7197,11 +7180,13 @@ impl Checker<'_> {
             .into_iter()
             .map(|(binder, ty)| (binder.id, ty))
             .collect();
-        for (index, decl) in self.self_params.decls().iter().enumerate() {
-            if !binders.iter().any(|(id, _)| id == decl.id())
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        for (index, param) in params.params().iter().enumerate() {
+            if !binders.iter().any(|(id, _)| param.has_id(id))
                 && let Ok(Some(ty)) = self.self_type_parameter(index)
             {
-                binders.push((decl.id().clone(), ty));
+                binders.push((param.param_id(), ty));
             }
         }
         binders
@@ -7215,7 +7200,16 @@ impl Checker<'_> {
 
     /// The enclosing struct's binder `Self.<name>` names.
     fn self_binder(&self, name: &str) -> ParamRef {
-        mojito_types::types::bind_reference(&ParamRef::unbound(name), &[self.self_params.decls()])
+        let mut binder = ParamRef::unbound(name);
+        let params = self.self_params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if let Some(param) = params.named(name.trim_start_matches('*')) {
+            // A type pack's name reads its list binder.
+            let list =
+                (params.list_of(self.ctx, param)).filter(|_| param.is_visible_type_pack(self.ctx));
+            binder.id = list.unwrap_or(param).param_id();
+        }
+        binder
     }
 
     /// The binder a bare name denotes in the open parameter scopes,
@@ -7263,33 +7257,33 @@ impl Checker<'_> {
     }
 
     /// One proposition of [`Self::compile_condition`]: its connectives
-    /// recursed into, and a pack conformance over a pack `decls` declares
+    /// recursed into, and a pack conformance over a pack `params` declares
     /// compiled against that pack's list binder.
     fn compile_declaration_proposition(
         &self,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         expr: &Expr,
     ) -> Result<GenericConstraint, TypeError> {
         Ok(match &expr.kind {
             ExprKind::Prefix(PrefixOp::Not, value) => GenericConstraint::Not(Box::new(
-                self.compile_declaration_proposition(decls, value)?,
+                self.compile_declaration_proposition(params, value)?,
             )),
             ExprKind::Infix(InfixOp::And, left, right) => GenericConstraint::And(
-                Box::new(self.compile_declaration_proposition(decls, left)?),
-                Box::new(self.compile_declaration_proposition(decls, right)?),
+                Box::new(self.compile_declaration_proposition(params, left)?),
+                Box::new(self.compile_declaration_proposition(params, right)?),
             ),
             ExprKind::Infix(InfixOp::Or, left, right) => GenericConstraint::Or(
-                Box::new(self.compile_declaration_proposition(decls, left)?),
-                Box::new(self.compile_declaration_proposition(decls, right)?),
+                Box::new(self.compile_declaration_proposition(params, left)?),
+                Box::new(self.compile_declaration_proposition(params, right)?),
             ),
             _ => match pack_conformance_atom(expr) {
                 Some((pack, trait_name))
-                    if let Some(list) = ParamDecl::type_pack_list(decls, pack) =>
+                    if let Some(list) = params.type_pack_list(self.ctx, pack) =>
                 {
                     self.check_trait_name(trait_name)?;
                     GenericConstraint::conforms(
                         ConstraintOperand::Values(Box::new(ConstraintOperand::Param(ParamRef {
-                            id: list.id().clone(),
+                            id: list.param_id(),
                             name: pack.into(),
                         }))),
                         trait_name,
@@ -7309,7 +7303,7 @@ impl Checker<'_> {
         value: &ParamExpr,
     ) -> Result<(), TypeError> {
         match &object.kind {
-            ExprKind::Identifier(name) if matches!(self.unbound_generator(name), Ok(Some(_))) => {
+            ExprKind::Identifier(name) if self.unbound_generator(name).is_some() => {
                 self.reject_unbound_dependence(name, field, &self.value_argument(value)?)
             }
             _ => Ok(()),
@@ -7430,9 +7424,7 @@ impl Checker<'_> {
             ExprKind::Identifier(name) if let Some(parameter) = self.lookup_tparam(name) => {
                 Some(parameter)
             }
-            ExprKind::Identifier(name)
-                if let Ok(Some(generator)) = self.unbound_generator(name) =>
-            {
+            ExprKind::Identifier(name) if let Some(generator) = self.unbound_generator(name) => {
                 Some(generator)
             }
             // An origin binder (`origin` of `comptime E[origin: Origin] =
@@ -7498,10 +7490,20 @@ impl Checker<'_> {
     ) -> Result<ParamExpr, TypeError> {
         let context = &self.param_context;
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
-        let decls = info.decls();
-        let view = info.view_arguments(arguments);
-        let declared = mojito_types::types::lone_pack_arguments(&decls, &view);
-        self.bind_declared(&mut bindings, &decls, declared.as_deref().unwrap_or(&view))?;
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let view = params.argument_view();
+        let mut held_arguments = params.view(arguments);
+        if view.is_sole_type_pack(self.ctx) {
+            let own: Vec<_> = view.params().iter().collect();
+            let spelled = held(self.seam.argument_nodes(&held_arguments))?;
+            if let Some(declared) =
+                mojito_dialect::kgen::declared_params::lone_pack_arguments(self.ctx, &own, &spelled)
+            {
+                held_arguments = held(self.seam.arguments(&declared))?.into();
+            }
+        }
+        self.bind_declared(&mut bindings, &view, &held_arguments)?;
         let value = value.clone();
         context
             .replace(&value, &bindings)
@@ -7509,7 +7511,7 @@ impl Checker<'_> {
             .and_then(|folded| {
                 context.answer_propositions(&folded, &mut |node| self.closed_proposition(node))
             })
-            .map(|folded| context.bind_declared_origins(folded, info.params.decls(), arguments))
+            .map(|folded| self.bind_declared_origins(folded, &params, arguments))
             .map_err(param_error)
     }
 
@@ -7574,14 +7576,15 @@ impl Checker<'_> {
         arguments: &[TyArg],
         field: &str,
     ) -> Option<Result<ParamExpr, TypeError>> {
-        let (decl, argument) =
-            ParamDecl::aligned_pairs(info.params.decls(), arguments).find(|(decl, _)| {
-                matches!(decl, ParamDecl::Value { .. } | ParamDecl::Origin { .. })
-                    && decl.name().trim_start_matches('*') == field
-            })?;
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        let (param, argument) = (params.aligned(arguments).into_iter()).find(|(param, _)| {
+            !matches!(param.decl, DeclExtra::Type { .. }) && param.keyword() == field
+        })?;
         if let TyArg::Origin(origin, ..) = argument {
-            let ty = decl.origin_argument_ty(origin)?;
-            let ty = self.substitute_at_instance(self.asked(&ty), info, arguments);
+            let key = self.seam.origin_key(origin).ok()?;
+            let ty = param.origin_argument_type(self.ctx, key)?;
+            let ty = self.substitute_at_instance(AstType(ty), info, arguments);
             let ty = self.held_type(ty).ok()?;
             return Some(Ok(self.param_context.origin(origin.clone(), ty)));
         }
@@ -7589,7 +7592,7 @@ impl Checker<'_> {
             return None;
         }
         let value = if argument.is_unsolved() {
-            self.deferred_mutability_value(info.params.decls(), arguments, decl)
+            self.deferred_mutability_value(&params, arguments, param)
                 .map_or_else(|| argument.clone(), TyArg::expr)
         } else {
             argument.clone()
@@ -7597,11 +7600,12 @@ impl Checker<'_> {
         let context = &self.param_context;
         // A function symbol holds no signature: it is a value of the
         // parameter's declared callable type.
-        if let (Some(symbol @ CtValue::FuncSymbol(_)), ParamDecl::Value { ty, .. }) =
-            (value.as_value(), decl)
-            && !mojito_types::types::is_symbolic(ty)
+        if let Some(symbol @ CtValue::FuncSymbol(_)) = value.as_value()
+            && param.is_value()
+            && let Ok(ty) = self.declared_type(param)
+            && !mojito_types::types::is_symbolic(&ty)
         {
-            return Some(context.constant_as(symbol.clone(), ty).map_err(param_error));
+            return Some((context.constant_as(symbol.clone(), &ty)).map_err(param_error));
         }
         Some(
             argument_binding(&value)
@@ -7618,42 +7622,37 @@ impl Checker<'_> {
         let applied = self.nominal_struct(subject)?;
         let arguments = self.held_arguments(&applied.args).ok()?;
         let info = self.structs.get(applied.symbol.as_str())?;
-        ParamDecl::aligned_pairs(info.params.decls(), &arguments).find_map(|(decl, argument)| {
-            match argument {
-                TyArg::Origin(origin, ..) if decl.name() == field => {
+        let params = info.params.generator(self.ctx);
+        (DeclaredParams::new(self.ctx, &params).aligned(&arguments))
+            .into_iter()
+            .find_map(|(param, argument)| match argument {
+                TyArg::Origin(origin, ..) if param.pog.name == field => {
                     self.seam.origin_key(origin).ok()
                 }
                 _ => None,
-            }
-        })
+            })
     }
 
-    /// Bind each of `decls` to its argument in `arguments` by binder id: a
+    /// Bind each of `params` to its argument in `arguments` by binder id: a
     /// type binder to its type, a value binder or a type pack to its value.
     pub(super) fn bind_declared(
         &self,
         bindings: &mut mojito_types::param_expr::ParamBindings,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
     ) -> Result<(), TypeError> {
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            if let Some(list) = self.forwarded_type_pack(decl, argument) {
-                bindings.bind(decl.id().clone(), list);
+        for (param, argument) in params.aligned(arguments) {
+            let id = param.param_id();
+            if let Some(list) = self.forwarded_type_pack(param, argument) {
+                bindings.bind(id.clone(), list);
             }
-            match (decl, argument) {
-                (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
-                    bindings.bind_type(id.clone(), ty.clone());
+            match (param.decl, argument) {
+                (DeclExtra::Type { .. }, TyArg::Ty(ty)) => bindings.bind_type(id, ty.clone()),
+                (DeclExtra::Value { .. } | DeclExtra::Type { .. }, TyArg::Val(_)) => {
+                    bindings.bind(id, argument_binding(argument).map_err(param_error)?);
                 }
-                (ParamDecl::Value { id, .. } | ParamDecl::Type { id, .. }, TyArg::Val(_)) => {
-                    bindings.bind(id.clone(), argument_binding(argument).map_err(param_error)?);
-                }
-                (ParamDecl::Origin { id, .. }, TyArg::Origin(..)) => {
-                    bindings.bind(
-                        id.clone(),
-                        self.param_context
-                            .argument_expr(decl, argument)
-                            .map_err(param_error)?,
-                    );
+                (DeclExtra::Origin { .. }, TyArg::Origin(..)) => {
+                    bindings.bind(id, self.argument_expr(param, argument)?);
                 }
                 _ => {}
             }
@@ -7696,12 +7695,9 @@ impl Checker<'_> {
         let (name, mut arguments) = self
             .struct_application(ty)
             .filter(|(name, _)| *name == LangItem::TypeList.linked())?;
-        let slot = self
-            .structs
-            .get(&name)?
-            .decls()
-            .iter()
-            .position(|decl| decl.name() == parameter)?;
+        let params = self.structs.get(&name)?.params.generator(self.ctx);
+        let slot = (DeclaredParams::new(self.ctx, &params).arguments_params())
+            .position(|param| param.pog.name == parameter)?;
         (slot < arguments.len()).then(|| arguments.swap_remove(slot))
     }
 
@@ -7869,7 +7865,9 @@ impl Checker<'_> {
 
     /// Whether a generator's body names no parameter but its own.
     fn generator_is_closed(&self, generator: &mojito_types::ct::GeneratorValue) -> bool {
-        let own: Vec<&ParamId> = generator.params.iter().map(ParamDecl::id).collect();
+        let own: Vec<_> = (generator.params.iter())
+            .map(|param| param.id().clone())
+            .collect();
         let opens = |held: AstType| match held.dyn_cast::<ParamType>(self.ctx).as_deref() {
             Some(ParamType(ParamTypeBody::Binder { binder, .. })) => {
                 !own.iter().any(|id| is_declared_by(binder, id))
@@ -7879,7 +7877,7 @@ impl Checker<'_> {
         let mut closed = true;
         generator.body.visit(&mut |node| {
             closed &= match node.kind() {
-                ParamKind::DeclRef(reference) => own.contains(&&reference.id),
+                ParamKind::DeclRef(reference) => own.contains(&reference.id),
                 ParamKind::IndexRef { .. }
                 | ParamKind::Hole { .. }
                 | ParamKind::Unsolved
@@ -8132,10 +8130,10 @@ pub(super) struct ConstraintEnvironment<'a> {
 }
 
 impl<'a> ConstraintEnvironment<'a> {
-    /// `decls` bound to `arguments`, position by position.
-    pub(super) fn declared(decls: &[ParamDecl], arguments: &'a [TyArg]) -> Self {
+    /// `params` bound to `arguments`, position by position.
+    pub(super) fn declared(params: &DeclaredParams<'_>, arguments: &'a [TyArg]) -> Self {
         let mut environment = Self::default();
-        environment.bind_declared(decls, arguments);
+        environment.bind_declared(params, arguments);
         environment
     }
 
@@ -8147,38 +8145,31 @@ impl<'a> ConstraintEnvironment<'a> {
         }
     }
 
-    pub(super) fn bind_declared(&mut self, decls: &[ParamDecl], arguments: &'a [TyArg]) {
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
-            if let ParamDecl::Origin { origin: slot, .. } = decl {
-                self.bind_origin(*slot, argument);
-            }
+    pub(super) fn bind_declared(&mut self, params: &DeclaredParams<'_>, arguments: &'a [TyArg]) {
+        for (param, argument) in params.aligned(arguments) {
+            self.bind_param(param, argument);
         }
-        self.bound.extend(
-            ParamDecl::aligned_pairs(decls, arguments)
-                .map(|(decl, argument)| (decl.id().clone(), argument)),
-        );
     }
 
-    pub(super) fn bind_named(&mut self, scopes: &[&[ParamDecl]], name: &str, argument: &'a TyArg) {
+    /// Bind each parameter of `params` that `name` names to `argument`, a type
+    /// pack's list for the pack, or else the name's unbound reference.
+    pub(super) fn bind_named(
+        &mut self,
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        name: &str,
+        argument: &'a TyArg,
+    ) {
         let spelling = name.trim_start_matches('*');
-        let declared: Vec<&ParamDecl> = scopes
-            .iter()
-            .flat_map(|decls| decls.iter())
-            .filter(|decl| !decl.is_type_pack() && decl.spelling() == spelling)
-            .collect();
-        for decl in &declared {
-            if let ParamDecl::Origin { origin: slot, .. } = decl {
-                self.bind_origin(*slot, argument);
-            }
-        }
-        if declared.is_empty() {
+        let mut declared = (params.params().iter())
+            .filter(|param| !param.is_visible_type_pack(ctx) && param.read_name() == spelling)
+            .peekable();
+        if declared.peek().is_none() {
             self.bound.insert(ParamRef::unbound(spelling).id, argument);
         }
-        self.bound.extend(
-            declared
-                .into_iter()
-                .map(|decl| (decl.id().clone(), argument)),
-        );
+        for param in declared {
+            self.bind_param(param, argument);
+        }
     }
 
     pub(super) fn get(&self, reference: &ParamRef) -> Option<&'a TyArg> {
@@ -8193,6 +8184,13 @@ impl<'a> ConstraintEnvironment<'a> {
                 Some((*slot, seam.origin_key(origin).ok()?))
             })
             .collect()
+    }
+
+    fn bind_param(&mut self, param: &DeclaredParam<'_>, argument: &'a TyArg) {
+        if let Some(slot) = origin_number(param) {
+            self.bind_origin(slot, argument);
+        }
+        self.bound.insert(param.param_id(), argument);
     }
 
     /// Bind the origin binder at `slot` to `argument`, which binds nothing
@@ -8318,7 +8316,7 @@ enum AnnotationFailure {
 /// substitution binds no pack.
 fn validate_predicate_params(
     constraint: &GenericConstraint,
-    declared: &HashSet<&ParamId>,
+    declared: &HashSet<ParamId>,
 ) -> Result<(), TypeError> {
     use GenericConstraint::{
         And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains, PackPredicate,
@@ -8474,31 +8472,21 @@ fn ct_truth(value: &CtValue) -> Option<bool> {
 /// `...` unbinds keeps its own, as [`Checker::partially_bound_generator`]
 /// binds a struct's.
 fn unbound_generator_params(
-    params: &[ParamDecl],
+    ctx: &Context,
+    params: &GeneratorType,
     unbound: &mojito_ast::call::UnboundSlots,
-) -> Vec<ParamDecl> {
-    params
-        .iter()
-        .zip(&unbound.open)
-        .map(|(param, open)| {
-            let mut param = param.clone();
-            if *open == Some(Unbound::Hole) {
-                match &mut param {
-                    ParamDecl::Type { default, .. } => *default = None,
-                    ParamDecl::Value {
-                        default,
-                        callable_default,
-                        ..
-                    } => {
-                        *default = None;
-                        *callable_default = None;
-                    }
-                    ParamDecl::Origin { .. } => {}
-                }
-            }
-            param
-        })
-        .collect()
+) -> AstType {
+    let mut open = ParamList::of(params);
+    for (at, slot) in unbound.open.iter().enumerate() {
+        if *slot == Some(Unbound::Hole)
+            && let Some(param) = DeclaredParams::new(ctx, params).params().get(at)
+        {
+            let mut param = Parameter::of(param);
+            param.pog.default = PogDefault::Absent;
+            open.redeclare(at, param);
+        }
+    }
+    AstType(open.finish(ctx))
 }
 
 /// The unbound slot `arg` spells (`_`, `...`, or a keyword one) and the

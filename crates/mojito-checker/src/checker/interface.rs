@@ -294,7 +294,7 @@ impl<'c> InstalledInterfaces<'c> {
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.params.is_empty() => Some(ty.ty()),
+            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.ty()),
             _ => None,
         }
     }
@@ -336,7 +336,11 @@ impl<'c> InstalledInterfaces<'c> {
                     .iter()
                     .find(|(struct_name, _)| struct_name == name)
             })
-            .map_or_default(|(_, info)| info.params.decls());
+            .map(|(_, info)| info.params.generator(self.ctx));
+        let struct_params = (struct_params.as_deref())
+            .map_or_default(|params| DeclaredParams::new(self.ctx, params));
+        let params = alias.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
         let defaulted_as_struct = |argument: &mojito_ast::ast::ParamArg| {
             let mojito_ast::ast::ParamArg::Named {
                 name: keyword,
@@ -352,10 +356,12 @@ impl<'c> InstalledInterfaces<'c> {
             else {
                 return false;
             };
-            let alias_default = value_default(alias.params.decls(), binder);
-            alias_default.is_some() && alias_default == value_default(struct_params, keyword)
+            let alias_default = value_default(&params, binder);
+            alias_default.is_some() && alias_default == value_default(&struct_params, keyword)
         };
-        let binders: Vec<&str> = alias.params.decls().iter().map(ParamDecl::name).collect();
+        let binders: Vec<&str> = (params.params().iter())
+            .map(|param| param.pog.name.as_str())
+            .collect();
         let args = args
             .iter()
             .filter(|argument| !defaulted_as_struct(argument))
@@ -377,25 +383,40 @@ impl<'c> InstalledInterfaces<'c> {
     /// The compile-time parameters the reached struct `name` declares, as
     /// its check resolved them, decoding its declaration's record on first
     /// use.
-    pub fn struct_parameters(&self, name: &str) -> Option<&[ParamDecl]> {
-        self.declaration(Table::Structs, name)?
+    pub fn struct_parameters(&self, name: &str) -> Option<Vec<mojito_types::types::ParamDecl>> {
+        let (_, info) = self
+            .declaration(Table::Structs, name)?
             .structs
             .iter()
-            .find(|(struct_name, _)| struct_name == name)
-            .map(|(_, info)| info.params.decls())
+            .find(|(struct_name, _)| struct_name == name)?;
+        Seam::new(self.ctx).declared(info.params.handle()).ok()
+    }
+
+    /// Whether the reached module alias `name` declares compile-time
+    /// parameters ([`Self::parametric_alias_parameters`]).
+    pub fn is_parametric_alias(&self, name: &str) -> bool {
+        (self.alias_params(name)).is_some_and(|params| !params.is_empty(self.ctx))
     }
 
     /// The compile-time parameters the reached module alias `name`
     /// declares, as its check resolved them (`comptime ImmPointer[T:
     /// AnyType, …] = …`); `None` for an alias without parameters. Decodes
     /// its declaration's record on first use.
-    pub fn parametric_alias_parameters(&self, name: &str) -> Option<&[ParamDecl]> {
+    pub fn parametric_alias_parameters(
+        &self,
+        name: &str,
+    ) -> Option<Vec<mojito_types::types::ParamDecl>> {
+        let params = (self.alias_params(name)).filter(|params| !params.is_empty(self.ctx))?;
+        Seam::new(self.ctx).declared(params.handle()).ok()
+    }
+
+    /// The parameter list of the reached module alias `name`.
+    fn alias_params(&self, name: &str) -> Option<&TableParams> {
         let aliases = &self.declaration(Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
-        let parameters = aliases[position].1.params.decls();
-        (!parameters.is_empty()).then_some(parameters)
+        Some(&aliases[position].1.params)
     }
 
     /// The reached part of the package, whose declarations answer a name
@@ -1204,7 +1225,7 @@ impl DeclarationInterface {
                 .iter()
                 .find(|(owner, _)| owner == name)
                 .map(|(_, row)| row);
-            if let Some(fact) = struct_projection_differs(info, row, declaration) {
+            if let Some(fact) = struct_projection_differs(ctx, info, row, declaration) {
                 return Err(format!(
                     "the lowered declaration of struct `{name}` says other than its check of \
                      its {fact}"
@@ -1297,7 +1318,7 @@ impl DeclarationInterface {
                 .iter_mut()
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
-            info.params = TableParams::new(ctx, declaration.param_decls.clone())?;
+            info.params = TableParams::new(ctx, &declaration.param_decls)?;
             info.fields.replace(table_fields(ctx, &declaration.fields)?);
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
@@ -1321,8 +1342,7 @@ impl DeclarationInterface {
                                 function.lowered_name
                             )
                         })?;
-                let sig =
-                    residue.sig(ctx, method, qualifier, info.params.decls().len(), function)?;
+                let sig = residue.sig(ctx, method, qualifier, info.params.len(ctx), function)?;
                 info.methods
                     .entry(method.to_string())
                     .or_default()
@@ -1486,6 +1506,7 @@ impl DeclarationInterface {
 /// The first fact of a struct's row (`info`, and its explicit-destruction
 /// `row`) its lowered `declaration` does not say byte for byte, or `None`.
 fn struct_projection_differs(
+    ctx: &Context,
     info: &StructInfo,
     row: Option<&mojito_dialect::declaration::ExplicitDestroyInfo>,
     declaration: &StructDeclaration,
@@ -1497,7 +1518,8 @@ fn struct_projection_differs(
     [
         (
             "parameters",
-            same_bytes(&info.params.decls(), &declaration.param_decls),
+            TableParams::new(ctx, &declaration.param_decls)
+                .is_ok_and(|declared| info.params == declared),
         ),
         (
             "fields",
@@ -1537,20 +1559,21 @@ fn struct_projection_differs(
 fn method_projection_differs(
     ctx: &Context,
     method: &str,
-    owner_decls: &[ParamDecl],
+    owner: &TableParams,
     sig: &MethodSig,
     declaration: &FunctionDeclaration,
 ) -> Option<&'static str> {
+    let owner_count = owner.len(ctx);
     [
         (
             "parameters",
-            own_decls(method, owner_decls.len(), declaration)
-                .is_some_and(|own| same_bytes(&sig.declared.decls(), &own))
+            own_params(ctx, method, owner_count, declaration).is_ok_and(|own| sig.declared == own)
                 && (!mojito_symbol::symbol::is_initializer_member(method)
                     || declaration
                         .param_decls
-                        .get(..owner_decls.len())
-                        .is_some_and(|prefix| same_bytes(&owner_decls, &prefix))),
+                        .get(..owner_count)
+                        .and_then(|prefix| TableParams::new(ctx, prefix).ok())
+                        .is_some_and(|prefix| *owner == prefix)),
         ),
         (
             "availability",
@@ -1714,7 +1737,7 @@ fn project_methods(
             };
             let declaration = &lowered.functions[function];
             if let Some(fact) =
-                method_projection_differs(ctx, method, info.params.decls(), sig, declaration)
+                method_projection_differs(ctx, method, &info.params, sig, declaration)
             {
                 return Err(format!(
                     "the lowered declaration of method `{lowered_name}` says other than its \
@@ -1754,7 +1777,7 @@ impl MethodResidue {
     }
 
     /// The signature of `method`, whose overload qualifier is `qualifier`,
-    /// on a struct of `owner_decls` parameters, whose lowered declaration is
+    /// on a struct of `owner_count` parameters, whose lowered declaration is
     /// `declaration`.
     ///
     /// # Errors
@@ -1765,17 +1788,12 @@ impl MethodResidue {
         ctx: &Context,
         method: &str,
         qualifier: Option<&str>,
-        owner_decls: usize,
+        owner_count: usize,
         declaration: &FunctionDeclaration,
     ) -> Result<MethodSig, String> {
         let ty = |ty: &Ty| TableType::new(ctx, ty.clone());
         Ok(MethodSig {
-            declared: TableParams::new(
-                ctx,
-                own_decls(method, owner_decls, declaration)
-                    .unwrap_or_default()
-                    .to_vec(),
-            )?,
+            declared: own_params(ctx, method, owner_count, declaration)?,
             availability: declaration.availability.clone(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
             arguments: declaration
@@ -1868,7 +1886,7 @@ impl ProjectedBinding {
         if !self.generic {
             return Ok(func);
         }
-        let declared = TableParams::new(ctx, declaration.param_decls.clone())?;
+        let declared = TableParams::new(ctx, &declaration.param_decls)?;
         Ok(AstType(declared.list(ctx).over(ctx, func.0)))
     }
 }
@@ -1902,17 +1920,26 @@ fn lowered_struct<'a>(
 }
 
 /// The parameters `method`'s lowered `declaration` declares itself: an
-/// initializer's declaration declares its struct's `owner_decls` first.
-fn own_decls<'a>(
+/// initializer's declaration declares its struct's `owner_count` first.
+///
+/// # Errors
+///
+/// Those of [`TableParams::new`].
+fn own_params(
+    ctx: &Context,
     method: &str,
-    owner_decls: usize,
-    declaration: &'a FunctionDeclaration,
-) -> Option<&'a [ParamDecl]> {
-    if mojito_symbol::symbol::is_initializer_member(method) {
-        declaration.param_decls.get(owner_decls..)
+    owner_count: usize,
+    declaration: &FunctionDeclaration,
+) -> Result<TableParams, String> {
+    let declared = if mojito_symbol::symbol::is_initializer_member(method) {
+        declaration
+            .param_decls
+            .get(owner_count..)
+            .unwrap_or_default()
     } else {
-        Some(&declaration.param_decls)
-    }
+        &declaration.param_decls
+    };
+    TableParams::new(ctx, declared)
 }
 
 /// The function declaration `name` among `lowered`'s.
@@ -2032,16 +2059,12 @@ fn refuse_unplaced(mut unplaced: Vec<String>) -> Result<(), String> {
     ))
 }
 
-/// The default of the value parameter `name` among `decls`.
-fn value_default<'d>(decls: &'d [ParamDecl], name: &str) -> Option<&'d ParamExpr> {
-    decls.iter().find_map(|decl| match decl {
-        ParamDecl::Value {
-            name: declared,
-            default,
-            ..
-        } if declared == name => default.as_ref(),
+/// The default of the value parameter `name` of `params`.
+fn value_default(params: &DeclaredParams<'_>, name: &str) -> Option<ParamKey> {
+    match params.named(name)?.pog.default {
+        PogDefault::Value(default) => Some(default),
         _ => None,
-    })
+    }
 }
 
 /// `argument` with a bare reference to one of `binders` respelled as the

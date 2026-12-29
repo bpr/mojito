@@ -43,7 +43,7 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::OwnerId;
 use mojito_types::param_expr::{ParamExpr, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{Ty, TyArg, TyKind};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::cell::RefCell;
@@ -58,21 +58,36 @@ pub struct NestedDefSite {
 }
 
 /// A `comptime for` index in scope: the binder the check recorded on the
-/// loop's iterable, and the loop variable's checked binding.
+/// loop's iterable, of its iterator's type, and the loop variable's checked
+/// binding.
 #[derive(Clone)]
 pub struct LoopIndex {
-    pub declaration: ParamDecl,
+    pub binder: ParamRef,
+    pub ty: AstType,
     pub binding: Option<OwnerId>,
 }
 
 impl LoopIndex {
     /// The index of a loop the check recorded `iteration` on, its variable
     /// checked as `binding`.
-    pub fn of(iteration: &ComptimeIteration, binding: Option<OwnerId>) -> Self {
+    pub fn of(ctx: &Context, iteration: &ComptimeIteration, binding: Option<OwnerId>) -> Self {
+        let seam = Seam::new(ctx);
+        let ty = iteration.initial.meta().as_value();
         Self {
-            declaration: iteration.index_declaration(),
+            binder: iteration.binder.clone(),
+            ty: ty.map_or_else(|| seam.asked(&Ty::int()), |ty| seam.asked(ty)),
             binding,
         }
+    }
+
+    /// The loops `indices`, outermost first, each a value parameter of a body
+    /// in them.
+    pub fn list(ctx: &Context, indices: &[Self]) -> ParamList {
+        let mut list = ParamList::new(ctx);
+        for index in indices {
+            list.declare(Parameter::of_value(&index.binder, index.ty.0));
+        }
+        list
     }
 }
 
@@ -150,7 +165,7 @@ impl CheckedTables {
     /// The index the `comptime for` statement `id` binds, as its body sees
     /// it; `None` for any other statement, or one the check recorded no
     /// iteration on.
-    pub fn comptime_loop_index(&self, id: CheckedStmtId) -> Option<LoopIndex> {
+    pub fn comptime_loop_index(&self, ctx: &Context, id: CheckedStmtId) -> Option<LoopIndex> {
         let node = self.statement(id)?;
         let CheckedStmtOp::ComptimeFor {
             iteration: Some(iteration),
@@ -159,7 +174,7 @@ impl CheckedTables {
         else {
             return None;
         };
-        Some(LoopIndex::of(iteration, node.binding))
+        Some(LoopIndex::of(ctx, iteration, node.binding))
     }
 
     /// Name the declaration at `id` as `lifted` says: its symbol, and its
@@ -498,7 +513,7 @@ impl CheckedProgram {
                 // `_Self` binder, as a struct's method is by its struct's
                 // parameters.
                 let trait_binder = TraitDeclaration::self_binder(&declaration.name);
-                let trait_binder = TableParams::new(ctx, vec![trait_binder])?;
+                let trait_binder = TableParams::new(ctx, &[trait_binder])?;
                 collector.declaration(
                     body,
                     defaults(&method.params),
@@ -594,14 +609,14 @@ impl BinderScope {
 
     /// These binders, then the indices of the `comptime for` loops
     /// entered, outermost first.
-    fn with_loops(&self, seam: &Seam<'_>, indices: &[LoopIndex]) -> Result<Self, String> {
-        let mut scope = self.with(&loop_list(seam, indices)?);
+    fn with_loops(&self, ctx: &Context, indices: &[LoopIndex]) -> Self {
+        let mut scope = self.with(&LoopIndex::list(ctx, indices));
         scope.loop_bindings.extend(
             indices
                 .iter()
-                .filter_map(|index| Some((index.binding?, index.declaration.binder()))),
+                .filter_map(|index| Some((index.binding?, index.binder.clone()))),
         );
-        Ok(scope)
+        scope
     }
 }
 
@@ -612,19 +627,6 @@ fn argument_list(ctx: &Context, list: Option<AstType>) -> ParamList {
             || ParamList::new(ctx),
             |list| ParamList::of(&list).filtered(ctx, DeclaredParam::is_argument),
         )
-}
-
-/// The indices of the loops `indices`, each a value parameter of the type of
-/// its iterator.
-fn loop_list(seam: &Seam<'_>, indices: &[LoopIndex]) -> Result<ParamList, String> {
-    let mut list = ParamList::new(seam.ctx());
-    for LoopIndex { declaration, .. } in indices {
-        if let ParamDecl::Value { ty, .. } = declaration {
-            let ty = seam.handle(ty)?;
-            list.declare(Parameter::of_value(&declaration.binder(), ty.0));
-        }
-    }
-    Ok(list)
 }
 
 /// The parameters `binders` declares, each as the argument that is itself.
@@ -803,7 +805,7 @@ impl Collector<'_> {
                 let loops = site
                     .loops
                     .iter()
-                    .filter_map(|id| tables.comptime_loop_index(*id))
+                    .filter_map(|id| tables.comptime_loop_index(self.seam.ctx(), *id))
                     .collect();
                 Some((def, loops, site.node))
             })
@@ -823,7 +825,7 @@ impl Collector<'_> {
             } else {
                 mojito_symbol::symbol::nested_lifted_name(parent, name)
             };
-            let in_scope = scope.with(&loop_list(self.seam, loops)?);
+            let in_scope = scope.with(&LoopIndex::list(self.seam.ctx(), loops));
             if let Some(statement) = tables.statement(*node) {
                 self.references.insert(
                     mojito_symbol::symbol::nested_check_name(statement.syntax_id),
@@ -869,7 +871,7 @@ impl Collector<'_> {
             self.found.push((*node, Lifted { symbol, uses }));
         }
         for ((def, loops, _), (body, applied)) in sites.into_iter().zip(bodies) {
-            let enclosing = scope.with_loops(self.seam, &loops)?;
+            let enclosing = scope.with_loops(self.seam.ctx(), &loops);
             let enclosing = match applied {
                 Some(applied) => enclosing.applying(applied),
                 None => enclosing,

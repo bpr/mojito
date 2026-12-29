@@ -2,6 +2,8 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{ElementIndex, Mutability, OriginParamId, OriginSeg, RefTy};
 use mojito_types::param_expr::ParamBindings;
@@ -678,16 +680,6 @@ fn bound_origins_are_replaced_as_the_checks_are() {
         vec![TyArg::Origin(binder.clone(), OriginKind::Origin)],
     )
     .into();
-    let decls = [ParamDecl::Origin {
-        id: ParamId::new("View", 0),
-        name: "_mlir_origin".to_string(),
-        origin: id,
-        mutability: OriginMutability::Fixed(false),
-        infer_only: false,
-        keyword_only: false,
-        lit: true,
-        mlir_origin: None,
-    }];
     let meta = MetaTy::value(view.clone());
     let origin = params.origin(binder, view.clone());
     let spelling = params.apply("View.__init__", &[], meta.clone());
@@ -704,13 +696,13 @@ fn bound_origins_are_replaced_as_the_checks_are() {
         Origin::Untracked { mutable: true },
         Origin::SelfParam,
     ] {
-        let arguments = [TyArg::Origin(bound.clone(), OriginKind::Origin)];
+        let origins = HashMap::from([(id.0, bound.clone())]);
         let mut built = ParameterEvaluator::new();
         built.set_origin_binding(id.0, import_origin(&ctx, &bound).expect("imports"));
         for (expr, key) in keyed(&ctx, exprs.clone()) {
             assert_one(
                 &ctx,
-                Ok(params.bind_declared_origins(expr.clone(), &decls, &arguments)),
+                Ok(params.bind_value_origins(expr.clone(), &origins)),
                 built.rebound_param(&ctx, key),
                 || format!("{expr} at {bound:?}"),
             );

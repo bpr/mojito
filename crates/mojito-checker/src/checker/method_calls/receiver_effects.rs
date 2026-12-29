@@ -29,8 +29,9 @@ impl Checker<'_> {
         let bindings = resolved.instantiation.as_deref().map_or_else(
             || Ok(SolvedTypes::default()),
             |arguments| {
-                let decls = ParamDecl::argument_view(resolved.param_decls.decls());
-                SolvedTypes::of_instance(&self.seam, &decls, &self.held_arguments(arguments)?)
+                let params = resolved.param_decls.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params).argument_view();
+                SolvedTypes::of_instance(&self.seam, &params, &self.held_arguments(arguments)?)
             },
         )?;
         if let Some(applied) = obj_ty.non_pointer_struct(self.ctx) {
@@ -355,10 +356,7 @@ impl Checker<'_> {
                 bindings.infer_mutabilities(self.ctx, &|_, origin| {
                     self.rooted_binder_mutability(origin)
                 });
-                (
-                    bindings,
-                    held(self.seam.applied(&applied.symbol, &info.self_arguments()))?,
-                )
+                (bindings, info.self_instance(self.ctx, &applied.symbol))
             }
             None => (OriginBindings::default(), obj_ty),
         };

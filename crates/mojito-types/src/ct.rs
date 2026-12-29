@@ -798,6 +798,26 @@ impl GeneratorValue {
 }
 
 impl CtValue {
+    /// The value a value pack's visible binder (`vs: ParameterList[T,
+    /// vs.values]`) always has: the zero-sized `ParameterList` whose type
+    /// carries the list.
+    pub fn parameter_list_value() -> Self {
+        Self::Struct {
+            name: SymbolRef::from(LangItem::ParameterList),
+            fields: Vec::new(),
+        }
+    }
+
+    /// The value a type pack's visible binder (`Ts: TypeList[Tr,
+    /// Ts.values]`) always has: the zero-sized `TypeList` whose type
+    /// carries the list.
+    pub fn type_list_value() -> Self {
+        Self::Struct {
+            name: SymbolRef::from(LangItem::TypeList),
+            fields: Vec::new(),
+        }
+    }
+
     /// Visit every function symbol this closed value holds: itself, or a
     /// leaf of an aggregate, a variant's payload, or frozen memory.
     pub fn visit_func_symbols_mut<E>(

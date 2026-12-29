@@ -491,7 +491,7 @@ impl Checker<'_> {
                         prepare_receiver: (!owned && self.memory_only(self.asked(ty)))
                             .then_some(OriginMutSlot::Known(false)),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
-                        prepare_param_decls: declared_call_list(&iter, &iter_arguments),
+                        prepare_param_decls: declared_call_list(self.ctx, &iter, &iter_arguments),
                         prepare_instantiated_args: self.argument_handles(&iter_arguments)?,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(
@@ -703,7 +703,7 @@ impl Checker<'_> {
             raises: self.optional_handle(next_error.as_ref())?,
             result_adapter: None,
             refined_bound: None,
-            param_decls: declared_call_list(next_sig, next_arguments),
+            param_decls: declared_call_list(self.ctx, next_sig, next_arguments),
             instantiated_args: self.argument_handles(next_arguments)?,
         };
         // The declared interior projection of the yielded reference. It is
@@ -747,7 +747,7 @@ impl Checker<'_> {
                     _ => None,
                 },
                 prepare_refined_bound: None,
-                prepare_param_decls: declared_call_list(iter_sig, iter_arguments),
+                prepare_param_decls: declared_call_list(self.ctx, iter_sig, iter_arguments),
                 prepare_instantiated_args: self.argument_handles(iter_arguments)?,
                 iterator_ty: self.type_handle(&it_ty)?,
                 next: Box::new(checked_next),
@@ -811,8 +811,10 @@ impl Checker<'_> {
         if !signature.has_self || !signature.arguments.is_empty() {
             return None;
         }
+        let struct_params = info.params.generator(self.ctx);
+        let struct_params = DeclaredParams::new(self.ctx, &struct_params);
         let receiver_subst =
-            SolvedTypes::of_instance(&self.seam, info.params.decls(), receiver_arguments).ok()?;
+            SolvedTypes::of_instance(&self.seam, &struct_params, receiver_arguments).ok()?;
         let at_receiver = |ty: &TableType| receiver_subst.rebound_type(self.ctx, ty.handle());
         let receiver_variadic = signature.variadic.as_ref().map(at_receiver);
         let receiver_kw_variadic = signature.kw_variadic.as_ref().map(at_receiver);
@@ -851,7 +853,7 @@ impl Checker<'_> {
         if !self.method_constraints_apply(
             signature,
             method_arguments,
-            info.params.decls(),
+            &struct_params,
             receiver_arguments,
         ) {
             return None;
@@ -859,7 +861,11 @@ impl Checker<'_> {
         // A receiver's value parameter is not a type substitution, so a lane
         // it keys (`Scalar[Self.dtype]` on a range) closes only under its
         // value environment, exactly as an ordinary call's result does.
-        let values = DependentValues::own(&info.decls(), &info.view_arguments(receiver_arguments));
+        let values = DependentValues::own(
+            self.ctx,
+            &struct_params.argument_view(),
+            &struct_params.view(receiver_arguments),
+        );
         let instantiate = |ty: &Ty| {
             rewritten(&self.seam, ty, |ty| {
                 let declared = self.substitute_at_instance(ty, info, receiver_arguments);
@@ -903,6 +909,7 @@ impl Checker<'_> {
                 None => Ty::error(),
             }),
             instantiated_args: super::generics::method_declared_arguments(
+                self.ctx,
                 signature,
                 method_arguments,
                 declared,
@@ -1038,7 +1045,7 @@ impl Checker<'_> {
                 Ok(self.resolve_assoc_ty(self.substitute_self(ret, subject)))
             })
         };
-        let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty()) else {
+        let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty(self.ctx)) else {
             return (declared(), Vec::new());
         };
         let Ok(instantiated) = self.instantiate_method_generics(
@@ -1061,6 +1068,7 @@ impl Checker<'_> {
             Ok(self.resolve_assoc_ty(self.close_method_values(result, &instantiated.values)))
         });
         let arguments = super::generics::method_declared_arguments(
+            self.ctx,
             iter,
             &instantiated.arguments,
             &instantiated.declared,
@@ -1271,9 +1279,13 @@ fn lies_within(ctx: &Context, place: OriginKey, source: OriginKey) -> bool {
 /// The declared compile-time parameter list an iterator-protocol call
 /// carries beside its solved `arguments`: `signature`'s, when the call
 /// solved it.
-fn declared_call_list(signature: &MethodSig, arguments: &[TyArg]) -> Option<AstType> {
+fn declared_call_list(
+    ctx: &Context,
+    signature: &MethodSig,
+    arguments: &[TyArg],
+) -> Option<AstType> {
     signature
         .declared
-        .recorded()
+        .recorded(ctx)
         .filter(|_| !arguments.is_empty())
 }

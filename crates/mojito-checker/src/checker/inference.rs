@@ -164,12 +164,12 @@ impl Checker<'_> {
             self.check_consuming(value, value_ty, "collection comprehension element")?;
             let result_ty = match kind {
                 mojito_ast::ast::CollectionKind::List => AstType::list_of(self.ctx, value_ty),
-                mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty)?,
+                mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
                     let key_ty = self.recorded_element_ty(key)?;
                     self.check_consuming(key, key_ty, "dictionary comprehension key")?;
-                    self.nominal_dict(key_ty, value_ty)?
+                    self.nominal_dict(key_ty, value_ty)
                 }
             };
             self.check_declared_application(result_ty)?;
@@ -945,7 +945,7 @@ impl Checker<'_> {
                 }
                 if dictionary {
                     let hole = AstType::infer(self.ctx);
-                    let instance = self.nominal_dict(hole, hole)?;
+                    let instance = self.nominal_dict(hole, hole);
                     let construction =
                         self.display_construction(expr, instance).ok_or_else(|| {
                             TypeError::InvariantViolation(format!(
@@ -965,7 +965,7 @@ impl Checker<'_> {
                     key_ty,
                     "a collection display element",
                 )?;
-                let instance = self.nominal_set(key_ty)?;
+                let instance = self.nominal_set(key_ty);
                 self.check_declared_application(instance)?;
                 let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
@@ -2040,13 +2040,19 @@ impl Checker<'_> {
             .iter()
             .find(|sig| is_literal(&sig.names, sig.variadic.is_some()))?;
         let arguments = self.seam.arguments(&applied.args).ok()?;
+        let struct_params = info.params.generator(self.ctx);
+        let struct_params = DeclaredParams::new(self.ctx, &struct_params);
+        let declared = sig.declared.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &declared);
+        let struct_view = struct_params.argument_view();
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
-            &info.decls(),
-            &info.view_arguments(&arguments),
+            self.ctx,
+            &struct_view,
+            &struct_params.view(&arguments),
         )
         .into_owned();
-        let mut environment = ConstraintEnvironment::declared(&sig.decls(), &[]);
-        environment.bind_declared(&info.decls(), &struct_arguments);
+        let mut environment = ConstraintEnvironment::declared(&declared.argument_view(), &[]);
+        environment.bind_declared(&struct_view, &struct_arguments);
         let available = sig.availability.iter().try_for_each(|constraint| {
             self.validate_constraint_in_environment(name, constraint, &environment)
         });
@@ -2109,7 +2115,7 @@ impl Checker<'_> {
     pub(super) fn refined_self_binding(
         &self,
         name: &str,
-        own: &[ParamDecl],
+        own: &DeclaredParams<'_>,
         refined: AstType,
         target: AstType,
     ) -> Option<BoundParameters> {
@@ -2120,7 +2126,7 @@ impl Checker<'_> {
         let bound = self
             .resolve_use_params(name, own, &[], &[refined], &[target])
             .ok()?;
-        let values = super::type_resolution::DependentValues::own(own, &bound.arguments);
+        let values = super::type_resolution::DependentValues::own(self.ctx, own, &bound.arguments);
         let constructed = self
             .resolve_dependent_ty(bound.subst.rebound_type(self.ctx, refined), &values)
             .ok()?;

@@ -292,8 +292,8 @@ impl ComptimeThunks {
                         self.bound_values
                             .push((owner, iteration.next_value.clone()));
                     }
-                    let index = LoopIndex::of(iteration, statement.binding);
-                    let inner = binders.with_loops(&[index]);
+                    let index = LoopIndex::of(ctx, iteration, statement.binding);
+                    let inner = binders.with_loops(&Seam::new(ctx), &[index])?;
                     self.enter_scope(&inner);
                     self.bind(ctx, (tables, cfg), body, &inner, live)?;
                 }

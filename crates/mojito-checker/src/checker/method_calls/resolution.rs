@@ -349,15 +349,17 @@ impl Checker<'_> {
                 attributes: bracket_attributes,
                 ..
             } = instantiated;
-            let instantiation = method_instantiation_arguments(sig, &method_arguments);
+            let instantiation = method_instantiation_arguments(self.ctx, sig, &method_arguments);
             let declared_instantiation =
-                method_declared_arguments(sig, &method_arguments, &declared_arguments);
+                method_declared_arguments(self.ctx, sig, &method_arguments, &declared_arguments);
+            let struct_params = info.params.generator(self.ctx);
+            let struct_params = DeclaredParams::new(self.ctx, &struct_params);
             if let Err(failure) = self.method_constraint_result(
                 sig,
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                info.params.decls(),
+                &struct_params,
                 targs,
             ) {
                 // A candidate the arguments would have
@@ -548,15 +550,15 @@ impl Checker<'_> {
                 attributes: bracket_attributes,
                 ..
             } = instantiated;
-            let instantiation = method_instantiation_arguments(&sig, &method_arguments);
+            let instantiation = method_instantiation_arguments(self.ctx, &sig, &method_arguments);
             let declared_instantiation =
-                method_declared_arguments(&sig, &method_arguments, &declared_arguments);
+                method_declared_arguments(self.ctx, &sig, &method_arguments, &declared_arguments);
             if let Err(failure) = self.method_constraint_result(
                 &sig,
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                &[],
+                &DeclaredParams::default(),
                 &[],
             ) {
                 if single_candidate
@@ -731,10 +733,8 @@ impl Checker<'_> {
         self.structs_declaring(method)
             .filter_map(|(struct_name, info)| Some((struct_name, info, info.methods.get(method)?)))
             .filter(|(struct_name, info, _)| {
-                let implementation = self.seam.applied(struct_name, &info.self_arguments());
-                implementation.is_ok_and(|implementation| {
-                    (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
-                })
+                let implementation = info.self_instance(self.ctx, struct_name);
+                (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
             })
             .flat_map(|(_, _, signatures)| signatures)
             .filter(|signature| signature.names.len() == requirement.names.len())

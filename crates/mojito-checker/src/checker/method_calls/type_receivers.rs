@@ -37,12 +37,7 @@ impl Checker<'_> {
         // the enclosing constructor frame at execution time.
         if let ExprKind::Identifier(name) = &object.kind
             && name == "Self"
-            && let Some(ty) = self
-                .self_params
-                .decls()
-                .iter()
-                .filter(|declaration| declaration.name() == method)
-                .find_map(|declaration| self.type_parameter(declaration).ok().flatten())
+            && let Some(ty) = self.self_type_parameter_named(method)
             && ty.is_type_parameter(self.ctx)
         {
             if !(param_args.is_empty() && args.is_empty() && kwargs.is_empty()) {
@@ -525,13 +520,15 @@ impl Checker<'_> {
                 ..
             } = instantiated;
             let declared_instantiation =
-                method_declared_arguments(sig, &method_arguments, &declared_arguments);
+                method_declared_arguments(self.ctx, sig, &method_arguments, &declared_arguments);
+            let struct_params = info.params.generator(self.ctx);
+            let struct_params = DeclaredParams::new(self.ctx, &struct_params);
             if let Err(failure) = self.method_constraint_result(
                 sig,
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                &info.decls(),
+                &struct_params.argument_view(),
                 &[],
             ) {
                 if single_candidate
@@ -561,7 +558,8 @@ impl Checker<'_> {
                     .error
                     .as_ref()
                     .map(|error| method_subst.rebound_type(self.ctx, error.handle()));
-                let instantiation = method_instantiation_arguments(sig, &method_arguments);
+                let instantiation =
+                    method_instantiation_arguments(self.ctx, sig, &method_arguments);
                 candidate_sigs.push(sig);
                 matches.push(MethodCallResolution {
                     conversion_score: scored.rank,
@@ -682,10 +680,11 @@ impl Checker<'_> {
             return Ok(arguments);
         }
         Err(TypeError::ParametricRuntimeClosure {
-            unbound: self
-                .structs
-                .get(owner)
-                .and_then(|info| mojito_types::types::ParamDecl::first_unbound(&info.decls())),
+            unbound: self.structs.get(owner).and_then(|info| {
+                let params = info.params.generator(self.ctx);
+                let params = DeclaredParams::new(self.ctx, &params).argument_view();
+                first_unbound(&self.seam, &params)
+            }),
         })
     }
 }

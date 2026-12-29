@@ -1,13 +1,14 @@
 //! A type and a parameter list as a declaration table holds them, the type as
-//! an annotation resolves to it too: the dialects' handle, beside the `Ty` or
-//! the `ParamDecl`s it was imported from.
+//! an annotation resolves to it too.
 //!
-//! Each keeps both until its last reader asks the handle. A reader still on the
-//! other half says so with [`TableType::ty`] or [`TableParams::decls`]; there is
-//! no `Deref` that would hide one.
+//! A list is the dialects' handle alone. A type is its handle beside the `Ty`
+//! it was imported from, until the last reader of that asks the handle: one
+//! still on it says so with [`TableType::ty`], and there is no `Deref` that
+//! would hide one.
 
 use std::cell::Ref;
 
+use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param_list::ParamList;
@@ -80,27 +81,23 @@ impl PartialEq for TableType {
 ///
 /// Upstream's list is part of the declaration's generator type. The handle is
 /// that generator over nothing, as `lit.struct` holds its own
-/// (`StructForm::params`). A list the check reads is built as one
-/// ([`ParamList`]), and its `ParamDecl`s are read back from it
-/// ([`super::Seam::params`]).
+/// (`StructForm::params`). A list is built as one ([`ParamList`]), and
+/// [`DeclaredParams`] reads its parameters.
 ///
-/// Two are equal when their `ParamDecl`s are, and it encodes as [`TableType`]
-/// does.
+/// Two are equal when they are one node. In a package's records it is its entry
+/// in the dialects' section, as [`AstType`] encodes.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct TableParams {
-    handle: AstType,
-    decls: Vec<ParamDecl>,
-}
+pub struct TableParams(AstType);
 
 impl TableParams {
-    /// `decls` with their handle in `ctx`.
+    /// The list of `decls` in `ctx`.
     ///
     /// # Errors
     ///
     /// A list no generator declares, one of a type no dialect has among them,
     /// naming its parameters.
-    pub fn new(ctx: &Context, decls: Vec<ParamDecl>) -> Result<Self, String> {
-        let handle = import_generator(ctx, &decls, NoneType::get(ctx).into()).map_err(|error| {
+    pub fn new(ctx: &Context, decls: &[ParamDecl]) -> Result<Self, String> {
+        let handle = import_generator(ctx, decls, NoneType::get(ctx).into()).map_err(|error| {
             let names: Vec<&str> = decls.iter().map(ParamDecl::name).collect();
             format!(
                 "no generator declares `[{}]`: {}",
@@ -108,39 +105,52 @@ impl TableParams {
                 error.disp(ctx)
             )
         })?;
-        Ok(Self {
-            handle: AstType(handle),
-            decls,
-        })
+        Ok(Self(AstType(handle)))
     }
 
     /// The list of no parameters.
     #[must_use]
     pub fn empty(ctx: &Context) -> Self {
-        Self::paired(AstType(ParamList::new(ctx).finish(ctx)), Vec::new())
+        Self::of(ctx, ParamList::new(ctx))
     }
 
-    /// `decls` with `handle`, the list they are ([`super::Seam::params`]).
-    pub(super) const fn paired(handle: AstType, decls: Vec<ParamDecl>) -> Self {
-        Self { handle, decls }
+    /// The built `list`.
+    #[must_use]
+    pub fn of(ctx: &Context, list: ParamList) -> Self {
+        Self(AstType(list.finish(ctx)))
+    }
+
+    /// The parameters the function type `callee` declares, over nothing; none
+    /// for one that is not generic.
+    #[must_use]
+    pub fn of_callee(ctx: &Context, callee: AstType) -> Self {
+        (callee.generic_func(ctx)).map_or_else(
+            || Self::empty(ctx),
+            |generic| Self(AstType(declared_binders(ctx, &generic))),
+        )
+    }
+
+    /// The parameters a checked fact records as `list` ([`Self::recorded`]).
+    #[must_use]
+    pub fn of_recorded(ctx: &Context, list: Option<AstType>) -> Self {
+        list.map_or_else(|| Self::empty(ctx), Self)
     }
 
     /// The list as the dialects hold it, a [`GeneratorType`].
     #[must_use]
     pub const fn handle(&self) -> AstType {
-        self.handle
+        self.0
     }
 
     /// The generator [`Self::handle`] is, whose parameters
-    /// [`DeclaredParams`]
-    /// reads.
+    /// [`DeclaredParams`] reads.
     ///
     /// # Panics
     ///
     /// Never: the handle is made a generator.
     #[must_use]
     pub fn generator<'c>(&self, ctx: &'c Context) -> Ref<'c, GeneratorType> {
-        self.handle
+        self.0
             .dyn_cast(ctx)
             .expect("a parameter list's handle is a generator")
     }
@@ -153,18 +163,18 @@ impl TableParams {
 
     /// The list as a checked fact records it, absent for no parameters.
     #[must_use]
-    pub fn recorded(&self) -> Option<AstType> {
-        (!self.is_empty()).then_some(self.handle)
+    pub fn recorded(&self, ctx: &Context) -> Option<AstType> {
+        (!self.is_empty(ctx)).then_some(self.0)
     }
 
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.decls.is_empty()
+    pub fn is_empty(&self, ctx: &Context) -> bool {
+        self.len(ctx) == 0
     }
 
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.decls.len()
+    pub fn len(&self, ctx: &Context) -> usize {
+        self.generator(ctx).decls.len()
     }
 
     /// Whether a call binds a parameter of the list by position
@@ -175,28 +185,24 @@ impl TableParams {
         (DeclaredParams::new(ctx, &params).params().iter()).any(DeclaredParam::is_argument)
     }
 
+    /// How many parameters of the list a call binds by position
+    /// ([`DeclaredParam::is_argument`]).
+    #[must_use]
+    pub fn argument_count(&self, ctx: &Context) -> usize {
+        let params = self.generator(ctx);
+        DeclaredParams::new(ctx, &params).arguments_params().count()
+    }
+
     /// Whether the list declares an origin, or a set of them.
     #[must_use]
     pub fn declares_origins(&self, ctx: &Context) -> bool {
         let params = self.generator(ctx);
         (DeclaredParams::new(ctx, &params).params().iter()).any(DeclaredParam::is_origin)
     }
-
-    /// The list as the check's rules over a `ParamDecl` read it.
-    #[must_use]
-    pub fn decls(&self) -> &[ParamDecl] {
-        &self.decls
-    }
-
-    /// The list as the check's rules over a `ParamDecl` read it, alone.
-    #[must_use]
-    pub fn into_decls(self) -> Vec<ParamDecl> {
-        self.decls
-    }
 }
 
 impl PartialEq for TableParams {
     fn eq(&self, other: &Self) -> bool {
-        self.decls == other.decls
+        self.0.0 == other.0.0
     }
 }

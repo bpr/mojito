@@ -607,29 +607,6 @@ pub struct ComptimeIteration {
     pub next_value: mojito_types::param_expr::ParamExpr,
 }
 
-impl ComptimeIteration {
-    /// The loop's index as a binder of its body's scope: a value binder of
-    /// the iterator's type.
-    pub fn index_declaration(&self) -> mojito_types::types::ParamDecl {
-        mojito_types::types::ParamDecl::Value {
-            id: self.binder.id.clone(),
-            name: self.binder.name.to_string(),
-            ty: self
-                .initial
-                .meta()
-                .as_value()
-                .cloned()
-                .unwrap_or_else(mojito_types::types::Ty::int),
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        }
-    }
-}
-
 /// What a `comptime for` iterates, as upstream's `kgen.param.for` steps an
 /// iterator.
 ///

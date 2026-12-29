@@ -204,7 +204,7 @@ impl Checker<'_> {
                     self.record_literal_materializations(argument, actual, element)?;
                     self.check_consuming(argument, actual, "Set construction element")?;
                 }
-                self.nominal_set(element)
+                Ok(self.nominal_set(element))
             }
             _ if name == LangItem::Dict.linked() => {
                 if !args.is_empty() {
@@ -941,13 +941,7 @@ impl Checker<'_> {
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name).map(TableType::handle))
-                .or_else(|| {
-                    self.self_params
-                        .decls()
-                        .iter()
-                        .filter(|declaration| declaration.name() == name)
-                        .find_map(|declaration| self.type_parameter(declaration).ok().flatten())
-                })
+                .or_else(|| self.self_type_parameter_named(name))
                 // A trait member's `Self` is its `_Self` binder.
                 .or_else(|| {
                     self.self_ty
@@ -1303,7 +1297,9 @@ impl Checker<'_> {
                 contract.target = function.symbol.to_string();
                 if !function.is_bare() {
                     contract.param_decls = match self.function_symbol_signature(&function.symbol) {
-                        Some(signature) => held(self.seam.callee_params(signature))?.recorded(),
+                        Some(signature) => {
+                            TableParams::of_callee(self.ctx, signature).recorded(self.ctx)
+                        }
                         None => None,
                     };
                     contract.instantiated_args.clone_from(&arguments);
@@ -1549,8 +1545,10 @@ impl Checker<'_> {
         // bound is substituted into the signature; then the ordinary
         // arguments bind, and infer the compile-time parameters left open.
         if ty.generic_func(self.ctx).is_some() {
-            let params = held(self.seam.callee_params(ty))?;
-            let explicit = self.explicit_type_args(name, params.decls(), param_args)?;
+            let params = TableParams::of_callee(self.ctx, ty);
+            let declared = params.generator(self.ctx);
+            let declared = DeclaredParams::new(self.ctx, &declared);
+            let explicit = self.explicit_type_args(name, &declared, param_args)?;
             return self.infer_generic_call(
                 span,
                 (name, signature),
@@ -1823,12 +1821,12 @@ impl Checker<'_> {
                 "generic call inference received non-generic callee '{name}'"
             )));
         };
-        let list = held(self.seam.callee_params(generic))?;
+        let list = TableParams::of_callee(self.ctx, generic);
         let (names, conventions) = (&callee.shape.names, &callee.conventions);
         let (collector_element, kw_variadic) = (callee.variadic(), callee.kw_variadic());
         let variadic_convention = callee.shape.variadic_convention();
         let patterns = callee.parameters();
-        let view = self.argument_params(&list)?;
+        let view = self.argument_params(&list);
         let default_solves = signature.map_or(&[][..], |signature| &signature.default_solves);
         let forwarded_element = self.forwarded_kwargs_element(name, kwargs)?;
         if forwarded_element.is_some() && kw_variadic.is_none() {
@@ -1944,7 +1942,9 @@ impl Checker<'_> {
             (&slots, names, &patterns, default_solves),
         )?;
         if spread_binding == Some(SpreadBinding::Concatenated) {
-            Self::reject_concatenation_into_bracket(name, view.decls(), &tyargs)?;
+            let view = view.generator(self.ctx);
+            let view = DeclaredParams::new(self.ctx, &view);
+            Self::reject_concatenation_into_bracket(name, &view, &tyargs)?;
         }
         let (use_params, params, variadic, ret) =
             self.bound_generic_callee(&callee, origins.as_ref(), &use_params, &list);
@@ -2067,7 +2067,7 @@ impl Checker<'_> {
                 )?,
                 variadic_convention,
             ),
-            (list.recorded(), &declared),
+            (list.recorded(self.ctx), &declared),
             (referent, return_ref.as_ref(), error),
         )?;
         let result = self.free_call_result(span, return_ref, referent)?;
@@ -2083,7 +2083,7 @@ impl Checker<'_> {
             overload_rank(
                 conversions,
                 variadic.is_some() || kw_variadic.is_some(),
-                view.len(),
+                view.len(self.ctx),
                 true,
             ) + self
                 .argument_binding(
@@ -2254,18 +2254,19 @@ impl Checker<'_> {
         params: &TableParams,
         declared: &[TyArg],
     ) -> Result<(), TypeError> {
-        // The clauses are a `Constraint`'s, which only a `ParamDecl` holds.
-        let binders = params.decls();
-        if declared.len() != binders.len()
-            || ParamDecl::mutability_binders(binders).all(|binder| binder.constraints().is_empty())
+        let params = params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        if declared.len() != params.params().len()
+            || (params.mutability_params()).all(|param| param.clauses().next().is_none())
         {
             return Ok(());
         }
-        let environment = ConstraintEnvironment::declared(binders, declared);
-        ParamDecl::mutability_binders(binders)
-            .flat_map(ParamDecl::constraints)
-            .try_for_each(|constraint| {
-                self.validate_constraint_in_environment(name, constraint, &environment)
+        let environment = ConstraintEnvironment::declared(&params, declared);
+        (params.mutability_params())
+            .flat_map(DeclaredParam::clauses)
+            .try_for_each(|clause| {
+                let constraint = held(self.seam.constraint(clause))?;
+                self.validate_constraint_in_environment(name, &constraint, &environment)
             })
     }
 
@@ -2456,7 +2457,8 @@ impl Checker<'_> {
         let compile_time = if open.is_empty() {
             Vec::new()
         } else {
-            self.bracket_origin_places(name, params.decls(), bracket.0)
+            let declared = params.generator(self.ctx);
+            self.bracket_origin_places(name, &DeclaredParams::new(self.ctx, &declared), bracket.0)
         };
         let solved = self.solve_call_lending(
             name,
@@ -2641,16 +2643,11 @@ impl Checker<'_> {
         // still open is the conversion's to bind, as the run-time view
         // conversion's target leaves it ([`Self::view_target`]).
         let typed = (!compile_time.is_empty())
-            .then(|| self.with_lent_origins(params, (open, origins.as_ref())))
-            .transpose()?;
+            .then(|| self.with_lent_origins(params, (open, origins.as_ref())));
+        let list = typed.as_ref().unwrap_or(params).generator(self.ctx);
+        let typed = DeclaredParams::new(self.ctx, &list);
         let mut bound = self
-            .resolve_explicit_use_params(
-                name,
-                typed.as_ref().unwrap_or(params).decls(),
-                bracket,
-                &substituted,
-                actuals,
-            )
+            .resolve_explicit_use_params(name, &typed, bracket, &substituted, actuals)
             .map_err(|failure| self.collector_element_failure(name, params, failure))?;
         bind_unbound_origin_attributes(
             self.ctx,
@@ -2671,7 +2668,7 @@ impl Checker<'_> {
             &[OriginParamId],
             Option<&super::origins::ConstructorOriginBindings>,
         ),
-    ) -> Result<TableParams, TypeError> {
+    ) -> TableParams {
         let unsolved = |id| {
             open.contains(&id)
                 && origins.is_none_or(|origins| !origins.bound.origins.contains_key(&id))
@@ -2695,7 +2692,7 @@ impl Checker<'_> {
             typed.input = ty.0;
             list.redeclare(at, typed);
         }
-        self.listed(list)
+        TableParams::of(self.ctx, list)
     }
 
     /// The type the default `default` of the parameter `name`, of type
@@ -2743,8 +2740,8 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let named = (params.list(self.ctx))
             .filtered(self.ctx, |param| names_parameter(self.ctx, pattern, param));
-        let binders = self.listed(named).ok()?;
-        if binders.is_empty() {
+        let binders = TableParams::of(self.ctx, named);
+        if binders.is_empty(self.ctx) {
             return None;
         }
         let pair = (pattern, found);

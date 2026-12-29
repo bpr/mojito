@@ -3546,7 +3546,7 @@ pub fn declared_pack_arguments<'a>(
     if let Some(visible) = visible
         && visible <= declared.len()
     {
-        declared.insert(visible, TyArg::value(ParamDecl::type_list_value()));
+        declared.insert(visible, TyArg::value(CtValue::type_list_value()));
     }
     declared.into()
 }
@@ -3588,7 +3588,7 @@ pub fn lone_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Option<V
     };
     let mut declared = vec![list];
     if decls.len() == 2 {
-        declared.push(TyArg::value(ParamDecl::type_list_value()));
+        declared.push(TyArg::value(CtValue::type_list_value()));
     }
     Some(declared)
 }
@@ -3719,11 +3719,10 @@ pub enum ParamDecl {
         /// The declared type. A pack (`*values: T`, `variadic`) is the
         /// visible binder `values: ParameterList[T, values.values]` beside
         /// the implicit infer-only `values.values: KGENParamList[T]`
-        /// ([`ParamDecl::push_value_pack`]), as upstream declares it;
+        /// ([`ParamDecl::is_pack_list`]), as upstream declares it;
         /// [`ParamDecl::value_element_ty`] reads the element each bound
         /// value has. A type pack's visible binder (`*Ts: Tr`) is one too,
-        /// `Ts: TypeList[Tr, Ts.values]` beside its list binder
-        /// ([`ParamDecl::push_type_pack`]).
+        /// `Ts: TypeList[Tr, Ts.values]` beside its list binder.
         ty: Ty,
         default: Option<ParamExpr>,
         /// A callable default is deliberately not a `CtValue`: captured
@@ -4294,44 +4293,6 @@ impl ParamDecl {
         }
     }
 
-    /// The first binder of `decls` a bare reference leaves unbound, with the
-    /// type it declares, as the pin's note on a parametric function used as
-    /// a runtime value names it (`parameter 'T' of type 'Intable'`). An
-    /// origin binder is none: the pin materializes a function whose only
-    /// unbound binders are origins as a runtime closure, though not one
-    /// leaving an origin's `mut=` binder unbound.
-    pub fn first_unbound(decls: &[Self]) -> Option<(String, String)> {
-        let decl = decls
-            .iter()
-            .find(|decl| !decl.is_origin() && !decl.is_pack_list())?;
-        let bounds_text = |bounds: &[String]| {
-            if bounds.is_empty() {
-                "AnyType".to_string()
-            } else {
-                bounds.join(" & ")
-            }
-        };
-        let declared = match decl {
-            Self::Type { bounds, .. } => bounds_text(bounds),
-            Self::Value { .. }
-                if let Some(Self::Type { bounds, .. }) = Self::pack_list(decls, decl) =>
-            {
-                bounds_text(bounds)
-            }
-            Self::Value { ty, .. } => decl.value_element_ty().unwrap_or(ty).to_string(),
-            Self::Origin {
-                mutability, lit, ..
-            } => mutability.binder_type(*lit),
-        };
-        let name = decl.name();
-        // An origin binder's implicit `$mut_o` is spelled as upstream's
-        // `Origin` declares it.
-        let name = mojito_ast::ast::ref_binder_display(name)
-            .or_else(|| mojito_ast::ast::auto_binder_owner(name, "mut").map(|_| "mut"))
-            .unwrap_or(name);
-        Some((name.to_string(), declared))
-    }
-
     /// Whether this is an origin binder ([`Self::Origin`]).
     pub const fn is_origin(&self) -> bool {
         matches!(self, Self::Origin { .. })
@@ -4438,53 +4399,11 @@ impl ParamDecl {
 
     /// The binders of `decls` an origin binder names as its mutability
     /// ([`Self::is_origin_mutability_binder`]), in declared order: values a
-    /// body reads and a checked instance holds at their positions
-    /// ([`Self::place_origins_with`]).
+    /// body reads and a checked instance holds at their positions.
     pub fn mutability_binders(decls: &[Self]) -> impl Iterator<Item = &Self> + '_ {
         decls
             .iter()
             .filter(move |decl| decl.is_origin_mutability_binder(decls))
-    }
-
-    /// The `mut=` binder among `decls` the origin binder `origin` declares
-    /// as its mutability (`m` in `o: Origin[mut=m]`).
-    pub fn governing_mutability_binder(
-        decls: &[Self],
-        origin: crate::origin::OriginParamId,
-    ) -> Option<&Self> {
-        let binder = decls.iter().find_map(|decl| match decl {
-            Self::Origin {
-                origin: id,
-                mutability: OriginMutability::Binder(binder),
-                ..
-            } if *id == origin => Some(binder),
-            _ => None,
-        })?;
-        Self::mutability_binders(decls).find(|decl| *decl.id() == binder.id)
-    }
-
-    /// The mutability the origin binder `origin` among `decls` declares:
-    /// its `mut=` binder's (`m` in `o: Origin[mut=m]`), or its fixed one
-    /// (`ImmOrigin`, `MutOrigin`). `None` for an origin set, an unbound
-    /// `mut=`, and an origin `decls` does not declare.
-    pub fn origin_mutability(
-        decls: &[Self],
-        origin: crate::origin::OriginParamId,
-    ) -> Option<crate::origin::Mutability> {
-        decls.iter().find_map(|decl| match decl {
-            Self::Origin {
-                origin: id,
-                mutability,
-                ..
-            } if *id == origin => match mutability {
-                OriginMutability::Fixed(mutable) => Some(crate::origin::Mutability::of(*mutable)),
-                OriginMutability::Binder(binder) if !binder.is_unbound() => {
-                    Some(crate::origin::Mutability::param(binder.clone()))
-                }
-                OriginMutability::Binder(_) | OriginMutability::Set => None,
-            },
-            _ => None,
-        })
     }
 
     /// The position among `decls` of the origin binder whose mutability the
@@ -4505,17 +4424,6 @@ impl ParamDecl {
         })
     }
 
-    /// The origin binder [`Self::governing_origin_position`] finds.
-    pub fn governing_origin(
-        decls: &[Self],
-        binder: &crate::param_expr::ParamId,
-    ) -> Option<crate::origin::OriginParamId> {
-        match decls.get(Self::governing_origin_position(decls, binder)?)? {
-            Self::Origin { origin, .. } => Some(*origin),
-            _ => None,
-        }
-    }
-
     /// [`Self::argument_binders`], owned.
     pub fn argument_decls(decls: &[Self]) -> Vec<Self> {
         Self::argument_binders(decls).cloned().collect()
@@ -4529,35 +4437,6 @@ impl ParamDecl {
         } else {
             std::borrow::Cow::Owned(Self::argument_decls(decls))
         }
-    }
-
-    /// The position in [`Self::argument_view`] of `decls[index]`, `None`
-    /// when it is no argument binder: where a list over the argument view
-    /// (a call's solved arguments) holds the declared binder's value.
-    pub fn argument_position(decls: &[Self], index: usize) -> Option<usize> {
-        decls.get(index)?.is_argument_binder(decls).then(|| {
-            decls[..index]
-                .iter()
-                .filter(|decl| decl.is_argument_binder(decls))
-                .count()
-        })
-    }
-
-    /// The solutions of [`Self::argument_view`] among `arguments`, a value
-    /// for every parameter `decls` declares: what a reader keyed by the
-    /// view (a nested body's generator scope, a function value's symbol)
-    /// binds. `arguments` as they stand when they bind no whole list.
-    pub fn argument_view_arguments<A: ApplicationArgument>(
-        decls: &[Self],
-        arguments: &[A],
-    ) -> Vec<A> {
-        if arguments.len() != decls.len() {
-            return arguments.to_vec();
-        }
-        Self::aligned_pairs(decls, arguments)
-            .filter(|(decl, _)| decl.is_argument_binder(decls))
-            .map(|(_, argument)| argument.clone())
-            .collect()
     }
 
     /// The arguments a call of a constructor declaring `decls` (its struct's
@@ -4579,59 +4458,6 @@ impl ParamDecl {
                 _ => TyArg::deferred(decl),
             }))
             .collect()
-    }
-
-    /// The instance of a struct declaring `decls` whose argument binders
-    /// ([`Self::argument_binders`]) take `view` and whose origin binders
-    /// take `origins`, each argument at its binder's declared position, as
-    /// upstream's `!kgen.struct` attributes hold one per parameter. An
-    /// origin binder `origins` leaves out is
-    /// [`Origin::Unbound`](crate::origin::Origin::Unbound), and each
-    /// origin's `mut=` binder holds the value `mutability` gives it from
-    /// its governed origin's placed argument. `view` followed
-    /// by `origins` when `view` is not one argument per argument binder (a
-    /// struct keyed on its lone pack, applied element by element).
-    pub fn place_origins_with(
-        decls: &[Self],
-        view: impl IntoIterator<Item = TyArg>,
-        origins: impl IntoIterator<Item = crate::origin::Origin>,
-        mutability: impl Fn(&Self, &crate::origin::Origin) -> TyArg,
-    ) -> Vec<TyArg> {
-        let view: Vec<TyArg> = view.into_iter().collect();
-        let mut origins = origins.into_iter();
-        if view.len() != Self::argument_binders(decls).count() {
-            return view.into_iter().chain(origins.map(TyArg::origin)).collect();
-        }
-        let mut view = view.into_iter();
-        let mut placed: Vec<TyArg> = decls
-            .iter()
-            .map(|decl| {
-                if decl.is_origin() {
-                    TyArg::origin_for(
-                        decl,
-                        origins.next().unwrap_or(crate::origin::Origin::Unbound),
-                    )
-                } else if decl.is_origin_mutability_binder(decls) {
-                    TyArg::unsolved(decl)
-                } else {
-                    view.next().unwrap_or_else(|| TyArg::deferred(decl))
-                }
-            })
-            .collect();
-        Self::place_raw_origins(decls, &mut placed);
-        for (index, decl) in decls.iter().enumerate() {
-            if !decl.is_origin_mutability_binder(decls) {
-                continue;
-            }
-            let governed = Self::governing_origin_position(decls, decl.id())
-                .and_then(|governing| match &placed[governing] {
-                    TyArg::Origin(origin, ..) => Some(origin.clone()),
-                    _ => None,
-                })
-                .unwrap_or(crate::origin::Origin::Unbound);
-            placed[index] = mutability(decl, &governed);
-        }
-        placed
     }
 
     /// Give each raw origin binder of `decls` ([`Self::is_raw_origin_binder`])
@@ -4656,16 +4482,6 @@ impl ParamDecl {
                 arguments[index] = TyArg::origin(origin.clone());
             }
         }
-    }
-
-    /// [`Self::place_origins_with`] under [`Self::static_mutability_slot`]:
-    /// what a phase below the checker, which knows no place's owner, writes.
-    pub fn place_origins(
-        decls: &[Self],
-        view: impl IntoIterator<Item = TyArg>,
-        origins: impl IntoIterator<Item = crate::origin::Origin>,
-    ) -> Vec<TyArg> {
-        Self::place_origins_with(decls, view, origins, Self::static_mutability_slot)
     }
 
     /// The application of `decls`, a declaration's whole list, that binds
@@ -4698,17 +4514,6 @@ impl ParamDecl {
             .collect();
         Self::place_raw_origins(decls, &mut arguments);
         arguments
-    }
-
-    /// The value an origin's `mut=` binder `decl` holds in an instance whose
-    /// origin argument is `origin`, where the origin alone decides it
-    /// ([`crate::origin::Origin::static_mutability`]), and
-    /// the binder's own reference ([`TyArg::deferred`]) otherwise.
-    pub fn static_mutability_slot(decl: &Self, origin: &crate::origin::Origin) -> TyArg {
-        origin.static_mutability().map_or_else(
-            || TyArg::deferred(decl),
-            |mutable| TyArg::value(CtValue::Bool(mutable)),
-        )
     }
 
     /// The arguments an instance's `arguments` give the argument binders
@@ -4790,33 +4595,6 @@ impl ParamDecl {
             }))
     }
 
-    /// This declaration with each unbound reference of its `where` clauses
-    /// and its callable default bound in `scopes`
-    /// ([`GenericConstraint::bind`]).
-    #[must_use]
-    pub fn bind_references(&self, scopes: &[&[Self]]) -> Self {
-        let mut bound = self.clone();
-        match &mut bound {
-            Self::Type { constraints, .. } => bind_constraints(constraints, scopes),
-            Self::Value {
-                constraints,
-                callable_default,
-                ..
-            } => {
-                bind_constraints(constraints, scopes);
-                if let Some(default) = callable_default {
-                    *default = default.bind(scopes);
-                }
-            }
-            Self::Origin {
-                mutability: OriginMutability::Binder(binder),
-                ..
-            } => *binder = bind_reference(binder, scopes),
-            Self::Origin { .. } => {}
-        }
-        bound
-    }
-
     /// The `where` clauses this binder carries; an origin binder carries
     /// none.
     pub fn constraints(&self) -> &[GenericConstraint] {
@@ -4824,25 +4602,6 @@ impl ParamDecl {
             Self::Type { constraints, .. } | Self::Value { constraints, .. } => constraints,
             Self::Origin { .. } => &[],
         }
-    }
-
-    /// The constraints a trailing `where` clause of the declaration `decls`
-    /// declare attaches to: its last argument binder's
-    /// ([`Self::is_argument_binder`]). `None` when it declares none.
-    pub fn clause_constraints(decls: &mut [Self]) -> Option<&mut Vec<GenericConstraint>> {
-        let last = decls
-            .iter()
-            .rposition(|decl| decl.is_argument_binder(decls))?;
-        decls[last].constraints_mut()
-    }
-
-    /// The constraints a trailing `where` clause of the generator `decls`
-    /// attaches to, as upstream's clause is one of the generator's,
-    /// evaluated with its whole declared list bound: its last type or value
-    /// binder, an origin's `mut=` binder included. `None` when it declares
-    /// none.
-    pub fn generator_clause_constraints(decls: &mut [Self]) -> Option<&mut Vec<GenericConstraint>> {
-        decls.iter_mut().rev().find_map(Self::constraints_mut)
     }
 
     /// [`Self::constraints`], mutable; `None` for an origin binder.
@@ -4895,148 +4654,6 @@ impl ParamDecl {
         }
     }
 
-    /// The type of the value an origin binder takes when bound to
-    /// `argument` ([`Self::origin_value_ty`] at that origin): its
-    /// `_mlir_origin` the argument, and a `mut=` binder the mutability the
-    /// argument alone decides ([`crate::origin::Origin::static_mutability`]),
-    /// else the binder still. `None` for any other binder.
-    pub fn origin_argument_ty(&self, argument: &crate::origin::Origin) -> Option<Ty> {
-        let Self::Origin {
-            mutability, lit, ..
-        } = self
-        else {
-            return None;
-        };
-        let decided = match mutability {
-            OriginMutability::Binder(_) => argument.static_mutability(),
-            _ => None,
-        };
-        Some(match (mutability, *lit, decided) {
-            (OriginMutability::Set, _, _) => TyKind::LitOriginSet.into(),
-            (_, true, Some(known)) => TyKind::LitOrigin(LitOriginMut::Known(known)).into(),
-            (OriginMutability::Fixed(fixed), false, _) => {
-                origin_struct_ty(TyArg::value(CtValue::Bool(*fixed)), argument.clone())
-            }
-            (_, false, Some(known)) => {
-                origin_struct_ty(TyArg::value(CtValue::Bool(known)), argument.clone())
-            }
-            (OriginMutability::Binder(_), false, None) => {
-                return self.origin_value_ty().map(|declared| {
-                    let mutable = declared
-                        .kind()
-                        .as_non_pointer_struct()
-                        .and_then(|(_, arguments)| arguments.first().cloned());
-                    match mutable {
-                        Some(mutable @ TyArg::Val(_)) => {
-                            origin_struct_ty(mutable, argument.clone())
-                        }
-                        _ => declared,
-                    }
-                });
-            }
-            (_, true, None) => return self.origin_value_ty(),
-        })
-    }
-
-    /// Declare the value pack `visible` (`*vs: T`, its declared type the
-    /// element `T`) after `decls` as upstream's `typeCheckVariadicParams`
-    /// declares it: an implicit infer-only `vs.values: KGENParamList[T]`
-    /// binder, inserted after the leading infer-only binders as
-    /// `addImplicitTypeParams(append=false)` inserts one, and the visible
-    /// `vs: ParameterList[T, vs.values]` at the end. Each binder after the
-    /// insertion point moves up a slot, as does every reference to one.
-    ///
-    /// Returns each moved binder's old identity with its new one.
-    pub fn push_value_pack(decls: &mut Vec<Self>, visible: Self) -> Vec<(ParamId, ParamId)> {
-        let end = decls.len();
-        Self::insert_value_pack(decls, end, visible)
-    }
-
-    /// [`Self::push_value_pack`] for a pack at source position `at` that
-    /// binders `decls` already declares follow (`*fs: def() thin -> None,
-    /// n: Int`, whose callable contract is lowered after `n` is declared).
-    pub fn insert_value_pack(
-        decls: &mut Vec<Self>,
-        at: usize,
-        visible: Self,
-    ) -> Vec<(ParamId, ParamId)> {
-        let Self::Value { ty: element, .. } = &visible else {
-            decls.insert(at, visible);
-            return Vec::new();
-        };
-        let element = element.clone();
-        insert_pack(decls, at, visible, |list, bindings| {
-            let element = bind_signature_slots(&element, bindings);
-            let list = list.with_value_type(TyKind::ParamList(element.clone()).into());
-            let reference =
-                ParamContext::shared().decl_ref(list.id().clone(), list.name(), list.binder_meta());
-            let ty = TyKind::Struct(
-                SymbolRef::from(LangItem::ParameterList),
-                vec![TyArg::Ty(element), TyArg::expr(reference)],
-            );
-            (list, ty.into())
-        })
-    }
-
-    /// Declare the type pack `list` (`*Ts: Tr`, classified as the type
-    /// binder whose values are the pack's types) after `decls` as upstream's
-    /// `typeCheckVariadicParams` declares it: `list` becomes the implicit
-    /// infer-only `Ts.values: KGENParamList[Tr]` binder, inserted after the
-    /// leading infer-only binders, and the visible `Ts: TypeList[Tr,
-    /// Ts.values]`, whose `Trait` argument is `trait_value`, goes at the
-    /// end. Each binder after the insertion point moves up a slot, as does
-    /// every reference to one.
-    ///
-    /// Returns each moved binder's old identity with its new one.
-    pub fn push_type_pack(
-        decls: &mut Vec<Self>,
-        list: Self,
-        trait_value: &TyArg,
-    ) -> Vec<(ParamId, ParamId)> {
-        if !matches!(list, Self::Type { .. }) {
-            decls.push(list);
-            return Vec::new();
-        }
-        push_pack(decls, list, |list, bindings| {
-            let trait_value = trait_value.as_residual().map_or_else(
-                || trait_value.clone(),
-                |expr| {
-                    TyArg::expr(
-                        ParamContext::shared()
-                            .replace(expr, bindings)
-                            .unwrap_or_else(|_| expr.clone()),
-                    )
-                },
-            );
-            let reference = list.list_reference(list.id());
-            let ty = TyKind::Struct(
-                SymbolRef::from(LangItem::TypeList),
-                vec![trait_value, TyArg::expr(reference)],
-            );
-            (list, ty.into())
-        })
-    }
-
-    /// The value a value pack's visible binder (`vs: ParameterList[T,
-    /// vs.values]`) always has: the zero-sized `ParameterList` whose type
-    /// carries the list.
-    pub fn parameter_list_value() -> CtValue {
-        CtValue::Struct {
-            name: SymbolRef::from(LangItem::ParameterList),
-            fields: Vec::new(),
-        }
-    }
-
-    /// The value a type pack's visible binder (`Ts: TypeList[Tr,
-    /// Ts.values]`) always has: the zero-sized `TypeList` whose type
-    /// carries the list.
-    pub fn type_list_value() -> CtValue {
-        CtValue::Struct {
-            name: SymbolRef::from(LangItem::TypeList),
-            fields: Vec::new(),
-        }
-    }
-
     /// Whether `value` is a pack's visible binder's value: the zero-sized
     /// `ParameterList` or `TypeList`.
     pub fn is_pack_value(value: &CtValue) -> bool {
@@ -5046,14 +4663,14 @@ impl ParamDecl {
     }
 
     /// The value this pack's visible binder always has
-    /// ([`Self::parameter_list_value`] or [`Self::type_list_value`]).
+    /// ([`CtValue::parameter_list_value`] or [`CtValue::type_list_value`]).
     /// `None` for any other binder.
     pub fn pack_value(&self) -> Option<CtValue> {
         self.pack_list_ref()?;
         Some(if self.is_type_pack() {
-            Self::type_list_value()
+            CtValue::type_list_value()
         } else {
-            Self::parameter_list_value()
+            CtValue::parameter_list_value()
         })
     }
 
@@ -5067,24 +4684,6 @@ impl ParamDecl {
     /// vs.values]`).
     pub fn is_value_pack(&self) -> bool {
         self.pack_list_struct() == Some(LangItem::ParameterList.linked())
-    }
-
-    /// The list binder (`Ts.values`) of the type pack `decls` declares as
-    /// `name` (`Ts` or `*Ts`), which a body's compile-time reads of the
-    /// pack read.
-    pub fn type_pack_list<'a>(decls: &'a [Self], name: &str) -> Option<&'a Self> {
-        let name = name.trim_start_matches('*');
-        decls
-            .iter()
-            .find(|decl| decl.is_type_pack() && decl.name().trim_start_matches('*') == name)
-            .and_then(|visible| Self::pack_list(decls, visible))
-            .or_else(|| {
-                decls.iter().find(|decl| {
-                    matches!(decl, Self::Type { variadic: true, .. })
-                        && !decl.is_pack_list()
-                        && decl.name().trim_start_matches('*') == name
-                })
-            })
     }
 
     /// The list binder of `decls` when they declare exactly one type pack
@@ -5122,35 +4721,6 @@ impl ParamDecl {
             return None;
         };
         list.as_residual()?.as_decl_ref().cloned()
-    }
-
-    /// The argument `arguments`, aligned with `decls`, gives `decls[index]`
-    /// as a source parameter reads it: a value pack's list, which its
-    /// implicit list binder holds, and any other binder's own.
-    pub fn source_argument<'a>(
-        decls: &[Self],
-        arguments: &'a [TyArg],
-        index: usize,
-    ) -> Option<&'a TyArg> {
-        let list = decls.get(index)?.pack_list_ref().and_then(|list| {
-            decls
-                .iter()
-                .position(|decl| *decl.id() == list.id)
-                .and_then(|slot| Self::aligned_argument(decls, arguments, slot))
-        });
-        list.or_else(|| Self::aligned_argument(decls, arguments, index))
-    }
-
-    /// The argument of `arguments` aligned with `decls[index]`, as
-    /// as [`Self::aligned_pairs`] pairs them.
-    pub fn aligned_argument<'a>(
-        decls: &[Self],
-        arguments: &'a [TyArg],
-        index: usize,
-    ) -> Option<&'a TyArg> {
-        Self::aligned_pairs(decls, arguments)
-            .nth(index)
-            .map(|(_, argument)| argument)
     }
 
     /// Whether this is a pack's implicit list binder (`vs.values`,
@@ -5283,18 +4853,6 @@ impl ParamDecl {
             }
         }
         named
-    }
-
-    /// This value binder declared with the type `ty` instead, as an
-    /// application that solved the type binders its type names sees it; a
-    /// type binder is returned unchanged.
-    #[must_use]
-    pub fn with_value_type(&self, ty: Ty) -> Self {
-        let mut typed = self.clone();
-        if let Self::Value { ty: declared, .. } = &mut typed {
-            *declared = ty;
-        }
-        typed
     }
 
     /// The arguments of the declaration declaring `decls` at its own
@@ -5660,9 +5218,8 @@ impl TyArg {
     }
 
     /// Whether this value argument leaves `decl` open ([`ParamExpr::leaves_open`]).
-    pub fn leaves_open(&self, decl: &ParamDecl) -> bool {
-        self.as_expr()
-            .is_some_and(|expr| expr.leaves_open(decl.id()))
+    pub fn leaves_open(&self, binder: &ParamId) -> bool {
+        self.as_expr().is_some_and(|expr| expr.leaves_open(binder))
     }
 
     /// The closed `Bool` this value argument holds.
@@ -6638,7 +6195,7 @@ pub fn bind_instance_mutabilities<'a>(
             Some(argument) if argument.is_unsolved() => open.push(decl.id().clone()),
             // The binder's own read (`Self`'s, inside the struct) binds it
             // to itself.
-            Some(argument @ TyArg::Val(_)) if argument.leaves_open(decl) => {}
+            Some(argument @ TyArg::Val(_)) if argument.leaves_open(decl.id()) => {}
             Some(argument @ TyArg::Val(_))
                 if argument.as_residual().is_some() || !argument.is_symbolic() =>
             {
@@ -7713,27 +7270,11 @@ pub fn canonical_generic_callable(callable: &Ty) -> Ty {
     )
 }
 
-/// `decls` owned by the declaration `owner` instead.
-///
-/// Each binder keeps its slot and spelling, and the bindings returned move a
-/// reference to one of them ([`replace_parameters`]). Upstream renames a
-/// trait function's binders into the wrapper a conformer gets for its
-/// default this way (`replaceIndexRefsWithNamedRefs`).
-pub fn reown_generic_signature(
-    decls: &[ParamDecl],
-    owner: &str,
-) -> (Vec<ParamDecl>, ParamBindings) {
-    reown_parameters(decls, |_, decl| ParamRef {
-        id: ParamId::new(owner, decl.id().slot),
-        name: decl.binder().name,
-    })
-}
-
 /// `decls` declared as `owner`'s own, each at its position in `decls`.
 ///
 /// They are gathered from the declarations they are in scope of, and the
 /// bindings returned move a reference to one of them
-/// ([`reown_generic_signature`]). Upstream's `liftClosure` declares the
+/// ([`replace_parameters`]). Upstream's `liftClosure` declares the
 /// enclosing binders a closure names as its storage struct's own this way,
 /// reusing their spellings.
 pub fn reown_as_own_parameters(
@@ -9533,12 +9074,6 @@ fn substitute_address_space(slot: &AddressSpaceSlot, subst: &TySubst) -> Address
     slot.map_or_keep(|space| context.replace(space, &type_bindings(subst)))
 }
 
-fn bind_constraints(constraints: &mut [GenericConstraint], scopes: &[&[ParamDecl]]) {
-    for constraint in constraints {
-        *constraint = constraint.bind(scopes);
-    }
-}
-
 /// [`rewrite_ty`] over a binder declaration: its type, callable bound,
 /// and defaults. Its constraints pass through.
 pub fn rewrite_decl(
@@ -10452,132 +9987,6 @@ fn fmt_bare_origin(
     }
 }
 
-/// Declare a pack after `decls` as two binders: its implicit infer-only
-/// list binder, inserted after the leading infer-only binders, and the
-/// visible binder at the end.
-///
-/// `pack` is the binder the pack was classified as: a type pack's is its
-/// list, a value pack's its visible binder. `list_and_ty` receives the
-/// list binder at its slot (a value pack's an untyped placeholder) and the
-/// bindings that move every binder, and answers the list binder and the
-/// visible binder's type. Returns each moved binder's old identity with
-/// its new one.
-fn push_pack(
-    decls: &mut Vec<ParamDecl>,
-    pack: ParamDecl,
-    list_and_ty: impl FnOnce(ParamDecl, &ParamBindings) -> (ParamDecl, Ty),
-) -> Vec<(ParamId, ParamId)> {
-    let end = decls.len();
-    insert_pack(decls, end, pack, list_and_ty)
-}
-
-/// [`push_pack`] for a pack whose source position `at` is followed by
-/// binders `decls` already declares from `at` on: the visible binder
-/// takes slot `at` among the source binders, and each later binder moves
-/// up a slot past the inserted list binder, as does every reference to
-/// one.
-fn insert_pack(
-    decls: &mut Vec<ParamDecl>,
-    at: usize,
-    pack: ParamDecl,
-    list_and_ty: impl FnOnce(ParamDecl, &ParamBindings) -> (ParamDecl, Ty),
-) -> Vec<(ParamId, ParamId)> {
-    let owner = pack.id().owner.clone();
-    let type_pack = matches!(pack, ParamDecl::Type { .. });
-    let position = decls
-        .iter()
-        .take_while(|decl| mojito_ast::call::CompileTimeParam::infer_only(*decl))
-        .count()
-        .min(at);
-    let list_name = format!("{}.values", pack.name().trim_start_matches('*'));
-    let mut ordered = decls.clone();
-    ordered.insert(at, pack);
-    let moved_slot = |slot: usize| {
-        if slot < position {
-            slot
-        } else if type_pack && slot == at {
-            position
-        } else {
-            slot + 1
-        }
-    };
-    let (mut moved, bindings) = reown_parameters(&ordered, |slot, decl| ParamRef {
-        id: ParamId::new(&owner, moved_slot(slot)),
-        name: decl.binder().name,
-    });
-    let renumbered = ordered
-        .iter()
-        .zip(&moved)
-        .filter(|(old, new)| old.id() != new.id())
-        .map(|(old, new)| (old.id().clone(), new.id().clone()))
-        .collect();
-    if moved.len() <= at {
-        return renumbered;
-    }
-    let moved_pack = moved.remove(at);
-    let list_id = ParamId::new(&owner, position);
-    let visible_id = ParamId::new(&owner, at + 1);
-    let (list, visible) = match moved_pack {
-        ParamDecl::Type {
-            name,
-            bounds,
-            trait_param,
-            callable_bound,
-            default,
-            constraints,
-            ..
-        } => (
-            ParamDecl::Type {
-                id: list_id,
-                name: list_name,
-                bounds,
-                trait_param,
-                callable_bound,
-                default,
-                infer_only: true,
-                keyword_only: false,
-                variadic: true,
-                constraints,
-            },
-            ParamDecl::Value {
-                id: visible_id,
-                name,
-                ty: Ty::none(),
-                default: None,
-                callable_default: None,
-                infer_only: false,
-                keyword_only: false,
-                variadic: true,
-                constraints: Vec::new(),
-            },
-        ),
-        visible @ ParamDecl::Value { .. } => (
-            ParamDecl::Value {
-                id: list_id,
-                name: list_name,
-                ty: Ty::none(),
-                default: None,
-                callable_default: None,
-                infer_only: true,
-                keyword_only: false,
-                variadic: false,
-                constraints: Vec::new(),
-            },
-            visible,
-        ),
-        origin @ ParamDecl::Origin { .. } => {
-            moved.insert(at, origin);
-            *decls = moved;
-            return renumbered;
-        }
-    };
-    let (list, ty) = list_and_ty(list, &bindings);
-    moved.insert(at, visible.with_value_type(ty));
-    moved.insert(position, list);
-    *decls = moved;
-    renumbered
-}
-
 /// Whether each of `decls` is the signature slot at its position.
 fn declares_slots(decls: &[ParamDecl]) -> bool {
     decls.iter().enumerate().all(|(position, decl)| {
@@ -10859,7 +10268,7 @@ fn variadic_pack_over(
                 ("element_trait", TyArg::pack_trait(traits)),
                 ("Ts.values", pack),
                 ("is_owned", TyArg::value(CtValue::Bool(is_owned))),
-                ("Ts", TyArg::value(ParamDecl::type_list_value())),
+                ("Ts", TyArg::value(CtValue::type_list_value())),
             ],
         ),
     )
@@ -11760,27 +11169,23 @@ mod value_pack_decl_tests {
 
     /// `[n: Int, *vs: Int]` as two binders and the pack's list.
     fn value_pack() -> Vec<ParamDecl> {
-        let value = |slot, name: &str| ParamDecl::Value {
+        let value = |slot, name: &str, ty| ParamDecl::Value {
             id: ParamId::new("f", slot),
             name: name.to_string(),
-            ty: Ty::int(),
+            ty,
             default: None,
             callable_default: None,
-            infer_only: false,
+            infer_only: name.ends_with(".values"),
             keyword_only: false,
             variadic: name.starts_with('*'),
             constraints: Vec::new(),
         };
-        let mut decls = vec![value(0, "n")];
-        let moved = ParamDecl::push_value_pack(&mut decls, value(1, "*vs"));
-        assert_eq!(
-            moved,
-            vec![
-                (ParamId::new("f", 0), ParamId::new("f", 1)),
-                (ParamId::new("f", 1), ParamId::new("f", 2)),
-            ]
+        let list = value(0, "vs.values", TyKind::ParamList(Ty::int()).into());
+        let pack = TyKind::Struct(
+            SymbolRef::from(LangItem::ParameterList),
+            vec![TyArg::Ty(Ty::int()), TyArg::expr(list.reference())],
         );
-        decls
+        vec![list, value(1, "n", Ty::int()), value(2, "*vs", pack.into())]
     }
 
     struct Decls(Vec<ParamDecl>);
@@ -11792,13 +11197,8 @@ mod value_pack_decl_tests {
     }
 
     #[test]
-    fn a_value_pack_declares_its_list_after_the_infer_only_binders() {
+    fn a_value_pack_names_its_list() {
         let decls = value_pack();
-        assert_eq!(
-            decls.iter().map(ParamDecl::name).collect::<Vec<_>>(),
-            ["vs.values", "n", "*vs"]
-        );
-        assert_eq!(decls[0].id(), &ParamId::new("f", 0));
         assert_eq!(ParamDecl::pack_list(&decls, &decls[2]), Some(&decls[0]));
         assert_eq!(decls[0].list_pack(&decls), Some(&decls[2]));
         assert_eq!(
@@ -12270,81 +11670,74 @@ mod numeric_literal_application_tests {
 mod type_pack_decl_tests {
     use super::*;
 
-    /// `[n: Int, *Ts: Movable]` as two binders and the pack's list.
-    fn type_pack() -> Vec<ParamDecl> {
-        let mut decls = vec![ParamDecl::Value {
-            id: ParamId::new("S", 0),
-            name: "n".to_string(),
-            ty: Ty::int(),
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        }];
+    /// The pack `*Ts: bounds` of `owner`: its list at slot `list` and its
+    /// visible binder at `visible`.
+    pub(super) fn pack(
+        owner: &str,
+        (list, visible): (usize, usize),
+        bounds: &[&str],
+    ) -> [ParamDecl; 2] {
+        let bounds: Vec<String> = bounds.iter().map(ToString::to_string).collect();
         let list = ParamDecl::Type {
-            id: ParamId::new("S", 1),
-            name: "*Ts".to_string(),
-            bounds: vec!["Movable".to_string()],
+            id: ParamId::new(owner, list),
+            name: "Ts.values".to_string(),
+            bounds: bounds.clone(),
             trait_param: None,
             callable_bound: None,
             default: None,
-            infer_only: false,
+            infer_only: true,
             keyword_only: false,
             variadic: true,
             constraints: Vec::new(),
         };
-        let moved = ParamDecl::push_type_pack(
-            &mut decls,
-            list,
-            &TyArg::pack_trait(vec!["Movable".to_string()]),
-        );
-        assert_eq!(
-            moved,
+        let types = TyKind::Struct(
+            SymbolRef::from(LangItem::TypeList),
             vec![
-                (ParamId::new("S", 0), ParamId::new("S", 1)),
-                (ParamId::new("S", 1), ParamId::new("S", 0)),
-            ]
+                TyArg::pack_trait(bounds),
+                TyArg::expr(list.list_reference(list.id())),
+            ],
         );
-        decls
+        let visible = value(owner, visible, "*Ts", types.into());
+        [list, visible]
+    }
+
+    fn value(owner: &str, slot: usize, name: &str, ty: Ty) -> ParamDecl {
+        ParamDecl::Value {
+            id: ParamId::new(owner, slot),
+            name: name.to_string(),
+            ty,
+            default: None,
+            callable_default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: name.starts_with('*'),
+            constraints: Vec::new(),
+        }
+    }
+
+    /// `[n: Int, *Ts: Movable]` as two binders and the pack's list.
+    fn type_pack() -> Vec<ParamDecl> {
+        let [list, visible] = pack("S", (0, 2), &["Movable"]);
+        vec![list, value("S", 1, "n", Ty::int()), visible]
     }
 
     #[test]
-    fn a_type_pack_declares_its_list_after_the_infer_only_binders() {
+    fn a_type_pack_names_its_list() {
         let decls = type_pack();
-        assert_eq!(
-            decls.iter().map(ParamDecl::name).collect::<Vec<_>>(),
-            ["Ts.values", "n", "*Ts"]
-        );
         assert!(decls[0].is_pack_list() && decls[2].is_type_pack());
         assert_eq!(ParamDecl::pack_list(&decls, &decls[2]), Some(&decls[0]));
-        assert_eq!(ParamDecl::type_pack_list(&decls, "Ts"), Some(&decls[0]));
         assert_eq!(
             decls[0].binder_meta(),
             MetaTy::type_pack_of(&["Movable".to_string()], None)
         );
         assert_eq!(&*decls[0].binder().name, "*Ts");
         assert_eq!(decls[2].value_element_ty(), None);
-        assert_eq!(decls[2].pack_value(), Some(ParamDecl::type_list_value()));
+        assert_eq!(decls[2].pack_value(), Some(CtValue::type_list_value()));
     }
 
     #[test]
     fn an_elementwise_struct_regroups_its_pack_beside_the_type_list() {
-        let mut decls = Vec::new();
-        let list = ParamDecl::Type {
-            id: ParamId::new("Tuple", 0),
-            name: "*Ts".to_string(),
-            bounds: vec!["Movable".to_string()],
-            trait_param: None,
-            callable_bound: None,
-            default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: true,
-            constraints: Vec::new(),
-        };
-        ParamDecl::push_type_pack(&mut decls, list, &TyArg::pack_trait(Vec::new()));
+        let decls = pack("Tuple", (0, 1), &[]);
         let canonical = vec![TyArg::Ty(Ty::int()), TyArg::Ty(Ty::bool())];
         let declared =
             declared_pack_arguments(LangItem::Tuple.linked(), &decls, &canonical).into_owned();
@@ -12355,7 +11748,7 @@ mod type_pack_decl_tests {
                     CtValue::Type(Ty::int()),
                     CtValue::Type(Ty::bool())
                 ])),
-                TyArg::value(ParamDecl::type_list_value()),
+                TyArg::value(CtValue::type_list_value()),
             ]
         );
         assert_eq!(
@@ -12403,7 +11796,8 @@ mod variadic_pack_origin_tests {
             id: ParamId::new("VariadicPack", 1),
             name: "elt_is_mutable".into(),
         };
-        let mut decls = vec![
+        let [list, visible] = super::type_pack_decl_tests::pack("VariadicPack", (4, 6), &[]);
+        vec![
             ParamDecl::Origin {
                 id: ParamId::new("VariadicPack", 0),
                 name: "$_mlir_origin_origin".into(),
@@ -12426,22 +11820,10 @@ mod variadic_pack_origin_tests {
                 mlir_origin: Some(OriginParamId(0)),
             },
             value(3, "element_trait", true),
-            value(4, "is_owned", false),
-        ];
-        let pack = ParamDecl::Type {
-            id: ParamId::new("VariadicPack", 5),
-            name: "*Ts".to_string(),
-            bounds: Vec::new(),
-            trait_param: None,
-            callable_bound: None,
-            default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: true,
-            constraints: Vec::new(),
-        };
-        ParamDecl::push_type_pack(&mut decls, pack, &TyArg::pack_trait(Vec::new()));
-        decls
+            list,
+            value(5, "is_owned", false),
+            visible,
+        ]
     }
 
     #[test]
@@ -12627,17 +12009,13 @@ mod instance_layout_tests {
     }
 
     #[test]
-    fn an_instance_places_its_origins_and_their_mutability_in_declared_order() {
+    fn an_instance_holds_its_origins_and_their_mutability_in_declared_order() {
         let decls = origin_before_type();
-        let placed = ParamDecl::place_origins(&decls, [TyArg::Ty(Ty::int())], [Origin::Static]);
-        assert_eq!(
-            placed,
-            vec![
-                TyArg::value(CtValue::Bool(false)),
-                TyArg::origin(Origin::Static),
-                TyArg::Ty(Ty::int()),
-            ]
-        );
+        let placed = vec![
+            TyArg::value(CtValue::Bool(false)),
+            TyArg::origin(Origin::Static),
+            TyArg::Ty(Ty::int()),
+        ];
         assert_eq!(
             ParamDecl::instance_origins(&decls, &placed)
                 .map(|(id, origin)| (id, origin.clone()))
@@ -12652,8 +12030,6 @@ mod instance_layout_tests {
             ParamDecl::constructor_call_arguments(&decls, &placed),
             placed
         );
-        let unbound = ParamDecl::place_origins(&decls, [TyArg::Ty(Ty::int())], []);
-        assert_eq!(unbound[0], TyArg::deferred(&decls[0]));
     }
 
     #[test]

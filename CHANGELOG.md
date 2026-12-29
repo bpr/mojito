@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules of a bracket and a declaration read a parameter list as the generator
+  the dialects hold (R3774), as upstream's parser does, where they read a list of
+  `ParamDecl`s made from it. `mojito_checked::ast_type::TableParams` is that
+  generator alone, and the package format is 378. No program's output changes.
+  `TableParams::{decls, into_decls}`, `Seam::{params, callee_params,
+  recorded_params}`, `types::reown_generic_signature`, and the `ParamDecl`
+  functions that build a list or that only the checker asked, such as
+  `push_type_pack`, `place_origins`, and `source_argument`, are removed.
+
 - A call reads its callee's function type and parameter list as the dialects hold
   them (R3773), as upstream's parser does, where it read a Rust `FuncTy` and a list
   of `ParamDecl`s. The facts a call records hold the list's generator too, in

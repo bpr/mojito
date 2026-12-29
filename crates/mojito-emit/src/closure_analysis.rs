@@ -7,7 +7,7 @@
 //! body is emitted. The declaration pass declares what it finds
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, TableParams};
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
@@ -262,11 +262,13 @@ pub struct NestedNode {
 
 impl NestedNode {
     /// The binders of the regions the declaration is declared in.
-    pub fn region_binders(&self) -> Vec<ParamDecl> {
-        self.loop_indices
-            .iter()
-            .map(|index| index.declaration.clone())
-            .collect()
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Seam::declared`].
+    pub fn region_binders(&self, seam: &Seam<'_>) -> Result<Vec<ParamDecl>, String> {
+        let list = LoopIndex::list(seam.ctx(), &self.loop_indices);
+        seam.declared(TableParams::of(seam.ctx(), list).handle())
     }
 
     /// The checked default node of the parameter at `index`.
@@ -633,7 +635,7 @@ fn analyze_node(ctx: &Context, checked: &CheckedProgram, site: NestedDefSite) ->
         node,
         loop_indices: loops
             .iter()
-            .filter_map(|id| checked.tables().comptime_loop_index(*id))
+            .filter_map(|id| checked.tables().comptime_loop_index(ctx, *id))
             .collect(),
         binding,
         source_name: name.clone(),

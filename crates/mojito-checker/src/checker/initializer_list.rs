@@ -657,7 +657,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|scope| scope.contains_key(name))
             && self.comptime_aliases.get(name).is_some_and(|alias| {
-                !alias.params.is_empty() && matches!(alias.body, AliasBody::Type(_))
+                !alias.params.is_empty(self.ctx) && matches!(alias.body, AliasBody::Type(_))
             })
     }
 
@@ -703,7 +703,7 @@ impl Checker<'_> {
             return self
                 .comptime_aliases
                 .get(name)
-                .filter(|alias| alias.params.is_empty())
+                .filter(|alias| alias.params.is_empty(self.ctx))
                 .and_then(|alias| match &alias.body {
                     AliasBody::Type(ty) => Some((ty.handle(), &alias.value)),
                     AliasBody::Predicate(_)
@@ -1280,9 +1280,10 @@ impl Checker<'_> {
         let instance = ty.non_pointer_struct(self.ctx)?;
         let info = self.structs.get(instance.symbol.as_str())?;
         let params = info.params.generator(self.ctx);
-        let declared = DeclaredParams::new(self.ctx, &params).argument_view();
+        let params = DeclaredParams::new(self.ctx, &params);
+        let declared = params.argument_view();
         let arguments = self.held_arguments(&instance.args).ok()?;
-        let arguments = &*info.view_arguments(&arguments);
+        let arguments = &*params.view(&arguments);
         let raw = (declared.params().iter()).any(|param| {
             param.is_value()
                 && !param.is_variadic()

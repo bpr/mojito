@@ -289,7 +289,11 @@ impl<'d, 'a> StructReads<'d, 'a> {
     fn view_arguments(&self, name: &str, arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
         self.structure(name).map_or_else(
             || arguments.to_vec(),
-            |(_, generator)| DeclaredParams::new(self.ctx, &generator).view(arguments),
+            |(_, generator)| {
+                DeclaredParams::new(self.ctx, &generator)
+                    .view(arguments)
+                    .into_owned()
+            },
         )
     }
 

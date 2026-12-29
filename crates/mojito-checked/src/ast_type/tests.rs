@@ -1151,7 +1151,7 @@ fn a_declared_application_spells_its_pack_as_its_ty_does() {
     let list = TyArg::type_list(vec![Ty::int(), Ty::bool()]);
     let visible = TyArg::Val(
         ParamContext::shared()
-            .constant(ParamDecl::type_list_value())
+            .constant(CtValue::type_list_value())
             .expect("a visible pack is a constant"),
     );
     for name in [LangItem::Tuple.linked(), "Holder"] {
@@ -1203,15 +1203,19 @@ fn a_table_type_pairs_a_handle_with_its_ty() {
     assert!(TableType::new(&source, metatype_of_a_trait()).is_err());
 }
 
-/// A row's list pairs with the generator that declares it, reads back whole
-/// into another context, and is refused when no generator declares it.
+/// A row's list is the generator that declares it, reads back whole into
+/// another context, and is refused when no generator declares it.
 #[test]
-fn a_table_list_pairs_a_generator_with_its_decls() {
+fn a_table_list_is_the_generator_of_its_parameters() {
     let source = registered_context();
     let count = conversions::value_decl("S", 0, "n", Ty::int());
     let decls = vec![count.clone(), conversions::type_decl("S", 1, "T")];
-    let row = TableParams::new(&source, decls.clone()).expect("the list imports");
-    assert_eq!(row.decls(), decls);
+    let row = TableParams::new(&source, &decls).expect("the list imports");
+    assert_eq!(Seam::new(&source).declared(row.handle()), Ok(decls.clone()));
+    let other = TableParams::new(&source, std::slice::from_ref(&count)).expect("the list imports");
+    assert!(row == TableParams::new(&source, &decls).expect("the list imports") && row != other);
+    assert_eq!((row.len(&source), row.is_empty(&source)), (2, false));
+    assert!(TableParams::empty(&source).recorded(&source).is_none());
     let names = |row: &TableParams, ctx: &Context| -> Vec<String> {
         let generator = row.generator(ctx);
         let params = DeclaredParams::new(ctx, &generator);
@@ -1235,14 +1239,13 @@ fn a_table_list_pairs_a_generator_with_its_decls() {
         postcard::from_bytes::<TableParams>(&record)
     })
     .expect("the row decodes");
-    assert_eq!(read, row);
     assert_eq!(names(&read, &ctx), ["S.n", "S.T"]);
 
     let mut refused = count;
     if let ParamDecl::Value { ty, .. } = &mut refused {
         *ty = metatype_of_a_trait();
     }
-    let refusal = TableParams::new(&source, vec![refused]).expect_err("the metatype has no node");
+    let refusal = TableParams::new(&source, &[refused]).expect_err("the metatype has no node");
     assert!(refusal.contains("`[n]`"), "{refusal}");
 }
 
@@ -1270,11 +1273,11 @@ fn a_signature_is_the_same_over_another_declarations_parameters() {
     let ctx = registered_context();
     let same = |(left, left_types): (Vec<ParamDecl>, SignatureTypes),
                 (right, right_types): (Vec<ParamDecl>, SignatureTypes)| {
-        let list = |decls| TableParams::new(&ctx, decls).expect("the list imports");
+        let list = |decls: &[ParamDecl]| TableParams::new(&ctx, decls).expect("the list imports");
         left_types.are_same_over(
             &ctx,
-            &list(left).generator(&ctx),
-            (&right_types, &list(right).generator(&ctx)),
+            &list(&left).generator(&ctx),
+            (&right_types, &list(&right).generator(&ctx)),
         )
     };
     let takes = |ty: &Ty| SignatureTypes {

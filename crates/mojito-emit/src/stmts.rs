@@ -20,7 +20,7 @@
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
-use mojito_checked::ast_type::AstType;
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_dialect::kgen::types::{DeferredType, ParamListType};
 use mojito_dialect::lit::origin::place_parts;
 use pliron::context::{Context, Ptr};
@@ -821,11 +821,16 @@ impl Emitter<'_> {
         let test = import_const(ctx, &Const::Param(source.has_next))
             .map_err(|error| self.failed(&error))?;
         let op = ComptimeForOp::new(ctx, Vec::new(), Vec::new(), sequence).get_operation();
-        let index = LoopIndex::of(iteration, binding);
+        let index = LoopIndex::of(ctx, iteration, binding);
         self.in_region(ctx, (op, 0), |this, ctx| {
             let test = ComptimeIfOp::new(ctx, Vec::new(), vec![test]).get_operation();
             let outer = this.binders.clone();
-            this.binders = outer.with_loops(std::slice::from_ref(&index));
+            this.binders = outer
+                .with_loops(&Seam::new(ctx), std::slice::from_ref(&index))
+                .map_err(|message| EmitError::Failed {
+                    body: this.name.to_string(),
+                    message,
+                })?;
             let arms = this
                 .in_region(ctx, (test, 0), |this, ctx| this.region(ctx, body))
                 .and_then(|()| {

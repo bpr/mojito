@@ -1,12 +1,14 @@
-//! Each step of a list under construction gives what the check's step over a
-//! list of `ParamDecl`s gives, imported.
+//! Each step of a list under construction gives the list it is meant to, spelled
+//! as `ParamDecl`s and imported.
 
+use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, OriginParamId};
 use mojito_types::param_expr::ParamContext;
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, FuncTy, GenericConstraint, OriginMutability, ParamDecl, Ty,
-    TyArg, TyKind, reown_generic_signature,
+    TyArg, TyKind, reown_as_own_parameters,
 };
 
 use super::*;
@@ -55,6 +57,35 @@ fn value_param(slot: usize, name: &str, ty: Ty) -> ParamDecl {
         variadic: name.starts_with('*'),
         constraints: Vec::new(),
     }
+}
+
+/// The list `<pack>.values` of the values of a pack of `element`s.
+fn value_list(slot: usize, name: &str, element: Ty) -> ParamDecl {
+    let mut list = value_param(slot, name, TyKind::ParamList(element).into());
+    if let ParamDecl::Value { infer_only, .. } = &mut list {
+        *infer_only = true;
+    }
+    list
+}
+
+/// The list `<pack>.values` of the types of the pack `pack`.
+fn type_list(slot: usize, name: &str) -> ParamDecl {
+    let mut list = type_param(slot, name, true);
+    if let ParamDecl::Type { variadic, .. } = &mut list {
+        *variadic = true;
+    }
+    list
+}
+
+/// The visible parameter of the pack whose list is `list`: a `ParameterList`
+/// or a `TypeList` of `held` over the list.
+fn visible_pack(slot: usize, name: &str, held: TyArg, list: &ParamDecl) -> ParamDecl {
+    let (item, read) = match list {
+        ParamDecl::Type { .. } => (LangItem::TypeList, list.list_reference(list.id())),
+        _ => (LangItem::ParameterList, list.reference()),
+    };
+    let ty = TyKind::Struct(SymbolRef::from(item), vec![held, TyArg::expr(read)]);
+    value_param(slot, name, ty.into())
 }
 
 fn origin_param(slot: usize, name: &str, mutability: OriginMutability, raw: bool) -> ParamDecl {
@@ -118,29 +149,28 @@ fn pack_trait(ctx: &Context, bound: &TyArg) -> PayloadTyArg {
         .remove(0)
 }
 
-/// `decls` with the pack `pack` placed at `at` of them, on both forms.
-fn assert_placed(ctx: &Context, decls: &[ParamDecl], at: usize, pack: ParamDecl, bound: &TyArg) {
-    let mut ordered = decls.to_vec();
-    ordered.insert(at, pack.clone());
-    let mut made = list(ctx, &ordered);
+/// Placing the pack at `at` of `decls` gives `expected`, and moves each
+/// parameter of a slot in `moves` to the one beside it.
+fn assert_placed(
+    ctx: &Context,
+    (decls, at): (&[ParamDecl], usize),
+    bound: &TyArg,
+    (expected, moves): (&[ParamDecl], &[(usize, usize)]),
+) {
+    let mut made = list(ctx, decls);
     let moved = made
         .place_pack(ctx, at, &pack_trait(ctx, bound))
         .expect("places");
-    let mut expected = decls.to_vec();
-    let expected_moves = match &pack {
-        ParamDecl::Type { .. } => ParamDecl::push_type_pack(&mut expected, pack, bound),
-        _ => ParamDecl::insert_value_pack(&mut expected, at, pack),
-    };
-    assert_eq!(moved, expected_moves);
-    assert_eq!(made, list(ctx, &expected));
+    let moves: Vec<_> = (moves.iter())
+        .map(|(from, to)| (ParamId::new("f", *from), ParamId::new("f", *to)))
+        .collect();
+    assert_eq!(moved, moves);
+    assert_eq!(made, list(ctx, expected));
 }
 
-#[test]
-fn a_pack_is_placed_after_the_infer_only_parameters() {
-    let ctx = context();
-    let unbounded = TyArg::pack_trait(Vec::new());
-    let element = param_type(0, "T");
-    let mut width = value_param(1, "n", Ty::int());
+/// `n: Int = 3`.
+fn width(slot: usize) -> ParamDecl {
+    let mut width = value_param(slot, "n", Ty::int());
     if let ParamDecl::Value { default, .. } = &mut width {
         *default = Some(
             ParamContext::shared()
@@ -148,47 +178,122 @@ fn a_pack_is_placed_after_the_infer_only_parameters() {
                 .expect("a constant"),
         );
     }
-    let decls = vec![type_param(0, "T", true), width];
-    let values = value_param(2, "*vs", element.clone());
-    assert_placed(&ctx, &decls, 2, values, &unbounded);
-    let types = type_param(2, "*Ts", false);
-    assert_placed(&ctx, &decls, 2, types.clone(), &unbounded);
-    assert_placed(&ctx, &[], 0, type_param(0, "*Ts", false), &unbounded);
+    width
+}
 
-    // A second pack, whose list goes ahead of the first's.
-    let mut two = decls;
-    ParamDecl::push_type_pack(&mut two, types, &unbounded);
-    let more = value_param(4, "*vs", element);
-    assert_placed(&ctx, &two, 4, more, &unbounded);
+#[test]
+fn a_pack_is_placed_after_the_infer_only_parameters() {
+    let ctx = context();
+    let unbounded = TyArg::pack_trait(Vec::new());
+    let element = param_type(0, "T");
+    let first = type_param(0, "T", true);
+
+    let list = value_list(1, "vs.values", element.clone());
+    let visible = visible_pack(3, "*vs", TyArg::Ty(element.clone()), &list);
+    assert_placed(
+        &ctx,
+        (
+            &[
+                first.clone(),
+                width(1),
+                value_param(2, "*vs", element.clone()),
+            ],
+            2,
+        ),
+        &unbounded,
+        (&[first.clone(), list, width(2), visible], &[(1, 2), (2, 3)]),
+    );
+
+    let types = type_list(1, "Ts.values");
+    let visible = visible_pack(3, "*Ts", unbounded.clone(), &types);
+    let two = [first.clone(), types.clone(), width(2), visible];
+    assert_placed(
+        &ctx,
+        (&[first.clone(), width(1), type_param(2, "*Ts", false)], 2),
+        &unbounded,
+        (&two, &[(1, 2), (2, 1)]),
+    );
+
+    let alone = type_list(0, "Ts.values");
+    let visible = visible_pack(1, "*Ts", unbounded.clone(), &alone);
+    assert_placed(
+        &ctx,
+        (&[type_param(0, "*Ts", false)], 0),
+        &unbounded,
+        (&[alone, visible], &[]),
+    );
+
+    // A second pack, whose list goes after the first's.
+    let mut declared = two.to_vec();
+    declared.push(value_param(4, "*vs", element.clone()));
+    let more = value_list(2, "vs.values", element.clone());
+    let visible = [
+        visible_pack(4, "*Ts", unbounded.clone(), &types),
+        visible_pack(5, "*vs", TyArg::Ty(element), &more),
+    ];
+    let expected: Vec<_> = [first, types, more, width(3)]
+        .into_iter()
+        .chain(visible)
+        .collect();
+    assert_placed(
+        &ctx,
+        (&declared, 4),
+        &unbounded,
+        (&expected, &[(2, 3), (3, 4), (4, 5)]),
+    );
 }
 
 #[test]
 fn a_pack_placed_before_others_moves_their_clauses_and_defaults() {
+    fn constrained(mut decl: ParamDecl, clauses: Vec<GenericConstraint>) -> ParamDecl {
+        *decl.constraints_mut().expect("no origin") = clauses;
+        decl
+    }
     let ctx = context();
-    let mut callable_param = value_param(2, "g", callable(0));
-    if let ParamDecl::Value { constraints, .. } = &mut callable_param {
-        constraints.push(conforms(0, "T"));
-    }
-    let mut first = type_param(0, "T", false);
-    if let ParamDecl::Type { constraints, .. } = &mut first {
-        constraints.extend([conforms(0, "T"), conforms(0, "T")]);
-    }
-    let pack = value_param(1, "*fs", callable(0));
-    let unbounded = TyArg::pack_trait(Vec::new());
-    assert_placed(&ctx, &[first, callable_param], 1, pack, &unbounded);
+    let first = |slot| {
+        let clause = conforms(slot, "T");
+        constrained(type_param(slot, "T", false), vec![clause.clone(), clause])
+    };
+    let last = |slot, over| {
+        let decl = value_param(slot, "g", callable(over));
+        constrained(decl, vec![conforms(over, "T")])
+    };
+    let list = value_list(0, "fs.values", callable(1));
+    let visible = visible_pack(2, "*fs", TyArg::Ty(callable(1)), &list);
+    assert_placed(
+        &ctx,
+        (
+            &[first(0), value_param(1, "*fs", callable(0)), last(2, 0)],
+            1,
+        ),
+        &TyArg::pack_trait(Vec::new()),
+        (
+            &[list, first(1), visible, last(3, 1)],
+            &[(0, 1), (1, 2), (2, 3)],
+        ),
+    );
 }
 
 #[test]
 fn a_type_pack_is_bounded_by_the_trait_a_moved_parameter_holds() {
     let ctx = context();
     let any_trait = Ty::new(TyKind::AnyTrait(vec!["Copyable".to_string()]));
-    let bound = value_param(0, "Tr", any_trait);
-    let mut pack = type_param(1, "*Ts", false);
-    if let ParamDecl::Type { trait_param, .. } = &mut pack {
-        *trait_param = Some(binder(0, "Tr"));
-    }
-    let value = TyArg::expr(bound.reference());
-    assert_placed(&ctx, &[bound], 1, pack, &value);
+    let bounded = |mut pack: ParamDecl, slot| {
+        if let ParamDecl::Type { trait_param, .. } = &mut pack {
+            *trait_param = Some(binder(slot, "Tr"));
+        }
+        pack
+    };
+    let bound = value_param(0, "Tr", any_trait.clone());
+    let moved = value_param(1, "Tr", any_trait);
+    let list = bounded(type_list(0, "Ts.values"), 1);
+    let visible = visible_pack(2, "*Ts", TyArg::expr(moved.reference()), &list);
+    assert_placed(
+        &ctx,
+        (&[bound.clone(), bounded(type_param(1, "*Ts", false), 0)], 1),
+        &TyArg::expr(bound.reference()),
+        (&[list, moved, visible], &[(0, 1), (1, 0)]),
+    );
 }
 
 #[test]
@@ -223,44 +328,40 @@ fn a_moved_callable_default_names_the_moved_parameter() {
 }
 
 #[test]
-fn a_reference_by_spelling_is_bound_as_the_check_binds_it() {
+fn a_reference_by_spelling_is_bound_to_the_parameter_it_names() {
     let ctx = context();
-    let mutability = || OriginMutability::Binder(ParamRef::unbound("m"));
-    let mut first = value_param(3, "f", callable(4));
-    if let ParamDecl::Value {
-        callable_default, ..
-    } = &mut first
-    {
-        *callable_default = Some(CallableDefault::Parameter(ParamRef::unbound("g")));
-    }
-    let mut last = type_param(4, "T", false);
-    if let ParamDecl::Type { constraints, .. } = &mut last {
-        constraints.push(GenericConstraint::Conforms {
-            operand: ConstraintOperand::Param(ParamRef::unbound("T")),
-            trait_name: "Hashable".to_string(),
-        });
-    }
-    let decls = vec![
-        value_param(0, "m", Ty::bool()),
-        origin_param(1, "raw", mutability(), true),
-        origin_param(2, "o", mutability(), false),
-        first,
-        last,
-        value_param(5, "g", Ty::int()),
-    ];
-    let mut made = list(&ctx, &decls);
+    let decls = |m: ParamRef, g: ParamRef, t: ParamRef| {
+        let mut first = value_param(3, "f", callable(4));
+        if let ParamDecl::Value {
+            callable_default, ..
+        } = &mut first
+        {
+            *callable_default = Some(CallableDefault::Parameter(g));
+        }
+        let mut last = type_param(4, "T", false);
+        if let ParamDecl::Type { constraints, .. } = &mut last {
+            constraints.push(GenericConstraint::Conforms {
+                operand: ConstraintOperand::Param(t),
+                trait_name: "Hashable".to_string(),
+            });
+        }
+        vec![
+            value_param(0, "m", Ty::bool()),
+            origin_param(1, "raw", OriginMutability::Binder(m.clone()), true),
+            origin_param(2, "o", OriginMutability::Binder(m), false),
+            first,
+            last,
+            value_param(5, "g", Ty::int()),
+        ]
+    };
+    let unbound = ParamRef::unbound;
+    let mut made = list(&ctx, &decls(unbound("m"), unbound("g"), unbound("T")));
     assert_eq!(
         made.params(&ctx).params()[2].declared_mutability(&ctx),
         None
     );
     made.bind_names(&ctx).expect("binds");
-    let arguments = ParamDecl::argument_decls(&decls);
-    let expected: Vec<ParamDecl> = (decls.iter())
-        .map(|decl| {
-            let scope: &[ParamDecl] = if decl.is_origin() { &decls } else { &arguments };
-            decl.bind_references(&[scope])
-        })
-        .collect();
+    let expected = decls(binder(0, "m"), binder(5, "g"), binder(4, "T"));
     assert_eq!(made, list(&ctx, &expected));
     assert!(made.params(&ctx).params()[0].is_mutability);
     let bound = made.params(&ctx).params()[2].declared_mutability(&ctx);
@@ -281,12 +382,13 @@ fn a_clause_goes_to_the_parameter_that_may_own_one() {
     let mut made = list(&ctx, &decls);
     assert!(made.declare_generator_clause(imported));
     assert!(made.declare_clause(&ctx, imported));
-    ParamDecl::generator_clause_constraints(&mut decls)
-        .expect("a parameter")
-        .push(clause.clone());
-    ParamDecl::clause_constraints(&mut decls)
-        .expect("an argument")
-        .push(clause);
+    // The generator's is its last type or value parameter's, and a
+    // declaration's its last argument's.
+    for owner in [1, 0] {
+        (decls[owner].constraints_mut())
+            .expect("no origin")
+            .push(clause.clone());
+    }
     assert_eq!(made, list(&ctx, &decls));
     assert!(!ParamList::new(&ctx).declare_clause(&ctx, imported));
 }
@@ -317,7 +419,7 @@ fn a_list_is_renumbered_extended_and_reowned() {
     assert_eq!(extended, whole);
 
     let (reowned, _) = whole.owned_by(&ctx, "g").expect("renames");
-    assert_eq!(reowned, list(&ctx, &reown_generic_signature(&own, "g").0));
+    assert_eq!(reowned, list(&ctx, &reown_as_own_parameters(&own, "g").0));
 }
 
 /// The parameters of two declarations, a pack and its list among them, become
@@ -325,15 +427,16 @@ fn a_list_is_renumbered_extended_and_reowned() {
 #[test]
 fn parameters_of_two_declarations_become_one_s() {
     let ctx = context();
-    let mut decls = vec![type_param(0, "T", false)];
-    ParamDecl::push_value_pack(&mut decls, value_param(1, "*vs", Ty::int()));
+    let values = value_list(0, "vs.values", Ty::int());
+    let visible = visible_pack(2, "*vs", TyArg::Ty(Ty::int()), &values);
+    let mut decls = vec![values, type_param(1, "T", false), visible];
     let mut own = value_param(0, "n", param_type(1, "T"));
     if let ParamDecl::Value { id, .. } = &mut own {
         *id = ParamId::new("g", 0);
     }
     decls.push(own);
     let owned = (list(&ctx, &decls).owned_at(&ctx, "h")).expect("renames");
-    let (checked, _) = mojito_types::types::reown_as_own_parameters(&decls, "h");
+    let (checked, _) = reown_as_own_parameters(&decls, "h");
     assert_eq!(owned, list(&ctx, &checked));
 }
 

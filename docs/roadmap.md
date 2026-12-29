@@ -1423,14 +1423,12 @@ holds the stage's rules. A table's row holds each type as a `TableType`, the
 type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
 `AstType` an annotation resolves to. A parameter list is built in the dialects'
 form, a `ParamList`, and a table, the declaration being checked, and a checked
-fact hold its generator (R3750, 2026-12-29). `TableParams` keeps the list's
-`ParamDecl`s beside it, read back from the generator, for the rules R3774
-moves. A slice moves its files' readers from `.ty()` to `.handle()`, and
-from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
-slice has moved asks a moved rule through `Checker::seam`
-(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
-one's answer through `Checker::held_type`.
+fact hold its generator (R3750, 2026-12-29), which every rule reads through
+`DeclaredParams` (R3774, 2026-12-29). A slice moves its files' readers from
+`.ty()` to `.handle()`. A caller no slice has moved asks a moved rule through
+`Checker::seam` (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle
+and a handle's `Ty`. It asks a rule that takes any type through
+`Checker::asked`, and reads one's answer through `Checker::held_type`.
 
 - [ ] **R3762 A lowered declaration holds `Ty`s that its op holds as handles**
 
@@ -1468,39 +1466,6 @@ one's answer through `Checker::held_type`.
   - Depends on R3762 (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
-- [ ] **R3774 A bracket's and a declaration's rules read a list as `ParamDecl`s**
-
-  Slice W7.14g of `docs/pliron-backend-pivot-plan.md`.
-  - 226 calls of `TableParams::decls` are left, with the functions they pass the
-    list to: `declarations.rs` (41), `constraints.rs` (32),
-    `type_resolution.rs` (26), `checker.rs` (25), `comptime_validation.rs` (19),
-    `traits.rs` (16), `interface.rs` and `generics.rs` (9 each), and 16 more
-    files with 49 between them.
-  - `DeclaredParams::aligned` pairs a `TyArg` as well as a handle.
-  - A rule of a call passes `.decls()` only to these: `resolve_use_params` and
-    its kin, `bracket_origin_places`, `ConstraintEnvironment`,
-    `SolvedTypes::of_instance`, `DependentValues::own`,
-    `method_constraints_apply`, `positional_pack_arguments`, `baked_decl_count`,
-    and `deferred_mutability_value`. Moving one ends its callers' reads.
-  - `Checker::declared_mutability` reads a binder's `mut` off its `ParamDecl`
-    for `type_resolution.rs`. `DeclaredParam::declared_mutability` replaces it.
-  - `TableParams` becomes its handle with its last `.decls()`. Its `into_decls`
-    has no caller.
-  - `closure_uses::LoopIndex` (`mojito-checked`) holds a loop's index as a
-    `ParamDecl`.
-  - `struct_parameters` and `parametric_alias_parameters` give `ParamDecl`s to
-    `mojito-comptime`, which has no dialects until R3584. They convert through
-    `Seam`.
-  - The rules that build a list of `ParamDecl`s have no caller but tests:
-    `ParamDecl::{push_value_pack, insert_value_pack, push_type_pack,
-    clause_constraints, generator_clause_constraints, bind_references}` and
-    `reown_generic_signature` (`mojito-types`). Delete them, and move what their
-    tests assert to `kgen/param_list/tests.rs` where it is not there yet.
-  - Done when no file of `mojito-checker` names `ParamDecl` outside those two
-    functions.
-  - Depends on R3773 (W7.14f), whose rules share the list's readers.
-  - Model: Opus, Planned.
-
 - [ ] **R3763 A bracket's bound arguments are `TyArg`s**
 
   Slice W7.14e of `docs/pliron-backend-pivot-plan.md`.
@@ -1517,7 +1482,7 @@ one's answer through `Checker::held_type`.
   - `Checker::{argument_origin, origin_attribute, origin_argument}` convert an
     argument's origin, and go.
   - Done when no struct or signature of `type_resolution.rs` names `TyArg`.
-  - Depends on R3774 (W7.14g), whose lists the arguments are paired with.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### The Check Types With The Dialects' Types: Origins And Parameters

@@ -7,6 +7,7 @@ use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, ParamType, ParamTypeBody, StructType as LiteralStructType, VariantType,
 };
@@ -27,7 +28,7 @@ use mojito_types::param_expr::ParamBindings;
 pub(in crate::checker) struct SolvedTypes(HashMap<ParamId, AstType>);
 
 impl SolvedTypes {
-    /// The type parameters among `decls`, a struct's, at an instance's
+    /// The type parameters among `params`, a struct's, at an instance's
     /// `arguments`. A value parameter binds no type, and the pack of a struct
     /// applied element by element (`Tuple[Int]`) binds the list of them all, as
     /// `DeclaredParams::application` binds it.
@@ -37,20 +38,20 @@ impl SolvedTypes {
     /// A type argument no dialect has.
     pub fn of_instance(
         seam: &Seam<'_>,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         arguments: &[TyArg],
     ) -> Result<Self, TypeError> {
-        if let Some((list, elements)) = positional_pack_types(decls, arguments) {
+        if let Some((list, elements)) = positional_pack_types(seam.ctx(), params, arguments) {
             let elements = (elements.iter())
                 .map(|ty| seam.handle(ty).map(|ty| ty.0))
                 .collect::<Result<_, _>>();
             let pack = RuntimePackType::get(seam.ctx(), held(elements)?);
-            return Ok(Self::from_iter([(list.clone(), AstType(pack.into()))]));
+            return Ok(Self::from_iter([(list, AstType(pack.into()))]));
         }
-        ParamDecl::aligned_pairs(decls, arguments)
-            .filter_map(|(decl, argument)| match (decl, argument) {
-                (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
-                    Some(held(seam.handle(ty)).map(|ty| (id.clone(), ty)))
+        (params.aligned(arguments).into_iter())
+            .filter_map(|(param, argument)| match (param.decl, argument) {
+                (DeclExtra::Type { .. }, TyArg::Ty(ty)) => {
+                    Some(held(seam.handle(ty)).map(|ty| (param.param_id(), ty)))
                 }
                 _ => None,
             })
@@ -193,10 +194,10 @@ pub(in crate::checker) fn resolve_values(
 /// `ty` with every pack in `packs` bound to the types beside it, a spread of
 /// one (`Tuple[*Ts]`) becoming them. It is `ty` itself where the evaluator
 /// refuses.
-pub(in crate::checker) fn bind_packs<'p>(
+pub(in crate::checker) fn bind_packs(
     seam: &Seam<'_>,
     ty: AstType,
-    packs: impl IntoIterator<Item = (&'p ParamId, Vec<Ty>)>,
+    packs: impl IntoIterator<Item = (ParamId, Vec<Ty>)>,
 ) -> AstType {
     let ctx = seam.ctx();
     let bound = packs

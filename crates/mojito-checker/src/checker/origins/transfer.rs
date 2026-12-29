@@ -832,7 +832,9 @@ impl Checker<'_> {
             .and_then(|receiver| self.held_type(receiver).ok())?;
         let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
         let info = self.structs.get(name)?;
-        SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        SolvedTypes::of_instance(&self.seam, &params, arguments).ok()
     }
 }
 
