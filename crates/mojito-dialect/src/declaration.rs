@@ -13,7 +13,7 @@ use mojito_symbol::symbol::{
     OverloadFamily, OverloadSets, SignatureKey, TRAIT_DISPATCH, method_symbol, overload_family,
     split_method_symbol,
 };
-use mojito_types::origin::{Origin, OriginParamId};
+use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
 use mojito_types::param_expr::{ParamExpr, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -725,6 +725,7 @@ impl TraitDeclaration {
                                     kw_variadic: None,
                                     variadic_convention: None,
                                     receiver_convention: None,
+                                    receiver_ref: Some(read_self()),
                                     param_decls: Vec::new(),
                                     return_type: Ty::self_type(),
                                 },
@@ -787,6 +788,9 @@ pub struct TraitRequirement {
     /// for a `read` one, by which a call through a bound passes, borrows,
     /// or consumes its receiver as a concrete call does by its callee's.
     pub receiver_convention: Option<ArgConvention>,
+    /// The `!lit.ref<Self, o>` type of its receiver, when it takes it by
+    /// address ([`FunctionDeclaration::receiver_ref`]).
+    pub receiver_ref: Option<RefTy>,
     /// Its own compile-time parameters, the whole declared list.
     pub param_decls: Vec<ParamDecl>,
     /// Its result type, `Self` spelled `TyKind::SelfType`.
@@ -839,9 +843,11 @@ pub struct FunctionDeclaration {
     pub lowered_name: String,
     pub param_names: Vec<String>,
     /// Each runtime parameter's declared type, as upstream's function type
-    /// types its input: a `ref` argument's is its `!lit.ref<T, o>`
-    /// ([`Self::value_ty`] reads `T`), its origin the binder or origin its
-    /// clause names and its mutability the clause's.
+    /// types its input. A `ref` argument's is its `!lit.ref<T, o>`, its
+    /// origin the binder or origin its clause names and its mutability the
+    /// clause's; a `mut` one's and a memory-only `read` one's is a
+    /// `!lit.ref<T, *[0,k]>` over its implicit origin
+    /// ([`Origin::Implicit`]). [`Self::value_ty`] reads `T`.
     pub param_types: Vec<Ty>,
     pub defaults: Vec<Option<CheckedConst>>,
     pub required: Vec<bool>,
@@ -885,21 +891,17 @@ pub struct FunctionDeclaration {
     /// Checked raising contract and its declared error type.
     pub raises: bool,
     pub error_ty: Option<Ty>,
-    /// Whether each runtime parameter is a `mut`/`ref` reference whose final
-    /// value writes back through a caller place. Same order as `param_types`.
-    /// A package record derives it from `param_conventions`
-    /// ([`Self::conventions_mask`]), so no other encoding may rely on it.
-    #[serde(skip)]
-    pub ref_params: Vec<bool>,
     /// The type a method's `self` is declared with (`self: Span[U, _]`), as
-    /// upstream types argument 0, inside the `!lit.ref` of a `ref self`.
+    /// upstream types argument 0, inside the `!lit.ref` of a by-address one.
     /// `None` when it is the method's struct applied to its own parameters,
     /// or its trait's `Self`.
     pub receiver_ty: Option<Ty>,
-    /// The `!lit.ref<Self, o>` type of a `ref` receiver, as upstream types
-    /// argument 0: the binder or origin its clause names, at the clause's
-    /// mutability. `None` for every other receiver.
-    pub receiver_ref: Option<mojito_types::origin::RefTy>,
+    /// The `!lit.ref<Self, o>` type of a receiver taken by address, as
+    /// upstream types argument 0: a `ref` one's over the binder or origin
+    /// its clause names, at the clause's mutability, a `mut` one's and a
+    /// memory-only `read` one's over its implicit origin. `None` for a
+    /// receiver typed by its value.
+    pub receiver_ref: Option<RefTy>,
     /// A struct member's `where` clauses, one entry per clause, over the
     /// owner's and the member's binders. An instance whose arguments
     /// disprove one does not have the member. Empty on a concrete instance,
@@ -955,7 +957,6 @@ impl FunctionDeclaration {
             result_convention: ResultConvention::Direct,
             raises: false,
             error_ty: None,
-            ref_params: vec![false; count],
             receiver_ty: None,
             receiver_ref: None,
             availability: Vec::new(),
@@ -992,7 +993,7 @@ impl FunctionDeclaration {
         ParamDecl::mutability_binders(&self.param_decls)
     }
 
-    /// The value type of the runtime parameter at `index`: a `ref`
+    /// The value type of the runtime parameter at `index`: a by-address
     /// argument's referent, every other one's declared type.
     pub fn value_ty(&self, index: usize) -> Option<&Ty> {
         self.param_types.get(index).map(|ty| {
@@ -1009,12 +1010,17 @@ impl FunctionDeclaration {
     }
 
     /// The `!lit.ref` type of the runtime parameter at `index` when it is
-    /// a `ref` argument typed as one.
-    pub fn ref_argument(&self, index: usize) -> Option<&mojito_types::origin::RefTy> {
-        let is_ref =
-            self.param_conventions.get(index).copied().flatten() == Some(ArgConvention::Ref);
+    /// typed as an address: a `ref` argument, or a `mut` or `read` one over
+    /// its implicit origin. A `read` parameter of a reference type is typed
+    /// by its value.
+    pub fn ref_argument(&self, index: usize) -> Option<&RefTy> {
+        let convention = self.param_conventions.get(index).copied().flatten();
         match self.param_types.get(index).map(Ty::kind) {
-            Some(TyKind::Ref(reference)) if is_ref => Some(reference),
+            Some(TyKind::Ref(reference))
+                if convention == Some(ArgConvention::Ref) || reference.over_implicit_origin() =>
+            {
+                Some(reference)
+            }
             _ => None,
         }
     }
@@ -1032,18 +1038,6 @@ impl FunctionDeclaration {
             }),
             _ => false,
         }
-    }
-
-    /// The mutability the handle of the `ref` parameter at runtime `slot`
-    /// (the receiver counted) carries: its `!lit.ref` type's. `None` for a
-    /// collector and any other convention.
-    pub fn handle_mutability(&self, slot: usize) -> Option<mojito_types::origin::Mutability> {
-        let reference = match self.slot_parameter(slot) {
-            SlotParameter::Receiver => self.receiver_ref.as_ref(),
-            SlotParameter::Position(position) => self.ref_argument(position),
-            SlotParameter::Variadic | SlotParameter::KwVariadic | SlotParameter::Result => None,
-        };
-        reference.map(|reference| reference.mutability.clone())
     }
 
     /// Whether the compiler synthesized the function for a struct that
@@ -1066,15 +1060,6 @@ impl FunctionDeclaration {
         self.param_types.len()
             + usize::from(self.variadic.is_some())
             + usize::from(self.kw_variadic.is_some())
-    }
-
-    /// Whether each runtime parameter is a `mut`/`ref` reference, as its
-    /// declared convention says.
-    pub fn conventions_mask(&self) -> Vec<bool> {
-        self.param_conventions
-            .iter()
-            .map(|convention| ArgConvention::is_reference(*convention))
-            .collect()
     }
 
     /// Whether the result is passed in memory, through a trailing
@@ -1390,7 +1375,7 @@ fn copy_initializer_requirement() -> TraitRequirement {
                 .with_keyword_names(vec!["copy".to_string()]),
         ),
         param_names: vec!["copy".to_string()],
-        param_types: vec![Ty::self_type()],
+        param_types: vec![Ty::lit_ref(read_self())],
         defaults: vec![None],
         param_conventions: vec![None],
         variadic_index: None,
@@ -1401,9 +1386,16 @@ fn copy_initializer_requirement() -> TraitRequirement {
         kw_variadic: None,
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Out),
+        receiver_ref: None,
         param_decls: Vec::new(),
         return_type: Ty::none(),
     }
+}
+
+/// The `!lit.ref<Self, *[0,0]>` type of a requirement's first argument, a
+/// memory-only `read` one.
+fn read_self() -> RefTy {
+    RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable)
 }
 
 /// `Deinitable`'s `__deinit__(deinit self, /)`: no parameter beside its
@@ -1425,6 +1417,7 @@ fn deinitializer_requirement() -> TraitRequirement {
         kw_variadic: None,
         variadic_convention: None,
         receiver_convention: Some(ArgConvention::Deinit),
+        receiver_ref: None,
         param_decls: Vec::new(),
         return_type: Ty::none(),
     }

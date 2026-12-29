@@ -1421,6 +1421,7 @@ assets/ok/ref_clause_binder_body_origin.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_binder_field_pointer_return.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_handle_mut_binder.mojo	main	exe-differential	sanitized
+assets/ok/ref_clause_names_argument_implicit_origin.mojo	main	exe-differential	sanitized
 assets/ok/ref_clause_self_origin_in_signature.mojo	main	exe-differential	sanitized
 assets/ok/ref_field_of_interior_reference.mojo	main	exe-differential	sanitized
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	main	exe-differential	sanitized

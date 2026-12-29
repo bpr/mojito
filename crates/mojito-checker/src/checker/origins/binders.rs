@@ -254,6 +254,7 @@ impl Checker<'_> {
             Origin::Param(_)
             | Origin::Of(_)
             | Origin::SelfParam
+            | Origin::Implicit { .. }
             | Origin::Projected(..)
             | Origin::Unbound => None,
         }

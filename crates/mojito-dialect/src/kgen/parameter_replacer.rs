@@ -257,7 +257,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             | OriginPayload::StaticRoot
             | OriginPayload::Untracked(_)
             | OriginPayload::Any(_)
-            | OriginPayload::Unbound => return Ok(origin),
+            | OriginPayload::Unbound
+            | OriginPayload::Implicit { .. } => return Ok(origin),
             OriginPayload::Union(members) => {
                 let replaced = self.each(members, Self::origin)?;
                 return Ok(if replaced == *members {

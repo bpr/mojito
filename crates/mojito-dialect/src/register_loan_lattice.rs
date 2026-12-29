@@ -293,7 +293,8 @@ pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
             OriginPayload::StaticRoot
             | OriginPayload::Untracked(_)
             | OriginPayload::Any(_)
-            | OriginPayload::Unbound => {}
+            | OriginPayload::Unbound
+            | OriginPayload::Implicit { .. } => {}
         }
     }
     let mut storage = Vec::new();

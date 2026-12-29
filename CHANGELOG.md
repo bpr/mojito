@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration types a `mut` argument, and a `read` one of a memory-only type,
+  `!lit.ref<T, *[0,k]>` over an implicit origin of its signature (R3168), as
+  upstream does, and whether a call passes it by address is read off that type.
+  A `ref` clause may now name an argument that is no `ref` itself
+  (`def f(mut a: List[Int], ref [a] b: Int)`), which was refused: the reference
+  is as mutable as that argument, and only an operand of an untracked origin
+  converts to it. A body may return a `ref` argument at the origin its clause
+  names (`ref a: T, ref [a] b: T` under `-> ref [a] T`), which was refused too.
+  `FunctionDeclaration::{ref_params, conventions_mask, handle_mutability}` are
+  removed, the artifact version is 3.0, and the package format is 369.
+
 - A type expression is built in the dialects' form (R3749), as upstream's
   `emitExprType` gives an `ASTType`: an annotation, a struct's application, an
   associated type, a dependent type, and an MLIR type. Before, the resolver built

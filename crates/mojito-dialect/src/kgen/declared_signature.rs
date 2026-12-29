@@ -19,8 +19,9 @@ use super::ops::{Signature, signature_func};
 use super::param::boolean::read_binder;
 use super::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogMetadata, VariadicKind};
 use super::types::{FuncType, GeneratorType, NoneType};
+use crate::lit::origin::OriginPayload;
 use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
-use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, TraitType};
+use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType, TraitType};
 use crate::mojito::FnDeclAttr;
 use crate::types::{dyn_cast, isa};
 
@@ -86,6 +87,7 @@ pub fn verify_declared_signature(
         .position(|pog| pog.passing == PassingKind::Implicit)
         .unwrap_or(pogs.len());
     verify_arguments(loc, name, &func, regular)?;
+    verify_addresses(ctx, loc, name, &func, &inputs[..regular])?;
     verify_implicit_arguments(ctx, loc, name, &func, regular, *returned)?;
     verify_contracts(loc, name, &func)
 }
@@ -269,6 +271,76 @@ fn verify_arguments(loc: &Location, name: &str, func: &FuncType, regular: usize)
                 pog.name
             );
         }
+    }
+    Ok(())
+}
+
+/// Check the arguments `func` types over its own implicit origins, among
+/// its first `inputs`: each `mut` one and a `read` one, as mutable as its
+/// convention says, over the origins in their order.
+fn verify_addresses(
+    ctx: &Context,
+    loc: &Location,
+    name: &str,
+    func: &FuncType,
+    inputs: &[TypeHandle],
+) -> Result<()> {
+    let mut last = None;
+    for ((ty, pog), convention) in inputs
+        .iter()
+        .zip(&func.args.pogs)
+        .zip(&func.metadata.conventions)
+    {
+        let implicit = dyn_cast::<RefType>(ctx, *ty).and_then(|reference| {
+            match *reference.origin.origin.get(ctx) {
+                OriginPayload::Implicit { depth, index } => {
+                    Some((depth, index, reference.origin.mutability(ctx)))
+                }
+                _ => None,
+            }
+        });
+        let regular = pog.variadic == VariadicKind::NotVararg;
+        let mutable = match convention {
+            PayloadConvention::Mut if regular => true,
+            PayloadConvention::Unspelled | PayloadConvention::Imm if regular => false,
+            // A `ref` argument's origin is the one its clause names.
+            PayloadConvention::Ref => continue,
+            _ if implicit.is_none() => continue,
+            _ => {
+                return verify_err!(
+                    loc.clone(),
+                    "`{name}` types its argument `{}`, neither `mut` nor `read`, over an implicit \
+                     origin",
+                    pog.name
+                );
+            }
+        };
+        let Some((depth, index, mutability)) = implicit else {
+            if mutable {
+                return verify_err!(
+                    loc.clone(),
+                    "`{name}` types its `mut` argument `{}` by its value, not over its implicit \
+                     origin",
+                    pog.name
+                );
+            }
+            continue;
+        };
+        if mutability != Some(OriginMutSlot::Known(mutable)) {
+            return verify_err!(
+                loc.clone(),
+                "`{name}`'s argument `{}` is not as mutable as its convention says",
+                pog.name
+            );
+        }
+        if depth != 0 || last.is_some_and(|last| last >= index) {
+            return verify_err!(
+                loc.clone(),
+                "`{name}`'s argument `{}` is not over an implicit origin of its own, `*[{depth},{index}]`",
+                pog.name
+            );
+        }
+        last = Some(index);
     }
     Ok(())
 }

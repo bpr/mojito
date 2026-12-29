@@ -702,6 +702,7 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Part {
             form(9, [origin_term(ctx, *operand), ty(*held)])
         }
         OriginPayload::Unbound => form(10, []),
+        OriginPayload::Implicit { depth, index } => form(11, [number(*depth), number(*index)]),
         // `StaticConstantOrigin`, a field of the static root; the root
         // itself is no origin.
         _ => form(4, []),

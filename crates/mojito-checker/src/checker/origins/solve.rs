@@ -5,6 +5,115 @@ use super::*;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_types::origin::{Origin, RefTy};
 
+/// The arguments a call's `ref` contracts name, as its callee declares them.
+#[derive(Clone, Copy)]
+pub(in crate::checker) struct CalleeArguments<'c> {
+    /// The name of each argument after the receiver.
+    pub names: &'c [String],
+    pub receiver: CalleeReceiver,
+}
+
+/// The receiver a callee's contracts name `self`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::checker) enum CalleeReceiver {
+    /// A function's or a static method's: none.
+    Absent,
+    /// A method's or an initializer's, of this convention.
+    Passed(Option<ArgConvention>),
+}
+
+/// What a `ref` clause that names an argument by its implicit origin asks
+/// of its operand.
+struct ImplicitClause<'c> {
+    /// Whether every argument it names is mutable in the callee.
+    mutable: bool,
+    /// An argument it names that the call consumes.
+    consumed: Option<&'c str>,
+}
+
+impl<'c> ImplicitClause<'c> {
+    /// What a clause naming the argument `name` of `convention` asks;
+    /// `None` for one that has no implicit origin.
+    const fn of(name: &'c str, convention: Option<ArgConvention>) -> Option<Self> {
+        let (mutable, consumed) = match convention {
+            Some(ArgConvention::Ref | ArgConvention::Out) => return None,
+            Some(ArgConvention::Var | ArgConvention::Deinit) => (true, Some(name)),
+            Some(ArgConvention::Mut) => (true, None),
+            None | Some(ArgConvention::Imm) => (false, None),
+        };
+        Some(Self { mutable, consumed })
+    }
+}
+
+impl<'c> CalleeArguments<'c> {
+    /// The name of the argument in `slot`.
+    fn name(&self, slot: usize) -> &'c str {
+        self.names.get(slot).map_or("argument", String::as_str)
+    }
+
+    /// What the clause origin `origin` asks where it names an argument that
+    /// is no `ref` itself, whose origin is an implicit one of the callee's
+    /// signature; `None` where it names none.
+    fn implicit_clause(
+        &self,
+        origin: &mojito_types::origin::SigOrigin,
+        conventions: &[Option<ArgConvention>],
+    ) -> Option<ImplicitClause<'c>> {
+        use mojito_types::origin::SigOrigin;
+        match origin {
+            SigOrigin::Param(slot) => {
+                ImplicitClause::of(self.name(*slot), *conventions.get(*slot)?)
+            }
+            SigOrigin::Self_ => match self.receiver {
+                CalleeReceiver::Absent => None,
+                CalleeReceiver::Passed(convention) => ImplicitClause::of("self", convention),
+            },
+            SigOrigin::Projected(base, _) => self.implicit_clause(base, conventions),
+            SigOrigin::Union(members) => members
+                .iter()
+                .filter_map(|member| self.implicit_clause(member, conventions))
+                .reduce(|left, right| ImplicitClause {
+                    mutable: left.mutable && right.mutable,
+                    consumed: left.consumed.or(right.consumed),
+                }),
+            _ => None,
+        }
+    }
+
+    /// The clause origin `origin` as upstream's diagnostic spells it: an
+    /// argument's by its name, a place beneath one and a union as
+    /// `origin_of(...)`.
+    fn clause_text(&self, origin: &mojito_types::origin::SigOrigin) -> String {
+        use mojito_types::origin::SigOrigin;
+        match origin {
+            SigOrigin::Param(_) | SigOrigin::Self_ => self.clause_place(origin),
+            _ => format!("origin_of({})", self.clause_place(origin)),
+        }
+    }
+
+    /// The places `origin` names, as `origin_of(...)` lists them.
+    fn clause_place(&self, origin: &mojito_types::origin::SigOrigin) -> String {
+        use mojito_types::origin::{OriginSeg, SigOrigin};
+        match origin {
+            SigOrigin::Param(slot) => self.name(*slot).to_string(),
+            SigOrigin::Self_ => "self".to_string(),
+            SigOrigin::Projected(base, path) => {
+                path.iter()
+                    .fold(self.clause_place(base), |text, segment| match segment {
+                        OriginSeg::Field(field) => format!("{text}.{field}"),
+                        _ => text,
+                    })
+            }
+            SigOrigin::Union(members) => members
+                .iter()
+                .map(|member| self.clause_place(member))
+                .collect::<Vec<_>>()
+                .join(", "),
+            other => substitute_sig_origin(other, &[]).to_string(),
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Whether an owner is bound BELOW the current function's scope base —
     /// enclosing-frame storage a nested def reaches through captures
@@ -193,6 +302,7 @@ impl Checker<'_> {
                 .map(|base| SigOrigin::Projected(Box::new(base), path.clone())),
             Origin::Param(_)
             | Origin::Of(_)
+            | Origin::Implicit { .. }
             | Origin::Static
             | Origin::Untracked { .. }
             | Origin::UnsafeAny { .. }
@@ -226,6 +336,7 @@ impl Checker<'_> {
             Origin::Param(_)
             | Origin::Of(_)
             | Origin::SelfParam
+            | Origin::Implicit { .. }
             | Origin::Projected(..)
             | Origin::Static
             | Origin::Untracked { .. }
@@ -238,10 +349,13 @@ impl Checker<'_> {
         &self,
         slots: &[ArgSlot],
         conventions: &[Option<ArgConvention>],
-        signatures: &[Option<mojito_types::origin::RefSig>],
-        return_signature: Option<&mojito_types::origin::RefSig>,
+        (signatures, return_signature): (
+            &[Option<mojito_types::origin::RefSig>],
+            Option<&mojito_types::origin::RefSig>,
+        ),
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
+        callee: CalleeArguments<'_>,
     ) -> Result<
         (
             Vec<Option<ArgConvention>>,
@@ -255,7 +369,7 @@ impl Checker<'_> {
             (signatures, return_signature, &|_| true),
             args,
             kwargs,
-            false,
+            callee,
         )?;
         Ok((conventions, returned))
     }
@@ -308,11 +422,12 @@ impl Checker<'_> {
         (signatures, return_signature, open): CallRefContracts<'_>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-        carrier_slots: bool,
+        callee: CalleeArguments<'_>,
     ) -> Result<SolvedCallOrigins, TypeError> {
         use mojito_types::origin::{Mutability, Origin, RefTy, SigMutability};
         let (signatures, return_signature) = bind_ref_binders(signatures, return_signature, open);
         let (signatures, return_signature) = (&signatures[..], return_signature.as_ref());
+        let carrier_slots = callee.receiver == CalleeReceiver::Absent;
         let mut effective = conventions.to_vec();
         let mut origins = vec![None; slots.len()];
         let mut mutable = vec![false; slots.len()];
@@ -485,7 +600,10 @@ impl Checker<'_> {
             // `SigOrigin::Param` indexes its struct's binders instead.
             if carrier_slots
                 && let Some(signature) = signature
-                && (0..slots.len()).any(|other| sig_origin_mentions_param(&signature.origin, other))
+                && (0..slots.len()).any(|other| {
+                    signatures[other].is_some()
+                        && sig_origin_mentions_param(&signature.origin, other)
+                })
                 && let Some(actual) = origins.get(index).and_then(Option::as_ref)
             {
                 let allowed = substitute_sig_origin(&signature.origin, &origins);
@@ -501,6 +619,41 @@ impl Checker<'_> {
                         expected: self.printed_origin(&allowed),
                         actual: spelled_origin(expression)
                             .unwrap_or_else(|| self.printed_origin(actual)),
+                    });
+                }
+            }
+            if let Some(signature) = signature
+                && let Some(actual) = origins.get(index).and_then(Option::as_ref)
+                && let Some(implicit) = callee.implicit_clause(&signature.origin, conventions)
+            {
+                let expression = match slots.get(index) {
+                    Some(ArgSlot::Positional(position)) => &args[*position],
+                    Some(ArgSlot::Keyword(position)) => &kwargs[*position].value,
+                    _ => continue,
+                };
+                let ty = self.infer(expression)?.display(self.printer()).to_string();
+                if implicit.mutable && !mutable[index] {
+                    return Err(TypeError::RefMutabilityMismatch { slot: index, ty });
+                }
+                let shared = substitute_sig_origin(&signature.origin, &origins);
+                if !matches!(actual, Origin::Untracked { .. } | Origin::UnsafeAny { .. })
+                    && !origin_converts_to(actual, &shared)
+                {
+                    return Err(TypeError::RefOriginMismatch {
+                        slot: index,
+                        ty,
+                        expected: callee.clause_text(&signature.origin),
+                        actual: spelled_origin(expression)
+                            .unwrap_or_else(|| self.printed_origin(actual)),
+                    });
+                }
+                if let Some(name) = implicit.consumed {
+                    return Err(TypeError::BadCall {
+                        func: "reference argument".to_string(),
+                        reason: format!(
+                            "use of uninitialized value: '{name}' is consumed by the call, and the origin of '{}' names it",
+                            callee.name(index)
+                        ),
                     });
                 }
             }

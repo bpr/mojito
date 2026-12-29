@@ -4,9 +4,9 @@ builtin.module @main
     lit.trait_decl () [] [builtin_sym_name: builtin.identifier T, mojito_symbol: builtin.string "T", params: builtin.type kgen.generator <[lit.trait <"T">], kgen.none , <[<"_Self", PosOrKw, NotVararg, Absent>] {}>, [Type<"T", 0, Absent, Absent>]>, immediateParents: kgen.trait_symbols <["Copyable"]>]: <() -> ()>
     {
       ^block2v1():
-        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_get, mojito_symbol: builtin.string "__trait_dispatch.get", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.param <SelfType>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.param <SelfType>) -> (kgen.param <SelfType>)>, sourceName: builtin.string "get", mojito_trait_fn: mojito.trait_fn <0>]: <() -> ()>
+        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_get, mojito_symbol: builtin.string "__trait_dispatch.get", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.param <SelfType>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.param <SelfType>)>, sourceName: builtin.string "get", mojito_trait_fn: mojito.trait_fn <0>]: <() -> ()>
         {
-          ^block3v1(v0: kgen.param <SelfType>):
+          ^block3v1(v0: lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>):
             v9 = kgen.param_constant () [] [value: kgen.param_expr <mojito.index  | Constant(Index(0))>]: <() -> (mojito.index )>;
             hlcf.unreachable () [] []: <() -> ()>
         }

@@ -439,7 +439,8 @@ fn construction_places(
         OriginPayload::StaticRoot
         | OriginPayload::Untracked(_)
         | OriginPayload::Any(_)
-        | OriginPayload::Unbound => {}
+        | OriginPayload::Unbound
+        | OriginPayload::Implicit { .. } => {}
         _ if is_static_storage(ctx, origin) => {}
         _ => out.push((place_owner(ctx, origin).map(|_| origin), cast)),
     }

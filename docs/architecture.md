@@ -7469,9 +7469,8 @@ refused as through any function-own binder (`require_writable_reference`), and
 `automatic-inline`'s splice binds it to the call's mutability (R1339). Both are
 spelled the same way: the `mojito.ref_make` that the emitter
 (`place_handle_ty`) forms for an operand rooted at the function's own `ref`
-parameter carries the mutability its handle has
-(`FunctionDeclaration::handle_mutability`): the mutability of the argument's
-declared `!lit.ref<T, o>` type, as upstream types a `ref` argument. The check
+parameter carries the mutability its handle has: the mutability of the
+argument's declared `!lit.ref<T, o>` type, as upstream types a `ref` argument. The check
 lowers each `ref` clause to that type (`ref_argument_types`, recorded as
 `DeclarationEffect::ref_arguments`, the receiver's first): its origin is the
 binder or origin the clause names (a bare `ref`'s implicit `x_is_origin`, a
@@ -7479,8 +7478,21 @@ struct binder's `MethodSig::origin_binders` entry), and its mutability the
 clause's, that binder's `mut=` binder where it has one. The declaration holds
 it as the argument's type (`FunctionDeclaration::param_types`, a receiver's as
 `receiver_ref`), every reader of the value type going through
-`FunctionDeclaration::value_ty`. A clause naming another argument that is no
-`ref` itself, upstream's implicit origin, is refused (`docs/non-goals.md`).
+`FunctionDeclaration::value_ty`. A `mut` argument, and a `read` one of a type
+not proven register-passable, a receiver included, is typed
+`!lit.ref<T, *[0,k]>` over an implicit origin of the signature
+(`Origin::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it:
+`Checker::implicit_origins` numbers them in the signature's order, a consumed
+memory-only argument and a collector counted, and a `ref` one not. So whether
+an argument passes by address is read off its declared type
+(`call_bindings::by_address`), and the declarations' verifier refuses a `mut`
+or memory-only `read` argument typed by its value. A function type (`FuncTy`)
+states no address, and its inputs stay the value types (R3171). A clause naming
+another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that
+argument's implicit origin, which only the call binds, so an operand converts
+to it only from an untracked or any origin
+(`CalleeArguments::implicit_clause`), and the body returns such a reference at
+the origin its clause names (`with_arguments_within`).
 `inline-parametric` and `always-inline` bind it to the argument's mutability
 where the body is spliced (`argument_mutabilities`), as the check's solve binds
 `o`'s `mut=` binder to the lent capability, under an immutable receiver too: a

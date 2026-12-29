@@ -797,14 +797,8 @@ impl Checker<'_> {
         self.declaration_types
             .borrow_mut()
             .insert(return_site.clone(), sig.ret.handle());
-        let self_ty = Ty::self_type();
-        let ref_arguments = super::origins::ref_argument_types(
-            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
-            &sig.ref_params,
-            &sig.origin_binders,
-            &sig.param_tys(),
-            sig.declared.decls(),
-        )?;
+        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
+        let ref_arguments = self.method_argument_types(&sig, &self_ty)?;
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {

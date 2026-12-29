@@ -335,10 +335,15 @@ impl Checker<'_> {
             .solve_call_origins(
                 &resolved.slots,
                 &resolved.conventions,
-                &resolved.ref_params,
-                resolved.ref_return.as_ref(),
+                (&resolved.ref_params, resolved.ref_return.as_ref()),
                 args,
                 kwargs,
+                crate::checker::origins::CalleeArguments {
+                    names: &resolved.parameter_names,
+                    receiver: crate::checker::origins::CalleeReceiver::Passed(
+                        resolved.self_convention,
+                    ),
+                },
             )
             .map_err(|error| {
                 super::super::call_inference::name_ref_origin_mismatch(

@@ -667,7 +667,10 @@ impl Checker<'_> {
                 ),
                 args,
                 kwargs,
-                true,
+                crate::checker::origins::CalleeArguments {
+                    names: &selected.parameter_names,
+                    receiver: crate::checker::origins::CalleeReceiver::Absent,
+                },
             )
             .map_err(|error| {
                 super::super::call_inference::name_ref_origin_mismatch(

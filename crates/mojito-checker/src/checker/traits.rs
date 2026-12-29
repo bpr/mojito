@@ -24,6 +24,7 @@ use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
+use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_symbol};
 use mojito_types::conformance::{
@@ -1717,11 +1718,13 @@ impl Checker<'_> {
         let (all_types, sig) = self.with_demands(driver, Some(declaration), |this| {
             this.declared_method_signature(declaration, method_index, m)
         })?;
-        self.record_method_sites(
-            (declaration.module.as_ref(), name, method_index),
-            &all_types,
-            &sig,
-        )?;
+        self.with_demands(driver, Some(declaration), |this| {
+            this.record_method_sites(
+                (declaration.module.as_ref(), name, method_index),
+                &all_types,
+                &sig,
+            )
+        })?;
         let overloads = self
             .declared_methods_mut(name)?
             .entry(method_name.to_string())
@@ -1796,14 +1799,8 @@ impl Checker<'_> {
                 receiver.handle(),
             );
         }
-        let self_ty = Ty::self_type();
-        let ref_arguments = super::origins::ref_argument_types(
-            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
-            &sig.ref_params,
-            &sig.origin_binders,
-            &sig.param_tys(),
-            sig.declared.decls(),
-        )?;
+        let self_ty = self.self_type().cloned().unwrap_or_else(Ty::self_type);
+        let ref_arguments = self.method_argument_types(sig, &self_ty)?;
         self.declaration_effects.borrow_mut().insert(
             result,
             DeclarationEffect {
@@ -1819,6 +1816,36 @@ impl Checker<'_> {
             },
         );
         Ok(())
+    }
+
+    /// The `!lit.ref` type of each argument a member of `sig`, declared where
+    /// `Self` is `self_ty`, takes by address, its receiver first
+    /// ([`super::origins::ref_argument_types`]).
+    pub(super) fn method_argument_types(
+        &self,
+        sig: &MethodSig,
+        self_ty: &Ty,
+    ) -> Result<Vec<Option<mojito_types::origin::RefTy>>, TypeError> {
+        let own = self.type_handle(self_ty)?;
+        let receiver_ty = sig.custom_self.as_ref().map_or(own, TableType::handle);
+        let implicit = self.implicit_origins(
+            sig.has_self.then_some((sig.self_convention, receiver_ty)),
+            sig.conventions.iter().copied().zip(
+                sig.param_handles()
+                    .into_iter()
+                    .map(|ty| AstType(replace_abstract_self(self.ctx, ty.0, own.0))),
+            ),
+            sig.variadic_index.filter(|_| sig.variadic.is_some()),
+        );
+        let self_ty = Ty::self_type();
+        super::origins::ref_argument_types(
+            sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
+            &sig.ref_params,
+            &sig.origin_binders,
+            &sig.param_tys(),
+            sig.declared.decls(),
+            &implicit,
+        )
     }
 
     /// Method `m`'s parameter types and signature, the `method_index`-th of
@@ -3109,13 +3136,16 @@ impl Checker<'_> {
     /// struct's declared conformances and synthesized lifecycle rows. No
     /// struct is answered here for any other trait; a package struct's
     /// declaration carries the same facts.
-    pub(super) fn conformance_facts(&self) -> mojito_checked::checked::ConformanceFacts {
-        let mut traits: Vec<_> = self
+    pub(super) fn conformance_facts(
+        &self,
+    ) -> Result<mojito_checked::checked::ConformanceFacts, TypeError> {
+        let mut traits = self
             .traits
             .own()
             .iter()
-            .map(
-                |(name, info)| mojito_dialect::declaration::TraitDeclaration {
+            .map(|(name, info)| {
+                let self_ty = mojito_dialect::declaration::TraitDeclaration::self_type(name);
+                Ok(mojito_dialect::declaration::TraitDeclaration {
                     name: name.clone(),
                     param_decls: vec![mojito_dialect::declaration::TraitDeclaration::self_binder(
                         name,
@@ -3126,12 +3156,21 @@ impl Checker<'_> {
                         .iter()
                         .map(|(name, arity, overload)| {
                             let sig = &info.methods[name][*overload];
-                            mojito_dialect::declaration::TraitRequirement {
+                            let mut addresses =
+                                self.method_argument_types(sig, &self_ty)?.into_iter();
+                            let receiver_ref =
+                                sig.has_self.then(|| addresses.next()).flatten().flatten();
+                            Ok(mojito_dialect::declaration::TraitRequirement {
                                 name: name.clone(),
                                 arity: *arity,
                                 dispatch: method_lowered_name("__trait_dispatch", name, sig, None),
                                 param_names: sig.names.clone(),
-                                param_types: sig.param_tys(),
+                                param_types: sig
+                                    .param_tys()
+                                    .into_iter()
+                                    .zip(addresses)
+                                    .map(|(ty, address)| address.map_or(ty, Ty::lit_ref))
+                                    .collect(),
                                 // Lowering gives a requirement without a
                                 // body its parameters' default attributes.
                                 defaults: vec![None; sig.names.len()],
@@ -3144,14 +3183,15 @@ impl Checker<'_> {
                                 kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
+                                receiver_ref,
                                 param_decls: sig.declared.decls().to_vec(),
                                 return_type: sig.ret.ty().clone(),
-                            }
+                            })
                         })
-                        .collect(),
-                },
-            )
-            .collect();
+                        .collect::<Result<_, TypeError>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>, TypeError>>()?;
         traits.sort_by(|left, right| left.name.cmp(&right.name));
         let own = self.structs.own();
         let structs = own
@@ -3249,7 +3289,7 @@ impl Checker<'_> {
             .filter(|(_, info)| !info.witness_tables.is_empty())
             .map(|(name, info)| (name.clone(), info.witness_tables.clone()))
             .collect();
-        mojito_checked::checked::ConformanceFacts {
+        Ok(mojito_checked::checked::ConformanceFacts {
             traits,
             structs,
             declared,
@@ -3259,7 +3299,7 @@ impl Checker<'_> {
             parameterized_values,
             fieldwise_conventions,
             witness_tables,
-        }
+        })
     }
 
     /// The parameter conventions of the fieldwise `__init__` synthesized

@@ -23,8 +23,7 @@
 //! What has no upstream slot is the `mojito.fn_decl` gap ([`FnDeclAttr`]).
 //! A field the signature decides is not stored a second time, and import
 //! refuses, by name, a declaration whose fields break the derivation:
-//! `ref_params` is the `mut`/`ref` conventions, and `variadic_index`
-//! the `keyword_only` a positional collector always sets (the parameter count
+//! `variadic_index` is the `keyword_only` a positional collector always sets (the parameter count
 //! when the collector trails every parameter, which the function type spells
 //! as no keyword-only argument).
 
@@ -105,11 +104,10 @@ pub fn import_declaration(
         declaration.defaults.len(),
         declaration.required.len(),
         declaration.param_conventions.len(),
-        declaration.ref_params.len(),
     ];
-    if lengths != [count; 5] {
+    if lengths != [count; 4] {
         return input_err_noloc!(
-            "declaration `{}` holds one name, default, `required` flag, convention, and `ref` flag per parameter",
+            "declaration `{}` holds one name, default, `required` flag, and convention per parameter",
             declaration.lowered_name
         );
     }
@@ -121,12 +119,6 @@ pub fn import_declaration(
     {
         return input_err_noloc!(
             "declaration `{}` requires a parameter with a default",
-            declaration.lowered_name
-        );
-    }
-    if declaration.ref_params != declaration.conventions_mask() {
-        return input_err_noloc!(
-            "declaration `{}`'s `ref` flags are its `mut` and `ref` conventions",
             declaration.lowered_name
         );
     }
@@ -170,11 +162,12 @@ pub fn import_declaration(
         ref_return: None,
         defaults: None,
     };
-    if declaration.receiver_ref.is_some()
-        && declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Ref)
-    {
+    if declaration.receiver_ref.as_ref().is_some_and(|reference| {
+        declaration.receiver_convention != Some(mojito_ast::ast::ArgConvention::Ref)
+            && !reference.over_implicit_origin()
+    }) {
         return input_err_noloc!(
-            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref`",
+            "declaration `{}` types a receiver that is not a `ref` as a `!lit.ref` over no implicit origin",
             declaration.lowered_name
         );
     }
@@ -397,7 +390,7 @@ fn without_slots<T>(items: Vec<T>, kept: impl Fn(usize) -> bool) -> Vec<T> {
 
 /// The inputs and results of the `builtin.function` a `!kgen.func`'s
 /// `values` is.
-pub(super) fn function_parts(
+pub fn function_parts(
     ctx: &Context,
     values: TypeHandle,
 ) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {

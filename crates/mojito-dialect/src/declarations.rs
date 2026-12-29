@@ -483,6 +483,15 @@ impl Declarations {
             .is_some_and(|declaration| declaration.register_passable)
     }
 
+    /// Whether a `read` argument of type `ty` is borrowed in a register,
+    /// upstream's `imm_reg`: a register-passable type whose destructor is
+    /// trivial. Its signature gives any other one an implicit origin.
+    pub fn borrowed_in_register(&self, ty: &Ty) -> bool {
+        self.register_passable(ty)
+            && self.trivial_lifecycle(ty, mojito_types::types::TrivialLifecycle::Deinitable)
+                == Some(true)
+    }
+
     /// Whether an initializer of the struct `owner`, raising or not,
     /// passes its `out self` result in memory, as upstream's signature
     /// makes an `out` result a `byref_result` input

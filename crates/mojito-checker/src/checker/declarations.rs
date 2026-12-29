@@ -2519,27 +2519,31 @@ impl Checker<'_> {
         // each binder the contract names standing for the parameters bound
         // through it, and each interior tag over a binder reading it.
         let ref_return = match ref_return {
-            Some(signature) => bind_ref_binders_with_receiver(
-                lower_ref_convention_sig(
+            Some(signature) => {
+                let signatures = lower_ref_param_sigs(
+                    &self.enclosing_param_decls,
+                    &regular,
+                    self.enclosing_struct_type_params.get(),
+                    self,
+                )?;
+                let receiver = lower_ref_convention_sig(
                     m.self_convention,
                     m.self_origin.as_ref(),
                     &self.enclosing_param_decls,
                     &regular,
                     self.enclosing_struct_type_params.get(),
                     self,
-                )?
-                .as_ref(),
-                &lower_ref_param_sigs(
-                    &self.enclosing_param_decls,
-                    &regular,
-                    self.enclosing_struct_type_params.get(),
-                    self,
-                )?,
-                Some(&signature),
-                &|_| true,
-            )
-            .1
-            .map(|signature| self.body_interior_tags(signature, &self.enclosing_param_decls)),
+                )?;
+                bind_ref_binders_with_receiver(
+                    receiver.as_ref(),
+                    &signatures,
+                    Some(&signature),
+                    &|_| true,
+                )
+                .1
+                .map(|signature| with_arguments_within(signature, &signatures))
+                .map(|signature| self.body_interior_tags(signature, &self.enclosing_param_decls))
+            }
             None => None,
         };
         // The parameter types name the method's own origin binders past
@@ -2631,6 +2635,11 @@ impl Checker<'_> {
             &self.enclosing_param_decls,
             self,
         );
+        let receiver = if m.has_self {
+            super::origins::CalleeReceiver::Passed(m.self_convention)
+        } else {
+            super::origins::CalleeReceiver::Absent
+        };
         // An initializer's `out self` follows the arguments its refined
         // annotation may read (`origin_of(iterable)`).
         let mut param_tys = Vec::with_capacity(m.params.len());
@@ -2671,7 +2680,12 @@ impl Checker<'_> {
                 mojito_ast::ast::ParamKind::Regular => pty,
             };
             param_tys.push(pty.clone());
-            let writable = ref_parameter_is_writable(p, &self.enclosing_param_decls, self);
+            let writable = ref_parameter_is_writable(
+                p,
+                (receiver, &m.params),
+                &self.enclosing_param_decls,
+                self,
+            );
             let binder = matches!(p.convention, Some(mojito_ast::ast::ArgConvention::Ref))
                 .then(|| self.reference_parameter_clause_binder(p.origin.as_deref()))
                 .flatten();
@@ -3068,10 +3082,15 @@ impl Checker<'_> {
         let (effective, _) = self.solve_call_origins(
             binding.slots,
             binding.conventions,
-            binding.ref_params,
-            None,
+            (binding.ref_params, None),
             args,
             kwargs,
+            super::origins::CalleeArguments {
+                names: binding.exclusivity.parameter_names,
+                receiver: super::origins::CalleeReceiver::Passed(Some(
+                    mojito_ast::ast::ArgConvention::Out,
+                )),
+            },
         )?;
         let exclusivity = &binding.exclusivity;
         self.check_free_call_aliasing(

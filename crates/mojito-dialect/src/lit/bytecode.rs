@@ -49,6 +49,7 @@ bytecode! {
         12 Any(ty),
         13 MutCast { operand, ty },
         14 Unbound,
+        15 Implicit { depth, index },
     }
     enum PayloadIndex { 0 Known(index), 1 Expr(index), 2 Binder(slot) }
     enum PayloadTag { 0 Known(name), 1 Expr(tag), 2 Binder(slot) }

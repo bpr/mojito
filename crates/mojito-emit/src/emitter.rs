@@ -1432,7 +1432,8 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 } else if lends_parameter_immutably(convention) {
                     read_params.insert(slot);
                 }
-                if let Some(mutability) = index.and_then(handle_binder) {
+                let declared = index.filter(|_| convention == Some(ArgConvention::Ref));
+                if let Some(mutability) = declared.and_then(handle_binder) {
                     handle_binders.insert(slot, mutability);
                 }
             };

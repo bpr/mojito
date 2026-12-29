@@ -695,7 +695,7 @@ impl Checker<'_> {
                     .and_then(|decl| self.declared_origin_mutability(&decl, *id))
                     .or_else(|| self.enclosing_origin_mutability(*id))
             }
-            Origin::Unbound => None,
+            Origin::Implicit { .. } | Origin::Unbound => None,
         }
     }
 

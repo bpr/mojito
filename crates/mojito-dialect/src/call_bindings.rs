@@ -20,7 +20,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
 use mojito_types::origin::Mutability;
 
-use crate::call_contract::{CalleeSignature, Input};
+use crate::call_contract::{CalleeSignature, Input, InputAddress};
 use crate::declaration::{FunctionDeclaration, SlotParameter};
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::types::PointerType;
@@ -144,8 +144,8 @@ pub fn by_address_parameter(
 /// How a method receives its receiver, of type `receiver_ty` at the call,
 /// by address.
 ///
-/// A `mut` or `ref` receiver is a mutable reference, a `read` one of a
-/// memory-only type an immutable one, and an owned (`var`, `deinit`) or
+/// A `mut` or `ref` receiver is a mutable reference, a `read` one typed as
+/// an address an immutable one, and an owned (`var`, `deinit`) or
 /// register-passable `read` receiver is `None`.
 ///
 /// # Errors
@@ -162,20 +162,23 @@ pub fn by_address_receiver(
     })
 }
 
-/// How a parameter of `convention` is received by address, `reference` when
-/// the callee binds it as a reference, its type `register_passable` or not.
+/// How `input` is received by address, its value's type `register_passable`
+/// or not: as its type says ([`InputAddress`]), a `mut` or `ref` one
+/// always.
 #[must_use]
-pub const fn by_address(
-    convention: Option<ArgConvention>,
-    reference: bool,
-    register_passable: bool,
-) -> Option<Mutability> {
-    if reference {
+pub const fn by_address(input: Input, register_passable: bool) -> Option<Mutability> {
+    if input.reference {
         return Some(Mutability::Mutable);
     }
-    match convention {
-        None | Some(ArgConvention::Imm) if !register_passable => Some(Mutability::Immutable),
-        _ => None,
+    let reads = matches!(input.convention, None | Some(ArgConvention::Imm));
+    let addressed = match input.address {
+        InputAddress::Typed | InputAddress::Unstated => reads && !register_passable,
+        InputAddress::Value => false,
+    };
+    if addressed {
+        Some(Mutability::Immutable)
+    } else {
+        None
     }
 }
 
@@ -615,12 +618,7 @@ fn input_by_address(
     ty: TypeHandle,
     info: &TypeDeclInfo,
 ) -> Result<Option<Mutability>> {
-    let register_passable = info.register_passable(ctx, ty)?;
-    Ok(by_address(
-        input.convention,
-        input.reference,
-        register_passable,
-    ))
+    Ok(by_address(input, info.register_passable(ctx, ty)?))
 }
 
 /// Whether a parameter slot of `convention`, no `mut` or `ref` one, and type

@@ -699,6 +699,42 @@ pub(in crate::checker) fn bind_ref_binders_with_receiver(
     )
 }
 
+/// The `ref` result contract `result` as a body with the `ref` contracts
+/// `signatures` judges its returned references by: beside the places it
+/// names, each argument whose own clause names only places within those
+/// (`ref a: T, ref [a] b: T` under `-> ref [a] T`), whose operand the call
+/// already converted to them.
+pub(in crate::checker) fn with_arguments_within(
+    mut result: mojito_types::origin::RefSig,
+    signatures: &[Option<mojito_types::origin::RefSig>],
+) -> mojito_types::origin::RefSig {
+    use mojito_types::origin::{OriginSeg, SigOrigin};
+    fn within(origin: &SigOrigin, allowed: &SigOrigin) -> bool {
+        if origin == allowed {
+            return true;
+        }
+        match (origin, allowed) {
+            (SigOrigin::Union(members), _) => members.iter().all(|member| within(member, allowed)),
+            (_, SigOrigin::Union(allowed)) => allowed.iter().any(|allowed| within(origin, allowed)),
+            (SigOrigin::Projected(base, path), _) => {
+                path.iter()
+                    .all(|segment| matches!(segment, OriginSeg::Field(_)))
+                    && within(base, allowed)
+            }
+            _ => false,
+        }
+    }
+    for (index, signature) in signatures.iter().enumerate() {
+        if let Some(signature) = signature
+            && signature.origin != SigOrigin::Infer
+            && within(&signature.origin, &result.origin)
+        {
+            result.origin = SigOrigin::union([result.origin, SigOrigin::Param(index)]);
+        }
+    }
+    result
+}
+
 /// `signature` with each contract over an origin binder `tails` binds
 /// naming the bound origin instead (`g[origin_of(xs)]` over
 /// `-> ref [o] Int`).
@@ -1163,17 +1199,59 @@ pub(in crate::checker) fn origin_is_declared(
     }
 }
 
+/// Whether the body of the callable declaring `params`, called on
+/// `receiver`, may mutate its `parameter`: as a binding of its clause may
+/// be ([`ref_binding_is_writable`]), or through a clause naming only
+/// arguments that are no `ref` themselves and are mutable there
+/// (`mut a: T, ref [a] b: U`).
 pub(in crate::checker) fn ref_parameter_is_writable(
     parameter: &FnParam,
+    (receiver, params): (CalleeReceiver, &[FnParam]),
     decls: &[ParamDecl],
     values: &dyn OriginDecls,
 ) -> bool {
+    use mojito_types::origin::{SigMutability, SigOrigin};
+    fn names_mutable(origin: &SigOrigin, receiver: CalleeReceiver, params: &[FnParam]) -> bool {
+        let mutable = |convention| {
+            matches!(
+                convention,
+                Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit)
+            )
+        };
+        match origin {
+            SigOrigin::Param(index) => params
+                .get(*index)
+                .is_some_and(|parameter| mutable(parameter.convention)),
+            SigOrigin::Self_ => {
+                matches!(receiver, CalleeReceiver::Passed(convention) if mutable(convention))
+            }
+            SigOrigin::Projected(base, _) => names_mutable(base, receiver, params),
+            SigOrigin::Union(members) => members
+                .iter()
+                .all(|member| names_mutable(member, receiver, params)),
+            _ => false,
+        }
+    }
+    let origin = parameter.origin.as_ref();
     ref_binding_is_writable(
         parameter.convention,
-        parameter.origin.as_deref(),
+        origin.map(Vec::as_slice),
         decls,
         values,
+    ) || lower_ref_convention_sig(
+        parameter.convention,
+        origin,
+        decls,
+        &params.iter().collect::<Vec<_>>(),
+        0,
+        values,
     )
+    .ok()
+    .flatten()
+    .is_some_and(|signature| {
+        signature.mutability == SigMutability::Infer
+            && names_mutable(&signature.origin, receiver, params)
+    })
 }
 
 /// Whether a parameter/receiver may be mutated while its generic body is

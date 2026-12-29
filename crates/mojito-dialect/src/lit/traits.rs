@@ -408,7 +408,7 @@ pub fn import_trait(
 /// method, its dispatch symbol its name, with none of the facts a
 /// requirement does not keep.
 pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclaration {
-    let mut declaration = FunctionDeclaration {
+    FunctionDeclaration {
         lowered_name: requirement.dispatch.clone(),
         param_names: requirement.param_names.clone(),
         param_types: requirement.param_types.clone(),
@@ -430,17 +430,14 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
         result_convention: crate::declaration::ResultConvention::Direct,
         raises: false,
         error_ty: None,
-        ref_params: Vec::new(),
         receiver_ty: None,
-        receiver_ref: None,
+        receiver_ref: requirement.receiver_ref.clone(),
         availability: Vec::new(),
         enclosing: None,
         region_binders: Vec::new(),
         inline: InlineLevel::default(),
         provenance: FunctionProvenance::Source,
-    };
-    declaration.ref_params = declaration.conventions_mask();
-    declaration
+    }
 }
 
 /// Whether `signature` signs only what a [`TraitRequirement`] keeps: it

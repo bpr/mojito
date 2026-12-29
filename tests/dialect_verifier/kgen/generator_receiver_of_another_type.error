@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-'kgen.generator' op argument #0 type is Held[Mark] but `funcTypeGenerator` expected Held[None]
+'kgen.generator' op argument #0 type is Held[Mark] but `funcTypeGenerator` expected ref[ImmOrigin(*[0,0])] Held[None]

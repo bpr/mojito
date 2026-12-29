@@ -300,7 +300,7 @@ fn check_program_carrying(
     }
     let conformances = {
         let _conformances = timing::span("conformances");
-        checker.conformance_facts()
+        checker.conformance_facts()?
     };
     let _carry = timing::span("carry");
     Ok(checker.into_handoff(explicit_destroy_types, conformances))

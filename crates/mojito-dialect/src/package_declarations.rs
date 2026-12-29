@@ -376,21 +376,10 @@ impl LoweredDeclaration {
         self.constant.as_ref().filter(|_| name == self.name)
     }
 
-    /// Refuse a record of the declaration `name` whose names and masks
-    /// would not join back from the directory as encoded: a struct or trait
-    /// not the declaration's own, or a reference mask other than its
-    /// function's conventions.
+    /// Refuse a record of the declaration `name` whose names would not join
+    /// back from the directory as encoded: a struct or trait not the
+    /// declaration's own.
     fn refuse_unjoinable(&self, name: &str) -> Result<(), String> {
-        if let Some(function) = self
-            .functions
-            .iter()
-            .find(|function| function.ref_params != function.conventions_mask())
-        {
-            return Err(format!(
-                "the reference mask of `{}` says other than its conventions",
-                function.lowered_name
-            ));
-        }
         let own = |names: Vec<&str>| names.len() <= 1 && names.iter().all(|own| *own == name);
         if self.structs.iter().any(|declaration| {
             declaration.name != name
@@ -411,9 +400,8 @@ impl LoweredDeclaration {
 
     /// Restore what the encoded record of the declaration at `entry` (named
     /// `name`) leaves to `directory`: each function's name from its row,
-    /// which must place it back at its index in this record, its reference
-    /// mask from its conventions, and its own name, which names its struct,
-    /// trait, and constant.
+    /// which must place it back at its index in this record, and its own
+    /// name, which names its struct, trait, and constant.
     fn join(
         &mut self,
         directory: &DeclarationDirectory,
@@ -434,7 +422,6 @@ impl LoweredDeclaration {
                 return Err(format!("function row {row} does not place its function"));
             }
             function.lowered_name = directory.string(word(0)).to_string();
-            function.ref_params = function.conventions_mask();
         }
         name.clone_into(&mut self.name);
         if self.struct_names.len() != self.structs.len() {

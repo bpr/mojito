@@ -1421,15 +1421,86 @@ fn sig_origin_has_parametric_tag(origin: &mojito_types::origin::SigOrigin) -> bo
     }
 }
 
-/// The `!lit.ref` type of each `ref` argument a declaration declares, as
+/// The implicit origin a signature gives an argument it does not declare
+/// `ref`, as upstream's `hasImplicitOrigin` decides it.
+#[derive(Debug, Clone)]
+pub(in crate::checker) struct ImplicitOrigin {
+    /// Its position among the signature's implicit origins.
+    index: u32,
+    /// Whether a `!lit.ref` over it is mutable: every convention's but
+    /// `read`'s.
+    mutability: mojito_types::origin::Mutability,
+    /// Whether the argument is typed over it: a `mut` one and a `read` one
+    /// of a type not proven register-passable. A `var` or `deinit` one, and
+    /// a register-passable `read` one whose destructor runs code, is typed
+    /// by its value.
+    typed: bool,
+}
+
+/// The implicit origin of each argument of a signature that has one.
+#[derive(Debug, Default)]
+pub(in crate::checker) struct ImplicitOrigins {
+    receiver: Option<ImplicitOrigin>,
+    regular: Vec<Option<ImplicitOrigin>>,
+}
+
+impl Checker<'_> {
+    /// The implicit origins of a signature taking `receiver`, then each of
+    /// `regular`, with its positional collector before the `collector`-th,
+    /// each argument its convention and declared type.
+    pub(in crate::checker) fn implicit_origins(
+        &self,
+        receiver: Option<(Option<ArgConvention>, AstType)>,
+        regular: impl IntoIterator<Item = (Option<ArgConvention>, AstType)>,
+        collector: Option<usize>,
+    ) -> ImplicitOrigins {
+        use mojito_types::origin::Mutability;
+        let mut next = 0;
+        let mut declare = |(convention, ty): (Option<ArgConvention>, AstType)| {
+            let (mutability, typed) = match convention {
+                Some(ArgConvention::Mut) => (Mutability::Mutable, true),
+                Some(ArgConvention::Var | ArgConvention::Deinit) if self.memory_only(ty) => {
+                    (Mutability::Mutable, false)
+                }
+                None | Some(ArgConvention::Imm) if !self.borrowed_in_register(ty) => {
+                    (Mutability::Immutable, self.memory_only(ty))
+                }
+                _ => return None,
+            };
+            let index = next;
+            next += 1;
+            Some(ImplicitOrigin {
+                index,
+                mutability,
+                typed,
+            })
+        };
+        let receiver = receiver.and_then(&mut declare);
+        let regular = regular
+            .into_iter()
+            .enumerate()
+            .map(|(position, argument)| {
+                if collector == Some(position) {
+                    // A collector takes its pack's address.
+                    declare((Some(ArgConvention::Mut), argument.1));
+                }
+                declare(argument)
+            })
+            .collect();
+        ImplicitOrigins { receiver, regular }
+    }
+}
+
+/// The `!lit.ref` type of each argument a declaration takes by address, as
 /// upstream types it: the receiver's first when `receiver` is given (its
 /// contract and type), then each regular argument's of `regular`,
-/// `referents` typing them. An argument whose clause names an enclosing
+/// `referents` typing them. A `ref` argument whose clause names an enclosing
 /// struct's origin binder (`ref [Self.origin] list`, `binders`) is typed
 /// over that binder; any other clause's origin is the binder or origin it
 /// names, an argument it names that argument's own origin, and its
-/// mutability the clause's, a binder's `mut=` read from `decls`. `None`
-/// for every other convention.
+/// mutability the clause's, a binder's `mut=` read from `decls`. Any other
+/// argument is typed over its implicit origin of `implicit_origins`, and is `None`
+/// when it is typed by its value.
 pub(in crate::checker) fn ref_argument_types(
     receiver: Option<(Option<&mojito_types::origin::RefSig>, &Ty)>,
     regular: &[Option<mojito_types::origin::RefSig>],
@@ -1439,38 +1510,47 @@ pub(in crate::checker) fn ref_argument_types(
     )>],
     referents: &[Ty],
     decls: &[ParamDecl],
+    implicit_origins: &ImplicitOrigins,
 ) -> Result<Vec<Option<mojito_types::origin::RefTy>>, TypeError> {
     let scope = RefArgumentScope {
         receiver: receiver.and_then(|(signature, _)| signature),
         regular,
         binders,
+        referents,
+        implicit: implicit_origins,
     };
-    let lower = |signature: &mojito_types::origin::RefSig,
+    let lower = |signature: Option<&mojito_types::origin::RefSig>,
                  referent: &Ty,
                  binder: Option<&(
         mojito_types::origin::OriginParamId,
         mojito_types::origin::Mutability,
-    )>| {
+    )>,
+                 implicit: Option<&ImplicitOrigin>| {
+        let Some(signature) = signature else {
+            return Ok(implicit.filter(|origin| origin.typed).map(|origin| {
+                mojito_types::origin::RefTy::implicit(
+                    referent.clone(),
+                    origin.index,
+                    origin.mutability.clone(),
+                )
+            }));
+        };
         let (origin, mutability) = if let Some((id, mutability)) = binder {
             (mojito_types::origin::Origin::Param(*id), mutability.clone())
         } else {
             let origin = scope.origin(&signature.origin, 0)?;
-            let mutability = ref_argument_mutability(signature, &origin, decls)?;
+            let mutability = ref_argument_mutability(signature, &origin, decls, implicit_origins)?;
             (origin, mutability)
         };
-        Ok(mojito_types::origin::RefTy {
+        Ok(Some(mojito_types::origin::RefTy {
             referent: referent.clone(),
             origin,
             mutability,
             address_space: signature.address_space.clone(),
-        })
+        }))
     };
     receiver
-        .map(|(signature, ty)| {
-            signature
-                .map(|signature| lower(signature, ty, None))
-                .transpose()
-        })
+        .map(|(signature, ty)| lower(signature, ty, None, implicit_origins.receiver.as_ref()))
         .into_iter()
         .chain(
             regular
@@ -1478,19 +1558,36 @@ pub(in crate::checker) fn ref_argument_types(
                 .zip(referents)
                 .enumerate()
                 .map(|(index, (signature, referent))| {
-                    signature
-                        .as_ref()
-                        .map(|signature| {
-                            lower(
-                                signature,
-                                referent,
-                                binders.get(index).and_then(Option::as_ref),
-                            )
-                        })
-                        .transpose()
+                    lower(
+                        signature.as_ref(),
+                        referent,
+                        binders.get(index).and_then(Option::as_ref),
+                        implicit_origins.regular.get(index).and_then(Option::as_ref),
+                    )
                 }),
         )
         .collect()
+}
+
+impl ImplicitOrigin {
+    /// The origin itself, of the signature that declares it.
+    const fn origin(&self) -> mojito_types::origin::Origin {
+        mojito_types::origin::Origin::Implicit {
+            depth: 0,
+            index: self.index,
+        }
+    }
+}
+
+impl ImplicitOrigins {
+    /// The mutability of the implicit origin at `index`.
+    fn mutability(&self, index: u32) -> Option<mojito_types::origin::Mutability> {
+        self.receiver
+            .iter()
+            .chain(self.regular.iter().flatten())
+            .find(|origin| origin.index == index)
+            .map(|origin| origin.mutability.clone())
+    }
 }
 
 /// The `ref` contracts a declaration's clauses name one another through
@@ -1502,6 +1599,8 @@ struct RefArgumentScope<'s> {
         mojito_types::origin::OriginParamId,
         mojito_types::origin::Mutability,
     )>],
+    referents: &'s [Ty],
+    implicit: &'s ImplicitOrigins,
 }
 
 impl RefArgumentScope<'_> {
@@ -1513,18 +1612,22 @@ impl RefArgumentScope<'_> {
         depth: usize,
     ) -> Result<mojito_types::origin::Origin, TypeError> {
         use mojito_types::origin::{Origin, SigOrigin};
-        // Upstream names a by-address argument's implicit origin
-        // (`#lit.implicit.origin.ref`), which no declaration in the corpus
-        // or the library spells.
-        let named = |signature: Option<&mojito_types::origin::RefSig>| {
-            let signature = signature
-                .filter(|_| depth <= self.regular.len())
-                .ok_or_else(|| {
-                    TypeError::Unsupported(
-                        "a 'ref' argument's origin naming an argument that is not itself a 'ref' (an implicit origin); name an origin parameter both share instead".to_string(),
-                    )
-                })?;
-            self.origin(&signature.origin, depth + 1)
+        let named = |signature: Option<&mojito_types::origin::RefSig>,
+                     implicit: Option<&ImplicitOrigin>,
+                     referent: Option<&Ty>| {
+            match (signature, implicit, referent) {
+                (Some(signature), ..) if depth <= self.regular.len() => {
+                    self.origin(&signature.origin, depth + 1)
+                }
+                (None, Some(implicit), _) => Ok(implicit.origin()),
+                (None, None, Some(ty)) => Err(TypeError::NoMemoryOrigin {
+                    ty: ty.to_string(),
+                    context: "origin specifier".into(),
+                }),
+                _ => Err(TypeError::InvariantViolation(format!(
+                    "a 'ref' argument's clause names an argument of no origin ({origin:?})"
+                ))),
+            }
         };
         Ok(match origin {
             SigOrigin::Bound(origin) => origin.clone(),
@@ -1540,9 +1643,16 @@ impl RefArgumentScope<'_> {
             ),
             SigOrigin::Param(index) => match self.binders.get(*index).and_then(Option::as_ref) {
                 Some((id, _)) => Origin::Param(*id),
-                None => named(self.regular.get(*index).and_then(Option::as_ref))?,
+                None => named(
+                    self.regular.get(*index).and_then(Option::as_ref),
+                    self.implicit.regular.get(*index).and_then(Option::as_ref),
+                    self.referents.get(*index),
+                )?,
             },
-            SigOrigin::Self_ => named(self.receiver)?,
+            SigOrigin::Self_ => {
+                let ty = Ty::self_type();
+                named(self.receiver, self.implicit.receiver.as_ref(), Some(&ty))?
+            }
             SigOrigin::Infer | SigOrigin::Carried(_) => {
                 return Err(TypeError::InvariantViolation(format!(
                     "a declaration's 'ref' argument names no origin ({origin:?})"
@@ -1559,39 +1669,49 @@ fn ref_argument_mutability(
     signature: &mojito_types::origin::RefSig,
     origin: &mojito_types::origin::Origin,
     decls: &[ParamDecl],
+    implicit: &ImplicitOrigins,
 ) -> Result<mojito_types::origin::Mutability, TypeError> {
     use mojito_types::origin::{Mutability, SigMutability};
     match &signature.mutability {
         SigMutability::Immutable => Ok(Mutability::Immutable),
         SigMutability::Mutable => Ok(Mutability::Mutable),
-        SigMutability::BoolParam(_) | SigMutability::Infer => origin_mutability(origin, decls)
-            .ok_or_else(|| {
+        SigMutability::BoolParam(_) | SigMutability::Infer => {
+            origin_mutability(origin, decls, implicit).ok_or_else(|| {
                 TypeError::InvariantViolation(format!(
                     "a 'ref' argument's origin {origin:?} decides no mutability"
                 ))
-            }),
+            })
+        }
     }
 }
 
 /// The mutability `origin` decides: an origin binder's `mut=` among
-/// `decls`, a projection's base's, a union's when its members agree, and
-/// a static or untracked origin's own.
+/// `decls`, an implicit origin's among `implicit`, a projection's base's, a
+/// union's when its members agree and `False` when one is immutable, and a
+/// static or untracked origin's own.
 fn origin_mutability(
     origin: &mojito_types::origin::Origin,
     decls: &[ParamDecl],
+    implicit: &ImplicitOrigins,
 ) -> Option<mojito_types::origin::Mutability> {
     use mojito_types::origin::{Mutability, Origin};
     match origin {
         Origin::Param(id) => ParamDecl::origin_mutability(decls, *id),
-        Origin::Projected(base, _) => origin_mutability(base, decls),
+        Origin::Implicit { index, .. } => implicit.mutability(*index),
+        Origin::Projected(base, _) => origin_mutability(base, decls, implicit),
         Origin::Union(members) => {
-            let mut members = members
+            let members = members
                 .iter()
-                .map(|member| origin_mutability(member, decls));
-            let first = members.next()??;
-            members
-                .all(|member| member.as_ref() == Some(&first))
-                .then_some(first)
+                .map(|member| origin_mutability(member, decls, implicit))
+                .collect::<Option<Vec<_>>>()?;
+            let first = members.first()?.clone();
+            if members.iter().all(|member| *member == first) {
+                Some(first)
+            } else {
+                members
+                    .contains(&Mutability::Immutable)
+                    .then_some(Mutability::Immutable)
+            }
         }
         other => other.static_mutability().map(Mutability::of),
     }

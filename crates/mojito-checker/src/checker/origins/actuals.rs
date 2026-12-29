@@ -796,6 +796,7 @@ impl Checker<'_> {
                 Origin::Param(_)
                 | Origin::Of(_)
                 | Origin::SelfParam
+                | Origin::Implicit { .. }
                 | Origin::Static
                 | Origin::Untracked { .. }
                 | Origin::UnsafeAny { .. }

@@ -1767,7 +1767,10 @@ impl Checker<'_> {
                 ),
                 args,
                 kwargs,
-                true,
+                super::origins::CalleeArguments {
+                    names: &names,
+                    receiver: super::origins::CalleeReceiver::Absent,
+                },
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
@@ -2097,7 +2100,10 @@ impl Checker<'_> {
                 ),
                 args,
                 kwargs,
-                true,
+                super::origins::CalleeArguments {
+                    names,
+                    receiver: super::origins::CalleeReceiver::Absent,
+                },
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
         let declared_types = self.type_handles(&params)?;

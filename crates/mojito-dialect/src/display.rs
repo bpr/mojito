@@ -678,6 +678,7 @@ impl Display for Source<'_, OriginKey> {
             },
             OriginPayload::SelfRef => f.write_str("origin_of(self)"),
             OriginPayload::Unbound => f.write_str("_"),
+            OriginPayload::Implicit { depth, index } => write!(f, "*[{depth},{index}]"),
             OriginPayload::Union(members) => write_separated(
                 f,
                 " | ",
@@ -1255,7 +1256,10 @@ fn write_held_origin(
     let (root, path) = root_and_path(ctx, origin);
     let tracked = matches!(
         root.get(ctx),
-        OriginPayload::Local(_) | OriginPayload::Binder(_) | OriginPayload::SelfRef
+        OriginPayload::Local(_)
+            | OriginPayload::Binder(_)
+            | OriginPayload::SelfRef
+            | OriginPayload::Implicit { .. }
     );
     let cast = tracked && Some(canonical) == immutable;
     if cast {

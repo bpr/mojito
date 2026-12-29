@@ -492,7 +492,7 @@ MIR form.
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
 | Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
-| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3174, R3176, R3177, R3071, R3072 |
+| Function and generator type metadata (`#lit.fn_origin_metadata` contracts, unspelled conventions, `DeclExtra`, `ConstraintPayload`) | a function type's `!lit.ref` arguments, resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3171, R3174, R3176, R3177, R3071, R3072 |
 
 Two forms differ from upstream's only as a subset and own no entry:
 `#pop.bin_op` holds MIR's five combinations of upstream's nine, and
@@ -1157,6 +1157,7 @@ class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
 | `OriginSeg::AnyIndex` | `AnyIndex` | no attribute: an index outside the origin's identity |
 | `Union(members)` | `Union` | `#lit.origin.union<…>` |
 | `Untracked { mutable }` | `Untracked(!lit.origin<m>)` | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
+| `Implicit { depth, index }` | `Implicit<depth, index>` | `#lit.implicit.origin.ref<depth, index>` |
 | `UnsafeAny { mutable }` | `Any(!lit.origin<m>)` | `#lit.any.origin : !lit.origin<m>` |
 | `MutCast(o, m)` | `MutCast { o, !lit.origin<m> }` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
 | `Unbound` | `Unbound` | `#kgen.unknown` |
@@ -1219,13 +1220,16 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `!kgen.func`'s one result when register-passable, else a last implicit
   `byref_result` input named `self` and typed by the struct, the result
   `None`, R3178), each `ref` argument its `!lit.ref<T, o>` type (a
-  `ref` receiver's `!lit.ref<kgen.param<Self>, o>`, R3069), from which
-  MIR reads whether the argument writes and its handle's mutability, each
+  `ref` receiver's `!lit.ref<kgen.param<Self>, o>`, R3069), each `mut` one
+  and each memory-only `read` one its `!lit.ref<T, *[0,k]>` over an implicit
+  origin of the signature (`OriginPayload::Implicit`), from which a call
+  reads whether the argument passes by address, whether it writes, and its
+  handle's mutability, each
   default its pog's, each collector's convention
   its input's, `returns_reference` the effects' `refresult`, and a
   member's `where` clauses function-level body constraints
-  (`ConstraintOwner::Function`). Export derives `required` (no default),
-  `ref_params` (the `mut`/`ref` conventions), and `variadic_index` (the
+  (`ConstraintOwner::Function`). Export derives `required` (no default)
+  and `variadic_index` (the
   `keyword_only` a positional collector always sets, the parameter count
   when it trails every parameter); import refuses a declaration breaking
   any of them.

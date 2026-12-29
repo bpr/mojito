@@ -1412,10 +1412,14 @@ impl RewriteTypes for TraitRequirement {
             kw_variadic,
             variadic_convention: _,
             receiver_convention: _,
+            receiver_ref,
             param_decls,
             return_type,
         } = self;
         param_types.rewrite_types(rewrite);
+        if let Some(reference) = receiver_ref {
+            reference.referent.rewrite_types(rewrite);
+        }
         variadic.rewrite_types(rewrite);
         kw_variadic.rewrite_types(rewrite);
         param_decls.rewrite_types(rewrite);

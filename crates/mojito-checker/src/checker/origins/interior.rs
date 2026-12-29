@@ -165,6 +165,7 @@ impl Checker<'_> {
             mojito_types::origin::Origin::Param(_)
             | mojito_types::origin::Origin::Of(_)
             | mojito_types::origin::Origin::SelfParam
+            | mojito_types::origin::Origin::Implicit { .. }
             | mojito_types::origin::Origin::Projected(..)
             | mojito_types::origin::Origin::Static
             | mojito_types::origin::Origin::Untracked { .. }

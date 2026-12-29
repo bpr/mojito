@@ -923,7 +923,7 @@ mod tests {
     use mojito_types::types::Ty;
 
     use super::*;
-    use crate::call_contract::Input;
+    use crate::call_contract::{Input, InputAddress};
     use crate::kgen::param::domain::closed_type;
     use crate::lit::types as lit;
 
@@ -1126,6 +1126,7 @@ mod tests {
             convention,
             reference: false,
             writes: false,
+            address: InputAddress::Value,
         };
         let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
         let droppable = |receiver, slot| {

@@ -5,6 +5,7 @@
 use crate::declaration::CheckedConst;
 use mojito_ast::ast::ArgConvention;
 use mojito_common::literal::IntLiteral;
+use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
@@ -36,6 +37,7 @@ fn written() -> [TraitDeclaration; 2] {
         kw_variadic: None,
         variadic_convention: None,
         receiver_convention: None,
+        receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable)),
         param_decls: Vec::new(),
         return_type: Ty::self_type(),
     };
@@ -50,6 +52,7 @@ fn written() -> [TraitDeclaration; 2] {
         param_conventions: vec![Some(ArgConvention::Var), None],
         required: vec![true, false],
         receiver_convention: Some(ArgConvention::Mut),
+        receiver_ref: Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable)),
         ..requirement("get", "get$ov$Int", 2, &["at", "fill"])
     };
     let elided = TraitRequirement {

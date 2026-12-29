@@ -594,6 +594,7 @@ fn origin_term(origin: &Origin) -> Part {
             ],
         ),
         Origin::Unbound => form(10, []),
+        Origin::Implicit { depth, index } => form(11, [number(*depth), number(*index)]),
     }
 }
 

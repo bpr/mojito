@@ -502,12 +502,10 @@ change that needs a new `MJRT_ABI_VERSION`.
     `bump[AddressSpace.shared](q[])` prints `4` at the pin. How the pin
     lowers that `mut` argument is not yet probed with `--emit llvm`.
   - Pinned by `pliron_backend_test::unsupported_constructs_produce_contextual_diagnostics`.
-  - Cause: `FunctionDeclaration::ref_params` is `Vec<bool>` and its
-    `returns_reference` is `bool`.
-    Only a function type's `RefSig` carries a space.
-  - Lever: carry each `ref` parameter's and the result's
-    `AddressSpaceSlot` from the checker into `FunctionDeclaration`, with
-    mono substitution.
+  - Cause: a declaration's `ref` argument type holds its space, which
+    the native signature does not read, and `returns_reference` is `bool`.
+  - Lever: carry the result's `AddressSpaceSlot` from the checker into
+    `FunctionDeclaration`, with mono substitution.
     `module_env.rs::declare_function`, the call operands, closure thunks,
     and the `calls.rs` contract ABI then read it.
   - Depends on R2434 (a caller's register must carry the space it passes).
@@ -15793,34 +15791,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3168 A declaration's by-address argument is typed by its value,
-  where upstream types it `!lit.ref<T, *[0,k]>` over an implicit origin**
-
-  Upstream gives each by-address argument (a `read` of a type that is not
-  `RegisterPassableTrivial`, `mut`, an in-memory `var`, `deinit`, `out`,
-  `__error__`) an implicit origin declaration and types it over
-  `#lit.implicit.origin.ref<0, k>` (`Signatures.cpp:2408-2421`,
-  `makeImplicitRefTypeForArg`). MIR types it by its value and decides
-  by-address passing from its convention and the `ref_params` mask
-  (`by_address`, `crates/mojito-dialect/src/call_bindings.rs`).
-  - Lever: add `Origin::Implicit { depth, index }` (printed
-    `*[depth,index]`) to the types and the `lit` dialect; type
-    the `read` (by address today) and `mut` arguments and receivers over
-    it; make `by_address` read the type; delete
-    `FunctionDeclaration::ref_params`.
-  - Probe: a `ref` clause naming another argument that is no `ref` itself
-    (`def f(mut a: List[Int], ref [a] b: Int)`) names that argument's
-    implicit origin upstream. The check refuses it
-    (`ref_argument_types`, `docs/non-goals.md`), which this lifts.
-  - Probe: `var`, `deinit`, and `out` stay by value until R3174 types
-    them `owned_in_mem`, `deinit_mem`, and `byref_result`; a memory-only
-    initializer's result slot is a `!kgen.pointer` (R3084), and R3179
-    makes a function's `out` a result as an initializer's is.
-  - Probe: a storage-less nested function's leading capture argument is
-    typed `!lit.ref<T, untracked>`, since the declaration has no binder for
-    the enclosing place it names.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 - [ ] **R3169 A declaration's `ref` result is a flag beside a bare result
   type, where upstream's is `refresult` over a `!lit.ref` result**
 

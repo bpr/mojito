@@ -396,7 +396,8 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
             | OriginPayload::StaticRoot
             | OriginPayload::Untracked(_)
             | OriginPayload::Any(_)
-            | OriginPayload::Unbound => {}
+            | OriginPayload::Unbound
+            | OriginPayload::Implicit { .. } => {}
         }
     }
     params

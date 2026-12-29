@@ -35,10 +35,10 @@ use mojito_dialect::slots::returns_out_self;
 use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::origin::RefTy;
+use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    CollectorDecls, GenericConstraint, ParamDecl, Ty, TyArg, variadic_collector_type,
+    CollectorDecls, GenericConstraint, ParamDecl, Ty, TyArg, map_origins, variadic_collector_type,
 };
 use pliron::context::Context;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,6 +129,7 @@ pub fn declare_program(
     }
     adopt_member_defaults(seam, checked, &mut declarations, &mut invariant_errors);
     record_lifecycle_members(&mut declarations);
+    address_unchecked_arguments(&mut declarations);
     Declared {
         declarations,
         invariant_errors,
@@ -620,7 +621,6 @@ impl LiftedThunk {
             result_convention: ResultConvention::Direct,
             raises: false,
             error_ty: None,
-            ref_params: Vec::new(),
             receiver_ty: None,
             receiver_ref: None,
             availability: Vec::new(),
@@ -710,10 +710,6 @@ pub fn fieldwise_declaration(
         result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
         error_ty: None,
-        ref_params: fields
-            .iter()
-            .map(|field| field.referent(seam.ctx()).is_some())
-            .collect(),
         receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
@@ -767,7 +763,6 @@ pub fn synthesized_declaration(
         result_convention: ResultConvention::slot_if(byref_result),
         raises: false,
         error_ty: None,
-        ref_params: vec![false; sources],
         receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
@@ -779,8 +774,8 @@ pub fn synthesized_declaration(
 }
 
 /// The type a declaration declares a runtime argument of checked type `ty`
-/// at: a `ref` argument's `!lit.ref` type `reference` over it, as upstream
-/// types the argument, every other one's `ty`.
+/// at: a by-address argument's `!lit.ref` type `reference` over it, as
+/// upstream types the argument, every other one's `ty`.
 pub fn declared_argument_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
     match reference {
         Some(reference) => Ty::lit_ref(RefTy {
@@ -884,6 +879,86 @@ fn error_or_record(
         &description,
         invariant_errors,
     ))
+}
+
+/// Type the by-address arguments no check typed over their implicit
+/// origins, as [`DeclarationEffect::ref_arguments`] types a source
+/// declaration's: a synthesized member's memory-only `read` ones, and a
+/// closure method's receiver, a `read` of its storage, which the implicit
+/// origins of the arguments its `def` spells follow.
+fn address_unchecked_arguments(declarations: &mut Declarations) {
+    let addressed: Vec<(usize, FunctionDeclaration)> = declarations
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, function)| {
+            let addressed = if function.is_closure_method() {
+                addressed_closure_receiver(declarations, function)
+            } else if function.is_synthesized() {
+                Some(addressed_reads(declarations, function))
+            } else {
+                None
+            };
+            Some((index, addressed?))
+        })
+        .collect();
+    for (index, function) in addressed {
+        declarations.functions[index] = function;
+    }
+}
+
+/// The closure method `function` with its receiver typed; `None` when its
+/// storage is passed in a register, or its receiver is taken whole.
+fn addressed_closure_receiver(
+    declarations: &Declarations,
+    function: &FunctionDeclaration,
+) -> Option<FunctionDeclaration> {
+    let reads = matches!(
+        function.receiver_convention,
+        None | Some(ArgConvention::Imm)
+    );
+    let (owner, _) = mojito_symbol::symbol::split_method_symbol(&function.lowered_name)?;
+    let storage = StructDeclaration::self_type(owner, &declarations.structure(owner)?.param_decls);
+    if !reads || declarations.borrowed_in_register(&storage) {
+        return None;
+    }
+    let mut addressed = function.clone();
+    if !declarations.register_passable(&storage) {
+        addressed.receiver_ref = Some(RefTy::implicit(Ty::self_type(), 0, Mutability::Immutable));
+    }
+    for ty in &mut addressed.param_types {
+        *ty = map_origins(ty, &|origin| origin.behind_implicit(1));
+    }
+    Some(addressed)
+}
+
+/// The synthesized member `function` with its memory-only `read` arguments
+/// typed.
+fn addressed_reads(
+    declarations: &Declarations,
+    function: &FunctionDeclaration,
+) -> FunctionDeclaration {
+    let mut addressed = function.clone();
+    let mut implicit = u32::from(function.has_receiver);
+    for (ty, convention) in addressed
+        .param_types
+        .iter_mut()
+        .zip(&function.param_conventions)
+    {
+        let declares = match convention {
+            None | Some(ArgConvention::Imm) => !declarations.borrowed_in_register(ty),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => !declarations.register_passable(ty),
+            Some(ArgConvention::Mut) => true,
+            Some(ArgConvention::Ref | ArgConvention::Out) => false,
+        };
+        if matches!(convention, None | Some(ArgConvention::Imm))
+            && !declarations.register_passable(ty)
+        {
+            *ty = Ty::lit_ref(RefTy::implicit(ty.clone(), implicit, Mutability::Immutable));
+        }
+        implicit += u32::from(declares);
+    }
+    addressed
 }
 
 /// The declaration attribute of the default at `site`, declaring the
@@ -1050,10 +1125,6 @@ fn declare_function(
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty,
-        ref_params: regular
-            .iter()
-            .map(|p| ArgConvention::is_reference(p.convention))
-            .collect(),
         receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
@@ -1237,10 +1308,6 @@ fn declare_member<P: DeclaredParam>(
         result_convention: ResultConvention::slot_if(byref_result),
         raises: effect.raises,
         error_ty,
-        ref_params: regular
-            .iter()
-            .map(|param| ArgConvention::is_reference(param.convention()))
-            .collect(),
         receiver_ty: receiver.filter(|receiver| has_receiver && *receiver != self_type),
         receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
         availability: effect.availability.clone(),

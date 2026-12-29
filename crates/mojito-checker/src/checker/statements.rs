@@ -3563,6 +3563,14 @@ impl Checker<'_> {
             // Nothing to bind or infer: the pops below balance the pushes above.
         } else {
             result = self.declare_value_parameters(&declared);
+            let writable = |param: &FnParam, checker: &Self| {
+                ref_parameter_is_writable(
+                    param,
+                    (super::origins::CalleeReceiver::Absent, params),
+                    &checker.enclosing_param_decls,
+                    checker,
+                )
+            };
             if result.is_ok() {
                 for ((param, ty), opaque) in params.iter().zip(&param_tys).zip(&opaque_params) {
                     let bind_ty = match param.kind {
@@ -3586,7 +3594,7 @@ impl Checker<'_> {
                                 param.convention,
                                 Some(mojito_ast::ast::ArgConvention::Out)
                             )
-                            || ref_parameter_is_writable(param, &self.enclosing_param_decls, self),
+                            || writable(param, self),
                     );
                     if result.is_ok() {
                         self.record_owned_pack(&param.name, param.kind, param.convention);
@@ -3599,7 +3607,7 @@ impl Checker<'_> {
                         self.register_reference_parameter(
                             &param.name,
                             bind_ty.clone(),
-                            ref_parameter_is_writable(param, &self.enclosing_param_decls, self),
+                            writable(param, self),
                             binder,
                         );
                         self.register_reference_binder(
@@ -4356,8 +4364,27 @@ impl Checker<'_> {
                     .unwrap_or_else(Ty::error)
             })
             .collect();
-        let ref_arguments =
-            super::origins::ref_argument_types(None, &ref_params, &[], &referents, &decls)?;
+        let implicit = self.implicit_origins(
+            None,
+            caller_regular
+                .iter()
+                .zip(&referents)
+                .map(|(parameter, ty)| (parameter.convention, self.asked(ty))),
+            variadic_idx.map(|collector| {
+                params[..collector]
+                    .iter()
+                    .filter(|parameter| caller_regular.iter().any(|p| std::ptr::eq(*p, *parameter)))
+                    .count()
+            }),
+        );
+        let ref_arguments = super::origins::ref_argument_types(
+            None,
+            &ref_params,
+            &[],
+            &referents,
+            &decls,
+            &implicit,
+        )?;
         let initial_environment = if self.function_bases.is_empty() {
             mojito_types::origin::CallableEnvironment::Thin
         } else {
@@ -4384,6 +4411,7 @@ impl Checker<'_> {
         // through it, and each interior tag over a binder reading it.
         let body_ref_return = bind_ref_binders(&ref_params, ref_return.as_ref(), &|_| true)
             .1
+            .map(|signature| with_arguments_within(signature, &ref_params))
             .map(|signature| self.body_interior_tags(signature, &decls));
         let func = FuncTy {
             environment: initial_environment,

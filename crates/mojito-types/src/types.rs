@@ -10134,6 +10134,7 @@ fn write_callable(
                         write!(f, "origin-union")?;
                     }
                     crate::origin::Origin::Unbound => write!(f, "_")?,
+                    implicit @ crate::origin::Origin::Implicit { .. } => write!(f, "{implicit}")?,
                     crate::origin::Origin::MutCast(_, LitOriginMut::Known(false)) => {
                         write!(f, "imm-cast")?;
                     }
@@ -10376,7 +10377,7 @@ fn fmt_origin_parts(
     let immutable = mutability == Mutability::Immutable;
     let tracked = matches!(
         base,
-        Origin::Place(_) | Origin::Param(_) | Origin::SelfParam
+        Origin::Place(_) | Origin::Param(_) | Origin::SelfParam | Origin::Implicit { .. }
     );
     if immutable && tracked {
         write!(f, "{}(", LangItem::ImmOrigin.name())?;

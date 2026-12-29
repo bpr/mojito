@@ -9,14 +9,14 @@ builtin.module @main
           ^block3v1(v0: kgen.param <SelfType>):
             hlcf.unreachable () [] []: <() -> ()>
         };
-        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_join_ov_Self, mojito_symbol: builtin.string "__trait_dispatch.join$ov$Self", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>, kgen.param <SelfType>) -> (lit.struct <"Reg" []>)>, <[Mut, Unspelled], <false, false>, <Default, [Plain, Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>, <"other", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.param <SelfType>, kgen.param <SelfType>) -> (lit.struct <"Reg" []>)>, sourceName: builtin.string "join", mojito_trait_fn: mojito.trait_fn <1>]: <() -> ()>
+        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_join_ov_Self, mojito_symbol: builtin.string "__trait_dispatch.join$ov$Self", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>, lit.ref <kgen.param <SelfType>, Implicit<0, 1> : lit.origin <Known(false)>, Known(0)>) -> (lit.struct <"Reg" []>)>, <[Mut, Unspelled], <false, false>, <Default, [Plain, Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>, <"other", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>, lit.ref <kgen.param <SelfType>, Implicit<0, 1> : lit.origin <Known(false)>, Known(0)>) -> (lit.struct <"Reg" []>)>, sourceName: builtin.string "join", mojito_trait_fn: mojito.trait_fn <1>]: <() -> ()>
         {
-          ^block4v1(v1: kgen.param <SelfType>, v2: kgen.param <SelfType>):
+          ^block4v1(v1: lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>, v2: lit.ref <kgen.param <SelfType>, Implicit<0, 1> : lit.origin <Known(false)>, Known(0)>):
             hlcf.unreachable () [] []: <() -> ()>
         };
-        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_touch_ov_, mojito_symbol: builtin.string "__trait_dispatch.touch$ov$", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.param <SelfType>) -> (kgen.none )>, sourceName: builtin.string "touch", mojito_trait_fn: mojito.trait_fn <0>]: <() -> ()>
+        lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_touch_ov_, mojito_symbol: builtin.string "__trait_dispatch.touch$ov$", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.none )>, <[Unspelled], <false, false>, <Default, [Plain], Plain>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.none )>, sourceName: builtin.string "touch", mojito_trait_fn: mojito.trait_fn <0>]: <() -> ()>
         {
-          ^block5v1(v3: kgen.param <SelfType>):
+          ^block5v1(v3: lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>):
             hlcf.unreachable () [] []: <() -> ()>
         }
     };

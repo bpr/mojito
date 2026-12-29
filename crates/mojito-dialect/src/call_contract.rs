@@ -85,7 +85,7 @@ impl CalleeSignature {
     /// its first input its receiver when it is a `method`. `None` for a type
     /// that is no function's.
     pub fn of_declaration(ctx: &Context, generator: TypeHandle, method: bool) -> Option<Self> {
-        Self::read(ctx, &function(ctx, generator)?, method)
+        Self::read(ctx, &function(ctx, generator)?, method, InputAddress::Value)
     }
 
     /// The signature of a trait requirement whose generator is `generator`.
@@ -98,7 +98,7 @@ impl CalleeSignature {
     /// The signature a call through a value of the function type `func` binds,
     /// which is no receiver of it.
     pub fn of_value(ctx: &Context, func: &FuncType) -> Option<Self> {
-        Self::read(ctx, func, false)
+        Self::read(ctx, func, false, InputAddress::Unstated)
     }
 
     /// The signature a method, operator, or subscript call of `target` binds
@@ -269,9 +269,9 @@ impl CalleeSignature {
     }
 
     /// The signature `func` spells, its first input a receiver when it is a
-    /// `method`. Its implicit error argument, which no operand binds, is left
+    /// `method` and an input typed by its value passed as `bare` says. Its implicit error argument, which no operand binds, is left
     /// out.
-    fn read(ctx: &Context, func: &FuncType, method: bool) -> Option<Self> {
+    fn read(ctx: &Context, func: &FuncType, method: bool, bare: InputAddress) -> Option<Self> {
         let inputs = dyn_cast::<FunctionType>(ctx, func.values)?.arg_types();
         let mut contracts = func.metadata.origins.ref_args.iter();
         let mut read = Self::default();
@@ -282,7 +282,7 @@ impl CalleeSignature {
             .zip(&func.metadata.conventions)
         {
             let convention = convention.export().ok().flatten();
-            let mut input = Input::new(ctx, ty, convention);
+            let mut input = Input::new(ctx, ty, convention, bare);
             match pog.variadic {
                 VariadicKind::NotVararg if pog.passing == PassingKind::Implicit => {
                     if convention == Some(ArgConvention::Out) {
@@ -303,7 +303,7 @@ impl CalleeSignature {
                     read.collector = Some(input);
                 }
                 VariadicKind::KwVararg => {
-                    input = Input::new(ctx, ty, Some(ArgConvention::Var));
+                    input = Input::new(ctx, ty, Some(ArgConvention::Var), bare);
                     read.keyword_collector = Some(input);
                 }
             }
@@ -372,7 +372,7 @@ impl CalleeResults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
     /// The type of the value the input takes: the referent of the `!lit.ref`
-    /// a declared `ref` parameter is typed by.
+    /// a declared by-address parameter is typed by.
     pub ty: TypeHandle,
     pub convention: Option<ArgConvention>,
     /// Whether it binds its operand as a reference: a `mut` or `ref` one, or
@@ -383,12 +383,33 @@ pub struct Input {
     /// mutable. A `ref` of an immutable or parametric mutability only reads,
     /// since its body cannot prove more.
     pub writes: bool,
+    /// Whether its type is an address, upstream's `!lit.ref`.
+    pub address: InputAddress,
+}
+
+/// What the type of an [`Input`] says of how its value is passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputAddress {
+    /// The input is a `!lit.ref`: the value's address, which an instance
+    /// whose type is register-passable passes as the value when the callee
+    /// only reads it, as upstream's `LowerArgConventions` promotes it.
+    Typed,
+    /// A declaration types the input by its value, which is what it takes.
+    Value,
+    /// A function type, or a requirement a call names by its bound, types
+    /// the input by its value whatever it takes, so its convention and
+    /// whether the type is register-passable decide.
+    Unstated,
 }
 
 impl Input {
-    fn new(ctx: &Context, ty: TypeHandle, convention: Option<ArgConvention>) -> Self {
-        let reference =
-            dyn_cast::<RefType>(ctx, ty).filter(|_| convention == Some(ArgConvention::Ref));
+    fn new(
+        ctx: &Context,
+        ty: TypeHandle,
+        convention: Option<ArgConvention>,
+        bare: InputAddress,
+    ) -> Self {
+        let reference = declared_reference(ctx, ty, convention);
         let referent = reference.as_ref().map(|reference| reference.referent);
         let mutable = reference.is_some_and(|reference| {
             reference.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))
@@ -402,8 +423,32 @@ impl Input {
             ty: referent.unwrap_or(ty),
             convention,
             reference: ArgConvention::is_reference(convention),
+            address: referent.map_or(bare, |_| InputAddress::Typed),
         }
     }
+}
+
+/// The `!lit.ref` a declaration types its by-address input by.
+///
+/// It is a `ref` argument's, or a `mut` or `read` one's over the implicit
+/// origin its signature gives it ([`OriginPayload::Implicit`]). `None` for an
+/// input typed by its value, a `read` one of a reference type among them.
+pub fn declared_reference(
+    ctx: &Context,
+    ty: TypeHandle,
+    convention: Option<ArgConvention>,
+) -> Option<RefType> {
+    let reference = dyn_cast::<RefType>(ctx, ty)?;
+    let implicit = matches!(
+        *reference.origin.origin.get(ctx),
+        OriginPayload::Implicit { .. }
+    );
+    let declared = match convention {
+        Some(ArgConvention::Ref) => true,
+        None | Some(ArgConvention::Imm | ArgConvention::Mut) => implicit,
+        Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out) => false,
+    };
+    declared.then(|| reference.clone())
 }
 
 /// The parameter an argument binds.

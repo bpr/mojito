@@ -364,6 +364,15 @@ pub enum Origin {
     /// (`T.IteratorType[origin_of(o)]` is not `T.IteratorType[o]`). Built
     /// only through [`Origin::origin_of`].
     Of(OriginParamId),
+    /// Upstream's `#lit.implicit.origin.ref<depth, index>`, printed
+    /// `*[depth,index]`: the implicit origin a signature declares for an
+    /// argument it takes by address, the `index`-th the signature `depth`
+    /// signatures out declares. A declaration types such an argument
+    /// `!lit.ref<T, *[0,k]>`, and a `ref` clause naming one names it.
+    Implicit {
+        depth: u32,
+        index: u32,
+    },
 }
 
 impl Origin {
@@ -640,6 +649,32 @@ impl Origin {
         })
     }
 
+    /// This origin, of a signature's argument, in the same signature behind
+    /// `leading` more implicit origins: each implicit origin of the
+    /// signature it names is `leading` later.
+    #[must_use]
+    pub fn behind_implicit(&self, leading: u32) -> Self {
+        match self {
+            Self::Implicit { depth: 0, index } => Self::Implicit {
+                depth: 0,
+                index: index + leading,
+            },
+            Self::Union(members) => Self::Union(
+                members
+                    .iter()
+                    .map(|member| member.behind_implicit(leading))
+                    .collect(),
+            ),
+            Self::Projected(base, path) => {
+                Self::Projected(Box::new(base.behind_implicit(leading)), path.clone())
+            }
+            Self::MutCast(base, mutability) => {
+                Self::MutCast(Box::new(base.behind_implicit(leading)), mutability.clone())
+            }
+            other => other.clone(),
+        }
+    }
+
     /// Whether this origin projects an interior at a tag only an
     /// instantiation decides, through unions and casts: upstream's
     /// `#lit.interior.origin<o, name.value>`, which it rejects where a call
@@ -746,6 +781,7 @@ impl Origin {
             | Self::Param(_)
             | Self::Of(_)
             | Self::SelfParam
+            | Self::Implicit { .. }
             | Self::Static
             | Self::MutCast(..) => false,
             Self::Untracked { .. } | Self::UnsafeAny { .. } => !matches!(self, Self::Unbound),
@@ -825,13 +861,17 @@ impl Origin {
     #[must_use]
     pub fn pointer_loan_origin(&self) -> Option<Self> {
         match self.uncast() {
-            Self::Place(_) | Self::Union(_) | Self::Param(_) | Self::SelfParam => {
-                Some(self.uncast().clone())
-            }
+            Self::Place(_)
+            | Self::Union(_)
+            | Self::Param(_)
+            | Self::SelfParam
+            | Self::Implicit { .. } => Some(self.uncast().clone()),
             Self::Of(id) => Some(Self::Param(*id)),
-            Self::Projected(base, _) => {
-                matches!(**base, Self::Param(_) | Self::SelfParam).then(|| (**base).clone())
-            }
+            Self::Projected(base, _) => matches!(
+                **base,
+                Self::Param(_) | Self::SelfParam | Self::Implicit { .. }
+            )
+            .then(|| (**base).clone()),
             Self::Static
             | Self::Untracked { .. }
             | Self::UnsafeAny { .. }
@@ -870,7 +910,9 @@ impl Origin {
                 inner.canonical_pointer_parts(mutability)
             }
             Self::Union(members) => members.iter().all(concrete_union_member).then(held),
-            Self::Place(_) | Self::Param(_) | Self::SelfParam => Some(held()),
+            Self::Place(_) | Self::Param(_) | Self::SelfParam | Self::Implicit { .. } => {
+                Some(held())
+            }
             Self::Of(id) => Some((Self::Param(*id), mutability.clone())),
             Self::Projected(base, path) => {
                 let projection = path
@@ -882,7 +924,10 @@ impl Origin {
                     });
                 (projection
                     && !path.is_empty()
-                    && matches!(**base, Self::Param(_) | Self::SelfParam))
+                    && matches!(
+                        **base,
+                        Self::Param(_) | Self::SelfParam | Self::Implicit { .. }
+                    ))
                 .then(held)
             }
             Self::Static => (*mutability == Mutability::Immutable).then(held),
@@ -1081,6 +1126,7 @@ impl std::fmt::Display for Origin {
             Self::Param(id) => write!(f, "origin#{}", id.0),
             Self::Of(id) => write!(f, "origin_of(origin#{})", id.0),
             Self::SelfParam => write!(f, "origin_of(self)"),
+            Self::Implicit { depth, index } => write!(f, "*[{depth},{index}]"),
             Self::Unbound => write!(f, "_"),
             Self::Place(place) => {
                 write!(f, "origin_of(#{}", place.root.0)?;
@@ -1381,6 +1427,27 @@ impl RefTy {
             &expected.origin,
             &expected.mutability,
         )
+    }
+
+    /// The `!lit.ref<referent, *[0,index]>` of an argument a signature takes
+    /// by address, over the signature's own `index`-th implicit origin, as
+    /// upstream's `makeImplicitRefTypeForArg` makes it.
+    #[must_use]
+    pub const fn implicit(referent: crate::types::Ty, index: u32, mutability: Mutability) -> Self {
+        Self {
+            referent,
+            origin: Origin::Implicit { depth: 0, index },
+            mutability,
+            address_space: crate::types::AddressSpaceSlot::GENERIC,
+        }
+    }
+
+    /// Whether it is the type a signature gives an argument it takes by
+    /// address without a `ref` clause: a `!lit.ref` over the argument's own
+    /// implicit origin ([`Origin::Implicit`]).
+    #[must_use]
+    pub const fn over_implicit_origin(&self) -> bool {
+        matches!(self.origin, Origin::Implicit { .. })
     }
 }
 
@@ -1712,7 +1779,7 @@ impl Origin {
                 root: place.root,
                 path: below(&place.path)?,
             })),
-            Self::Param(_) | Self::SelfParam => Some(Self::Projected(
+            Self::Param(_) | Self::SelfParam | Self::Implicit { .. } => Some(Self::Projected(
                 Box::new(self.clone()),
                 vec![segment.clone()],
             )),
@@ -1777,6 +1844,7 @@ fn cmp_origin(left: &Origin, right: &Origin) -> Ordering {
             Origin::Projected(..) => 8,
             Origin::UnsafeAny { .. } => 9,
             Origin::Of(_) => 10,
+            Origin::Implicit { .. } => 11,
         }
     }
     tag(left)
@@ -1786,6 +1854,16 @@ fn cmp_origin(left: &Origin, right: &Origin) -> Ordering {
             (Origin::Place(a), Origin::Place(b)) => a.cmp(b),
             (Origin::Untracked { mutable: a }, Origin::Untracked { mutable: b })
             | (Origin::UnsafeAny { mutable: a }, Origin::UnsafeAny { mutable: b }) => a.cmp(b),
+            (
+                Origin::Implicit {
+                    depth: a,
+                    index: a_index,
+                },
+                Origin::Implicit {
+                    depth: b,
+                    index: b_index,
+                },
+            ) => (a, a_index).cmp(&(b, b_index)),
             (Origin::Projected(a, a_path), Origin::Projected(b, b_path)) => {
                 cmp_origin(a, b).then_with(|| a_path.cmp(b_path))
             }

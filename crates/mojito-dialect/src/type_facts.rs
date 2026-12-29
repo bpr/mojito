@@ -957,7 +957,8 @@ fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
         | OriginPayload::OriginOf(_)
         | OriginPayload::StaticRoot
         | OriginPayload::Untracked(_)
-        | OriginPayload::Any(_) => false,
+        | OriginPayload::Any(_)
+        | OriginPayload::Implicit { .. } => false,
     }
 }
 

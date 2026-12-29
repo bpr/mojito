@@ -96,6 +96,10 @@ pub enum OriginPayload {
     /// `#kgen.unknown`: a struct origin slot the use site infers
     /// (`Origin::Unbound`).
     Unbound,
+    /// `#lit.implicit.origin.ref<depth, index>`: the implicit origin of an
+    /// argument a signature takes by address (`Origin::Implicit`).
+    #[format("`<` $depth `, ` $index `>`")]
+    Implicit { depth: u32, index: u32 },
 }
 
 /// An element projection's index ([`ElementIndex`]): upstream's typed
@@ -586,7 +590,9 @@ pub fn holds_loan(ctx: &Context, origin: OriginKey) -> bool {
     loop {
         match at.get(ctx) {
             OriginPayload::Local(_) => return true,
-            OriginPayload::Binder(_) | OriginPayload::SelfRef => return held,
+            OriginPayload::Binder(_) | OriginPayload::SelfRef | OriginPayload::Implicit { .. } => {
+                return held;
+            }
             OriginPayload::OriginOf(_) => return !projected,
             OriginPayload::Union(members) => {
                 return !projected && members.iter().all(|member| is_closed(ctx, *member));
@@ -712,7 +718,9 @@ pub fn loan_origin(ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
     let (root, path) = root_and_path(ctx, storage);
     match root.get(ctx) {
         OriginPayload::Local(_) => Some(storage),
-        OriginPayload::Binder(_) | OriginPayload::SelfRef => Some(root),
+        OriginPayload::Binder(_) | OriginPayload::SelfRef | OriginPayload::Implicit { .. } => {
+            Some(root)
+        }
         OriginPayload::OriginOf(id) if path.is_empty() => {
             Some(Uniqued::new(ctx, OriginPayload::Binder(*id)))
         }
@@ -740,6 +748,7 @@ pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Orde
         OriginPayload::MutCast { .. } => 7,
         OriginPayload::Any(_) => 9,
         OriginPayload::OriginOf(_) => 10,
+        OriginPayload::Implicit { .. } => 11,
         _ => 2,
     };
     let roots = || match (left.get(ctx), right.get(ctx)) {
@@ -750,6 +759,13 @@ pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Orde
         | (OriginPayload::Any(left), OriginPayload::Any(right)) => {
             compare_mutability(ctx, *left, *right)
         }
+        (
+            OriginPayload::Implicit { depth, index },
+            OriginPayload::Implicit {
+                depth: right,
+                index: other,
+            },
+        ) => (depth, index).cmp(&(right, other)),
         (
             OriginPayload::MutCast { operand: left, ty },
             OriginPayload::MutCast {
@@ -860,6 +876,10 @@ pub fn import_origin(ctx: &Context, origin: &Origin) -> Result<OriginKey> {
             ty: origin_type(ctx, mutability)?,
         },
         Origin::Unbound => OriginPayload::Unbound,
+        Origin::Implicit { depth, index } => OriginPayload::Implicit {
+            depth: *depth,
+            index: *index,
+        },
     };
     Ok(Uniqued::new(ctx, node))
 }
@@ -908,7 +928,7 @@ fn is_pointer_place(ctx: &Context, origin: OriginKey) -> bool {
     let (root, path) = root_and_path(ctx, origin);
     match root.get(ctx) {
         OriginPayload::Local(_) => true,
-        OriginPayload::Binder(_) | OriginPayload::SelfRef => path
+        OriginPayload::Binder(_) | OriginPayload::SelfRef | OriginPayload::Implicit { .. } => path
             .strip_suffix(&[PayloadSeg::Subtree])
             .unwrap_or(&path)
             .iter()

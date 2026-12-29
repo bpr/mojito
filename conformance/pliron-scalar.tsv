@@ -1420,6 +1420,7 @@ assets/ok/ref_clause_binder_body_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_binder_field_pointer_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_field_pointer_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_handle_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/ref_clause_names_argument_implicit_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_clause_self_origin_in_signature.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_field_of_interior_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_keyword_constructor_keeps_owner.mojo	-	ineligible	no-scalar-entry-shape

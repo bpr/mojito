@@ -7,11 +7,11 @@
 //! declaration of the module or its package decides is a symbol use's, as
 //! `FuncSymbolAttr::verifySymbolUses` decides it: [`verify_call_uses`].
 //!
-//! An input's signature type is its value's here, where upstream's spells
-//! the `!lit.ref` a by-address argument is. Whether a `read` input is by
-//! address turns on whether its type is register-passable, which a struct's
-//! declaration says, so the op accepts the value or a reference to it, and
-//! the symbol use decides which. Types are compared by
+//! An op reads the value type of each input ([`Input::ty`]). A `read` input
+//! typed as an address takes the value where its instance's type is
+//! register-passable, and a function type's input states no address, so the
+//! op accepts the value or a reference to it, and the symbol use, which
+//! reads the declarations of the types, decides which. Types are compared by
 //! [`types_compatible`], where upstream's are equal.
 
 use std::cell::Ref;
@@ -50,9 +50,11 @@ use crate::call_contract::{
     declared_binders, owned_convention,
 };
 use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
+use crate::declaration::TraitDeclaration;
 use crate::hlcf::interfaces::op_name;
-use crate::kgen::decl::RECEIVER;
+use crate::kgen::decl::{RECEIVER, function_parts};
 use crate::kgen::declared_params::{DeclaredParams, bind_own_read};
+use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::Callee;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, signature_func};
 use crate::kgen::param::domain::{declared_struct, spelled_type};
@@ -60,6 +62,7 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ArgDefaultPayload, DeclExtra, OptionalNumber, OptionalType, PassingKind, PogDefault,
+    VariadicKind,
 };
 use crate::kgen::types::{GeneratorType, PointerType, StructType};
 use crate::kgen::utils::function;
@@ -81,7 +84,7 @@ use crate::type_facts::{
     ReferencePermission, is_abstract_self, nests_unbound_origin, replace_abstract_self,
     types_compatible,
 };
-use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
 use crate::variadic_list::{is_variadic_list, pack_owned};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
@@ -322,15 +325,15 @@ pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr)
     Ok(())
 }
 
-/// Check each call beneath `module`, and each default a declaration of it
-/// holds, against the declarations `info` answers for, those of the module
+/// Check each call beneath `module`, and each argument and default a
+/// declaration of it holds, against the declarations `info` answers for, those of the module
 /// and of the package it links.
 ///
 /// They say whether an argument or a receiver is passed by address, which
 /// requirement a witness names, and what a `mojito.call_method` that no
 /// signature types binds.
 pub(super) fn verify_call_uses(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
-    verify_defaults(ctx, module, info)?;
+    verify_declarations(ctx, module, info)?;
     CallUses { ctx, info }.verify_beneath(module.get_operation())
 }
 
@@ -1293,20 +1296,17 @@ fn own_application(
     applied.then_some(evaluator)
 }
 
-/// Each default the functions and requirements `module` declares constructs
-/// its value through the `__init__` its check selected, never through the
-/// struct's name.
-fn verify_defaults(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
+/// Check what each function and requirement `module` declares says of its
+/// arguments ([`verify_argument_addresses`], [`verify_defaults`]).
+fn verify_declarations(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+            let own = trait_self(ctx, declaration)?;
             for requirement in declaration.body(ctx).deref(ctx).iter(ctx) {
                 let signature = Signature::of(ctx, requirement)?;
-                verify_signature_defaults(
-                    ctx,
-                    &signature.symbol,
-                    signature.func_type_generator,
-                    info,
-                )?;
+                let (name, declared) = (&signature.symbol, signature.func_type_generator);
+                verify_argument_addresses(ctx, (requirement, name), declared, own, info)?;
+                verify_defaults(ctx, name, declared, info)?;
             }
             continue;
         }
@@ -1323,14 +1323,89 @@ fn verify_defaults(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Resu
             None => Some(signature.func_type_generator),
         };
         if let Some(declared) = declared {
-            verify_signature_defaults(ctx, &signature.symbol, declared, info)?;
+            let own = member_self(ctx, &signature.symbol, info)?;
+            verify_argument_addresses(ctx, (op, &signature.symbol), declared, own, info)?;
+            verify_defaults(ctx, &signature.symbol, declared, info)?;
         }
     }
     Ok(())
 }
 
-/// [`verify_defaults`] of the function `name`, signed by `signature`.
-fn verify_signature_defaults(
+/// What `Self` is in a member of `declaration`, its `_Self` parameter.
+fn trait_self(ctx: &Context, declaration: TraitDeclOp) -> Result<Option<TypeHandle>> {
+    declaration
+        .symbol(ctx)
+        .map(|name| import_type(ctx, &TraitDeclaration::self_type(&name)))
+        .transpose()
+}
+
+/// What `Self` is in the function `symbol` when it is a member: its struct
+/// applied to its own parameters, or its trait's `_Self` parameter.
+fn member_self(ctx: &Context, symbol: &str, info: &TypeDeclInfo) -> Result<Option<TypeHandle>> {
+    let Some((owner, _)) = split_method_symbol(symbol) else {
+        return Ok(None);
+    };
+    if let Some(structure) = info.module().lookup_struct(owner) {
+        return Ok(structure.self_type(ctx));
+    }
+    match info.module().lookup_trait(owner)? {
+        Some(declaration) => trait_self(ctx, declaration),
+        None => Ok(None),
+    }
+}
+
+/// Each `read` argument of the function `name`, which `op` declares and
+/// `signature` signs, that is typed by its value is of a register-passable
+/// type, `Self` being `own` in a member: upstream types any other one by
+/// its address (`makeImplicitRefTypeForArg`). An elaborated module drops the
+/// structs no concrete function names, so a type of one it no longer declares,
+/// or a `Self` with no `own`, is left unjudged.
+fn verify_argument_addresses(
+    ctx: &Context,
+    (op, name): (Ptr<Operation>, &str),
+    signature: TypeHandle,
+    own: Option<TypeHandle>,
+    info: &TypeDeclInfo,
+) -> Result<()> {
+    let func = signature_func(ctx, signature)?;
+    let (inputs, _) = function_parts(ctx, func.values)?;
+    for ((ty, pog), convention) in inputs
+        .into_iter()
+        .zip(&func.args.pogs)
+        .zip(&func.metadata.conventions)
+    {
+        let reads = pog.variadic == VariadicKind::NotVararg
+            && pog.passing != PassingKind::Implicit
+            && matches!(
+                convention,
+                PayloadConvention::Unspelled | PayloadConvention::Imm
+            );
+        if !reads || isa::<RefType>(ctx, ty) {
+            continue;
+        }
+        let ty = own.map_or(ty, |own| replace_abstract_self(ctx, ty, own));
+        let undeclared = is_abstract_self(ctx, ty)
+            || dyn_cast::<lit::StructType>(ctx, ty)
+                .is_some_and(|applied| info.module().lookup_struct(&applied.symbol).is_none());
+        if undeclared {
+            continue;
+        }
+        if !info.register_passable(ctx, ty)? {
+            return verify_err!(
+                op.deref(ctx).loc(),
+                "`{name}` types its memory-only `read` argument `{}`, a {}, by its value",
+                pog.name,
+                spelled_type(ctx, ty)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Each default of the function `name`, signed by `signature`, constructs
+/// its value through the `__init__` its check selected, never through the
+/// struct's name.
+fn verify_defaults(
     ctx: &Context,
     name: &str,
     signature: TypeHandle,

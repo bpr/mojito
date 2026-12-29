@@ -109,6 +109,10 @@ impl Seam<'_> {
                 Origin::MutCast(Box::new(origin(operand)?), self.origin_type(*ty)?)
             }
             OriginPayload::Unbound => Origin::Unbound,
+            OriginPayload::Implicit { depth, index } => Origin::Implicit {
+                depth: *depth,
+                index: *index,
+            },
         })
     }
 

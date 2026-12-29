@@ -522,6 +522,7 @@ fn is_place(ctx: &Context, origin: OriginKey) -> bool {
         | OriginPayload::StaticRoot
         | OriginPayload::Untracked(_)
         | OriginPayload::Any(_)
-        | OriginPayload::Unbound => false,
+        | OriginPayload::Unbound
+        | OriginPayload::Implicit { .. } => false,
     }
 }

@@ -6051,18 +6051,20 @@ pub struct DeclarationEffect {
     /// hold under an instance's arguments leaves the member out of that
     /// instance.
     pub availability: Vec<mojito_types::types::GenericConstraint>,
-    /// The `!lit.ref<T, o>` type each `ref` argument is declared at, as
-    /// upstream types it, per runtime parameter, the receiver first when
-    /// the declaration has one, `None` for every other convention. Its
-    /// origin is the binder or origin the clause names (a bare `ref x`
-    /// its implicit `x_is_origin`), and its mutability the clause's. Empty
-    /// when no parameter is a `ref`.
+    /// The `!lit.ref<T, o>` type each by-address argument is declared at,
+    /// as upstream types it, per runtime parameter, the receiver first when
+    /// the declaration has one, `None` for one typed by its value. A `ref`
+    /// argument's origin is the binder or origin its clause names (a bare
+    /// `ref x` its implicit `x_is_origin`), at the clause's mutability; a
+    /// `mut` one's and a memory-only `read` one's is its implicit origin
+    /// ([`mojito_types::origin::Origin::Implicit`]). Empty when every
+    /// parameter is typed by its value.
     pub ref_arguments: Vec<Option<mojito_types::origin::RefTy>>,
 }
 
 impl DeclarationEffect {
     /// [`Self::ref_arguments`] from each parameter's type, empty when
-    /// none is a `ref`.
+    /// every one is typed by its value.
     pub fn ref_arguments(
         arguments: impl IntoIterator<Item = Option<mojito_types::origin::RefTy>>,
     ) -> Vec<Option<mojito_types::origin::RefTy>> {

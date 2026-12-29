@@ -70,17 +70,14 @@ pub fn nested_defaults(
 ) -> Vec<Result<Option<ParameterDefault>, String>> {
     let def = def_of(checked, node.node);
     regular_parameters(def)
-        .enumerate()
-        .map(|(position, (index, parameter))| {
-            let ty = argument_ty(seam, &def.signature, index, position);
-            let ty = ty.map(|ty| seam.handle(&ty?)).transpose()?;
+        .map(|(index, parameter)| {
             let site = DefaultSite {
                 checked,
                 owner: symbol,
                 parameter: &parameter.name,
                 default: node.default(index),
                 binders,
-                ty,
+                ty: def.signature.param(index).copied(),
             };
             ParameterDefault::of(seam, site)
         })
@@ -194,23 +191,6 @@ fn regular_parameters(
     def.params.iter().enumerate().filter(|(_, parameter)| {
         parameter.kind == ParamKind::Regular && !parameter.is_named_result()
     })
-}
-
-/// The type `signature` declares its parameter `index`, the regular one at
-/// `position`, at, as a declaration holds it; `None` where the check recorded
-/// none.
-fn argument_ty(
-    seam: &Seam<'_>,
-    signature: &CheckedSignature,
-    index: usize,
-    position: usize,
-) -> Option<Result<Ty, String>> {
-    let reference = signature
-        .effect
-        .as_ref()
-        .and_then(|effect| effect.ref_arguments.get(position).cloned().flatten());
-    let ty = seam.ty(*signature.param(index)?);
-    Some(ty.map(|ty| declared_argument_ty(ty, reference)))
 }
 
 /// Declare the function each compile-time expression of `statements`, the
@@ -474,13 +454,6 @@ fn nested_declaration(
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
         error_ty,
-        ref_params: std::iter::repeat_n(true, leading)
-            .chain(
-                regular
-                    .iter()
-                    .map(|(_, parameter)| ArgConvention::is_reference(parameter.convention)),
-            )
-            .collect(),
         receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),

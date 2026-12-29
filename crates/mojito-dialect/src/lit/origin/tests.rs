@@ -55,6 +55,8 @@ pub fn samples(params: &ParamContext) -> Vec<Origin> {
         ),
         Origin::UnsafeAny { mutable: true },
         Origin::UnsafeAny { mutable: false },
+        Origin::Implicit { depth: 0, index: 2 },
+        Origin::Implicit { depth: 1, index: 0 },
     ]
 }
 
@@ -79,10 +81,11 @@ fn form_name(origin: &Origin) -> &'static str {
         Origin::Projected(..) => "Projected",
         Origin::UnsafeAny { .. } => "UnsafeAny",
         Origin::Of(_) => "Of",
+        Origin::Implicit { .. } => "Implicit",
     }
 }
 
-const FORMS: usize = 11;
+const FORMS: usize = 12;
 
 fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
     params.decl_ref(ParamId::new("f", slot), name, meta)
