@@ -32,9 +32,7 @@ use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
 };
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
-use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::Mutability;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::nominal_parts;
 use std::borrow::Cow;
 
@@ -1894,8 +1892,8 @@ impl Checker<'_> {
             });
         }
         Ok(made(CallableDefaultPayload::Symbol {
-            symbol: symbol.symbol.as_str().to_string(),
-            arguments: held(self.seam.argument_nodes(&symbol.arguments))?,
+            symbol: symbol.symbol,
+            arguments: symbol.arguments,
         }))
     }
 
@@ -1909,7 +1907,7 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         expected: AstType,
-    ) -> Result<Option<(AstType, FuncSymbolRef)>, TypeError> {
+    ) -> Result<Option<(AstType, FunctionSymbol)>, TypeError> {
         let (name, arguments) = match &expression.kind {
             ExprKind::Identifier(name) => (name.as_str(), std::borrow::Cow::Borrowed(&[][..])),
             ExprKind::Member { object, field } => {
@@ -1956,16 +1954,12 @@ impl Checker<'_> {
                 facts.overload_target.as_ref()
             })
             .unwrap_or_else(|| name.to_string());
-        Ok(Some((actual, self.specialization_ref(expression, symbol)?)))
+        Ok(Some((actual, self.specialization_ref(expression, symbol))))
     }
 
     /// The function `symbol` at the arguments the bracket `expression`
     /// bound, its recorded `GenericInstantiation`; none when it bound none.
-    fn specialization_ref(
-        &self,
-        expression: &Expr,
-        symbol: String,
-    ) -> Result<FuncSymbolRef, TypeError> {
+    fn specialization_ref(&self, expression: &Expr, symbol: String) -> FunctionSymbol {
         let arguments = self
             .fact(&expression.source_span(), |facts| {
                 facts
@@ -1974,10 +1968,7 @@ impl Checker<'_> {
                     .map(|instantiation| &instantiation.arguments)
             })
             .unwrap_or_default();
-        Ok(FuncSymbolRef {
-            symbol: SymbolRef::new(symbol),
-            arguments: held(self.seam.arguments(&arguments))?,
-        })
+        FunctionSymbol { symbol, arguments }
     }
 
     /// The generic signature of the module function lowered as `symbol`,
@@ -2826,7 +2817,7 @@ impl Checker<'_> {
         (object, field): (&Expr, &str),
         arguments: &[mojito_ast::ast::ParamArg],
         expected: AstType,
-    ) -> Result<Option<(AstType, FuncSymbolRef)>, TypeError> {
+    ) -> Result<Option<(AstType, FunctionSymbol)>, TypeError> {
         if !matches!(self.static_method_owner(object, field), Some((_, false))) {
             return Ok(None);
         }
@@ -2841,9 +2832,8 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        self.fact(&span, |facts| facts.overload_target.as_ref())
-            .map(|symbol| Ok((actual, self.specialization_ref(expression, symbol)?)))
-            .transpose()
+        let symbol = self.fact(&span, |facts| facts.overload_target.as_ref());
+        Ok(symbol.map(|symbol| (actual, self.specialization_ref(expression, symbol))))
     }
 
     /// Declare method `m`'s receiver, if it has one: a refined
@@ -3172,47 +3162,26 @@ impl Checker<'_> {
         })
     }
 
-    /// What a bare variadic-struct construction does once its pack is
-    /// solved. The pack is recorded keyed by the call occurrence: the
-    /// compiler's discovery loop replays a closed recording as the struct
-    /// specialization the elaborator then rewrites the call to (the
-    /// scalar-range constructor rewrite's shape). When that specialization
-    /// is already declared (an earlier round minted it for another
-    /// occurrence, or the same round's clone annotations spell it), the call
-    /// types as the concrete struct's construction: it is checked against
-    /// the constructor it will be rewritten to, and its type agrees with
-    /// every annotation already spelling the specialization. `None` leaves
-    /// the call to the template's own constructor path — for every other
-    /// call, and while the specialization is not declared yet.
-    fn finish_variadic_construction(
+    /// Record the pack `tyargs` a bare construction of the variadic struct
+    /// `name` solved, keyed by its call, as the instance it constructs. Any
+    /// other construction records none.
+    fn record_variadic_construction(
         &self,
         span: &SourceSpan,
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
         tyargs: &[PayloadTyArg],
-        args: &[Expr],
-        kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<AstType, TypeError>> {
-        let params = &self.structs.get(name)?.params;
-        self.inferred_construction_pack(name, params, param_args)?;
-        self.record_at(span.clone()).generic_instantiation =
-            Some(mojito_checked::checked::GenericInstantiation {
-                callee: name.to_string(),
-                arguments: tyargs.to_vec(),
-            });
-        let [list] = tyargs else {
-            return None;
-        };
-        let pack = self.seam.argument_constant(list)?;
-        if !matches!(pack, CtValue::Tuple(_)) {
-            return None;
+    ) {
+        if self.structs.get(name).is_some_and(|info| {
+            self.inferred_construction_pack(name, &info.params, param_args)
+                .is_some()
+        }) {
+            self.record_at(span.clone()).generic_instantiation =
+                Some(mojito_checked::checked::GenericInstantiation {
+                    callee: name.to_string(),
+                    arguments: tyargs.to_vec(),
+                });
         }
-        let specialization =
-            mojito_symbol::symbol::mangle(name, std::slice::from_ref(&pack)).ok()?;
-        if !self.structs.contains_key(&specialization) {
-            return None;
-        }
-        Some(self.infer_construction(span, &specialization, &[], args, kwargs))
     }
 
     /// The pack a constructor candidate's collector takes whole when the
@@ -4191,11 +4160,7 @@ impl Checker<'_> {
                     &instance_actuals,
                 )?;
                 self.record_declared_attributes(span.clone(), &attributes);
-                if let Some(specialized) =
-                    self.finish_variadic_construction(span, name, param_args, &tyargs, args, kwargs)
-                {
-                    return specialized;
-                }
+                self.record_variadic_construction(span, name, param_args, &tyargs);
                 unify_through_callable_bounds(
                     self,
                     &DeclaredParams::new(self.ctx, &sig.declared.generator(self.ctx)),
@@ -4850,11 +4815,7 @@ impl Checker<'_> {
                     &DeclaredParams::new(self.ctx, &sig.declared.generator(self.ctx)),
                     &mut subst,
                 )?;
-                if let Some(specialized) =
-                    self.finish_variadic_construction(span, name, param_args, &tyargs, args, kwargs)
-                {
-                    return specialized;
-                }
+                self.record_variadic_construction(span, name, param_args, &tyargs);
                 // Rebuild the packed bound used during scoring: regular slots in
                 // slot order (skipping defaults), then variadic overflow. The
                 // `expected` indices address into this same layout, and each
@@ -5143,11 +5104,7 @@ impl Checker<'_> {
             &instance_actuals,
         )?;
         self.record_declared_attributes(span.clone(), &attributes);
-        if let Some(specialized) =
-            self.finish_variadic_construction(span, name, param_args, &tyargs, args, &[])
-        {
-            return specialized;
-        }
+        self.record_variadic_construction(span, name, param_args, &tyargs);
         // The construction calls the synthesized fieldwise `__init__`
         // (`CheckedProgram::synthesizes_fieldwise_constructor`), whose
         // parameters bind the field-ordered arguments by its conventions

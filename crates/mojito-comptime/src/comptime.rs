@@ -21,18 +21,11 @@
 //!   or `comptime match`, and `compiler::validate_module_scope` a `comptime
 //!   for`.
 
-use mojito_ast::ast::{
-    Expr, ExprKind, InfixOp, ParamArg, PrefixOp, Stmt, StmtKind, TypeParam, WithItem,
-};
+use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind, TypeParam, WithItem};
 use mojito_ast::lang_items::LangItem;
-pub use mojito_symbol::symbol::mangle;
-use mojito_types::types::{ScalarKind, TyKind};
 
 use mojito_checker::checker::InstalledInterfaces;
 use mojito_common::token::Span;
-use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{ParamContext, ParamExpr};
-use mojito_types::types::{ParamDecl, Ty, list_type, tuple_type};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -211,164 +204,6 @@ pub(super) fn pack_element_alias(
             .is_some_and(|field| is_pack(&format!("Self.{field}"))),
     };
     pack.then(|| (name.clone(), value.clone()))
-}
-
-/// The trait metatype `type_of(operand)` denotes when the operand is a
-/// trait or a `&` composition of traits, as spelled: dropping the traits a
-/// sibling implies and ordering the rest by qualified symbol is the
-/// checker's canonicalization.
-pub(super) fn any_trait_source_type(operand: &Expr) -> Option<Ty> {
-    mojito_ast::ast::trait_conjunction_names(operand).map(|names| {
-        TyKind::AnyTrait(mojito_types::types::trait_set(
-            names.into_iter().map(str::to_string),
-        ))
-        .into()
-    })
-}
-
-fn literal_ct_value(expr: &Expr) -> Option<CtValue> {
-    match &expr.kind {
-        ExprKind::Int(value) => Some(CtValue::IntLiteral(value.clone())),
-        ExprKind::Float(value) => Some(CtValue::FloatLiteral(value.clone())),
-        ExprKind::Bool(value) => Some(CtValue::Bool(*value)),
-        ExprKind::Str(value) => Some(CtValue::Str(value.clone())),
-        ExprKind::TupleLit(values) => values
-            .iter()
-            .map(literal_ct_value)
-            .collect::<Option<Vec<_>>>()
-            .map(CtValue::Tuple),
-        ExprKind::ListLit(values) => values
-            .iter()
-            .map(literal_ct_value)
-            .collect::<Option<Vec<_>>>()
-            .map(CtValue::List),
-        _ => None,
-    }
-}
-
-/// A value parameter's default as declaration metadata: literals, the
-/// sibling value parameters declared before it, and integer arithmetic over
-/// them, built through the shared typed constructors. The elaborator itself
-/// evaluates a default from its source expression, so `None` here only means
-/// the metadata carries no symbolic form.
-fn ct_expr_from_ast(expr: &Expr, siblings: &[TypeParam], owner: &str) -> Option<ParamExpr> {
-    let context = ParamContext::shared();
-    match &expr.kind {
-        ExprKind::Identifier(name) => {
-            let sibling = siblings.iter().find(|sibling| sibling.name == *name)?;
-            let ty = match &sibling.value_type {
-                Some(source) => ct_param_source_type(source)?,
-                None => ct_value_param_type(sibling.lone_bound()?)?,
-            };
-            Some(context.decl_ref(
-                elaborated_binder(sibling, siblings, owner),
-                name,
-                mojito_types::param_expr::MetaTy::value(ty),
-            ))
-        }
-        ExprKind::Prefix(PrefixOp::Neg, value) => {
-            context.neg(&ct_expr_from_ast(value, siblings, owner)?).ok()
-        }
-        ExprKind::Prefix(PrefixOp::Pos, value) => ct_expr_from_ast(value, siblings, owner),
-        ExprKind::Infix(
-            op @ (InfixOp::Add
-            | InfixOp::Sub
-            | InfixOp::Mul
-            | InfixOp::FloorDiv
-            | InfixOp::Mod
-            | InfixOp::Pow),
-            left,
-            right,
-        ) => context
-            .infix(
-                *op,
-                &ct_expr_from_ast(left, siblings, owner)?,
-                &ct_expr_from_ast(right, siblings, owner)?,
-            )
-            .ok(),
-        _ => context.constant(literal_ct_value(expr)?).ok(),
-    }
-}
-
-/// The type a value parameter's annotation names: `None`, a trait-valued
-/// `type_of(...)`, or an applied name ([`ct_param_applied_type`]).
-fn ct_param_source_type(source: &Expr) -> Option<Ty> {
-    match &source.kind {
-        ExprKind::None => Some(Ty::none()),
-        // A trait-valued parameter (`Tr: type_of(AnyType)`).
-        ExprKind::Call {
-            name,
-            param_args,
-            args,
-            kwargs,
-        } if name == "type_of" && param_args.is_empty() && kwargs.is_empty() => {
-            match args.as_slice() {
-                [operand] => any_trait_source_type(operand),
-                _ => None,
-            }
-        }
-        _ => ct_param_applied_type(source),
-    }
-}
-
-/// The type an applied name names: a scalar alias, or a `List`, `Tuple`,
-/// or `SIMD` application, each found by its lang-item row. After linking, a
-/// bare name is std's, since a program's own declaration is renamed.
-fn ct_param_applied_type(source: &Expr) -> Option<Ty> {
-    let (name, args) = applied_name(source)?;
-    if args.is_empty() {
-        // A scalar alias (`Int`, `Float64`, `Int8`).
-        return scalar_type_name(name);
-    }
-    match (LangItem::of_linked(name)?, args.as_ref()) {
-        (LangItem::List, [element]) => Some(list_type(ct_param_argument_type(element)?)),
-        (LangItem::Tuple, args) => args
-            .iter()
-            .map(ct_param_argument_type)
-            .collect::<Option<Vec<_>>>()
-            .map(tuple_type),
-        // A vector-typed value parameter (`[key: SIMD[DType.uint64, 4]]`).
-        (LangItem::Simd, args) => simd_source_dims(args)
-            .map(|(dtype, width)| mojito_types::types::canonical_simd_ty(dtype, width)),
-        _ => None,
-    }
-}
-
-/// The type an element argument of a value binder's `List` or `Tuple`
-/// annotation names: a type, or an application operand (`List[Int]`,
-/// which parses as an expression) by the type it spells.
-fn ct_param_argument_type(argument: &ParamArg) -> Option<Ty> {
-    match argument {
-        ParamArg::Value(value) => ct_param_applied_type(value),
-        ParamArg::Named { .. } => None,
-    }
-}
-
-fn scalar_type_name(name: &str) -> Option<Ty> {
-    if name == "None" {
-        return Some(Ty::none());
-    }
-    // The (qualified) `String` spelling deliberately falls through to
-    // ordinary struct resolution: in type-argument and type-value positions
-    // it denotes the nominal stdlib struct. Value-parameter classification
-    // keeps the literal type via `ct_value_param_type`. The sized scalar
-    // aliases (`Int8`, `UInt64`, `Float32`, ...) are width-1 SIMD types, so
-    // `comptime c_int = Int32` is a type value.
-    value_param_scalar_type(name)
-        .or_else(|| (name == LangItem::NoneType.linked()).then(Ty::none_type))
-        .or_else(|| {
-            mojito_ast::ast::Dtype::from_scalar_alias(name)
-                .map(|dtype| mojito_types::types::canonical_simd_ty(dtype, 1))
-        })
-}
-
-/// The type a bare scalar-kind or `DType` name denotes: `Int`, `UInt`,
-/// `Float64`, `Bool`, or `DType`, the type of a `[dtype: DType]` value
-/// parameter.
-fn value_param_scalar_type(name: &str) -> Option<Ty> {
-    ScalarKind::named(name)
-        .and_then(ScalarKind::ty)
-        .or_else(|| (name == LangItem::DType.linked()).then(Ty::dtype))
 }
 
 /// The source spelling of the MLIR type `mnemonic`,

@@ -683,7 +683,7 @@ pub(super) struct DeclarationInterface {
     #[serde(with = "keyless")]
     comptime_literals: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
-    module_values: Vec<(String, CtValue)>,
+    module_values: Vec<(String, TableParam)>,
     #[serde(with = "keyless")]
     comptime_applied: Vec<(String, TableParam)>,
     #[serde(with = "keyless")]

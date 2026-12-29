@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker holds a compile-time value as the constant the dialects hold
+  (R3584), as upstream's parser does, where it held a Rust `CtValue`. This
+  covers module constants, defaults, `__mlir_attr`s, and a function read as a
+  value. `mojito-comptime` holds none either. A package keeps a module's values
+  in its dialect section, and the package format is 381. No program's output
+  changes.
+
 - The checker applies a compile-time callable, answers a reflection, and reads an
   `__mlir_op`'s attributes over the attributes the dialects hold (R3778), as
   upstream's parser does, where it built Rust `ParamExpr`s. A closed list of

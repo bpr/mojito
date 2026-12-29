@@ -19,12 +19,13 @@ use mojito_dialect::kgen::param::domain::{
 };
 use mojito_dialect::kgen::param::generator::generator_converts;
 use mojito_dialect::kgen::param::memory::{load_from_mem, referent, store_to_mem};
-use mojito_dialect::kgen::param::order::{compare, same};
+use mojito_dialect::kgen::param::order::{compare, same, same_value};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
+use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::current_target;
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
-use mojito_dialect::kgen::param::value::{decl_ref, typed_constant};
+use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, decl_ref, typed_constant};
 use mojito_dialect::kgen::param::{
     self, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator,
     proposition,
@@ -42,7 +43,6 @@ use mojito_dialect::mojito::{IndexType, VariadicPackType};
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use mojito_types::conformance::Conformance;
-use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::domain::BoolDomain;
 use pliron::builtin::types::IntegerType;
 
@@ -517,7 +517,7 @@ pub(super) fn binder_slots(
 /// ([`Checker::shared_defaults`]).
 #[derive(Debug, Clone)]
 pub(in crate::checker) struct DeclaredDefaults {
-    function: FuncSymbolRef,
+    function: FunctionSymbol,
     /// Its value type, naming no function for its defaults.
     ty: AstType,
     /// The default each parameter declares; `None` for a function no
@@ -653,10 +653,10 @@ impl Checker<'_> {
     /// whose names mean one thing there.
     pub(super) fn shared_defaults(
         &self,
-        function: FuncSymbolRef,
+        function: FunctionSymbol,
         nested: Option<&str>,
         ty: AstType,
-    ) -> FuncSymbolRef {
+    ) -> FunctionSymbol {
         let listed = match nested {
             Some(name) => self
                 .nested_application(name)
@@ -674,7 +674,7 @@ impl Checker<'_> {
             .borrow()
             .iter()
             .find(|earlier| {
-                earlier.function == read.function
+                earlier.function.is_same(self.ctx, &read.function)
                     || (earlier.ty.is_equal_canon(self.ctx, read.ty)
                         && self.declares_equal_defaults(earlier, &read))
             })
@@ -689,23 +689,19 @@ impl Checker<'_> {
     /// Whether `left` and `right` declare equal defaults
     /// ([`Self::shared_defaults`]).
     fn declares_equal_defaults(&self, left: &DeclaredDefaults, right: &DeclaredDefaults) -> bool {
-        let owner = |function: &FuncSymbolRef| {
+        let owner = |function: &FunctionSymbol| {
             mojito_symbol::symbol::split_method_symbol(&function.symbol)
                 .map(|(owner, _)| owner.to_string())
         };
         let shares_names = left.depth.is_none()
             && right.depth.is_none()
             && owner(&left.function) == owner(&right.function)
-            && left.function.arguments == right.function.arguments;
-        let constant = |default: &ListedDefault| match default {
-            ListedDefault::Declared(value) => Some(value.clone()),
-            ListedDefault::Spelled(default) => spells_constant(default)
-                .then(|| self.compile_dependent_ct_expr(default).ok())
-                .flatten()
-                .and_then(|value| self.seam.constant(self.constant(value)?).ok()),
-        };
+            && left.function.binds_same(self.ctx, &right.function);
         let equal = |left: &ListedDefault, right: &ListedDefault| {
-            constant(left).is_some_and(|left| constant(right) == Some(left))
+            (self
+                .default_constant(left)
+                .zip(self.default_constant(right)))
+            .is_some_and(|(left, right)| same_value(self.ctx, left, right))
                 || match (left, right) {
                     (ListedDefault::Spelled(left), ListedDefault::Spelled(right)) => {
                         shares_names && left.source == right.source && left == right
@@ -721,6 +717,18 @@ impl Checker<'_> {
                 (Some(left), Some(right)) => equal(left, right),
                 (left, right) => left.is_none() && right.is_none(),
             })
+    }
+
+    /// The constant a call omitting an argument applies. `None` for a default
+    /// that is no constant.
+    fn default_constant<'d>(&'d self, default: &'d ListedDefault) -> Option<&'d PayloadValue> {
+        match default {
+            ListedDefault::Declared(value) => Some(value),
+            ListedDefault::Spelled(default) => spells_constant(default)
+                .then(|| self.compile_dependent_ct_expr(default).ok())
+                .flatten()
+                .and_then(|value| self.constant(value)),
+        }
     }
 
     /// Forget the defaults of each nested `def` no open body declares.
@@ -768,7 +776,7 @@ impl Checker<'_> {
     /// to, as upstream's `liftClosure` renames every use of the nested op.
     /// `None` where the binders in scope are unknown
     /// ([`NestedScope::applicable`]).
-    pub(super) fn nested_function_ref(&self, syntax: SyntaxId) -> Option<FuncSymbolRef> {
+    pub(super) fn nested_function_ref(&self, syntax: SyntaxId) -> Option<FunctionSymbol> {
         let parent = self
             .nested_scopes
             .last()
@@ -778,9 +786,9 @@ impl Checker<'_> {
             .chain(parent.loops.params(self.ctx).params())
             .map(|param| param.own_argument(self.ctx))
             .collect();
-        Some(FuncSymbolRef {
-            symbol: SymbolRef::new(mojito_symbol::symbol::nested_check_name(syntax)),
-            arguments: self.seam.arguments(&arguments).ok()?,
+        Some(FunctionSymbol {
+            symbol: mojito_symbol::symbol::nested_check_name(syntax),
+            arguments,
         })
     }
 
@@ -809,7 +817,7 @@ impl Checker<'_> {
     /// bound, upstream's `#kgen.func.symbol` of the specialization. `None`
     /// for any other expression and for a body whose binders in scope are
     /// unknown.
-    pub(super) fn nested_callable_symbol(&self, expr: &Expr) -> Option<FuncSymbolRef> {
+    pub(super) fn nested_callable_symbol(&self, expr: &Expr) -> Option<FunctionSymbol> {
         if let Some((name, _)) = expr.bracket_application() {
             let mut symbol = self.nested_binding_symbol(name)?;
             let bound = self.fact(&expr.source_span(), |facts| {
@@ -818,7 +826,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map(|instantiation| &instantiation.arguments)
             })?;
-            symbol.arguments.extend(self.seam.arguments(&bound).ok()?);
+            symbol.arguments.extend(bound);
             return Some(symbol);
         }
         match &expr.kind {
@@ -987,7 +995,7 @@ impl Checker<'_> {
 
     /// The symbol of the capture-free nested `def` the binding `name` holds
     /// ([`Self::record_nested_symbol`]), its own binders left open.
-    pub(super) fn nested_binding_symbol(&self, name: &str) -> Option<FuncSymbolRef> {
+    pub(super) fn nested_binding_symbol(&self, name: &str) -> Option<FunctionSymbol> {
         let function = self
             .lookup(name)
             .is_some_and(|ty| ty.callable(self.ctx).is_some());
@@ -1013,7 +1021,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// The value and type of the attribute `` __mlir_attr.`text` ``.
 ///
 /// An untyped attribute is upstream's `!kgen.deferred` constant
-/// ([`CtValue::MlirAttr`]); a `#pop.fmf<…>` one must spell a fast-math
+/// ([`PayloadValue::MlirAttr`]); a `#pop.fmf<…>` one must spell a fast-math
 /// flag, as the pin's attribute parser rejects any other where it is
 /// written. A typed one, whose type follows a colon outside
 /// the attribute's brackets, is a constant of that type: a
@@ -1021,10 +1029,13 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// constant of the storage type, held as its vector, and an
 /// `` `7 : index` `` builtin `index`, and a
 /// `` `#pop.array<i, …> : !pop.array<n, index>` `` array of `n` indices,
-/// a typed [`CtValue::PopArray`], and a
+/// a typed [`PayloadValue::PopArray`], and a
 /// `` `#kgen.dtype.constant<si64> : !kgen.dtype` `` dtype constant, a
-/// [`CtValue::Dtype`]. Any other typed attribute is outside the subset.
-pub(super) fn mlir_attribute(seam: &Seam<'_>, text: &str) -> Result<(CtValue, AstType), TypeError> {
+/// [`PayloadValue::Dtype`]. Any other typed attribute is outside the subset.
+pub(super) fn mlir_attribute(
+    seam: &Seam<'_>,
+    text: &str,
+) -> Result<(PayloadValue, AstType), TypeError> {
     let mut depth = 0_usize;
     let colon = text.char_indices().find_map(|(at, c)| {
         match c {
@@ -1046,7 +1057,7 @@ pub(super) fn mlir_attribute(seam: &Seam<'_>, text: &str) -> Result<(CtValue, As
             });
         }
         return Ok((
-            CtValue::MlirAttr(text.to_string()),
+            PayloadValue::MlirAttr(text.to_string()),
             AstType(DeferredType::get(seam.ctx()).into()),
         ));
     };
@@ -1085,7 +1096,6 @@ pub(super) fn mlir_attribute_expr(
         return Ok((current_target(ctx), AstType(TargetType::get(ctx).into())));
     }
     let (value, ty) = mlir_attribute(seam, text)?;
-    let value = held(import_value(ctx, &value).map_err(|error| error.disp(ctx).to_string()))?;
     let value = typed_constant(ctx, value, ty.0).map_err(param_error)?;
     Ok((value, ty))
 }
@@ -3952,7 +3962,7 @@ impl Checker<'_> {
         let default = match default {
             ListedDefault::Spelled(default) => default,
             ListedDefault::Declared(value) => {
-                return self.applied_closed(&self.imported_value(value).ok()?, ty);
+                return self.applied_closed(value, ty);
             }
         };
         names_read(default)
@@ -4545,14 +4555,16 @@ impl Checker<'_> {
         // A module generator constant is bound ahead of its statement, or,
         // reading a struct's member, by it.
         if self.function_bases.is_empty() && self.scopes.len() == 1 {
-            if matches!(self.module_values.get(name), Some(CtValue::Generator(_))) {
+            if matches!(
+                self.module_value(name),
+                Some(PayloadValue::Generator { .. })
+            ) {
                 return Ok(true);
             }
             if let Ok(folded) = self.fold_ct_expr(value)
-                && let Some(generator @ PayloadValue::Generator { .. }) = self.constant(folded)
+                && let Some(PayloadValue::Generator { .. }) = self.constant(folded)
             {
-                let generator = held(self.seam.constant(generator))?;
-                self.module_values.insert(name.to_string(), generator);
+                self.module_values.insert(name.to_string(), folded.into());
                 return Ok(true);
             }
         }
@@ -4594,11 +4606,8 @@ impl Checker<'_> {
         if let Some(symbol) = self.annotated_function_value(annotation, value) {
             let symbol = symbol?;
             if self.function_bases.is_empty() {
-                if let Some(folded) = self.constant(symbol)
-                    && !self.has_module_constant_entry(name)
-                {
-                    let folded = held(self.seam.constant(folded))?;
-                    self.module_values.insert(name.to_string(), folded);
+                if self.constant(symbol).is_some() && !self.has_module_constant_entry(name) {
+                    self.module_values.insert(name.to_string(), symbol.into());
                 }
             } else {
                 let level = self.param_depth().saturating_sub(1);
@@ -4623,7 +4632,7 @@ impl Checker<'_> {
                 if let Some(folded) = self.closed_module_attribute(value)
                     && !self.has_module_constant_entry(name)
                 {
-                    self.module_values.insert(name.to_string(), folded);
+                    self.module_values.insert(name.to_string(), folded.into());
                 }
                 ConstantScope::Module(annotation_expression)
             } else {
@@ -4983,7 +4992,7 @@ impl Checker<'_> {
     /// The attribute a closed module constant other than a collection
     /// display folds to ([`Self::closed_module_constant`]); a display is
     /// the application the check lifts.
-    fn closed_module_attribute(&self, value: &Expr) -> Option<CtValue> {
+    fn closed_module_attribute(&self, value: &Expr) -> Option<ParamKey> {
         if super::lifts_comptime_value(value, self) {
             return None;
         }
@@ -5057,10 +5066,7 @@ impl Checker<'_> {
             || names_read(value).iter().any(|name| {
                 (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {
-                        !self
-                            .constant(expression)
-                            .and_then(|constant| self.seam.constant(constant).ok())
-                            .is_some_and(|constant| is_scalar_attribute(&constant))
+                        !self.constant(expression).is_some_and(is_scalar_attribute)
                     }))
                     || self.display_named(name).is_some()
             })
@@ -7078,7 +7084,7 @@ enum ListedDefault {
     /// A package callable's literal default, as its lowered declaration
     /// holds it before any conversion to the parameter type, which the
     /// call applies at that type as it applies the literal spelled.
-    Declared(CtValue),
+    Declared(PayloadValue),
 }
 
 impl ListedDefault {
@@ -7089,11 +7095,11 @@ impl ListedDefault {
     fn declared(default: &mojito_dialect::declaration::CheckedConst) -> Option<Self> {
         use mojito_dialect::declaration::CheckedConst;
         Some(Self::Declared(match default.unconverted() {
-            CheckedConst::Int(value) => CtValue::IntLiteral(value.clone()),
-            CheckedConst::Float(value) => CtValue::FloatLiteral(value.clone()),
-            CheckedConst::Bool(value) => CtValue::Bool(*value),
-            CheckedConst::String(value) => CtValue::Str(value.clone()),
-            CheckedConst::None => CtValue::None,
+            CheckedConst::Int(value) => PayloadValue::IntLiteral(value.to_string()),
+            CheckedConst::Float(value) => PayloadValue::FloatLiteral(value.to_string()),
+            CheckedConst::Bool(value) => PayloadValue::Bool(*value),
+            CheckedConst::String(value) => PayloadValue::Str(value.clone()),
+            CheckedConst::None => PayloadValue::None,
             CheckedConst::Construct { .. } | CheckedConst::Evaluate { .. } => return None,
         }))
     }
@@ -7479,17 +7485,17 @@ fn names_place(ctx: &Context, origin: OriginKey) -> bool {
 }
 
 /// Whether `value` is a scalar or a string attribute.
-const fn is_scalar_attribute(value: &CtValue) -> bool {
+const fn is_scalar_attribute(value: &PayloadValue) -> bool {
     matches!(
         value,
-        CtValue::Int(_)
-            | CtValue::UInt(_)
-            | CtValue::Index(_)
-            | CtValue::Float(_)
-            | CtValue::IntLiteral(_)
-            | CtValue::FloatLiteral(_)
-            | CtValue::Bool(_)
-            | CtValue::Str(_)
+        PayloadValue::Int(_)
+            | PayloadValue::UInt(_)
+            | PayloadValue::Index(_)
+            | PayloadValue::Float(_)
+            | PayloadValue::IntLiteral(_)
+            | PayloadValue::FloatLiteral(_)
+            | PayloadValue::Bool(_)
+            | PayloadValue::Str(_)
     )
 }
 
@@ -7645,14 +7651,14 @@ fn callees_read(expr: &Expr) -> Vec<String> {
 }
 
 /// The `#pop.array<i, …>` attribute of type `!pop.array<n, index>`, as
-/// [`mlir_attribute`] reads it: a [`CtValue::PopArray`] of `n` indices.
+/// [`mlir_attribute`] reads it: a [`PayloadValue::PopArray`] of `n` indices.
 /// `None` for a body or type of another form; an element count other than
 /// `n` is rejected as the pin's attribute parser rejects it.
 fn index_array_attribute(
     seam: &Seam<'_>,
     body: &str,
     ty: &str,
-) -> Option<Result<(CtValue, AstType), TypeError>> {
+) -> Option<Result<(PayloadValue, AstType), TypeError>> {
     let ctx = seam.ctx();
     let ty = seam
         .handle(&mojito_types::types::mlir_type_named(ty)?)
@@ -7670,7 +7676,7 @@ fn index_array_attribute(
     } else {
         elements
             .split(',')
-            .map(|element| element.trim().parse().ok().map(CtValue::Index))
+            .map(|element| element.trim().parse().ok().map(PayloadValue::Index))
             .collect::<Option<Vec<_>>>()?
     };
     if u64::try_from(indices.len()).ok() != Some(size) {
@@ -7683,8 +7689,8 @@ fn index_array_attribute(
             ),
         }));
     }
-    let value = CtValue::PopArray {
-        element: Ty::index(),
+    let value = PayloadValue::PopArray {
+        element: IndexType::get(ctx).into(),
         elements: indices,
     };
     Some(Ok((value, ty)))
@@ -7699,7 +7705,7 @@ fn dtype_attribute(
     ctx: &Context,
     body: &str,
     ty: &str,
-) -> Option<Result<(CtValue, AstType), TypeError>> {
+) -> Option<Result<(PayloadValue, AstType), TypeError>> {
     let mnemonic = body
         .strip_prefix("#kgen.dtype.constant<")?
         .strip_suffix('>')?
@@ -7709,16 +7715,21 @@ fn dtype_attribute(
     }
     Some(
         mojito_ast::ast::Dtype::from_kgen_mnemonic(mnemonic)
-            .map(|dtype| (CtValue::Dtype(dtype), AstType(DTypeType::get(ctx).into())))
+            .map(|dtype| {
+                (
+                    PayloadValue::Dtype(PayloadDtype(dtype)),
+                    AstType(DTypeType::get(ctx).into()),
+                )
+            })
             .ok_or_else(|| TypeError::Unsupported(format!("unknown DType mnemonic `{mnemonic}`"))),
     )
 }
 
-fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(CtValue, AstType)> {
+fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(PayloadValue, AstType)> {
     let ctx = seam.ctx();
     if ty == "index" {
         let index = AstType(IndexType::get(ctx).into());
-        return Some((CtValue::Index(body.parse().ok()?), index));
+        return Some((PayloadValue::Index(body.parse().ok()?), index));
     }
     if ty == "!kgen.target" {
         let target = body
@@ -7726,7 +7737,7 @@ fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(CtValu
             .strip_suffix('>')
             .and_then(mojito_types::ct::KgenTarget::parse)?;
         return Some((
-            CtValue::KgenTarget(Box::new(target)),
+            PayloadValue::KgenTarget(PayloadTarget::import(&target)),
             AstType(TargetType::get(ctx).into()),
         ));
     }
@@ -7754,8 +7765,7 @@ fn typed_mlir_attribute(seam: &Seam<'_>, body: &str, ty: &str) -> Option<(CtValu
         .split(',')
         .map(|lane| mojito_types::ct::CtLane::parse_attribute(lane, dtype))
         .collect::<Option<Vec<_>>>()?;
-    (i64::try_from(lanes.len()).ok() == Some(width))
-        .then_some((CtValue::Simd { dtype, lanes }, storage))
+    (i64::try_from(lanes.len()).ok() == Some(width)).then(|| (vector(dtype, &lanes), storage))
 }
 
 /// The construction `String(t"…")` a template-string `message` of a

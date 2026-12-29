@@ -10,9 +10,7 @@ use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
 use mojito_dialect::call_contract::{CallShape, CalleeResults};
-use mojito_dialect::kgen::declared_params::{
-    DeclaredParam, DeclaredParams, computed_spread, is_open,
-};
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
@@ -989,7 +987,7 @@ impl Checker<'_> {
                 self.infer_call(span.clone(), &function.symbol, param_args, args, kwargs)?;
             self.record_at(span)
                 .overload_target
-                .get_or_insert_with(|| function.symbol.to_string());
+                .get_or_insert_with(|| function.symbol.clone());
             return Ok(called);
         }
         self.record_permitted_call_capture(name);
@@ -1288,11 +1286,11 @@ impl Checker<'_> {
                     contract
                 });
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
-            let arguments = self.folded_call_arguments(&span, ty, &function)?;
+            let arguments = self.folded_call_arguments(&span, ty, &function);
             // The call applies the function the constant folds to, over
             // its whole declared list.
             if let Some(contract) = bound_call.as_mut() {
-                contract.target = function.symbol.to_string();
+                contract.target.clone_from(&function.symbol);
                 if !function.is_bare() {
                     contract.param_decls = match self.function_symbol_signature(&function.symbol) {
                         Some(signature) => {
@@ -1304,11 +1302,11 @@ impl Checker<'_> {
                 }
             }
             let mut record = self.record_at(span.clone());
-            record.overload_target = Some(function.symbol.to_string());
+            record.overload_target = Some(function.symbol.clone());
             if !function.is_bare() {
                 record.generic_instantiation =
                     Some(mojito_checked::checked::GenericInstantiation {
-                        callee: function.symbol.into_string(),
+                        callee: function.symbol,
                         arguments,
                     });
             }
@@ -1338,9 +1336,9 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         value: AstType,
-        function: &mojito_types::ct::FuncSymbolRef,
-    ) -> Result<Vec<PayloadTyArg>, TypeError> {
-        let bound = held(self.seam.argument_nodes(&function.arguments))?;
+        function: &FunctionSymbol,
+    ) -> Vec<PayloadTyArg> {
+        let bound = function.arguments.clone();
         let open = value.generic_func(self.ctx);
         let signature = self.function_symbol_signature(&function.symbol);
         let declared = signature.and_then(|signature| signature.generic_func(self.ctx));
@@ -1351,14 +1349,14 @@ impl Checker<'_> {
                 .map(|instantiation| &instantiation.arguments)
         });
         let (Some(open), Some(declared), Some(inferred)) = (open, declared, inferred) else {
-            return Ok(bound);
+            return bound;
         };
         let open = DeclaredParams::new(self.ctx, &open);
         let declared = DeclaredParams::new(self.ctx, &declared);
         if bound.len() != declared.params().len() {
-            return Ok(bound);
+            return bound;
         }
-        Ok((declared.params().iter())
+        (declared.params().iter())
             .zip(&bound)
             .map(|(param, bound)| {
                 (open.params().iter())
@@ -1367,7 +1365,7 @@ impl Checker<'_> {
                     .unwrap_or(bound)
                     .clone()
             })
-            .collect())
+            .collect()
     }
 
     /// The declared parameter types of the function the module constant
@@ -2074,7 +2072,7 @@ impl Checker<'_> {
         ));
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
-        self.record_generic_application(span, name, (param_args, &list), &tyargs, &declared)?;
+        self.record_generic_application(span, name, &list, &declared)?;
         Ok((
             result,
             overload_rank(
@@ -2266,85 +2264,24 @@ impl Checker<'_> {
             })
     }
 
-    /// Record the call at `span` of `generic`, named `name`, with bracket
-    /// `param_args` and solved arguments `tyargs` over the argument view of
-    /// `params`, once its `mut=` binders' clauses hold over its arguments
-    /// over that whole declared list
-    /// ([`Self::validate_mutability_clauses`]): the already-minted clone a
-    /// closed inferred application retargets to by exact name instead of
-    /// requesting a discovery round of its own (an earlier round minted it
-    /// for another occurrence), or the application, with those arguments,
-    /// `declared`, its solved arguments over the whole list
-    /// ([`Self::declared_call_arguments`]).
+    /// Record the call at `span` of the generic `name` as its application at
+    /// `declared`, its solved arguments over the whole list `params`
+    /// ([`Self::declared_call_arguments`]), once the clauses of its `mut=`
+    /// binders hold over them ([`Self::validate_mutability_clauses`]).
     fn record_generic_application(
         &self,
         span: &SourceSpan,
         name: &str,
-        (param_args, params): (&[mojito_ast::ast::ParamArg], &TableParams),
-        tyargs: &[PayloadTyArg],
+        params: &TableParams,
         declared: &[PayloadTyArg],
     ) -> Result<(), TypeError> {
         self.validate_mutability_clauses(name, params, declared)?;
-        if param_args.is_empty()
-            && let Some(clone) = self.existing_def_clone(name, params, tyargs)
-        {
-            self.clear_fact(span, |facts| facts.generic_instantiation.take());
-            self.record_at(span.clone()).overload_target = Some(clone);
-        } else {
-            self.record_at(span.clone()).generic_instantiation =
-                Some(mojito_checked::checked::GenericInstantiation {
-                    callee: name.to_string(),
-                    arguments: declared.to_vec(),
-                });
-        }
+        self.record_at(span.clone()).generic_instantiation =
+            Some(mojito_checked::checked::GenericInstantiation {
+                callee: name.to_string(),
+                arguments: declared.to_vec(),
+            });
         Ok(())
-    }
-
-    /// The already-minted clone of bound-generic `name` for a closed inferred
-    /// application, when the program declares it: the specializer names a
-    /// clone `mangle(name, values)` over the declaration-order type and value
-    /// arguments (`def_request_values`), so an occurrence whose clone exists
-    /// needs no discovery round. Anything that does not resolve to a declared
-    /// concrete function keeps the request path.
-    pub(super) fn existing_def_clone(
-        &self,
-        name: &str,
-        params: &TableParams,
-        arguments: &[PayloadTyArg],
-    ) -> Option<String> {
-        let params = params.generator(self.ctx);
-        let params = DeclaredParams::new(self.ctx, &params).argument_view();
-        if params.params().is_empty() || params.params().len() != arguments.len() {
-            return None;
-        }
-        let mut values = Vec::new();
-        for (param, argument) in params.aligned(arguments) {
-            match argument {
-                _ if param.is_type_pack() => return None,
-                // A deferred callable-value slot or an unsolved `mut=` is
-                // not part of the key; a residual value names no clone at
-                // all (`mangle` refuses it).
-                argument @ PayloadTyArg::Val(_)
-                    if is_open(self.ctx, argument) || param.leaves_open(self.ctx, argument) =>
-                {
-                    continue;
-                }
-                PayloadTyArg::Ty(ty) if !param.is_value() => {
-                    values.push(CtValue::Type(self.held_type(AstType(*ty)).ok()?));
-                }
-                argument @ PayloadTyArg::Val(_) if param.is_value() => {
-                    values.push(self.seam.argument_constant(argument)?);
-                }
-                _ => return None,
-            }
-        }
-        if values.is_empty() {
-            return None;
-        }
-        let clone = mojito_symbol::symbol::mangle(name, &values).ok()?;
-        self.lookup(&clone)
-            .is_some_and(|ty| ty.isa::<FuncType>(self.ctx))
-            .then_some(clone)
     }
 
     /// The keyword dictionary holding `element`s, as a diagnostic spells it.
@@ -3358,7 +3295,7 @@ impl Checker<'_> {
 
 /// The attributes of the bracket arguments `param_args` supplies to a
 /// non-variadic value parameter of `params` solved to a closed value
-/// ([`CtValue::is_parameter_attribute`]), each that value keyed by its
+/// ([`PayloadValue::is_parameter_attribute`]), each that value keyed by its
 /// declaration. `params` is the whole declared list and `arguments` the
 /// values its argument view's binders solved to. Mojo's call carries such
 /// an argument as a parameter attribute alone, so it has no run-time form

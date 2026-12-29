@@ -248,7 +248,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).binding = Some(owner);
         }
         let ty = match self.nested_callable_symbol(expression) {
-            Some(function) => self.with_declared_defaults(&function, &[], ty)?,
+            Some(function) => self.with_declared_defaults(&function, &[], ty),
             None => ty,
         };
         self.record_at(span).ty = Some(ty);
@@ -530,7 +530,6 @@ impl Checker<'_> {
                 && !matches!(expr.kind, ExprKind::IfExpr { .. })
                 && let Some(literal_ty) = self
                     .exact_literal_value(expr)
-                    .as_ref()
                     .and_then(|value| AstType::of_literal_value(self.ctx, value))
             {
                 self.record_literal_materializations(expr, literal_ty, found)?;
@@ -1083,7 +1082,7 @@ impl Checker<'_> {
                                     )
                                 }),
                         },
-                        |ty| self.with_named_defaults(name, name, &[], ty),
+                        |ty| Ok(self.with_named_defaults(name, name, &[], ty)),
                     )
             }
             ExprKind::Prefix(op, operand) => {

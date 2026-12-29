@@ -1436,7 +1436,8 @@ impl Checker<'_> {
             PayloadNode::DeclRef(binder) => {
                 Some(Expr::new(ExprKind::Identifier(binder.name.clone()), span))
             }
-            node => (self.seam.constant(node.as_constant()?).ok()?).materialize(span),
+            node => integer_value(node.as_constant()?)
+                .map(|index| Expr::new(ExprKind::Int(index), span)),
         }
     }
 

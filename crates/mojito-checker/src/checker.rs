@@ -27,6 +27,7 @@ use comptime_validation::*;
 use constraints::ConstraintEnvironment;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use declarations::*;
+use function_symbol::FunctionSymbol;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
@@ -40,13 +41,13 @@ use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
-use mojito_dialect::kgen::param::domain::{holds_value, known_dtype, value_type};
+use mojito_dialect::kgen::param::domain::{dtype_constant, holds_value, known_dtype, value_type};
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::{same_argument, same_origin, same_type};
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, import_value};
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType, PassingKind,
@@ -100,7 +101,6 @@ use mojito_ast::call::{
 };
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId, ParamOp, ParamRef};
 use pliron::context::Context;
 use pliron::printable::Printable;
@@ -330,6 +330,7 @@ mod body_carry;
 mod declaration_table;
 mod demand;
 mod emit;
+mod function_symbol;
 mod member_object_memo;
 pub(crate) use declaration_table::DeclarationTable;
 pub(crate) use emit::Emitter;
@@ -732,7 +733,7 @@ pub struct Checker<'c> {
     /// The symbol each capture-free nested `def` lowers to, applied to the
     /// binders in scope where it is declared, by the binding it declares
     /// ([`Self::record_nested_symbol`]).
-    nested_symbols: HashMap<OwnerId, mojito_types::ct::FuncSymbolRef>,
+    nested_symbols: HashMap<OwnerId, FunctionSymbol>,
     /// The functions read as values so far whose defaults their types name
     /// ([`Self::shared_defaults`]).
     declared_defaults: RefCell<Vec<comptime_validation::DeclaredDefaults>>,
@@ -804,7 +805,7 @@ pub struct Checker<'c> {
     /// (`comptime D = DType.int16`, `comptime T = (1, 2)`, `comptime K =
     /// Int32(4)`, a string, a vector of literal lanes): the value a body's
     /// read denotes (decision D3).
-    module_values: declaration_table::DeclarationTable<'c, CtValue>,
+    module_values: declaration_table::DeclarationTable<'c, TableParam>,
     /// Module constants whose initializer applies a function (`comptime B =
     /// f(A)`, `comptime S = size_of[T]()`), as the symbolic application the
     /// pin keeps through the check (decision D3,
@@ -1193,11 +1194,8 @@ impl<'c> Checker<'c> {
     }
 
     /// The function `symbol` as an argument of an application.
-    fn symbol_argument(
-        &self,
-        symbol: mojito_types::ct::FuncSymbolRef,
-    ) -> Result<PayloadTyArg, TypeError> {
-        self.constant_argument(self.imported_value(&CtValue::FuncSymbol(symbol))?)
+    fn symbol_argument(&self, symbol: FunctionSymbol) -> Result<PayloadTyArg, TypeError> {
+        self.constant_argument(symbol.into_value())
     }
 
     /// The constant the compile-time value `value` is. `None` for an
@@ -1213,16 +1211,10 @@ impl<'c> Checker<'c> {
             .and_then(|value| value.to_i64())
     }
 
-    /// The constant `value`, which a declaration table holds, as a
-    /// compile-time value.
-    fn table_constant(&self, value: &CtValue) -> Result<ParamKey, TypeError> {
-        constant_of(self.ctx, self.imported_value(value)?).map_err(param_error)
-    }
-
-    /// `value`, which a declaration table or a callable's facts hold, as the
-    /// dialects hold it.
-    fn imported_value(&self, value: &CtValue) -> Result<PayloadValue, TypeError> {
-        held(import_value(self.ctx, value).map_err(|error| error.disp(self.ctx).to_string()))
+    /// The attribute the module constant `name` folded to
+    /// (`Checker::module_values`).
+    fn module_value(&self, name: &str) -> Option<&'c PayloadValue> {
+        self.constant(self.module_values.get(name)?.key())
     }
 
     /// The compile-time call of the function `symbol` over `arguments`, a value
@@ -1238,7 +1230,7 @@ impl<'c> Checker<'c> {
 
     /// The `DType` value of the known `dtype`.
     fn dtype_key(&self, dtype: Dtype) -> Result<ParamKey, TypeError> {
-        self.table_constant(&mojito_types::types::dtype_value(dtype))
+        self.ct_param(dtype_constant(dtype))
     }
 
     /// The origins of `instance`, an instance of a struct, when there is one,
@@ -3040,12 +3032,15 @@ impl<'c> Checker<'c> {
         // (`#pop.int_literal_convert`) before the `@implicit` call.
         if from.is_numeric_literal(self.ctx) && parameter.is_sized_vector(self.ctx) {
             if let Some(value) = self.exact_literal_value(expression)
-                && !self.literal_value_fits_target(&value, parameter)
+                && !self.literal_value_fits_target(value, parameter)
             {
                 return Err(TypeError::TypeMismatch {
                     expected: parameter.display(self.printer()).to_string(),
                     found: from.display(self.printer()).to_string(),
-                    context: format!("numeric literal materialization of '{value}'"),
+                    context: format!(
+                        "numeric literal materialization of '{}'",
+                        spelled_value(self.ctx, value)
+                    ),
                 });
             }
             conversion.source_literal = Some(parameter);
@@ -3170,12 +3165,15 @@ impl<'c> Checker<'c> {
         }
         if from.is_numeric_literal(self.ctx) && to.is_sized_vector(self.ctx) {
             if let Some(value) = self.exact_literal_value(expression)
-                && !self.literal_value_fits_target(&value, to)
+                && !self.literal_value_fits_target(value, to)
             {
                 return Err(TypeError::TypeMismatch {
                     expected: to.display(self.printer()).to_string(),
                     found: from.display(self.printer()).to_string(),
-                    context: format!("numeric literal materialization of '{value}'"),
+                    context: format!(
+                        "numeric literal materialization of '{}'",
+                        spelled_value(self.ctx, value)
+                    ),
                 });
             }
             // A literal parameter value read (`A.K` of `comptime K = 7`)
@@ -3246,29 +3244,27 @@ impl<'c> Checker<'c> {
     /// The literal `expression` folds to: a query of a run-time operand,
     /// which leaves no fact behind (a lifted application among them), as
     /// upstream evaluates nothing at compile time it was not asked to.
-    fn exact_literal_value(&self, expression: &Expr) -> Option<CtValue> {
+    fn exact_literal_value(&self, expression: &Expr) -> Option<&'c PayloadValue> {
         let probing = self.probing_literal.replace(true);
         let value = self.probe(|| self.fold_ct_expr(expression));
         self.probing_literal.set(probing);
-        self.constant(value.ok()?)
-            .filter(|value| {
-                matches!(
-                    value,
-                    PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
-                )
-            })
-            .and_then(|value| self.seam.constant(value).ok())
+        self.constant(value.ok()?).filter(|value| {
+            matches!(
+                value,
+                PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
+            )
+        })
     }
 
     /// Whether the numeric literal `value` converts to `target`. An integer
     /// one does at any lane (a `bool` one to whether it is nonzero), as
     /// upstream's unconstrained `SIMD.__init__(IntLiteral)` does. A literal's
     /// fit into a symbolic lane is the instantiation's to check.
-    fn literal_value_fits_target(&self, value: &CtValue, target: AstType) -> bool {
+    fn literal_value_fits_target(&self, value: &PayloadValue, target: AstType) -> bool {
         target.is_sized_vector(self.ctx)
             && target.simd(self.ctx).is_some_and(|vector| match value {
-                CtValue::IntLiteral(_) => true,
-                CtValue::FloatLiteral(_) => {
+                PayloadValue::IntLiteral(_) => true,
+                PayloadValue::FloatLiteral(_) => {
                     known_dtype(self.ctx, &vector).is_none_or(Dtype::is_float)
                 }
                 _ => false,
@@ -5619,6 +5615,7 @@ mod dependent_callable_signature_tests {
     use mojito_dialect::kgen::param::list::select;
     use mojito_dialect::kgen::param::operator::infix;
     use mojito_dialect::kgen::param::type_value::resolve;
+    use mojito_dialect::kgen::param::value::constant_of;
     use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 
     /// `def[binder: Int](var element: (Int, Bool)[binder + offset]) thin`, its

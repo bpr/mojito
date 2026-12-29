@@ -1471,17 +1471,8 @@ and a handle's `Ty`. It asks a rule that takes any type through
 Track: `waist-w7c`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
-some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
-compile-time value. The `waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
-
-  Slice W7.19 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: the checker's 268 mentions and those of `mojito-comptime`, which
-    gains the checker's edge to the dialects.
-  - Done when neither crate names `CtValue`.
-  - Depends on R3778 (W7.18d).
-  - Model: Opus, Not Planned.
+some 1,800 mentions of an origin, and the parameters and values its facts still
+hold as Rust values. The `waist-w7a` track's intro holds the stage's rules.
 
 - [ ] **R3585 The emitter imports the parameters, values, and origins the
   check hands it**
@@ -1515,6 +1506,10 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
     `ParamId` and `ParamRef` are left too: they name a parameter, and the
     checker and the dialects both read them.
+  - Probe: no phase names a clone with `mojito_symbol::symbol::{mangle,
+    mangle_parts}` any more, so `demangle_specialization` and the callers of
+    `specialization_template` in the checker, the emitter, the elaborator, and
+    the dialects ask about names that do not exist. Delete all four.
   - Done when a type, a parameter, a value, and an origin each have one form.
   - Depends on R3585 (W7.20), R3761 (W7.14c), R3766.
   - Model: Opus, Not Planned.

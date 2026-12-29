@@ -13,7 +13,6 @@
 //! goes. The emitter builds the default's ops by these rules.
 
 use mojito_checked::ast_type::AstType;
-use mojito_types::ct::CtValue;
 use pliron::context::Context;
 use pliron::input_err_noloc;
 use pliron::result::Result as BuildResult;
@@ -31,7 +30,7 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{float_literal, int_literal};
+use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, DeclExtra, OptionalType, PogDefault,
@@ -332,31 +331,27 @@ pub fn passed_bindings(
 
 /// The type a literal default's constant has before conversion; an error's
 /// type for a default that is no literal.
-///
-/// # Errors
-///
-/// A number whose text is no literal.
-pub fn literal_type(ctx: &Context, literal: ArgDefaultKey) -> BuildResult<TypeHandle> {
+pub fn literal_type(ctx: &Context, literal: ArgDefaultKey) -> TypeHandle {
     let ty = match literal.get(ctx) {
         ArgDefaultPayload::Int(digits) => {
-            AstType::of_literal_value(ctx, &CtValue::IntLiteral(int_literal(digits)?))
+            AstType::of_literal_value(ctx, &PayloadValue::IntLiteral(digits.clone()))
         }
         ArgDefaultPayload::Float(text) => {
-            AstType::of_literal_value(ctx, &CtValue::FloatLiteral(float_literal(text)?))
+            AstType::of_literal_value(ctx, &PayloadValue::FloatLiteral(text.clone()))
         }
         ArgDefaultPayload::Bool(_) => Some(AstType::bool(ctx)),
         ArgDefaultPayload::String(text) => Some(AstType::string_literal_of(ctx, text)),
         ArgDefaultPayload::None => Some(AstType::none(ctx)),
         ArgDefaultPayload::Construct { .. } | ArgDefaultPayload::Evaluate { .. } => None,
     };
-    Ok(ty.unwrap_or_else(|| AstType::error(ctx)).0)
+    ty.unwrap_or_else(|| AstType::error(ctx)).0
 }
 
 /// The constant a literal default writes.
 ///
 /// # Errors
 ///
-/// As [`literal_type`].
+/// A number whose text is no literal.
 pub fn literal_constant(ctx: &Context, literal: ArgDefaultKey) -> BuildResult<Const> {
     Ok(match literal.get(ctx) {
         ArgDefaultPayload::Int(digits) => Const::IntLiteral(int_literal(digits)?),
@@ -702,7 +697,7 @@ mod tests {
             panic!("a literal default is a constant");
         };
         assert_eq!(
-            literal_type(&ctx, literal).expect("is a literal"),
+            literal_type(&ctx, literal),
             closed_type(&ctx, &Ty::int_literal_of(&IntLiteral::from(2)))
         );
         assert!(matches!(

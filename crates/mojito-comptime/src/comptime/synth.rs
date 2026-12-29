@@ -7,7 +7,7 @@
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
+use mojito_types::types::{TYPE_OF_ALL_TYPES, Ty, TyKind};
 
 /// Materialize the `Copyable` trait's default `copy` method (current Mojo:
 /// `@inline(.always) def copy(self) -> Self: return Self(copy=self)`;

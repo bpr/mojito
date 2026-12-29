@@ -5,9 +5,12 @@
 //! alias's as its check resolved them ([`ParamDecl`]), as upstream's
 //! `addImplicitTypeParams` reads the resolved struct type.
 
+use mojito_ast::ast::InfixOp;
 use mojito_types::origin::OriginParamId;
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{DependentType, OriginMutability, referenced_binders};
+use mojito_types::param_expr::{ParamExpr, ParamId};
+use mojito_types::types::{
+    DependentType, OriginMutability, ParamDecl, Ty, TyKind, referenced_binders,
+};
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;

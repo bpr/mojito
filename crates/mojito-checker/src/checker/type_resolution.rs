@@ -13,7 +13,9 @@ use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
-use mojito_dialect::kgen::param::domain::{length_value, spellable_type, value_type};
+use mojito_dialect::kgen::param::domain::{
+    length_constant, length_value, spellable_type, value_type,
+};
 use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_converts, signature_of,
 };
@@ -4861,9 +4863,7 @@ impl Checker<'_> {
     pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> Option<ParamKey> {
         match width {
             SimdWidthSlot::Expr(length) => Some(*length),
-            SimdWidthSlot::Known(count) => self
-                .table_constant(&mojito_types::types::simd_length_value(*count))
-                .ok(),
+            SimdWidthSlot::Known(count) => self.ct_param(length_constant(*count)).ok(),
         }
     }
 

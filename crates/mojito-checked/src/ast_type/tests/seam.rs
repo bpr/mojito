@@ -1,7 +1,6 @@
 //! A type, a parameter, and an origin come back from their nodes as they were.
 
 use super::*;
-use mojito_dialect::kgen::param::value::import_value;
 use mojito_types::origin::{OriginParamId, OriginSeg};
 use mojito_types::types::OriginMutability;
 
@@ -154,8 +153,11 @@ fn a_constant_comes_back_from_its_attribute() {
             CtValue::Str("right".to_string()),
         ]),
     ] {
-        let attribute = import_value(&ctx, &constant).expect("a constant of the dialects");
-        assert_eq!(seam.constant(&attribute), Ok(constant));
+        let constant = ParamContext::shared()
+            .constant(constant)
+            .expect("a constant");
+        let attribute = seam.key(&constant).expect("a constant of the dialects");
+        assert_eq!(seam.param(attribute), Ok(constant));
     }
 }
 

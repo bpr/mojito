@@ -13,11 +13,12 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
+use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::{Ty, is_stdlib_string_struct, laneless_simd_message, struct_template};
 
-use super::value::PayloadValue;
+use super::value::{PayloadValue, PayloadValueField};
 use super::{ParamKey, PayloadNode};
 use crate::display::{ParameterType, source};
 use crate::kgen::types::{
@@ -28,7 +29,7 @@ use crate::kgen::utils::mentions;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa};
 
 /// The kinds of literal whose type carries its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +225,12 @@ pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
         PayloadValue::Dtype(dtype) => Some(dtype.0),
         _ => None,
     }
+}
+
+/// The `DType` value `dtype` is, whose one field is upstream's
+/// `#kgen.dtype.constant`.
+pub fn dtype_constant(dtype: Dtype) -> PayloadValue {
+    struct_of(LangItem::DType, PayloadValue::Dtype(PayloadDtype(dtype)))
 }
 
 /// The dtype of a vector or storage in `ty`, itself or nested, that no lane
@@ -442,6 +449,22 @@ pub fn length_value(value: &PayloadValue) -> Option<i64> {
     match struct_field(value, LangItem::SimdLength)? {
         PayloadValue::Index(lanes) => Some(*lanes),
         _ => None,
+    }
+}
+
+/// The closed `SIMDLength` value of `lanes` lanes.
+pub fn length_constant(lanes: i64) -> PayloadValue {
+    struct_of(LangItem::SimdLength, PayloadValue::Index(lanes))
+}
+
+/// The `item` struct value whose one field, its MLIR value, is `value`.
+fn struct_of(item: LangItem, value: PayloadValue) -> PayloadValue {
+    PayloadValue::Struct {
+        name: item.linked().to_string(),
+        fields: vec![PayloadValueField {
+            name: MLIR_VALUE_FIELD.to_string(),
+            value,
+        }],
     }
 }
 

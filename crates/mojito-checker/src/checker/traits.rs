@@ -3517,25 +3517,6 @@ impl Checker<'_> {
     /// declared conformances: a declared trait that is `required` or refines
     /// it, under that declaration's condition.
     fn struct_conformance(&self, name: &str, args: &[PayloadTyArg], required: &str) -> Conformance {
-        // A minted value specialization not registered here (the
-        // specialization oracle predates the clone) answers as its template
-        // applied to the baked values.
-        let demangled;
-        let (name, args) = match self.structs.get(name) {
-            Some(_) => (name, args),
-            None => match mojito_symbol::symbol::demangle_specialization(name) {
-                Some((template, values)) if self.structs.contains_key(template) => {
-                    let baked = |value| self.constant_argument(self.imported_value(&value)?);
-                    let Ok(values) = values.into_iter().map(baked).collect::<Result<Vec<_>, _>>()
-                    else {
-                        return Conformance::Refuted;
-                    };
-                    demangled = values;
-                    (template, demangled.as_slice())
-                }
-                _ => return Conformance::Refuted,
-            },
-        };
         let Some(info) = self.structs.get(name) else {
             return Conformance::Refuted;
         };

@@ -134,10 +134,7 @@ impl Checker<'_> {
             return Some(dtype);
         }
         if self.lookup_tparam(name).is_none()
-            && let Some(dtype) = self
-                .module_values
-                .get(name)
-                .and_then(mojito_types::types::dtype_of_value)
+            && let Some(dtype) = self.module_value(name).and_then(dtype_value)
         {
             return self.dtype_key(dtype).ok();
         }

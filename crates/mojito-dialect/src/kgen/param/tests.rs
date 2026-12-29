@@ -2411,6 +2411,25 @@ fn integer_operators_are_canonical_on_the_attribute() {
     );
 }
 
+/// A `DType` and a `SIMDLength` built as attributes are what their values
+/// import as, and read back.
+#[test]
+fn a_dtype_and_a_length_build_as_their_values_do() {
+    let ctx = context();
+    for dtype in [Dtype::Int, Dtype::Float32, Dtype::Bool] {
+        let built = domain::dtype_constant(dtype);
+        let imported = value::import_value(&ctx, &dtype_value(dtype)).expect("a dtype");
+        assert_eq!(built, imported);
+        assert_eq!(domain::dtype_value(&built), Some(dtype));
+    }
+    for lanes in [1, 8] {
+        let built = domain::length_constant(lanes);
+        let imported = value::import_value(&ctx, &mojito_types::types::simd_length_value(lanes));
+        assert_eq!(built, imported.expect("a length"));
+        assert_eq!(domain::length_value(&built), Some(lanes));
+    }
+}
+
 mod clauses;
 mod queries;
 mod replacement;

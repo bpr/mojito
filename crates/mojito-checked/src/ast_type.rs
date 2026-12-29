@@ -45,7 +45,6 @@ use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::variadic_list;
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -248,15 +247,15 @@ impl AstType {
     /// The type of the numeric literal `value`. `None` for a value that is no
     /// literal's.
     #[must_use]
-    pub fn of_literal_value(ctx: &Context, value: &CtValue) -> Option<Self> {
+    pub fn of_literal_value(ctx: &Context, value: &PayloadValue) -> Option<Self> {
         let (item, slot) = match value {
-            CtValue::IntLiteral(value) => (
+            PayloadValue::IntLiteral(digits) => (
                 LangItem::IntLiteral,
-                PayloadValue::PopIntLiteral(value.to_string()),
+                PayloadValue::PopIntLiteral(digits.clone()),
             ),
-            CtValue::FloatLiteral(value) => (
+            PayloadValue::FloatLiteral(text) => (
                 LangItem::FloatLiteral,
-                PayloadValue::PopFloatLiteral(value.to_string()),
+                PayloadValue::PopFloatLiteral(text.clone()),
             ),
             _ => return None,
         };

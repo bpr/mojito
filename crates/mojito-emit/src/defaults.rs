@@ -451,14 +451,14 @@ impl Emitter<'_> {
             arguments,
         } = default.get(ctx).clone()
         else {
-            let literal_ty = literal_type(ctx, default).map_err(|error| self.failed(&error))?;
+            let literal_ty = literal_type(ctx, default);
             let constant = literal_constant(ctx, default).map_err(|error| self.failed(&error))?;
             let literal = self.filled_constant(ctx, (literal_ty, &constant), location)?;
             return Ok(self.materialize_filled(ctx, literal, (literal_ty, ty), location));
         };
         let at = match parameter {
             OptionalType::Some(parameter) => parameter,
-            OptionalType::Absent => literal_type(ctx, arg).map_err(|error| self.failed(&error))?,
+            OptionalType::Absent => literal_type(ctx, arg),
         };
         let (argument, _) = self.evaluate_constant(ctx, arg, at, location)?;
         let arguments = if arguments.is_empty() {

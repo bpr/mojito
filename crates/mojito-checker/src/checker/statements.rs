@@ -589,7 +589,7 @@ impl Checker<'_> {
         // `fold_module_constant` folded at the annotation.
         let vector = ty
             .as_ref()
-            .filter(|_| matches!(self.module_values.get(name), Some(CtValue::Simd { .. })))
+            .filter(|_| matches!(self.module_value(name), Some(PayloadValue::Simd { .. })))
             .and_then(|annotation| self.emit_expr_type(annotation).ok());
         // An annotation converting the value through its struct's
         // `@implicit` constructor binds the conversion's application
@@ -627,17 +627,15 @@ impl Checker<'_> {
         } else if super::traits::literal_default(value) {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
-        } else if let Some(folded) = self
-            .fold_ct_expr(value)
-            .ok()
-            .and_then(|folded| self.seam.constant(self.constant(folded)?).ok())
+        } else if let Ok(folded) = self.fold_ct_expr(value)
+            && let Some(constant) = self.constant(folded)
         {
-            if super::constraints::is_module_constant_attribute(&folded) {
-                self.module_values.insert(name.clone(), folded);
+            if super::constraints::is_module_constant_attribute(self.ctx, constant) {
+                self.module_values.insert(name.clone(), folded.into());
                 self.infer(value).ok()
-            } else if matches!(folded, CtValue::Generator(_)) {
+            } else if matches!(constant, PayloadValue::Generator { .. }) {
                 // A generator (`comptime g = Twice`) has no runtime form.
-                self.module_values.insert(name.clone(), folded);
+                self.module_values.insert(name.clone(), folded.into());
                 None
             } else {
                 None
@@ -2233,7 +2231,7 @@ impl Checker<'_> {
                     };
                     // A module `Int` constant's value is the `Int`
                     // `fold_module_constant` recorded, never the literal.
-                    if !(at_module && matches!(self.module_values.get(name), Some(CtValue::Int(_))))
+                    if !(at_module && matches!(self.module_value(name), Some(PayloadValue::Int(_))))
                     {
                         self.comptimes.insert(name.clone(), v);
                     }

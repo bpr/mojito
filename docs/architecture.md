@@ -299,9 +299,9 @@ dialects' own section and reads them into its importer's context
 (`Package::unit`). A declaration's parameter list is its generator's handle
 (`CheckedSignature::parameters`, `CheckedProgram::generic_parameters_at`), which
 the emitter reads through `Seam::declared`. So is the list a call's fact holds
-of its callee, and a closure's of the parameters its body names. Two things a
-fact holds are still Rust values: a parameter expression and a compile-time
-value.
+of its callee, and a closure's of the parameters its body names. A fact still
+holds a parameter expression, or the function a callable's defaults come from,
+as a Rust value (R3585).
 
 A type expression is built of handles too, as upstream's `emitExprType` gives an
 `ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
@@ -311,7 +311,7 @@ and in the canonical form the elaborator reads (`lit::application`). A row that
 declares one pairs it with its `Ty` (`Checker::table_row`). An argument is bound
 as the attribute the application holds, a `PayloadTyArg` (`kgen/argument.rs`),
 as upstream's `ParamInf` binds each parameter to a `TypedAttr`. A function
-symbol's arguments are still `TyArg`s, since a `CtValue` holds the symbol.
+symbol's arguments are the same (`checker/function_symbol.rs`).
 
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one
@@ -334,8 +334,10 @@ row and a package's as a `TableParam`. The builder asks the check's declarations
 of a query as it builds it (`Checker::get_and_fold`, upstream's `getAndFold`).
 The compile-time call of a callable is a key as well
 (`Checker::callable_application`), and so are a reflection and an op's
-attributes. A fact still holds a `ParamExpr` (R3585), converted where it is
-recorded.
+attributes. A closed value is the constant such a key holds, a `PayloadValue`
+(`Checker::constant` reads one, `Checker::ct_param` makes the key), so a module
+constant, a default, and an `__mlir_attr` are never a `CtValue` in the check. A
+fact still holds a `ParamExpr` (R3585), converted where it is recorded.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and

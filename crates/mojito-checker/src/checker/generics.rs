@@ -29,9 +29,7 @@ use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::same_space;
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
-use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::symbol_ref::SymbolRef;
 use replace::spread_bounded_by;
 pub(super) use replace::{
     Solutions, SolvedTypes, SolvedValues, StructArguments, bind_packs, holds_instances, replaced,
@@ -1082,14 +1080,14 @@ impl Checker<'_> {
                 self.with_named_defaults(name, &target, &instance_arguments, selected)
             }
             CallableValueSource::Static { receiver, .. } => self.with_declared_defaults(
-                &FuncSymbolRef {
-                    symbol: SymbolRef::new(target.clone()),
-                    arguments: held(self.seam.arguments(receiver))?,
+                &FunctionSymbol {
+                    symbol: target.clone(),
+                    arguments: receiver.to_vec(),
                 },
                 &instance_arguments,
                 selected,
             ),
-        }?;
+        };
         if record {
             // A generic function's value names its instance at the arguments
             // the bracket bound, as upstream's symbol reference names a
@@ -1118,20 +1116,16 @@ impl Checker<'_> {
         target: &str,
         own: &[PayloadTyArg],
         ty: AstType,
-    ) -> Result<AstType, TypeError> {
+    ) -> AstType {
         if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
-            return Ok(ty);
+            return ty;
         }
         if let Some(function) = self.folded_function_callee(name) {
             let function = self.shared_defaults(function, None, ty);
             return self.holding_defaults(ty, &function);
         }
         if !self.is_local_binding(name) {
-            let function = FuncSymbolRef {
-                symbol: SymbolRef::new(target),
-                arguments: Vec::new(),
-            };
-            return self.with_declared_defaults(&function, own, ty);
+            return self.with_declared_defaults(&FunctionSymbol::bare(target), own, ty);
         }
         match self.nested_binding_symbol(name) {
             Some(function) if own.is_empty() && ty.generic_func(self.ctx).is_none() => {
@@ -1139,7 +1133,7 @@ impl Checker<'_> {
                 self.holding_defaults(ty, &function)
             }
             Some(function) => self.with_declared_defaults(&function, own, ty),
-            None => Ok(ty),
+            None => ty,
         }
     }
 
@@ -1152,33 +1146,28 @@ impl Checker<'_> {
     /// the function itself.
     pub(super) fn with_declared_defaults(
         &self,
-        declared: &FuncSymbolRef,
+        declared: &FunctionSymbol,
         own: &[PayloadTyArg],
         ty: AstType,
-    ) -> Result<AstType, TypeError> {
+    ) -> AstType {
         if !takes_defaults(&self.seam, ty) || !self.crosses_to_runtime() {
-            return Ok(ty);
+            return ty;
         }
         let mut function = declared.clone();
         match ty.generic_func(self.ctx) {
             Some(generic) if own.is_empty() => {
                 let own = DeclaredParams::new(self.ctx, &generic).own_arguments(self.ctx);
-                (function.arguments).extend(held(self.seam.arguments(&own))?);
+                function.arguments.extend(own);
             }
             None if own.is_empty() => function = self.shared_defaults(function, None, ty),
-            _ => (function.arguments).extend(held(self.seam.arguments(own))?),
+            _ => function.arguments.extend_from_slice(own),
         }
         self.holding_defaults(ty, &function)
     }
 
     /// `ty`, a function type, with its defaults those `function` declares.
-    fn holding_defaults(
-        &self,
-        ty: AstType,
-        function: &FuncSymbolRef,
-    ) -> Result<AstType, TypeError> {
-        let arguments = held(self.seam.argument_nodes(&function.arguments))?;
-        Ok(ty.declaring_defaults(self.ctx, &function.symbol, &arguments))
+    fn holding_defaults(&self, ty: AstType, function: &FunctionSymbol) -> AstType {
+        ty.declaring_defaults(self.ctx, &function.symbol, &function.arguments)
     }
 
     /// The function value `source` reads at the bracket `arguments`: its
@@ -1837,8 +1826,8 @@ impl Checker<'_> {
     ) {
         if !arguments
             .iter()
-            .filter_map(|argument| self.seam.argument_constant(argument))
-            .any(|value| mojito_types::types::dtype_of_value(&value).is_some())
+            .filter_map(|argument| argument.as_constant(self.ctx))
+            .any(|value| dtype_value(value).is_some())
         {
             return;
         }

@@ -1324,7 +1324,7 @@ package's checked syntax.
 | W7.18b | R3776 (landed 2026-12-29) | A `where` clause is a `GenericConstraint` the checker proves. Landed with the algebra of a clause in `kgen/constraint.rs`, and with the `Checker` a `ParameterEvaluationContext`. What was found is below. | No file of `mojito-checker` but `interface.rs` names `GenericConstraint`, `ConstraintOperand`, or `ParamBindings`. | W7.18 |
 | W7.18c | R3777 (landed 2026-12-29) | The checker compiles a parameter expression to a `ParamExpr`. Landed with one builder that gives a `ParamKey`, and with every scope, alias, member, and package row holding one. What was found is below. | No scope or declaration table holds a `ParamExpr`. | W7.18b |
 | W7.18d | R3778 (landed 2026-12-29) | The checker applies, reflects, and records `ParamExpr`s. Landed with the compile-time call, the reflection queries, an op's attributes, and an address space over the dialects' forms. What was found is below. | No file of `mojito-checker` names `ParamExpr`, `ParamContext`, or `MetaTy`, but to convert a fact or a lowered declaration. | W7.18c |
-| W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18d |
+| W7.19 | R3584 (landed 2026-12-29) | The checker holds a compile-time value as a `CtValue`. Landed with module constants, defaults, `__mlir_attr`s, and function symbols over the dialects' `PayloadValue`. What was found is below. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20 |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
@@ -2772,6 +2772,21 @@ package's checked syntax.
   - No fact changed its type, and the package format stays 380.
   - `check` over the 3,811 fixtures prints what it did. `emit-mir` over the 397
     programs sampled differs in the type of the names alone.
+- What R3584 (W7.19) found, on 2026-12-29:
+  - `mojito-comptime` needed no edge to the dialects, though one is approved.
+    Its classification of a parameter built types and a default that nothing
+    read. The one question asked of it is whether a pack binds values, which
+    the pack's spelling answers.
+  - The checker still looked up the clones of the deleted discovery rounds,
+    named by `mojito_symbol::symbol::mangle`. No phase writes such a name, and
+    no lookup was reached over 3,811 checked fixtures, so the lookups are gone.
+    `specialization_template` still has readers (a probe of R3586).
+  - The checker's one `FuncSymbolRef` is the fact `callable_defaults`, which
+    R3585 ends.
+  - A package holds a module's values as nodes of its dialect section, and the
+    package format is 381.
+  - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs
+    sampled print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

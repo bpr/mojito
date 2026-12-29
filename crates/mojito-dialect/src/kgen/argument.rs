@@ -315,7 +315,14 @@ impl PayloadValue {
     pub fn is_parameter_attribute(&self) -> bool {
         matches!(self, Self::Str(_) | Self::FuncSymbol { .. })
             || self.is_compile_time_only()
-            || self.is_closed_leaf()
+            || self.is_closed_data()
+    }
+
+    /// Whether this value is data a constant holds whole: a scalar, a vector,
+    /// or an aggregate of those, a struct or a tuple holding strings among
+    /// them. A string alone is not, since it owns a buffer.
+    pub fn is_closed_data(&self) -> bool {
+        self.is_closed_leaf()
             || matches!(self, Self::Struct { .. } | Self::Tuple(_)) && self.owns_string_buffer()
     }
 

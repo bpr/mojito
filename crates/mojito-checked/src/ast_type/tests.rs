@@ -5,6 +5,7 @@ use super::*;
 use mojito_ast::ast::ArgConvention;
 use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::param::value::import_value;
 use mojito_dialect::lit::application::declared_application;
 use mojito_dialect::lit::signature::FnOriginMetadata;
 use mojito_dialect::registered_context;
@@ -1009,14 +1010,15 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
     ];
     let literals = [integer, float].map(|value| {
         (
-            AstType::of_literal_value(&ctx, &value).expect("a literal's type"),
+            AstType::of_literal_value(&ctx, &import_value(&ctx, &value).expect("a literal"))
+                .expect("a literal's type"),
             Ty::of_literal_value(&value).expect("a literal's type"),
         )
     });
     for (built, ty) in named.into_iter().chain(literals) {
         assert_eq!(built.0, handle(&ctx, &ty).0, "{ty}");
     }
-    assert!(AstType::of_literal_value(&ctx, &CtValue::Bool(true)).is_none());
+    assert!(AstType::of_literal_value(&ctx, &PayloadValue::Bool(true)).is_none());
 }
 
 /// Each name `__mlir_type` spells alone denotes the node of the type

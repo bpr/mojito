@@ -30,7 +30,8 @@ use mojito_dialect::kgen::param::type_value::{
     as_type, resolve, type_expr, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadValueField, decl_ref, float_literal, hole, int_literal, is_symbolic, origin_value,
+    PayloadValueField, constant, constant_of, decl_ref, float_literal, hole, int_literal,
+    is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadHole, PayloadLifecycle, PayloadNode, PayloadOp, PayloadPackPredicate,
@@ -79,14 +80,13 @@ pub(super) fn type_parameter_handle(
 /// Whether a module constant folded to `value` is that attribute wherever
 /// a body reads it: a closed parameter argument, a string, an untyped
 /// MLIR attribute, or a target attribute.
-pub(super) fn is_module_constant_attribute(value: &CtValue) -> bool {
-    value.is_folded_parameter_argument()
+pub(super) fn is_module_constant_attribute(ctx: &Context, value: &PayloadValue) -> bool {
+    value.is_closed_data()
         || matches!(
             value,
-            CtValue::Str(_) | CtValue::MlirAttr(_) | CtValue::KgenTarget(_)
+            PayloadValue::Str(_) | PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_)
         )
-        || (matches!(value, CtValue::FuncSymbol(_))
-            && !mojito_types::types::ct_value_is_symbolic(value))
+        || (matches!(value, PayloadValue::FuncSymbol { .. }) && !is_symbolic(ctx, value, false))
 }
 
 /// The literal conversion a whitespace-free bracketed attribute spells,
@@ -145,63 +145,59 @@ impl Checker<'_> {
             return;
         }
         let ty = ty.as_ref().filter(|annotation| !annotation.is_sentinel());
+        let closed = self.closed_module_constant(value);
         // A `SIMD` annotation converts a scalar initializer to its
         // dtype, splatting it across the lanes, as `SIMD`'s implicit
         // scalar constructor does: `comptime Q: UInt8 = 5` is the
         // `UInt8`, whose operators wrap to its width.
         if let Some(annotation) = ty
-            && let Some(vector) = self
-                .closed_module_constant(value)
-                .and_then(|scalar| self.splat_at_annotation(&scalar, annotation))
+            && let Some(vector) =
+                closed.and_then(|scalar| self.splat_at_annotation(scalar, annotation))
         {
-            self.module_values.insert(name.clone(), vector);
+            self.module_values.insert(name.clone(), vector.into());
             return;
         }
-        match self.closed_module_constant(value) {
+        let literal = match closed.and_then(|closed| self.constant(closed)) {
+            Some(PayloadValue::IntLiteral(digits)) => int_literal(digits).ok(),
+            _ => None,
+        };
+        if let Some(literal) = literal {
             // An `Int` annotation converts the literal: the constant is
             // the `Int`, which every compile-time read folds with `Int`'s
             // operators, while its number still spells the parameter.
-            Some(CtValue::IntLiteral(constant))
-                if self.annotates_int(ty)
-                    && let Some(int) = constant.to_i64() =>
+            if self.annotates_int(ty)
+                && let Some(int) = literal.to_i64()
             {
-                self.module_values.insert(name.clone(), CtValue::Int(int));
-                std::sync::Arc::make_mut(&mut self.program_constants)
-                    .declare(name.clone(), constant);
+                let int = constant(self.ctx, AstType::int(self.ctx).0, PayloadValue::Int(int));
+                self.module_values.insert(name.clone(), int.into());
+            } else {
+                self.comptimes.insert(name.clone(), literal.clone());
             }
-            Some(CtValue::IntLiteral(constant)) => {
-                self.comptimes.insert(name.clone(), constant.clone());
-                std::sync::Arc::make_mut(&mut self.program_constants)
-                    .declare(name.clone(), constant);
-            }
+            std::sync::Arc::make_mut(&mut self.program_constants).declare(name.clone(), literal);
+        } else if super::traits::literal_default(value) && !self.annotates_string(ty) {
             // A `String` annotation converts a string literal at the
             // declaration: the constant is the `String`, not the literal.
-            _ if super::traits::literal_default(value) && !self.annotates_string(ty) => {
-                self.comptime_literals.insert(name.clone(), value.clone());
-            }
-            Some(folded) => {
-                self.module_values.insert(name.clone(), folded);
-            }
-            None => {}
+            self.comptime_literals.insert(name.clone(), value.clone());
+        } else if let Some(folded) = closed {
+            self.module_values.insert(name.clone(), folded.into());
         }
     }
 
-    /// `scalar` converted to `annotation`, a `SIMD` type of any width, and
-    /// splat across its lanes. `None` for any other annotation or value,
-    /// and for `Int`, `UInt`, and `Float64`, whose constants keep their host
-    /// value ([`has_host_scalar_value`]).
-    ///
-    /// [`has_host_scalar_value`]: mojito_types::types::has_host_scalar_value
-    fn splat_at_annotation(&self, scalar: &CtValue, annotation: &Expr) -> Option<CtValue> {
+    /// The constant `value` converted to `annotation`, a `SIMD` type of any
+    /// width, and splat across its lanes. `None` for any other annotation or
+    /// value, and for `Int`, `UInt`, and `Float64`, whose constants keep their
+    /// host value ([`AstType::has_host_scalar_value`]).
+    fn splat_at_annotation(&self, value: ParamKey, annotation: &Expr) -> Option<ParamKey> {
         let ty = self
             .emit_expr_type(annotation)
             .ok()
             .filter(|ty| !ty.has_host_scalar_value(self.ctx))?;
         let (dtype, width) = ty.simd_shape(self.ctx)?;
         let width = usize::try_from(width).ok()?;
-        mojito_types::ct::simd_construction_lanes(dtype, width, std::slice::from_ref(scalar))
+        let lane =
+            scalar::converted_lane(self.constant(value)?, dtype).filter(|_| dtype.has_lane())?;
+        self.ct_param(scalar::vector(dtype, &vec![lane; width]))
             .ok()
-            .map(|lanes| CtValue::Simd { dtype, lanes })
     }
 
     /// Whether `annotation` declares a constant `Int`.
@@ -238,14 +234,15 @@ impl Checker<'_> {
     /// (`SIMD[DType.int32, 2](from_int=5)`), as the pin folds one. `None`
     /// for an initializer that applies any other callable, reads a
     /// declaration not yet registered, or names a type.
-    pub(super) fn closed_module_constant(&self, value: &Expr) -> Option<CtValue> {
+    pub(super) fn closed_module_constant(&self, value: &Expr) -> Option<ParamKey> {
         let folded = self.fold_ct(value, Recording::Silent).or_else(|_| {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(value)
         });
-        self.constant(folded.ok()?)
-            .and_then(|value| self.seam.constant(value).ok())
-            .filter(is_module_constant_attribute)
+        folded.ok().filter(|folded| {
+            self.constant(*folded)
+                .is_some_and(|value| is_module_constant_attribute(self.ctx, value))
+        })
     }
 
     /// Classify a comptime-member annotation. In Mojo terms, `comptime
@@ -1060,9 +1057,12 @@ impl Checker<'_> {
     ) -> Option<Result<ParamKey, TypeError>> {
         let generator = match &object.kind {
             ExprKind::Identifier(name) => self.value_parameter_in_scope(name).or_else(|| {
-                matches!(self.module_values.get(name), Some(CtValue::Generator(_)))
-                    .then(|| self.compile_dependent_ct_expr(object).ok())
-                    .flatten()
+                matches!(
+                    self.module_value(name),
+                    Some(PayloadValue::Generator { .. })
+                )
+                .then(|| self.compile_dependent_ct_expr(object).ok())
+                .flatten()
             })?,
             ExprKind::Member { object, field } => self.type_member_value(object, field)?.ok()?,
             _ => return None,
@@ -1295,11 +1295,10 @@ impl Checker<'_> {
     /// The function `symbol` names, as a value of the function type `ty`.
     fn function_symbol_constant(
         &self,
-        symbol: mojito_types::ct::FuncSymbolRef,
+        symbol: FunctionSymbol,
         ty: AstType,
     ) -> Result<ParamKey, TypeError> {
-        let symbol = self.imported_value(&CtValue::FuncSymbol(symbol))?;
-        constant_as(self.ctx, &symbol, ty.0).map_err(param_error)
+        constant_as(self.ctx, &symbol.into_value(), ty.0).map_err(param_error)
     }
 
     /// The type of the compile-time value `value` as a diagnostic shows it.
@@ -1788,7 +1787,7 @@ impl Checker<'_> {
         match self.module_constant_entry(name)? {
             ModuleConstant::Applied(applied) => Some(applied),
             ModuleConstant::Int(n) => declared(PayloadValue::IntLiteral(n.to_string())),
-            ModuleConstant::Value(value) => declared(import_value(self.ctx, value).ok()?),
+            ModuleConstant::Value(value) => declared(value.clone()),
             ModuleConstant::Literal(literal) => self.compile_dependent_ct_expr(literal).ok(),
         }
     }
@@ -1797,21 +1796,14 @@ impl Checker<'_> {
     /// folds to, when it is a function's symbol, bare or specialized
     /// (`comptime h = sq`, `comptime g = twice[4]`): a call of `name` calls
     /// it.
-    pub(super) fn folded_function_callee(
-        &self,
-        name: &str,
-    ) -> Option<mojito_types::ct::FuncSymbolRef> {
+    pub(super) fn folded_function_callee(&self, name: &str) -> Option<FunctionSymbol> {
         let expression = self.module_constant_value(name).or_else(|| {
             self.local_comptime_parameters
                 .get(self.binding_scope(name)?)?
                 .get(name)
                 .map(|(_, expression)| *expression)
         })?;
-        let function = self.constant(expression)?;
-        match self.seam.constant(function).ok()? {
-            CtValue::FuncSymbol(function) => Some(function),
-            _ => None,
-        }
+        FunctionSymbol::of_value(self.constant(expression)?)
     }
 
     /// The table entry the module constant `name` reads from, unless a
@@ -1825,7 +1817,7 @@ impl Checker<'_> {
             .get(name)
             .map(|applied| ModuleConstant::Applied(applied.key()))
             .or_else(|| self.comptimes.get(name).map(ModuleConstant::Int))
-            .or_else(|| self.module_values.get(name).map(ModuleConstant::Value))
+            .or_else(|| self.module_value(name).map(ModuleConstant::Value))
             .or_else(|| {
                 self.comptime_literals
                     .get(name)
@@ -1847,18 +1839,16 @@ impl Checker<'_> {
 
     /// The folded integer module constant `name`, an `IntLiteral` or an
     /// `Int`, unless a nearer binding shadows it.
-    pub(super) fn module_comptime(&self, name: &str) -> Option<CtValue> {
+    pub(super) fn module_comptime(&self, name: &str) -> Option<PayloadValue> {
         if self.module_constant_shadowed(name) {
             return None;
         }
         self.comptimes
             .get(name)
-            .cloned()
-            .map(CtValue::IntLiteral)
+            .map(|literal| PayloadValue::IntLiteral(literal.to_string()))
             .or_else(|| {
-                self.module_values
-                    .get(name)
-                    .filter(|value| matches!(value, CtValue::Int(_)))
+                self.module_value(name)
+                    .filter(|value| matches!(value, PayloadValue::Int(_)))
                     .cloned()
             })
     }
@@ -1873,7 +1863,7 @@ impl Checker<'_> {
             ExprKind::Int(n) => self.ct_param(PayloadValue::IntLiteral(n.to_string())).ok(),
             ExprKind::Identifier(name) => self
                 .module_comptime(name)
-                .and_then(|n| self.table_constant(&n).ok())
+                .and_then(|n| self.ct_param(n).ok())
                 .or_else(|| self.comptime_applied.get(name).map(|applied| applied.key())),
             ExprKind::Prefix(PrefixOp::Neg, operand) => {
                 let operand = self.applied_constant_expr(operand)?;
@@ -3219,7 +3209,7 @@ impl Checker<'_> {
             return match entry {
                 ModuleConstant::Applied(applied) => Ok(applied),
                 ModuleConstant::Int(n) => self.ct_param(PayloadValue::IntLiteral(n.to_string())),
-                ModuleConstant::Value(value) => self.ct_param(self.imported_value(value)?),
+                ModuleConstant::Value(value) => self.ct_param(value.clone()),
                 ModuleConstant::Literal(literal) => self.build_ct(literal, recording),
             };
         }
@@ -3355,7 +3345,7 @@ impl Checker<'_> {
         }
         let inflated = self.applied(
             &mojito_symbol::symbol::inflated_function_name(&signature),
-            vec![self.constant_argument(self.imported_value(&CtValue::FuncSymbol(callee))?)?],
+            vec![self.symbol_argument(callee)?],
         );
         if !nested && inflated.is_symbolic(self.ctx) {
             return Ok(None);
@@ -3378,7 +3368,7 @@ impl Checker<'_> {
         }
         match self.lookup_value(name)? {
             ScopeValue::Value(ty) if ty.handle().isa::<FuncType>(self.ctx) => {
-                let symbol = mojito_types::ct::FuncSymbolRef::bare(name);
+                let symbol = FunctionSymbol::bare(name);
                 Some(self.function_symbol_constant(symbol, ty.handle()))
             }
             ScopeValue::Value(_) => None,
@@ -3446,7 +3436,7 @@ impl Checker<'_> {
     pub(super) fn function_specialization_symbol(
         &self,
         expr: &Expr,
-    ) -> Option<Result<(AstType, mojito_types::ct::FuncSymbolRef), TypeError>> {
+    ) -> Option<Result<(AstType, FunctionSymbol), TypeError>> {
         let bracket = self
             .static_method_bracket(expr)
             .or_else(|| self.static_method_read(expr));
@@ -3480,11 +3470,7 @@ impl Checker<'_> {
             self.specialized_callable_value(&expr.source_span(), source, &arguments, None, false);
         specialized.transpose().map(|specialized| {
             let (ty, arguments, symbol) = specialized?;
-            let function = mojito_types::ct::FuncSymbolRef {
-                symbol: SymbolRef::new(symbol),
-                arguments: held(self.seam.arguments(&arguments))?,
-            };
-            Ok((ty, function))
+            Ok((ty, FunctionSymbol { symbol, arguments }))
         })
     }
 
@@ -7683,7 +7669,7 @@ enum Recording {
 enum ModuleConstant<'a> {
     Applied(ParamKey),
     Int(&'a mojito_common::literal::IntLiteral),
-    Value(&'a CtValue),
+    Value(&'a PayloadValue),
     Literal(&'a Expr),
 }
 

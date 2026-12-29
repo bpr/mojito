@@ -263,11 +263,7 @@ fn spell_aliases_in_conditions(statements: &mut [Stmt], aliases: &HashMap<String
 /// not classify as a value.
 fn type_packs(parameters: &[TypeParam]) -> impl Iterator<Item = &TypeParam> {
     parameters.iter().filter(|parameter| {
-        parameter.name.starts_with('*')
-            && !matches!(
-                super::params::classify_ct_param(parameter, parameters, ""),
-                Some(ParamDecl::Value { .. })
-            )
+        parameter.name.starts_with('*') && !super::params::binds_value(parameter, parameters)
     })
 }
 

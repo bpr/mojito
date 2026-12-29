@@ -268,14 +268,16 @@ impl Checker<'_> {
             source: span.source.clone(),
             syntax_id: syntax,
         };
-        let dtype_argument = mojito_types::types::dtype_value(dtype)
-            .materialize(span.span)
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(format!(
-                    "range dtype '{}' has no spelling",
-                    dtype.name()
-                ))
-            })?;
+        let dtype_argument = Expr::new(
+            ExprKind::Member {
+                object: Box::new(Expr::new(
+                    ExprKind::Identifier(LangItem::DType.linked().to_string()),
+                    span.span,
+                )),
+                field: dtype.name().to_string(),
+            },
+            span.span,
+        );
         let construction = super::initializer_list::derived_construction(
             &sugar,
             ExprKind::Call {
