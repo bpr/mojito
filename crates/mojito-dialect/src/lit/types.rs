@@ -12,9 +12,8 @@
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
-use super::origin::{OriginPayload, TypedOrigin};
+use super::origin::{TypedOrigin, untracked};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -111,14 +110,8 @@ impl RefType {
         mutability: OriginMutSlot,
         address_space: PayloadAddressSpace,
     ) -> TypeHandle {
-        let origin = OriginMutSlot::Known(mutability != OriginMutSlot::Known(false));
-        let origin = TypedOrigin {
-            origin: Uniqued::new(
-                ctx,
-                OriginPayload::Untracked(OriginType::get(ctx, origin).into()),
-            ),
-            ty: OriginType::get(ctx, mutability).into(),
-        };
+        let origin = untracked(ctx, mutability != OriginMutSlot::Known(false));
+        let origin = TypedOrigin::new(ctx, origin, mutability);
         Self::get(ctx, referent, origin, address_space).into()
     }
 

@@ -254,6 +254,14 @@ pub enum PayloadAddressSpace {
 }
 
 impl PayloadAddressSpace {
+    /// The number of a closed address space.
+    pub const fn known(&self) -> Option<u32> {
+        match self {
+            Self::Known(space) => Some(*space),
+            Self::Expr(_) => None,
+        }
+    }
+
     pub(crate) fn import(ctx: &Context, slot: &AddressSpaceSlot) -> Result<Self> {
         Ok(match slot {
             AddressSpaceSlot::Known(space) => Self::Known(*space),

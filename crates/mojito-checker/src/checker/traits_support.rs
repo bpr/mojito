@@ -6,6 +6,8 @@ use super::overload_support::explicit_parameter_names;
 use super::*;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
+use mojito_dialect::kgen::param::order;
+use mojito_dialect::lit::origin::{PayloadSeg, TypedOrigin, root_and_path, substitute_implicit};
 use mojito_types::param_expr::fold::comparison_holds;
 use mojito_types::types::FuncTy;
 
@@ -188,10 +190,11 @@ fn parameter_packs(sig: &MethodSig) -> impl Iterator<Item = bool> + '_ {
 ///
 /// A canonical type a table cannot hold ([`super::table_type`]).
 pub(super) fn method_satisfies_requirement(
-    ctx: &Context,
+    seam: &Seam<'_>,
     got: &MethodSig,
     required: &MethodSig,
 ) -> Result<bool, TypeError> {
+    let ctx = seam.ctx();
     if got.raises && !required.raises {
         return Ok(false);
     }
@@ -213,15 +216,23 @@ pub(super) fn method_satisfies_requirement(
     ) {
         return Ok(false);
     }
-    let (got_references, required_references) =
-        (canonical_references(got), canonical_references(required));
-    if got_references.receiver != required_references.receiver
-        || got_references.arguments != required_references.arguments
+    let (got_references, required_references) = (
+        held(canonical_references(seam, got))?,
+        held(canonical_references(seam, required))?,
+    );
+    let same = |got: &Option<RefType>, required: &Option<RefType>| {
+        same_reference(ctx, got.as_ref(), required.as_ref())
+    };
+    if !same(&got_references.receiver, &required_references.receiver)
+        || got_references.arguments.len() != required_references.arguments.len()
+        || !(got_references.arguments.iter())
+            .zip(&required_references.arguments)
+            .all(|(got, required)| same(got, required))
     {
         return Ok(false);
     }
-    got_shape.view_return = canonical_view_return(got);
-    required_shape.view_return = canonical_view_return(required);
+    got_shape.view_return = held(canonical_view_return(seam, got))?;
+    required_shape.view_return = held(canonical_view_return(seam, required))?;
     for shape in [&mut got_shape, &mut required_shape] {
         shape.declared.clone_from(&required.declared);
         shape.arguments.clone_from(&required.arguments);
@@ -320,8 +331,21 @@ pub(super) fn own_origins_past(
 
 /// Whether `a` and `b` return one `ref` type up to their own binders, each
 /// named by its place in its method's list ([`canonical_references`]).
-pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {
-    canonical_references(a).result == canonical_references(b).result
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
+pub(super) fn same_ref_return(
+    seam: &Seam<'_>,
+    a: &MethodSig,
+    b: &MethodSig,
+) -> Result<bool, TypeError> {
+    let result = |method| Ok::<_, TypeError>(held(canonical_references(seam, method))?.result);
+    Ok(same_reference(
+        seam.ctx(),
+        result(a)?.as_ref(),
+        result(b)?.as_ref(),
+    ))
 }
 
 /// Whether `got` returns a `ref` within the subtree `required`'s result
@@ -329,29 +353,40 @@ pub(super) fn same_ref_return(a: &MethodSig, b: &MethodSig) -> bool {
 /// projection below it, at the requirement's capability and address space,
 /// as upstream's `EnumLike` lets a witness choose any origin within the
 /// subject's subtree.
-pub(super) fn ref_return_within_subtree(got: &MethodSig, required: &MethodSig) -> bool {
-    use mojito_types::origin::{Origin, OriginSeg};
-    fn flatten(origin: &Origin) -> (&Origin, &[OriginSeg]) {
-        match origin {
-            Origin::Projected(base, path) => (base, path),
-            other => (other, &[]),
-        }
-    }
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
+pub(super) fn ref_return_within_subtree(
+    seam: &Seam<'_>,
+    got: &MethodSig,
+    required: &MethodSig,
+) -> Result<bool, TypeError> {
+    let ctx = seam.ctx();
     let (Some(got), Some(required)) = (
-        canonical_references(got).result,
-        canonical_references(required).result,
+        held(canonical_references(seam, got))?.result,
+        held(canonical_references(seam, required))?.result,
     ) else {
-        return false;
+        return Ok(false);
     };
-    let (required_root, required_path) = flatten(&required.origin);
-    let Some((OriginSeg::Subtree, prefix)) = required_path.split_last() else {
-        return false;
+    let (required_root, required_path) = root_and_path(ctx, required.origin.origin);
+    let Some((PayloadSeg::Subtree, prefix)) = required_path.split_last() else {
+        return Ok(false);
     };
-    let (got_root, got_path) = flatten(&got.origin);
-    got_root == required_root
-        && got_path.starts_with(prefix)
-        && got.mutability == required.mutability
-        && got.address_space == required.address_space
+    let (got_root, got_path) = root_and_path(ctx, got.origin.origin);
+    let within = got_path
+        .get(..prefix.len())
+        .is_some_and(|path| order::compare_paths(ctx, path, prefix).is_eq());
+    let at = |reference: RefType| RefType {
+        origin: TypedOrigin {
+            origin: required_root,
+            ty: reference.origin.ty,
+        },
+        ..reference
+    };
+    Ok(order::same_origin(ctx, got_root, required_root)
+        && within
+        && same_reference(ctx, Some(&at(got)), Some(&at(required))))
 }
 
 /// A method's availability clauses with its own binders named by their
@@ -408,7 +443,9 @@ impl Checker<'_> {
         let mut func = method_func_ty(method, mojito_types::origin::CallableEnvironment::Default);
         let decls = method.declared.decls();
         let callable = if contract.generic_func(self.ctx).is_none() {
-            super::origins::infer_bare_references(&mut func, decls);
+            held(super::origins::infer_bare_references(
+                &self.seam, &mut func, decls,
+            ))?;
             Ty::func(func)
         } else if decls.is_empty() {
             Ty::func(func)
@@ -561,53 +598,104 @@ fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamB
 /// compare them: its own binders named by position ([`OwnBinders`]), and an
 /// implicit origin by the argument whose own it is, since how many precede it
 /// differs with what else the two take by address.
-fn canonical_references(method: &MethodSig) -> CallReferences {
-    use mojito_types::origin::{Origin, RefTy};
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
+fn canonical_references(seam: &Seam<'_>, method: &MethodSig) -> Result<CallReferences, String> {
+    let ctx = seam.ctx();
     let binders = OwnBinders::of(method);
-    let references = CallReferences::of_method(method, &|_| false, &|_| None);
+    let references = CallReferences::of_method(seam, method, &|_| false, &|_| Ok(None))?;
     let named = |index: u32| match references.owner(index) {
         Some(CalleeArgument::Receiver) => 0,
         Some(CalleeArgument::Regular(at)) => at as u32 + 1,
         None => index,
     };
-    references.clone().map(&|reference| RefTy {
-        referent: Ty::none(),
-        origin: binders.origin(&match reference.origin.map_implicit(&named) {
-            Origin::Union(members) => Origin::union(members),
-            origin => origin,
-        }),
-        mutability: binders.mutability(&reference.mutability),
-        address_space: binders.address_space(&reference.address_space),
-    })
+    let canonical = |reference: RefType| {
+        let origin = substitute_implicit(ctx, reference.origin.origin, &|index| {
+            let index = named(index);
+            Some(Uniqued::new(
+                ctx,
+                OriginPayload::Implicit { depth: 0, index },
+            ))
+        });
+        let (_, mutability) = seam.reference(&reference.origin)?;
+        let mutability = seam.mutability_slot(&binders.mutability(&mutability))?;
+        let ty: TypeHandle = RefType::get(
+            ctx,
+            AstType::none(ctx).0,
+            TypedOrigin::new(ctx, binders.key(seam, origin), mutability),
+            reference.address_space,
+        )
+        .into();
+        let mut held = seam
+            .held_reference(AstType(ty))
+            .ok_or("a reference type exports as one")?;
+        held.address_space = binders.address_space(&held.address_space);
+        seam.held_ref(&held)
+    };
+    references.clone().try_map(&canonical)
+}
+
+/// Whether two references, their referents left out, are one type, whatever
+/// spells the parameters they read.
+fn same_reference(ctx: &Context, a: Option<&RefType>, b: Option<&RefType>) -> bool {
+    let ty = |reference: &RefType| -> TypeHandle {
+        let RefType {
+            referent,
+            origin,
+            address_space,
+        } = reference.clone();
+        RefType::get(ctx, referent, origin, address_space).into()
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => order::same_type(ctx, ty(a), ty(b)),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// The origins `method`'s view result binds, its own binders named by
 /// position ([`OwnBinders`]).
-fn canonical_view_return(method: &MethodSig) -> Vec<ViewReturnOrigin> {
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
+fn canonical_view_return(
+    seam: &Seam<'_>,
+    method: &MethodSig,
+) -> Result<Vec<ViewReturnOrigin>, String> {
     use mojito_types::origin::{RefSig, SigOrigin};
-    fn contract(origin: &SigOrigin, binders: &OwnBinders<'_>) -> SigOrigin {
-        match origin {
-            SigOrigin::Bound(origin) => SigOrigin::Bound(binders.origin(origin)),
+    fn contract(
+        seam: &Seam<'_>,
+        origin: &SigOrigin,
+        binders: &OwnBinders<'_>,
+    ) -> Result<SigOrigin, String> {
+        Ok(match origin {
+            SigOrigin::Bound(origin) => {
+                SigOrigin::Bound(seam.origin(binders.key(seam, seam.origin_key(origin)?))?)
+            }
             SigOrigin::Projected(base, path) => {
-                SigOrigin::Projected(Box::new(contract(base, binders)), binders.path(path))
+                SigOrigin::Projected(Box::new(contract(seam, base, binders)?), binders.path(path))
             }
             SigOrigin::Union(members) => SigOrigin::Union(
                 (members.iter())
-                    .map(|member| contract(member, binders))
-                    .collect(),
+                    .map(|member| contract(seam, member, binders))
+                    .collect::<Result<_, _>>()?,
             ),
             other => other.clone(),
-        }
+        })
     }
     let binders = OwnBinders::of(method);
     (method.view_return.iter())
-        .map(|view| ViewReturnOrigin {
-            sig: RefSig {
-                origin: contract(&view.sig.origin, &binders),
-                mutability: binders.mutability(&view.sig.mutability),
-                address_space: binders.address_space(&view.sig.address_space),
-            },
-            ..view.clone()
+        .map(|view| {
+            Ok(ViewReturnOrigin {
+                sig: RefSig {
+                    origin: contract(seam, &view.sig.origin, &binders)?,
+                    mutability: binders.mutability(&view.sig.mutability),
+                    address_space: binders.address_space(&view.sig.address_space),
+                },
+                ..view.clone()
+            })
         })
         .collect()
 }
@@ -632,23 +720,12 @@ impl<'m> OwnBinders<'m> {
         }
     }
 
-    fn origin(&self, origin: &mojito_types::origin::Origin) -> mojito_types::origin::Origin {
-        use mojito_types::origin::Origin;
-        fn renumbered(origin: &Origin, binders: &OwnBinders<'_>) -> Origin {
-            match origin {
-                Origin::Param(id) => Origin::Param(binders.origins.get(id).copied().unwrap_or(*id)),
-                Origin::Projected(base, path) => {
-                    Origin::Projected(Box::new(renumbered(base, binders)), path.clone())
-                }
-                Origin::Union(members) => Origin::Union(
-                    (members.iter())
-                        .map(|member| renumbered(member, binders))
-                        .collect(),
-                ),
-                other => other.clone(),
-            }
-        }
-        super::origins::bind_origin_operands(&renumbered(origin, self), &self.values)
+    fn key(&self, seam: &Seam<'_>, origin: OriginKey) -> OriginKey {
+        let ctx = seam.ctx();
+        let renumbered = super::origins::substitute_origin_params(ctx, origin, &|id| {
+            (self.origins.get(&id)).map(|id| Uniqued::new(ctx, OriginPayload::Binder(id.0)))
+        });
+        super::origins::bind_origin_operands(seam, renumbered, &self.values)
     }
 
     fn path(

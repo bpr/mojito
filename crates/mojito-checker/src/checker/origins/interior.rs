@@ -245,7 +245,7 @@ impl Checker<'_> {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
                 let slot = slot.slot;
-                let carries = super::field_carries_origin_param(&self.seam, ty.handle(), slot)
+                let carries = super::field_carries_origin_param(self.ctx, ty.handle(), slot)
                     || info.field_origin_arguments.get(field).is_some_and(|pairs| {
                         pairs.iter().any(|(_, enclosing)| *enclosing == slot.0)
                     });
@@ -277,14 +277,10 @@ impl Checker<'_> {
             .and_then(|(name, arguments)| {
                 self.structs
                     .get(name)
-                    .map(|info| info.instance_origin_bindings(arguments))
+                    .map(|info| ParamDecl::instance_origins(info.params.decls(), arguments))
             })
-            .and_then(|tails| {
-                tails
-                    .get(&id)
-                    .map(mojito_types::origin::Origin::is_immutable_cast)
-            })
-            .unwrap_or(false)
+            .and_then(|mut tails| tails.find(|(binder, _)| *binder == id))
+            .is_some_and(|(_, origin)| origin.is_immutable_cast())
     }
 
     /// The explicit origin demands recorded for an annotated local binding

@@ -1818,7 +1818,7 @@ impl Checker<'_> {
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
         let implicit = self.method_implicit_origins(sig, self_ty)?;
-        let references = implicit.redeclared(sig, self_ty)?;
+        let references = implicit.redeclared(&self.seam, sig, self_ty)?;
         (sig.clone().by_value(self.ctx)?).typed_over(self.ctx, references)
     }
 
@@ -2507,8 +2507,8 @@ impl Checker<'_> {
                 normalized.set_argument_value(self.ctx, index, self.held_type(bound)?)?;
             }
         }
-        if !ref_return_within_subtree(&normalized, required)
-            && !same_ref_return(&normalized, required)
+        if !ref_return_within_subtree(&self.seam, &normalized, required)?
+            && !same_ref_return(&self.seam, &normalized, required)?
         {
             // The concrete reference ABI is observed as the abstract value ABI
             // through an explicit checked result adapter.
@@ -2524,7 +2524,7 @@ impl Checker<'_> {
                 return Ok(false);
             }
         }
-        method_satisfies_requirement(self.ctx, &normalized, required)
+        method_satisfies_requirement(&self.seam, &normalized, required)
     }
 
     /// A trait requirement as struct `Self` type `self_ty` must satisfy it:

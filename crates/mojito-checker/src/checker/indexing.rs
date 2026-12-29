@@ -1287,14 +1287,14 @@ impl Checker<'_> {
                 if self.holder_slot_is_immutable_cast(object, id) {
                     return Some(false);
                 }
-                let resolved = self.resolve_receiver_origin_arguments(Origin::Param(id), object);
-                if self
-                    .origin_place(object)
-                    .is_ok_and(|place| super::origins::origin_rooted_at(&resolved, place.root))
-                {
+                let binder = Uniqued::new(self.ctx, OriginPayload::Binder(id.0));
+                let resolved = self.resolve_receiver_origin_arguments(binder, object);
+                if self.origin_place(object).is_ok_and(|place| {
+                    super::origins::origin_rooted_at(self.ctx, resolved, place.root)
+                }) {
                     return None;
                 }
-                self.origin_writably_rooted(&resolved)
+                self.origin_writably_rooted(&self.held_origin(resolved).ok()?)
             }
             _ => None,
         }

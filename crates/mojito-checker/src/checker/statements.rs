@@ -13,6 +13,7 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_common::timing;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
+use mojito_dialect::lit::origin::{static_mutability, uncast};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::TraitType;
 use mojito_symbol::symbol::OverloadLookup;
@@ -1149,8 +1150,7 @@ impl Checker<'_> {
             {
                 origins.push(rhs);
             }
-            if origins
-                .iter()
+            if (self.origin_keys(&origins)?.into_iter())
                 .any(|origin| self.aggregate_origin_escapes(origin))
             {
                 return Err(TypeError::StoredReferenceEscapesOrigin);
@@ -1165,8 +1165,7 @@ impl Checker<'_> {
             // loan-carrying argument records this store's effect: keep it
             // latent for the instances derived from this body.
             let origins = self.aggregate_origins(value);
-            if origins
-                .iter()
+            if (self.origin_keys(&origins)?.into_iter())
                 .any(|origin| self.aggregate_origin_escapes(origin))
             {
                 if let Some(frame) = self.transfer_frames.borrow_mut().last_mut() {
@@ -1228,7 +1227,7 @@ impl Checker<'_> {
                         &[TyArg::value(CtValue::Int(index))],
                         &HashMap::new(),
                         receiver.as_ref(),
-                    ))?;
+                    )?)?;
                 // A reference-valued element forwards its own handle. Any
                 // other is at the element the accessor's result names
                 // (`origin_of(self)._get_element[idx]`); an untracked origin
@@ -2585,10 +2584,10 @@ impl Checker<'_> {
                 if let Some(expression) = expr
                     && (self.type_may_carry_loans(self.asked(expected))
                         || self.type_may_carry_loans(self.asked(&found)))
-                    && self
-                        .aggregate_origins(expression)
-                        .iter()
-                        .any(|origin| self.aggregate_origin_escapes(origin))
+                    && (self
+                        .origin_keys(&self.aggregate_origins(expression))?
+                        .into_iter())
+                    .any(|origin| self.aggregate_origin_escapes(origin))
                 {
                     // A bare pointer return gets the pointer-specific
                     // diagnostic; an aggregate may mix reference and pointer
@@ -2619,10 +2618,10 @@ impl Checker<'_> {
                             .unwrap_or(supplied)
                     };
                     let actual = self.clause_binders_at_parameters(
-                        actual,
+                        self.origin_key(&actual)?,
                         parameters.iter().copied().chain(*receiver),
                     );
-                    let allowed = &result.origin;
+                    let allowed = result.origin.origin;
                     // Bundled collections intentionally abstract their private
                     // backing storage behind a public owned-interior region:
                     // List bridges its raw pointer slot to `element`, while Dict
@@ -2644,22 +2643,22 @@ impl Checker<'_> {
                             || is_bundled_private_storage_source(e.source.as_deref());
                     // A reference to untracked storage returns at any origin
                     // no more mutable than it is.
-                    let untracked = match actual.uncast() {
-                        mojito_types::origin::Origin::Untracked { mutable } => {
-                            *mutable
-                                || result.mutability == mojito_types::origin::Mutability::Immutable
-                                || self.origin_is_immutable(allowed)
-                        }
-                        _ => false,
-                    };
+                    let storage = uncast(self.ctx, actual);
+                    let untracked = matches!(storage.get(self.ctx), OriginPayload::Untracked(_))
+                        && {
+                            let demanded = result.origin.mutability(self.ctx);
+                            static_mutability(self.ctx, storage) == Some(true)
+                                || demanded.and_then(|slot| slot.known()) == Some(false)
+                                || self.origin_is_immutable(&self.held_origin(allowed)?)
+                        };
                     if !bundled_private_storage_bridge && !untracked {
                         // The returned place must be the declared origin or
                         // a field or tuple element of it; an element interior
                         // of a declared container is a different origin.
-                        if !origin_is_within(&actual, allowed) {
+                        if !origin_is_within(self.ctx, actual, allowed) {
                             return Err(TypeError::ReturnsReferenceToLocal);
                         }
-                        if !origin_is_declared(&actual, allowed) {
+                        if !origin_is_declared(self.ctx, actual, allowed) {
                             return Err(TypeError::ReturnOriginIncompatible);
                         }
                     }
@@ -3709,11 +3708,16 @@ impl Checker<'_> {
                     .push((self.handled_raise_depth, false));
                 let references = fn_ty
                     .callable()
-                    .map(|func| super::CallReferences::of(func, &decls, &|_| true, &|_| None));
-                self.return_ref_contracts.push(
-                    references
-                        .and_then(|references| ReturnRefContract::of(&references, owners, None)),
-                );
+                    .map(|func| {
+                        super::CallReferences::of(&self.seam, func, &decls, &|_| true, &|_| {
+                            Ok(None)
+                        })
+                    })
+                    .transpose();
+                self.return_ref_contracts
+                    .push(held(references)?.and_then(|references| {
+                        ReturnRefContract::of(self.ctx, &references, owners, None)
+                    }));
                 self.return_annotations.push(Self::body_return_annotation(
                     ret_anno.as_ref(),
                     ret_reference.as_ref(),

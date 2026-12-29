@@ -7523,11 +7523,13 @@ shares a number with one of the caller's own parameters. It says which argument
 each implicit origin is the own one of (`CalleeArgument`), since the types leave
 a register-passable one's unnamed. `Checker::solve_call_origins`
 (`origins/solve.rs`) takes each operand's origin and mutability, substitutes them
-into every argument's type (`Origin::substitute_implicit`), and requires each
+into every argument's type (`substitute_implicit`, `lit/origin.rs`), and requires each
 operand to convert to the result, the mutability judged before the origin.
 `Checker::call_reference_result` substitutes them into the result's type, a union
-as mutable as the `and` of its members' operands. A function value's call solves
-the same way over its `FuncTy`.
+as mutable as the `and` of its members' operands. All of it is over the dialects'
+own `!lit.ref` types and origin attributes, and a caller still over a Rust
+`Origin` converts at its edge (`Checker::{origin_key, held_origin}`). A function
+value's call solves the same way over its `FuncTy`.
 
 A clause naming
 another argument that is no `ref` itself (`mut a: T, ref [a] b: U`) names that

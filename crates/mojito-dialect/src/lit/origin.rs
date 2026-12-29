@@ -26,16 +26,23 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::origin::{
-    ElementIndex, InteriorTag, Mutability, Origin, OriginParamId, OriginSeg, OwnerId,
-    ProjectionOperand,
+    ElementIndex, InteriorTag, Mutability, Origin, OriginSeg, ProjectionOperand,
 };
-use mojito_types::param_expr::ParamOp;
+/// An origin binder's number, and a binding owner's: the ids a node names a
+/// parameter or a local by.
+pub use mojito_types::origin::{OriginParamId, OwnerId};
+use mojito_types::param_expr::domain::BoolDomain;
+use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
-use crate::kgen::param::boolean::{as_bool, mutability_read, nested, read_binder, truth};
-use crate::kgen::param::{ParamKey, import_key, order};
+use crate::kgen::param::boolean::{
+    as_bool, bool_constant, connective, domain_type, mutability_read, nested, read_binder, truth,
+};
+use crate::kgen::param::domain::bool_domain;
+use crate::kgen::param::{ParamKey, ParamPayload, PayloadNode, import_key, order};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::types::dyn_cast;
 
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.
@@ -181,6 +188,14 @@ pub struct TypedOrigin {
 }
 
 impl TypedOrigin {
+    /// `origin` typed by `mutability`.
+    pub fn new(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> Self {
+        Self {
+            origin,
+            ty: OriginType::get(ctx, mutability).into(),
+        }
+    }
+
     /// `origin` typed by the reference permission `mutability`.
     pub fn import(ctx: &Context, origin: &Origin, mutability: &Mutability) -> Result<Self> {
         Ok(Self {
@@ -211,6 +226,70 @@ impl OriginMutSlot {
             Self::Known(mutable) => Some(*mutable),
             Self::Expr(_) => None,
         }
+    }
+
+    /// The mutability a call's argument decides, `!lit.origin<?>`.
+    pub fn unsolved(ctx: &Context) -> Self {
+        Self::Expr(Uniqued::new(
+            ctx,
+            ParamPayload {
+                ty: domain_type(ctx, BoolDomain::Bool),
+                node: PayloadNode::Unsolved,
+            },
+        ))
+    }
+
+    /// Whether a call's argument decides it ([`Self::unsolved`]).
+    pub fn is_unsolved(&self, ctx: &Context) -> bool {
+        matches!(self, Self::Expr(read) if matches!(read.get(ctx).node, PayloadNode::Unsolved))
+    }
+
+    /// Whether the slot reads one declared parameter, the `mut=` binder that
+    /// decides it.
+    pub fn reads_binder(&self, ctx: &Context) -> bool {
+        matches!(self, Self::Expr(read) if read_binder(ctx, *read).is_some())
+    }
+
+    /// The `Bool` the slot is, as a `Pointer`'s `mut` argument holds it.
+    pub fn argument(&self, ctx: &Context) -> ParamKey {
+        match self {
+            Self::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, *mutable),
+            Self::Expr(read) => *read,
+        }
+    }
+
+    /// The slot the `Bool` `argument` decides, a `!kgen.scalar<bool>` storage
+    /// read as the `Bool` it creates. `None` for a value of another type.
+    pub fn of_argument(ctx: &Context, argument: ParamKey) -> Option<Self> {
+        reference_mutability(ctx, argument).or_else(|| {
+            let read = as_bool(ctx, argument);
+            let open = !matches!(read.get(ctx).node, PayloadNode::Constant(_));
+            (open && bool_domain(ctx, read.get(ctx).ty) == Some(BoolDomain::Bool))
+                .then_some(Self::Expr(read))
+        })
+    }
+
+    /// Whether two slots are one mutability, whatever spells the parameters
+    /// they read.
+    pub fn is_same(&self, ctx: &Context, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Known(left), Self::Known(right)) => left == right,
+            (Self::Expr(left), Self::Expr(right)) => order::same(ctx, *left, *right),
+            _ => false,
+        }
+    }
+
+    /// The mutability of a union of an origin as mutable as this slot and one
+    /// as mutable as `other`: the `and` of the two, as upstream's
+    /// `OriginUnionAttr::get` computes it. `None` when either is no `Bool`.
+    pub fn and(&self, ctx: &Context, other: &Self) -> Option<Self> {
+        if self.is_same(ctx, other) {
+            return Some(self.clone());
+        }
+        let operands = [self.argument(ctx), other.argument(ctx)];
+        connective(ctx, ParamOp::BoolAnd, &operands)
+            .ok()
+            .and_then(|both| Self::of_argument(ctx, both))
     }
 }
 
@@ -303,6 +382,114 @@ pub fn union(ctx: &Context, origins: impl IntoIterator<Item = OriginKey>) -> Ori
         kept.remove(0)
     } else {
         Uniqued::new(ctx, OriginPayload::Union(kept))
+    }
+}
+
+/// `origin` with each part `rule` answers for replaced, a union that holds one
+/// canonical again and a projection re-applied below its new base.
+///
+/// A projection whose base became an origin naming no tracked storage is that
+/// origin. The parameters a part reads stay.
+pub fn replace_origins(
+    ctx: &Context,
+    origin: OriginKey,
+    rule: &dyn Fn(OriginKey) -> Option<OriginKey>,
+) -> OriginKey {
+    // The walk refuses nothing the rule does not.
+    try_replace_origins(ctx, origin, &|part| Ok(rule(part))).unwrap_or(origin)
+}
+
+/// [`replace_origins`] by a rule that may refuse a part.
+///
+/// # Errors
+///
+/// What `rule` refuses.
+pub fn try_replace_origins(
+    ctx: &Context,
+    origin: OriginKey,
+    rule: &dyn Fn(OriginKey) -> std::result::Result<Option<OriginKey>, String>,
+) -> std::result::Result<OriginKey, String> {
+    Replacing::new(ctx, &OriginParts(rule))
+        .origin(origin)
+        .map_err(|error| match error {
+            ParamError::Unsupported(refused) => refused,
+            error => error.to_string(),
+        })
+}
+
+/// `origin` with each implicit origin `*[0,k]` it names replaced by the operand
+/// `value` gives for `k`.
+///
+/// Upstream's `substituteImplicitOriginsIntoValues` replaces it in a callee's
+/// signature. One `value` leaves open keeps naming its argument, and an implicit
+/// origin of an enclosing signature is not this one's.
+pub fn substitute_implicit(
+    ctx: &Context,
+    origin: OriginKey,
+    value: &dyn Fn(u32) -> Option<OriginKey>,
+) -> OriginKey {
+    replace_origins(ctx, origin, &|part| match part.get(ctx) {
+        OriginPayload::Implicit { depth: 0, index } => value(*index),
+        _ => None,
+    })
+}
+
+/// `base` with each step of `path` projected in turn ([`projected`]), and
+/// `base` itself where it names no storage to project.
+pub fn reprojected(ctx: &Context, base: OriginKey, path: &[PayloadSeg]) -> OriginKey {
+    path.iter()
+        .try_fold(base, |base, segment| projected(ctx, base, segment))
+        .unwrap_or(base)
+}
+
+/// Whether two origins may designate overlapping storage, upstream's
+/// `originsOverlap`.
+///
+/// An untracked or unsafe-any origin may designate any.
+pub fn overlaps(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
+    match (left.get(ctx), right.get(ctx)) {
+        (OriginPayload::MutCast { operand, .. }, _) => return overlaps(ctx, *operand, right),
+        (_, OriginPayload::MutCast { operand, .. }) => return overlaps(ctx, left, *operand),
+        (OriginPayload::Union(members), _) => {
+            return members.iter().any(|member| overlaps(ctx, *member, right));
+        }
+        (_, OriginPayload::Union(members)) => {
+            return members.iter().any(|member| overlaps(ctx, left, *member));
+        }
+        _ => {}
+    }
+    if let Some(((owner, path), (other, beside))) =
+        place_parts(ctx, left).zip(place_parts(ctx, right))
+    {
+        return owner == other && paths_overlap(ctx, &path, &beside);
+    }
+    let (left, right) = (root_and_path(ctx, left).0, root_and_path(ctx, right).0);
+    match (left.get(ctx), right.get(ctx)) {
+        (OriginPayload::Binder(left), OriginPayload::Binder(right)) => left == right,
+        (OriginPayload::SelfRef, OriginPayload::SelfRef) => true,
+        _ => {
+            (is_static(ctx, left) && is_static(ctx, right))
+                || is_untracked(ctx, left)
+                || is_untracked(ctx, right)
+        }
+    }
+}
+
+/// Whether `origin` names no storage the check tracks: the untracked empty
+/// union, or the unsafe-any origin.
+pub fn is_untracked(ctx: &Context, origin: OriginKey) -> bool {
+    matches!(
+        origin.get(ctx),
+        OriginPayload::Untracked(_) | OriginPayload::Any(_)
+    )
+}
+
+/// `origin` without its trailing subtree projection: the storage identity the
+/// projection refines rather than changes.
+pub fn without_subtree(ctx: &Context, origin: OriginKey) -> OriginKey {
+    match origin.get(ctx) {
+        OriginPayload::Subtree(base) => *base,
+        _ => origin,
     }
 }
 
@@ -636,6 +823,13 @@ pub fn static_at(ctx: &Context, mutable: bool) -> TypedOrigin {
     }
 }
 
+/// The origin of storage the check does not track, at `mutable`: upstream's
+/// `UntrackedOrigin`.
+pub fn untracked(ctx: &Context, mutable: bool) -> OriginKey {
+    let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+    Uniqued::new(ctx, OriginPayload::Untracked(ty))
+}
+
 /// The origin below a mutability cast.
 pub fn uncast(ctx: &Context, origin: OriginKey) -> OriginKey {
     match origin.get(ctx) {
@@ -812,12 +1006,55 @@ pub fn is_static_storage(ctx: &Context, origin: OriginKey) -> bool {
     is_static(ctx, uncast(ctx, origin))
 }
 
+/// Whether two projection steps are one, whatever spells the parameters they
+/// read.
+pub fn same_step(ctx: &Context, left: &PayloadSeg, right: &PayloadSeg) -> bool {
+    order::compare_paths(ctx, std::slice::from_ref(left), std::slice::from_ref(right)).is_eq()
+}
+
 /// Whether `origin` is cast to a binder's mutability.
 pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
+    symbolic_cast(ctx, origin).is_some()
+}
+
+/// The `Bool` a cast to a binder's mutability casts `origin` to
+/// (`o.unsafe_mut_cast[m]()`). `None` for any other origin.
+pub fn symbolic_cast(ctx: &Context, origin: OriginKey) -> Option<ParamKey> {
     let OriginPayload::MutCast { ty, .. } = origin.get(ctx) else {
-        return false;
+        return None;
     };
-    dyn_cast::<OriginType>(ctx, *ty).is_some_and(|ty| matches!(ty.0, OriginMutSlot::Expr(_)))
+    match dyn_cast::<OriginType>(ctx, *ty)?.0 {
+        OriginMutSlot::Expr(read) => Some(read),
+        OriginMutSlot::Known(_) => None,
+    }
+}
+
+/// Whether `origin` is `StaticConstantOrigin`, the one field of the static
+/// root.
+pub fn is_static(ctx: &Context, origin: OriginKey) -> bool {
+    matches!(origin.get(ctx), OriginPayload::Field { base, .. }
+        if matches!(base.get(ctx), OriginPayload::StaticRoot))
+}
+
+/// `origin` as its root and the steps below it, the static origin being a
+/// root.
+pub fn root_and_path(ctx: &Context, origin: OriginKey) -> (OriginKey, Vec<PayloadSeg>) {
+    let mut path = Vec::new();
+    let mut root = origin;
+    while !is_static(ctx, root) {
+        let (base, segment) = match root.get(ctx) {
+            OriginPayload::Field { base, name } => (*base, PayloadSeg::Field(name.clone())),
+            OriginPayload::Element { base, index } => (*base, PayloadSeg::Element(index.clone())),
+            OriginPayload::Interior { base, tag } => (*base, PayloadSeg::Interior(tag.clone())),
+            OriginPayload::Subtree(base) => (*base, PayloadSeg::Subtree),
+            OriginPayload::AnyIndex(base) => (*base, PayloadSeg::AnyIndex),
+            _ => break,
+        };
+        path.push(segment);
+        root = base;
+    }
+    path.reverse();
+    (root, path)
 }
 
 /// Whether `origin` is an origin binder, or a projection of one.
@@ -910,34 +1147,6 @@ pub(crate) fn origin_type(ctx: &Context, mutability: &LitOriginMut) -> Result<Ty
     Ok(OriginType::get(ctx, slot).into())
 }
 
-/// Whether `origin` is `StaticConstantOrigin`, the one field of the static
-/// root.
-pub(crate) fn is_static(ctx: &Context, origin: OriginKey) -> bool {
-    matches!(origin.get(ctx), OriginPayload::Field { base, .. }
-        if matches!(base.get(ctx), OriginPayload::StaticRoot))
-}
-
-/// `origin` as its root and the steps below it, the static origin being a
-/// root.
-pub(crate) fn root_and_path(ctx: &Context, origin: OriginKey) -> (OriginKey, Vec<PayloadSeg>) {
-    let mut path = Vec::new();
-    let mut root = origin;
-    while !is_static(ctx, root) {
-        let (base, segment) = match root.get(ctx) {
-            OriginPayload::Field { base, name } => (*base, PayloadSeg::Field(name.clone())),
-            OriginPayload::Element { base, index } => (*base, PayloadSeg::Element(index.clone())),
-            OriginPayload::Interior { base, tag } => (*base, PayloadSeg::Interior(tag.clone())),
-            OriginPayload::Subtree(base) => (*base, PayloadSeg::Subtree),
-            OriginPayload::AnyIndex(base) => (*base, PayloadSeg::AnyIndex),
-            _ => break,
-        };
-        path.push(segment);
-        root = base;
-    }
-    path.reverse();
-    (root, path)
-}
-
 /// Whether `origin` is a place, a binder, or the receiver, or a projection of
 /// a binder or the receiver through interiors and elements alone, a subtree
 /// its last step.
@@ -967,6 +1176,60 @@ fn compare_mutability(ctx: &Context, left: TypeHandle, right: TypeHandle) -> Ord
         }
         _ => Ordering::Equal,
     }
+}
+
+/// [`try_replace_origins`]'s replacement. A parameter and a type an origin
+/// reads stay.
+struct OriginParts<'r>(&'r dyn Fn(OriginKey) -> std::result::Result<Option<OriginKey>, String>);
+
+impl ParameterReplacer for OriginParts<'_> {
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+
+    fn try_replace_type(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        Ok(Some(ty))
+    }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let ctx = walk.context();
+        if let Some(replaced) = (self.0)(origin).map_err(ParamError::Unsupported)? {
+            return Ok(Some(replaced));
+        }
+        let OriginPayload::Union(members) = origin.get(ctx) else {
+            return Ok(None);
+        };
+        let members = (members.iter())
+            .map(|member| walk.origin(*member))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(Some(union(ctx, members)))
+    }
+}
+
+/// Whether two paths below one owner may meet, as upstream's
+/// `OriginPath::mayOverlap` compares accesses: the comparison stops where
+/// either ends, since an access to a place covers all below it, and an index
+/// only an instance decides may be any other.
+fn paths_overlap(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> bool {
+    left.iter().zip(right).all(|steps| match steps {
+        (PayloadSeg::AnyIndex | PayloadSeg::Subtree, _)
+        | (_, PayloadSeg::AnyIndex | PayloadSeg::Subtree)
+        | (PayloadSeg::Element(PayloadIndex::Expr(_)), PayloadSeg::Element(_))
+        | (PayloadSeg::Element(_), PayloadSeg::Element(PayloadIndex::Expr(_))) => true,
+        (left, right) => same_step(ctx, left, right),
+    })
 }
 
 /// Whether a union member designates storage no call site substitutes: a

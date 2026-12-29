@@ -1315,7 +1315,7 @@ package's checked syntax.
 | W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
 | W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14b |
-| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a |
+| W7.15 | R3580 (landed 2026-12-28) | A call's origins are solved over Rust `Origin`s. Landed with the types a call reads, their substitutions, and the solve over the dialects' attribute, in `origins/references.rs` as well. What was found is below. | `origins/{subst,solve,sig,references}.rs` name a Rust origin only where they read a `RefTy` a later entry owns, or read or write a `SigOrigin` (R3766). | W7.14a |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
 | W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14e |
@@ -2299,8 +2299,8 @@ package's checked syntax.
     fixtures held came back equal, but for a constraint's syntax id, which no
     rule reads. Only an overload set has no node.
   - The solves still bound `Ty`s and `ParamExpr`s, since the maps they fill are
-    their callers'. R3752 moved the types, and R3583 moves the values. An origin is still computed as
-    a Rust `Origin` (R3580).
+    their callers'. R3752 moved the types and R3580 a call's origins, and R3583
+    moves the values.
   - Each walk that puts a use's bindings into a type was a recursion of its own
     over `TyKind`. Each is a `ParameterReplacer` now, as upstream's
     substitutions are, and says only which parts it replaces.
@@ -2388,8 +2388,8 @@ package's checked syntax.
     `AstType::coerces`, stricter where a coercion would drop a loan. It answers
     as the check's old rule did over the 774,400 pairs of 880 types.
   - The origins of a construction and of a `return` are matched over two
-    handles, but bound and compared as `Origin`s, through
-    `Seam::reference_record`, until R3580 and R3581.
+    handles, but were bound and compared as `Origin`s until R3580. What
+    `origins/construct.rs` still reads as one waits for R3581.
   - Implicit destruction asks whether a call returns, which it read from a
     fact's `Ty`. The check tells it now (`SpanFacts::diverging`).
   - `mojito_types::types::coerces` has no reader in the checker. A parameter
@@ -2429,7 +2429,7 @@ package's checked syntax.
     (`forwarded_pack_lists`), and the other closed only the packs of a struct
     applied element by element until R3753.
   - Values and origins are still put in apart from the types. One evaluator for
-    all three, as `InferenceState` holds, waits for R3580, R3581, and R3583.
+    all three, as `InferenceState` holds, waits for R3581 and R3583.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
 - What R3753 (W7.13c) found, on 2026-12-28:
@@ -2449,14 +2449,14 @@ package's checked syntax.
     element. Each is typed at its own now, so `(9, [])` runs at `Tuple[Int,
     List[Int]]`. An explicit bracket still gives no context (R3756).
   - `Checker::unrefined_value_coerces` makes `Ty`s for one step, the origins'
-    `mut=` values, until R3580. `declared_by_address_slots` reads a call's rows
+    `mut=` values, which R3580 moved. `declared_by_address_slots` reads a call's rows
     (R3754).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
 - What R3754 (W7.13d) found, on 2026-12-28:
   - A call's types become handles once, when it is resolved, and `Ty`s again
     only for a reader a later entry moves: an argument's expected type (R3755),
-    a recorded fact (R3579), and an origin's solve (R3580).
+    a recorded fact (R3579), and an origin's solve, which R3580 moved.
   - Two things stay in the old form. A resolved call's bracket arguments are the
     fact's own `BracketBound`s (R3579), and its parameter list is `ParamDecl`s
     (R3750).
@@ -2474,7 +2474,7 @@ package's checked syntax.
   - A conversion's selection, a raise site's type, a common type, a candidate
     method's parameters, and the instance `MemoKey` holds for a spelled
     construction are handles too.
-  - Three rules stay over a `Ty`: an origin's solve (R3580), an MLIR op's
+  - Three rules stay over a `Ty`: an origin's solve (moved by R3580), an MLIR op's
     verifier, and the chain that binds a method's result
     (`MethodInstantiation::bound_result`, `close_method_values`), whose
     links are origin and `TyArg` rules.
@@ -2490,7 +2490,7 @@ package's checked syntax.
   - A `Ty` is still made beside a reader a later entry moves: a recorded fact
     (R3579), the functions that build a type (`array_type`, `variant_type`,
     `denoted_type`'s callees, R3749), a parameter list (R3750), an origin's
-    rules, which hold a `RefTy` (R3580 to R3582), and a `ParamExpr` (R3583).
+    rules, which hold a `RefTy` (R3581 and R3582), and a `ParamExpr` (R3583).
   - `infer_reference_value` and `infer_place_address` give a `RefTy`, whose
     referent is a `Ty`, until R3582.
   - `erase_origins` over a `Ty` and over a handle leave a `StringSpan`
@@ -2541,6 +2541,27 @@ package's checked syntax.
     397 programs sampled. Checking the bundled library from source takes about
     4% less time (12.6 s from 13.1 in a lightly optimized release build), and
     checking a program against its package takes the time it did.
+- What R3580 (W7.15) found, on 2026-12-28:
+  - The entry's test, that its three files name no `mojito_types::origin` type,
+    cannot be met in them. A transfer effect, an access contract, and a view
+    result name origins by argument slot, in types of `mojito-types` (R3766).
+    `origins/references.rs`, which R3764 added after the entry was written, holds
+    what a call solves and had to move with them.
+  - An origin's attribute holds a cast, a projection, and a union as nodes of
+    one sum, so one replacer walks it (`replace_origins`, `try_replace_origins`,
+    `lit/origin.rs`) where the check had a recursion for each rule.
+  - Two attributes are compared by what they mean (`order::same_origin`,
+    `OriginMutSlot::is_same`), never by `==`: a parameter's spelling is in the
+    attribute and not in its identity.
+  - Reading an origin into a context can fail, where cloning one could not. So
+    building a call's references, a bracket's origins, and a declared
+    call's arguments each give a `Result` now.
+  - The callers still hold Rust origins, so each converts once at its edge:
+    an argument's and a place's origin and a construction's binding (R3581), and
+    the rest of the checker (R3582).
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
+    397 programs sampled. Checking the bundled library from source takes the
+    time it did (15 s in a release build).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

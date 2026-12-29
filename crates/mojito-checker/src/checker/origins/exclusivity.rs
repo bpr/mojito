@@ -343,7 +343,9 @@ impl Checker<'_> {
             access.own = self.own_places(
                 receiver.object,
                 receiver.convention,
-                callee.references.writes_receiver(receiver.convention),
+                callee
+                    .references
+                    .writes_receiver(self.ctx, receiver.convention),
                 (nested, Some(receiver.declared)),
             );
             self.record_carried_accesses(
@@ -375,7 +377,9 @@ impl Checker<'_> {
             access.own = self.own_places(
                 argument,
                 convention,
-                callee.references.writes_argument(index, convention),
+                callee
+                    .references
+                    .writes_argument(self.ctx, index, convention),
                 (nested, declared),
             );
             self.record_carried_accesses(

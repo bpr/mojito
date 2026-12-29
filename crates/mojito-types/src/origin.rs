@@ -401,7 +401,7 @@ impl Origin {
     /// Whether an [`Origin::Of`] occurs in this origin, through unions,
     /// casts, and projections.
     #[must_use]
-    pub fn mentions_origin_of(&self) -> bool {
+    fn mentions_origin_of(&self) -> bool {
         match self {
             Self::Of(_) => true,
             Self::Union(members) => members.iter().any(Self::mentions_origin_of),
@@ -672,28 +672,6 @@ impl Origin {
             }
             Self::MutCast(base, mutability) => {
                 Self::MutCast(Box::new(base.map_implicit(index)), mutability.clone())
-            }
-            other => other.clone(),
-        }
-    }
-
-    /// This origin with each implicit origin of its own signature it names,
-    /// `*[0,k]`, replaced by the operand's `value` gives for `k`, as
-    /// upstream's `substituteImplicitOriginsIntoValues` replaces it in a
-    /// callee's signature. One `value` leaves open keeps naming its argument,
-    /// and an implicit origin of an enclosing signature is not this one's.
-    #[must_use]
-    pub fn substitute_implicit(&self, value: &dyn Fn(u32) -> Option<Self>) -> Self {
-        match self {
-            Self::Implicit { depth: 0, index } => value(*index).unwrap_or_else(|| self.clone()),
-            Self::Union(members) => Self::union(
-                members
-                    .iter()
-                    .map(|member| member.substitute_implicit(value)),
-            ),
-            Self::Projected(base, path) => base.substitute_implicit(value).reprojected(path),
-            Self::MutCast(base, mutability) => {
-                Self::mut_cast(base.substitute_implicit(value), mutability.clone())
             }
             other => other.clone(),
         }
@@ -2007,45 +1985,6 @@ mod tests {
             root: OwnerId(root),
             path: path.to_vec(),
         })
-    }
-
-    /// A call puts its operands' origins in the signature's implicit ones,
-    /// through a union, a projection, and a cast, each canonical again. One
-    /// it leaves open, and one of an enclosing signature, stay as they are.
-    #[test]
-    fn implicit_origins_take_the_operands() {
-        let implicit = |depth, index| Origin::Implicit { depth, index };
-        let field = |name: &str| OriginSeg::Field(name.to_string());
-        let (x, y) = (place(1, &[]), place(2, &[field("n")]));
-        let bind = |origin: &Origin| {
-            origin.substitute_implicit(&|index| match index {
-                0 => Some(x.clone()),
-                1 => Some(y.clone()),
-                2 => Some(Origin::Static),
-                _ => None,
-            })
-        };
-        assert_eq!(bind(&implicit(0, 0)), x);
-        assert_eq!(bind(&implicit(0, 3)), implicit(0, 3));
-        assert_eq!(bind(&implicit(1, 0)), implicit(1, 0));
-        assert_eq!(
-            bind(&Origin::Union(vec![implicit(0, 0), implicit(0, 1)])),
-            Origin::union([x.clone(), y.clone()])
-        );
-        assert_eq!(
-            bind(&Origin::Union(vec![implicit(0, 0), x.clone()])),
-            x.clone()
-        );
-        assert_eq!(
-            bind(&Origin::Projected(
-                Box::new(implicit(0, 1)),
-                vec![field("m")]
-            )),
-            place(2, &[field("n"), field("m")])
-        );
-        let cast = |base| Origin::MutCast(Box::new(base), LitOriginMut::Known(false));
-        assert_eq!(bind(&cast(implicit(0, 0))), Origin::immutable(x.clone()));
-        assert_eq!(bind(&cast(implicit(0, 2))), Origin::Static);
     }
 
     /// `unsafe_mut_cast` is canonical as the pin compares casts: the outer

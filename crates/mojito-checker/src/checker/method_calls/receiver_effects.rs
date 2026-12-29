@@ -358,9 +358,12 @@ impl Checker<'_> {
         let (tail_bindings, self_declared) = match instance {
             Some((applied, info)) => {
                 let targs = self.held_arguments(&applied.args)?;
-                let mut bindings = info.instance_substitution(&targs);
+                let mut bindings = held(info.instance_substitution(&self.seam, &targs))?;
                 bindings.govern(info.params.decls());
-                bindings.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
+                held(
+                    bindings
+                        .infer_mutabilities(self.ctx, &|_, origin| self.rooted_mutability(origin)),
+                )?;
                 (
                     bindings,
                     held(self.seam.applied(&applied.symbol, &info.self_arguments()))?,
@@ -371,7 +374,7 @@ impl Checker<'_> {
         let declared: Vec<AstType> = resolved
             .declared_params
             .iter()
-            .map(|parameter| replace_struct_origins(&self.seam, *parameter, &tail_bindings))
+            .map(|parameter| replace_struct_origins(self.ctx, *parameter, &tail_bindings))
             .collect();
         let collected = self.method_collected_arguments(resolved, args)?;
         self.check_argument_origin_exclusivity(
@@ -389,7 +392,7 @@ impl Checker<'_> {
             Some(&ExclusivityReceiver {
                 object,
                 convention: resolved.self_convention,
-                declared: replace_struct_origins(&self.seam, self_declared, &tail_bindings),
+                declared: replace_struct_origins(self.ctx, self_declared, &tail_bindings),
                 bound: obj_ty,
             }),
             &effective_conventions,
@@ -449,10 +452,10 @@ impl Checker<'_> {
         let Some(returned) = returned else {
             return Ok(None);
         };
-        let reference = mojito_types::origin::RefTy {
-            referent: self.held_type(resolved.return_type)?,
+        let reference = held(self.seam.reference_record(&RefType {
+            referent: resolved.return_type.0,
             ..returned
-        };
+        }))?;
         crate::checker::call_inference::reject_parametric_interior(
             Some(&reference),
             &reference.referent,

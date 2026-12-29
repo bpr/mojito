@@ -413,13 +413,13 @@ impl Checker<'_> {
                 Err(_) => continue,
             };
             let references =
-                instantiated.references(self, sig, Some((info.params.decls(), &instance)));
+                instantiated.references(self, sig, Some((info.params.decls(), &instance)))?;
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, &instance),
             );
-            let accesses =
-                instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(&instance));
+            let enclosing = held(info.instance_substitution(&self.seam, &instance))?;
+            let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
             let MethodInstantiation {
                 params,
                 variadic,
@@ -635,9 +635,10 @@ impl Checker<'_> {
                 .next()
                 .is_none()
             {
-                accesses = super::super::origins::bind_access_contract(&accesses, &|id| {
-                    bindings.bound.origins.get(&id).cloned()
-                });
+                accesses =
+                    super::super::origins::bind_access_contract(&self.seam, &accesses, &|id| {
+                        bindings.bound.origins.get(&id).copied()
+                    })?;
             }
             self.record_constructor_reference_borrows(&span, &selected.references, &selected.slots);
         }
@@ -666,19 +667,18 @@ impl Checker<'_> {
                     &selected.parameter_names,
                 )
             })?;
-        let reference_result = returned
-            .map(|mut reference| {
-                reference.referent = self.held_type(selected.return_type)?;
-                Ok::<_, TypeError>(reference)
-            })
-            .transpose()?;
-        let returned = reference_result
-            .as_ref()
-            .map(|reference| self.reference_handle(selected.return_type, reference))
-            .transpose()?;
-        if let Some(reference) = reference_result {
-            self.record_at(span.clone()).reference_result = Some(reference);
-        }
+        let returned = match returned {
+            Some(returned) => {
+                let reference = held(self.seam.reference_record(&RefType {
+                    referent: selected.return_type.0,
+                    ..returned
+                }))?;
+                let ty = self.reference_handle(selected.return_type, &reference)?;
+                self.record_at(span.clone()).reference_result = Some(reference);
+                Some(ty)
+            }
+            None => None,
+        };
         for (index, slot) in selected.slots.iter().enumerate() {
             let expression = match slot {
                 ArgSlot::Positional(position) => &args[*position],

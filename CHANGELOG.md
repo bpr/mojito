@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The origins of a call's references, their substitutions, and the solve that
+  reads them hold the dialects' own origin attribute (R3580), as upstream's
+  parser does, where they held a Rust `Origin` that was converted when the call
+  was recorded. No program's output changes. `Origin::substitute_implicit` is
+  removed for `lit::origin::substitute_implicit`.
+
 - A `ref` clause is lowered once, to the origin it names (R3765), as upstream's
   `processRefOriginSpecifier` does, where it was first a contract naming argument
   positions. An interior tag or element index in it is the parameter it names, so

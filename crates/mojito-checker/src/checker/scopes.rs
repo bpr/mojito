@@ -999,13 +999,9 @@ impl Checker<'_> {
     /// The place the enclosing method's receiver occupies, which its
     /// symbolic origin (`origin_of(self)`) names in the body; `None` outside
     /// a body with a bound `self`.
-    pub(super) fn receiver_origin(&self) -> Option<mojito_types::origin::Origin> {
-        self.lookup_owner("self").map(|root| {
-            mojito_types::origin::Origin::Place(mojito_types::origin::OriginPlace {
-                root,
-                path: Vec::new(),
-            })
-        })
+    pub(super) fn receiver_origin(&self) -> Option<OriginKey> {
+        self.lookup_owner("self")
+            .map(|root| Uniqued::new(self.ctx, OriginPayload::Local(root.0)))
     }
 
     /// The storage owner `name` designates. A name bound below the module

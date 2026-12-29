@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, import_origin};
+use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
 use mojito_dialect::lit::signature::FnOriginMetadata;
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
@@ -31,7 +31,7 @@ use mojito_dialect::types::{
     isa,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
+use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OriginSeg, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -161,6 +161,19 @@ impl<'c> Seam<'c> {
     pub fn tuple_storage(&self, elements: &[Ty]) -> Result<Ty, String> {
         self.handles_of(elements)
             .and_then(|elements| self.ty(AstType(kgen::StructType::get(self.ctx, elements).into())))
+    }
+
+    /// The reference `reference` is the record of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn held_ref(&self, reference: &RefTy) -> Result<lit::RefType, String> {
+        Ok(lit::RefType {
+            referent: self.handle(&reference.referent)?.0,
+            origin: self.typed(&reference.origin, &reference.mutability)?,
+            address_space: self.address_space(&reference.address_space)?,
+        })
     }
 
     /// The type of the reference `reference` describes.
@@ -378,6 +391,45 @@ impl<'c> Seam<'c> {
     pub fn reference(&self, typed: &TypedOrigin) -> Result<(Origin, Mutability), String> {
         self.typed_origin(typed)
             .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The permission a reference as mutable as `slot` has.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn mutability(&self, slot: &lit::OriginMutSlot) -> Result<Mutability, String> {
+        self.slot_mutability(slot)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// `mutability` as the type of a reference's origin holds it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn mutability_slot(&self, mutability: &Mutability) -> Result<lit::OriginMutSlot, String> {
+        lit::OriginMutSlot::import(self.ctx, mutability)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The path that `path` is the steps of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn path(&self, path: &[PayloadSeg]) -> Result<Vec<OriginSeg>, String> {
+        self.exported_path(path)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// `path` as the dialects hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn path_steps(&self, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>, String> {
+        import_path(self.ctx, path).map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// `origin` as a reference of the permission `mutability` holds it.

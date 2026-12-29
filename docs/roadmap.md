@@ -1510,21 +1510,16 @@ Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, 587 of a parameter expression, and 268 of a
 compile-time value. The `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3580 A call's origins are solved over Rust `Origin`s**
-
-  Slice W7.15 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `origins/subst.rs` (197 mentions), `origins/solve.rs` (88), and
-    `origins/sig.rs` (74).
-  - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
-  - Done when the three files name no `mojito_types::origin` type.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3581 A construction's and an argument's origins are Rust values**
 
   Slice W7.16 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `origins/construct.rs` (84 mentions), `origins/actuals.rs` (77),
     and `origins/binders.rs` (67).
+  - Each converts to the solve's origins at its edge
+    (`Checker::{origin_key, held_origin, held_ref}`, `checker.rs`): a place's and
+    an argument's reference (`argument_reference_actual`,
+    `solving_reference_actual`), a constructor's bindings
+    (`ConstructorOriginBindings::bind_origins`), and a clause's delegated call.
   - Done when the three files name no `mojito_types::origin` type.
   - Depends on R3580 (W7.15).
   - Model: Opus, Not Planned.
@@ -1534,6 +1529,10 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   Slice W7.17 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `generics.rs` (61 mentions), `type_resolution.rs` (43),
     `origins/transfer.rs` (41), `iteration.rs` (36), and the files with fewer.
+  - `rewritten_origin` (`generics/replace.rs`) is a rule over the dialects'
+    origin called from a site still over a Rust one. It and
+    `Checker::{origin_key, origin_keys, held_origin, held_ref}` go with the last
+    such site.
   - Done when no file of `mojito-checker` names `mojito_types::origin`.
   - Depends on R3581 (W7.16).
   - Model: Opus, Not Planned.
@@ -14046,7 +14045,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`crates/mojito-dialect/src/declaration.rs`), `AccessContract`
     (`crates/mojito-types/src/origin.rs`), `ViewReturnOrigin::sig`
     (`checker.rs`), and their readers `origins/transfer.rs` and
-    `origins/accesses.rs`.
+    `origins/accesses.rs`, and the rules in `origins/{subst,solve,sig}.rs` that
+    read one (`substitute_sig_origin_with_self`, `bind_sig_origin`,
+    `translate_call_through`, `abstract_body_origin`, `view_return_origins`).
   - A view result's slot is lowered as a clause is, to an `Origin`, then
     rewritten by position (`view_slot_origin`, `origins/sig.rs`).
   - Done when `SigOrigin` and `RefSig` are deleted.

@@ -8,15 +8,24 @@
 //! parameter is deduced from the `ref` arguments typed over it, so it is
 //! numbered here as one more implicit origin of each.
 
-use super::{
-    ArgConvention, FuncTy, HashMap, MethodSig, ParamDecl, Ty, rebase_self_origin,
-    substitute_origin_params,
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::param::order;
+use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
+use mojito_dialect::kgen::parameter_replacer::Replacing;
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginParamId, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, place_owner,
+    root_and_path, substitute_implicit, union,
 };
-
-use mojito_types::origin::{
-    Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefTy,
-};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_types::param_expr::ParamBindings;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
+
+use super::{
+    ArgConvention, FuncTy, HashMap, MethodSig, ParamDecl, Ty, bind_origin_operands,
+    rebase_self_origin, substitute_origin_params, try_substitute_origin_params,
+};
 
 /// One argument of a callee.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,25 +38,27 @@ pub(in crate::checker) enum CalleeArgument {
 /// What a call puts in one of its callee's implicit origins.
 #[derive(Debug, Clone)]
 pub(in crate::checker) struct OriginOperand {
-    pub origin: Origin,
+    pub origin: OriginKey,
     /// How mutable the call lends it. `None` where the origin itself decides.
-    pub mutability: Option<Mutability>,
+    pub mutability: Option<OriginMutSlot>,
 }
 
 /// What a call binds an origin parameter of its callee to before its
 /// operands are read; `None` for one it does not.
+///
+/// It refuses what [`Seam`] refuses.
 pub(in crate::checker) type BoundOriginParameters<'b> =
-    &'b dyn Fn(OriginParamId) -> Option<OriginOperand>;
+    &'b dyn Fn(OriginParamId) -> Result<Option<OriginOperand>, String>;
 
 /// The `!lit.ref` type of each `ref` argument of a call's callee, and of its
 /// `ref` result, every origin the callee declares named as an implicit one.
 #[derive(Debug, Clone, Default)]
 pub(in crate::checker) struct CallReferences {
     /// A `ref` receiver's.
-    pub receiver: Option<RefTy>,
+    pub receiver: Option<RefType>,
     /// Each regular argument's. `None` for one that is no `ref`.
-    pub arguments: Vec<Option<RefTy>>,
-    pub result: Option<RefTy>,
+    pub arguments: Vec<Option<RefType>>,
+    pub result: Option<RefType>,
     /// The argument each implicit origin is the own one of.
     owners: HashMap<u32, CalleeArgument>,
     /// What the call bound an implicit origin to that is an origin
@@ -60,25 +71,30 @@ pub(in crate::checker) struct CallReferences {
 impl CallReferences {
     /// Those of the function type `func` over the parameters `decls`
     /// ([`Self::of_signature`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] and `bound` refuse.
     pub(in crate::checker) fn of(
+        seam: &Seam<'_>,
         func: &FuncTy,
         decls: &[ParamDecl],
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let arguments = (0..func.params.len())
             .map(|at| {
-                (
-                    func.ref_argument(at),
-                    func.conventions.get(at).copied().flatten(),
-                )
+                let reference = func.ref_argument(at).map(|held| seam.held_ref(held));
+                let convention = func.conventions.get(at).copied().flatten();
+                Ok((reference.transpose()?, convention))
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         Self::of_signature(
+            seam.ctx(),
             &Signature {
                 receiver: None,
                 arguments,
-                result: func.ref_result(),
+                result: (func.ref_result().map(|held| seam.held_ref(held))).transpose()?,
                 names: &func.names,
                 decls,
                 implicit_origins: func.implicit_origins,
@@ -89,25 +105,35 @@ impl CallReferences {
     }
 
     /// Those of the method `sig` ([`Self::of_signature`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] and `bound` refuse.
     pub(in crate::checker) fn of_method(
+        seam: &Seam<'_>,
         sig: &MethodSig,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Self {
-        let arguments = (0..sig.arguments.len())
-            .map(|at| {
+    ) -> Result<Self, String> {
+        let ctx = seam.ctx();
+        let held = |ty: AstType| ty.dyn_cast::<RefType>(ctx).map(|held| held.clone());
+        let arguments = (sig.arguments.iter().enumerate())
+            .map(|(at, argument)| {
                 (
-                    sig.ref_argument(at),
+                    sig.ref_argument(at).and_then(|_| held(argument.handle())),
                     sig.conventions.get(at).copied().flatten(),
                 )
             })
             .collect();
+        let receiver = (sig.receiver_ref.as_ref())
+            .map(|reference| seam.held_ref(reference))
+            .transpose()?;
         Self::of_signature(
+            ctx,
             &Signature {
-                receiver: (sig.receiver_ref.as_ref())
-                    .map(|reference| (reference, sig.self_convention)),
+                receiver: receiver.map(|reference| (reference, sig.self_convention)),
                 arguments,
-                result: sig.ref_result(),
+                result: sig.ref_result().and_then(|_| held(sig.result.handle())),
                 names: &sig.names,
                 decls: sig.declared.decls(),
                 implicit_origins: sig.implicit_origins,
@@ -119,31 +145,43 @@ impl CallReferences {
 
     /// These with each origin parameter still named bound to what `bound`
     /// binds it to.
-    pub(in crate::checker) fn binding(mut self, bound: BoundOriginParameters<'_>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// What `bound` refuses.
+    pub(in crate::checker) fn binding(
+        mut self,
+        ctx: &Context,
+        bound: BoundOriginParameters<'_>,
+    ) -> Result<Self, String> {
         let (receiver, arguments, result) = (
             self.receiver.take(),
             std::mem::take(&mut self.arguments),
             self.result.take(),
         );
-        let mut over = |reference: RefTy| RefTy {
-            origin: self.bind(&reference.origin, bound),
-            ..reference
+        let mut over = |reference: Option<RefType>| {
+            reference
+                .map(|reference| {
+                    let origin = self.bind(ctx, reference.origin.origin, bound)?;
+                    Ok::<_, String>(at_origin(reference, origin))
+                })
+                .transpose()
         };
-        let receiver = receiver.map(&mut over);
+        let receiver = over(receiver)?;
         let arguments = (arguments.into_iter())
-            .map(|reference| reference.map(&mut over))
-            .collect();
-        let result = result.map(&mut over);
-        Self {
+            .map(&mut over)
+            .collect::<Result<_, _>>()?;
+        let result = over(result)?;
+        Ok(Self {
             receiver,
             arguments,
             result,
             ..self
-        }
+        })
     }
 
     /// These with each reference type rewritten by `rewrite`.
-    pub(in crate::checker) fn map(self, rewrite: &dyn Fn(RefTy) -> RefTy) -> Self {
+    pub(in crate::checker) fn map(self, rewrite: &dyn Fn(RefType) -> RefType) -> Self {
         Self {
             receiver: self.receiver.map(rewrite),
             arguments: (self.arguments.into_iter())
@@ -152,6 +190,25 @@ impl CallReferences {
             result: self.result.map(rewrite),
             ..self
         }
+    }
+
+    /// [`Self::map`] by a rewrite that may refuse a reference.
+    ///
+    /// # Errors
+    ///
+    /// What `rewrite` refuses.
+    pub(in crate::checker) fn try_map(
+        self,
+        rewrite: &dyn Fn(RefType) -> Result<RefType, String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            receiver: self.receiver.map(rewrite).transpose()?,
+            arguments: (self.arguments.into_iter())
+                .map(|reference| reference.map(rewrite).transpose())
+                .collect::<Result<_, _>>()?,
+            result: self.result.map(rewrite).transpose()?,
+            ..self
+        })
     }
 
     /// The argument the implicit origin `index` is the own one of.
@@ -163,12 +220,13 @@ impl CallReferences {
     /// than checked against: its own.
     pub(in crate::checker) fn inferred_by(
         &self,
+        ctx: &Context,
         argument: CalleeArgument,
-        reference: &RefTy,
+        reference: &RefType,
     ) -> Option<u32> {
-        match reference.origin {
-            Origin::Implicit { depth: 0, index } if self.owner(index) == Some(argument) => {
-                Some(index)
+        match reference.origin.origin.get(ctx) {
+            OriginPayload::Implicit { depth: 0, index } if self.owner(*index) == Some(argument) => {
+                Some(*index)
             }
             _ => None,
         }
@@ -181,10 +239,12 @@ impl CallReferences {
     /// pin, which runs `f(s, s)` over `f(ref b: String, c: String)`.
     pub(in crate::checker) fn writes_argument(
         &self,
+        ctx: &Context,
         index: usize,
         convention: Option<ArgConvention>,
     ) -> bool {
         writes(
+            ctx,
             convention,
             self.arguments.get(index).and_then(Option::as_ref),
         )
@@ -192,8 +252,12 @@ impl CallReferences {
 
     /// Whether the callee reaches its receiver, passed by `convention`,
     /// mutably ([`Self::writes_argument`]).
-    pub(in crate::checker) fn writes_receiver(&self, convention: Option<ArgConvention>) -> bool {
-        writes(convention, self.receiver.as_ref())
+    pub(in crate::checker) fn writes_receiver(
+        &self,
+        ctx: &Context,
+        convention: Option<ArgConvention>,
+    ) -> bool {
+        writes(ctx, convention, self.receiver.as_ref())
     }
 
     /// What the call bound before reading its operands, by implicit origin.
@@ -204,35 +268,44 @@ impl CallReferences {
     /// Whether every place the `ref` result names is rooted at the callee's
     /// own `self` (`ref[self]`, `ref[origin_of(self.xs)]`, a projection such
     /// as `._get_owned_interior["element"]`, or a union of those).
-    pub(in crate::checker) fn result_is_self_rooted(&self) -> bool {
-        (self.result.as_ref()).is_some_and(|reference| self.is_self_rooted(&reference.origin))
+    pub(in crate::checker) fn result_is_self_rooted(&self, ctx: &Context) -> bool {
+        (self.result.as_ref())
+            .is_some_and(|reference| self.is_self_rooted(ctx, reference.origin.origin))
     }
 
     /// The origin the `ref` result is at, at a receiver whose own is
     /// `receiver`.
-    pub(in crate::checker) fn result_at(&self, receiver: &Origin) -> Option<Origin> {
+    pub(in crate::checker) fn result_at(
+        &self,
+        ctx: &Context,
+        receiver: OriginKey,
+    ) -> Option<OriginKey> {
         let reference = self.result.as_ref()?;
-        Some(reference.origin.substitute_implicit(&|index| {
-            (self.owner(index) == Some(CalleeArgument::Receiver)).then(|| receiver.clone())
-        }))
+        Some(substitute_implicit(
+            ctx,
+            reference.origin.origin,
+            &|index| (self.owner(index) == Some(CalleeArgument::Receiver)).then_some(receiver),
+        ))
     }
 
     /// The `ref` result as the callee's body names it, the receiver's own
     /// origin `origin_of(self)`. Its mutability is unsolved where only its
     /// origin decides it: where it is an expression, or reads a parameter
     /// whose origin the arguments stand for.
-    pub(in crate::checker) fn receiver_result(&self) -> Option<RefTy> {
+    pub(in crate::checker) fn receiver_result(&self, ctx: &Context) -> Option<RefType> {
         let declared = self.result.as_ref()?;
-        let origin = self.result_at(&Origin::SelfParam)?;
-        let mutability = match &declared.mutability {
-            Mutability::Param(_) if !names_parameter(&origin) => Mutability::unsolved(),
-            Mutability::Expr(_) => Mutability::unsolved(),
-            decided => decided.clone(),
+        let origin = self.result_at(ctx, Uniqued::new(ctx, OriginPayload::SelfRef))?;
+        let mutability = declared.origin.mutability(ctx)?;
+        let decided = mutability.known().is_some()
+            || (mutability.reads_binder(ctx) && names_parameter(ctx, origin));
+        let mutability = if decided {
+            mutability
+        } else {
+            OriginMutSlot::unsolved(ctx)
         };
-        Some(RefTy {
-            referent: Ty::none(),
-            origin,
-            mutability,
+        Some(RefType {
+            referent: AstType::none(ctx).0,
+            origin: TypedOrigin::new(ctx, origin, mutability),
             address_space: declared.address_space.clone(),
         })
     }
@@ -245,42 +318,41 @@ impl CallReferences {
     /// call already converted to it.
     pub(in crate::checker) fn body_result(
         &self,
+        ctx: &Context,
         parameters: &[OwnerId],
         receiver: Option<OwnerId>,
-    ) -> Option<RefTy> {
+    ) -> Option<RefType> {
         let declared = self.result.as_ref()?;
         let place = |argument: CalleeArgument| {
             let root = match argument {
                 CalleeArgument::Receiver => receiver?,
                 CalleeArgument::Regular(at) => *parameters.get(at)?,
             };
-            Some(Origin::Place(OriginPlace {
-                root,
-                path: Vec::new(),
-            }))
+            Some(Uniqued::new(ctx, OriginPayload::Local(root.0)))
         };
-        let named = (declared.origin).substitute_implicit(&|index| place(self.owner(index)?));
+        let result = declared.origin.origin;
+        let named = substitute_implicit(ctx, result, &|index| place(self.owner(index)?));
         let within = (self.arguments.iter().enumerate())
             .filter(|(_, argument)| {
                 (argument.as_ref())
-                    .is_some_and(|argument| holds_field(&argument.origin, &declared.origin))
+                    .is_some_and(|argument| holds_field(ctx, argument.origin.origin, result))
             })
             .filter_map(|(at, _)| place(CalleeArgument::Regular(at)));
-        Some(RefTy {
-            origin: Origin::union(std::iter::once(named).chain(within)),
-            ..declared.clone()
-        })
+        Some(at_origin(
+            declared.clone(),
+            union(ctx, std::iter::once(named).chain(within)),
+        ))
     }
 
     /// These with each value parameter their origins read replaced by what
-    /// `bound` binds it to ([`super::bind_origin_operands`]).
-    pub(in crate::checker) fn with_operands(self, bound: &ParamBindings) -> Self {
+    /// `bound` binds it to ([`bind_origin_operands`]).
+    pub(in crate::checker) fn with_operands(self, seam: &Seam<'_>, bound: &ParamBindings) -> Self {
         if bound.is_empty() {
             return self;
         }
-        self.map(&|reference| RefTy {
-            origin: super::bind_origin_operands(&reference.origin, bound),
-            ..reference
+        self.map(&|reference| {
+            let origin = bind_origin_operands(seam, reference.origin.origin, bound);
+            at_origin(reference, origin)
         })
     }
 
@@ -289,17 +361,25 @@ impl CallReferences {
     /// that parameter. Each other mention of a parameter names what `bound`
     /// binds it to, else the arguments that infer it, else itself; one of a
     /// bare `ref`'s always names that argument.
+    ///
+    /// # Errors
+    ///
+    /// What `bound` refuses.
     fn of_signature(
+        ctx: &Context,
         signature: &Signature<'_>,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Self {
-        let typed: Vec<(CalleeArgument, &RefTy, bool)> = (signature.receiver)
-            .map(|(reference, convention)| (CalleeArgument::Receiver, reference, convention))
-            .into_iter()
+    ) -> Result<Self, String> {
+        let typed: Vec<(CalleeArgument, &RefType, bool)> = (signature.receiver.iter())
+            .map(|(reference, convention)| (CalleeArgument::Receiver, reference, *convention))
             .chain((signature.arguments.iter().enumerate()).filter_map(
                 |(at, (reference, convention))| {
-                    Some((CalleeArgument::Regular(at), (*reference)?, *convention))
+                    Some((
+                        CalleeArgument::Regular(at),
+                        reference.as_ref()?,
+                        *convention,
+                    ))
                 },
             ))
             .map(|(argument, reference, convention)| {
@@ -315,24 +395,27 @@ impl CallReferences {
         // `ref`, or a bare `ref`'s own where none is.
         for clause in [false, true] {
             for (argument, reference, _) in typed.iter().filter(|(.., own)| *own == clause) {
-                if let Origin::Implicit { depth: 0, index } = reference.origin {
-                    references.owners.entry(index).or_insert(*argument);
+                if let OriginPayload::Implicit { depth: 0, index } =
+                    reference.origin.origin.get(ctx)
+                {
+                    references.owners.entry(*index).or_insert(*argument);
                 }
             }
         }
-        let mut inferred = HashMap::<OriginParamId, Vec<Origin>>::new();
+        let mut inferred = HashMap::<OriginParamId, Vec<OriginKey>>::new();
         let mut own = Vec::new();
         for (argument, reference, _) in typed.iter().filter(|(.., clause)| *clause) {
-            let Origin::Param(id) = reference.origin else {
+            let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
                 continue;
             };
+            let id = OriginParamId(*id);
             let infers = signature
                 .bare_reference(id)
                 .map_or_else(|| open(id), |owner| owner == *argument);
             if infers {
-                let origin = references.implicit();
+                let origin = references.implicit(ctx);
                 references.owners.insert(references.count - 1, *argument);
-                inferred.entry(id).or_default().push(origin.clone());
+                inferred.entry(id).or_default().push(origin);
                 own.push((*argument, origin));
             }
         }
@@ -341,81 +424,87 @@ impl CallReferences {
             .map(|(index, _)| *index)
             .map_or_else(
                 || {
-                    let origin = references.implicit();
+                    let origin = references.implicit(ctx);
                     (references.owners).insert(references.count - 1, CalleeArgument::Receiver);
                     origin
                 },
-                |index| Origin::Implicit { depth: 0, index },
+                |index| implicit_origin(ctx, index),
             );
-        let bound = |id| (signature.bare_reference(id).is_none().then(|| bound(id))).flatten();
-        let mut over = |reference: &RefTy, argument: Option<CalleeArgument>| {
+        let bound = |id| match signature.bare_reference(id) {
+            Some(_) => Ok(None),
+            None => bound(id),
+        };
+        let mut over = |reference: &RefType, argument: Option<CalleeArgument>| {
             let inferring =
                 (own.iter()).find(|(inferring, _)| argument.is_some_and(|at| at == *inferring));
-            RefTy {
-                origin: inferring.map_or_else(
-                    || {
-                        let origin = references.bind(&reference.origin, &bound);
-                        let origin = substitute_origin_params(origin, &|id| {
-                            inferred.get(&id).cloned().map(Origin::union)
-                        });
-                        rebase_self_origin(&origin, &receiver)
-                    },
-                    |(_, origin)| origin.clone(),
-                ),
-                ..reference.clone()
-            }
+            let origin = if let Some((_, origin)) = inferring {
+                *origin
+            } else {
+                let origin = references.bind(ctx, reference.origin.origin, &bound)?;
+                let origin = substitute_origin_params(ctx, origin, &|id| {
+                    (inferred.get(&id)).map(|origins| union(ctx, origins.iter().copied()))
+                });
+                rebase_self_origin(ctx, origin, receiver)
+            };
+            Ok::<_, String>(at_origin(reference.clone(), origin))
         };
         let mut arguments = vec![None; signature.arguments.len()];
         let mut receiver_reference = None;
         for (argument, reference, _) in typed.iter().filter(|(.., clause)| *clause) {
-            let reference = over(reference, Some(*argument));
+            let reference = over(reference, Some(*argument))?;
             match argument {
                 CalleeArgument::Receiver => receiver_reference = Some(reference),
                 CalleeArgument::Regular(at) => arguments[*at] = Some(reference),
             }
         }
-        let result = signature.result.map(|reference| over(reference, None));
-        Self {
+        let result = (signature.result.as_ref())
+            .map(|reference| over(reference, None))
+            .transpose()?;
+        Ok(Self {
             receiver: receiver_reference,
             arguments,
             result,
             ..references
-        }
+        })
     }
 
-    fn is_self_rooted(&self, origin: &Origin) -> bool {
-        match origin {
-            Origin::Implicit { depth: 0, index } => {
+    fn is_self_rooted(&self, ctx: &Context, origin: OriginKey) -> bool {
+        match root_and_path(ctx, origin).0.get(ctx) {
+            OriginPayload::Implicit { depth: 0, index } => {
                 self.owner(*index) == Some(CalleeArgument::Receiver)
             }
-            Origin::Projected(base, _) => self.is_self_rooted(base),
-            Origin::Union(members) => {
-                !members.is_empty() && members.iter().all(|member| self.is_self_rooted(member))
+            OriginPayload::Union(members) => {
+                !members.is_empty()
+                    && (members.iter()).all(|member| self.is_self_rooted(ctx, *member))
             }
             _ => false,
         }
     }
 
     /// One more implicit origin.
-    const fn implicit(&mut self) -> Origin {
+    fn implicit(&mut self, ctx: &Context) -> OriginKey {
         self.count += 1;
-        Origin::Implicit {
-            depth: 0,
-            index: self.count - 1,
-        }
+        implicit_origin(ctx, self.count - 1)
     }
 
     /// `origin` with each origin parameter `bound` binds named as an implicit
     /// origin the call bound.
-    fn bind(&mut self, origin: &Origin, bound: BoundOriginParameters<'_>) -> Origin {
+    fn bind(
+        &mut self,
+        ctx: &Context,
+        origin: OriginKey,
+        bound: BoundOriginParameters<'_>,
+    ) -> Result<OriginKey, String> {
         let this = std::cell::RefCell::new(self);
-        substitute_origin_params(origin.clone(), &|id| {
-            let operand = bound(id)?;
+        try_substitute_origin_params(ctx, origin, &|id| {
+            let Some(operand) = bound(id)? else {
+                return Ok(None);
+            };
             let mut this = this.borrow_mut();
-            let origin = this.implicit();
+            let origin = this.implicit(ctx);
             let index = this.count - 1;
             this.bound.insert(index, operand);
-            Some(origin)
+            Ok(Some(origin))
         })
     }
 }
@@ -424,9 +513,18 @@ impl CallReferences {
 /// at a mutability its call lends, as a function type spells it
 /// ([`ImplicitOrigins::with_bare_references`]), where a method types it over
 /// the binders of `decls` it declares (`x_is_mut`, `x_is_origin`).
-pub(in crate::checker) fn infer_bare_references(func: &mut FuncTy, decls: &[ParamDecl]) {
-    let mut origins = HashMap::new();
-    let mut mutabilities = mojito_types::param_expr::ParamBindings::new();
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
+pub(in crate::checker) fn infer_bare_references(
+    seam: &Seam<'_>,
+    func: &mut FuncTy,
+    decls: &[ParamDecl],
+) -> Result<(), String> {
+    let ctx = seam.ctx();
+    let mut own = ParameterEvaluator::new();
+    let mut declared = false;
     for decl in decls {
         let ParamDecl::Origin {
             origin, mutability, ..
@@ -437,53 +535,75 @@ pub(in crate::checker) fn infer_bare_references(func: &mut FuncTy, decls: &[Para
         if mojito_ast::ast::ref_binder_owner(decl.name()).is_none() {
             continue;
         }
-        origins.insert(
-            origin.0,
-            Origin::Implicit {
-                depth: 0,
-                index: func.implicit_origins,
-            },
-        );
+        declared = true;
+        own.set_origin_binding(origin.0, implicit_origin(ctx, func.implicit_origins));
         func.implicit_origins += 1;
         if let mojito_types::types::OriginMutability::Binder(binder) = mutability {
-            mutabilities.bind(binder.id.clone(), Mutability::unsolved().mut_argument());
+            let unsolved = OriginMutSlot::unsolved(ctx).argument(ctx);
+            own.set_decl_binding(&binder.id.owner, binder.id.slot as u64, unsolved);
         }
     }
-    if origins.is_empty() {
-        return;
+    if !declared {
+        return Ok(());
     }
-    let context = mojito_types::param_expr::ParamContext::shared();
-    rewrite_references(func, &|reference| RefTy {
-        origin: reference.origin.substitute_params(&origins),
-        mutability: reference
-            .mutability
-            .replaced(|argument| context.replace(argument, &mutabilities).ok()),
-        ..reference.clone()
-    });
+    rewrite_references(seam, func, &|reference| {
+        let origin = Replacing::new(ctx, &own)
+            .origin(reference.origin.origin)
+            .map_err(|error| error.to_string())?;
+        let mutability = match reference.origin.mutability(ctx) {
+            Some(OriginMutSlot::Expr(read)) => (own.rebound_param(ctx, read).ok())
+                .and_then(|read| OriginMutSlot::of_argument(ctx, read)),
+            _ => None,
+        };
+        Ok(match mutability {
+            Some(mutability) => RefType {
+                origin: TypedOrigin::new(ctx, origin, mutability),
+                ..reference
+            },
+            None => at_origin(reference, origin),
+        })
+    })
 }
 
 /// Replace each `ref` argument's `!lit.ref` type of `func`, and its `ref`
 /// result's.
-fn rewrite_references(func: &mut FuncTy, rewrite: &dyn Fn(&RefTy) -> RefTy) {
+fn rewrite_references(
+    seam: &Seam<'_>,
+    func: &mut FuncTy,
+    rewrite: &dyn Fn(RefType) -> Result<RefType, String>,
+) -> Result<(), String> {
+    let ctx = seam.ctx();
+    let rewritten = |held: &mojito_types::origin::RefTy| {
+        let RefType {
+            referent,
+            origin,
+            address_space,
+        } = rewrite(seam.held_ref(held)?)?;
+        let ty: TypeHandle = RefType::get(ctx, referent, origin, address_space).into();
+        seam.ty(AstType(ty))
+    };
     for at in 0..func.params.len() {
-        if let Some(ty) = func.ref_argument(at).map(rewrite) {
-            func.params[at] = Ty::lit_ref(ty);
+        let argument = func.ref_argument(at).map(rewritten).transpose()?;
+        if let Some(ty) = argument {
+            func.params[at] = ty;
         }
     }
-    if let Some(ty) = func.ref_result().map(rewrite) {
-        func.ret = Ty::lit_ref(ty);
+    let result: Option<Ty> = func.ref_result().map(rewritten).transpose()?;
+    if let Some(ty) = result {
+        func.ret = ty;
     }
+    Ok(())
 }
 
 /// The signature [`CallReferences`] reads.
 struct Signature<'s> {
     /// The receiver's `!lit.ref` type and convention, when it is taken by
     /// address.
-    receiver: Option<(&'s RefTy, Option<ArgConvention>)>,
+    receiver: Option<(RefType, Option<ArgConvention>)>,
     /// Each regular argument's `!lit.ref` type, `None` for one typed by its
     /// value, and its convention.
-    arguments: Vec<(Option<&'s RefTy>, Option<ArgConvention>)>,
-    result: Option<&'s RefTy>,
+    arguments: Vec<(Option<RefType>, Option<ArgConvention>)>,
+    result: Option<RefType>,
     names: &'s [String],
     decls: &'s [ParamDecl],
     implicit_origins: u32,
@@ -507,41 +627,61 @@ impl Signature<'_> {
 
 /// Whether an argument passed by `convention`, of type `reference` when it is
 /// a `ref` one, is reached mutably.
-fn writes(convention: Option<ArgConvention>, reference: Option<&RefTy>) -> bool {
+fn writes(ctx: &Context, convention: Option<ArgConvention>, reference: Option<&RefType>) -> bool {
     match convention {
         Some(ArgConvention::Mut) => true,
-        Some(ArgConvention::Ref) => {
-            reference.is_some_and(|reference| reference.mutability == Mutability::Mutable)
-        }
+        Some(ArgConvention::Ref) => reference.is_some_and(|reference| reference.is_mutable(ctx)),
         _ => false,
     }
 }
 
 /// Whether `origin` names an origin parameter, whose own `mut=` a reference
 /// over it reads.
-fn names_parameter(origin: &Origin) -> bool {
-    match origin {
-        Origin::Param(_) | Origin::Of(_) => true,
-        Origin::Projected(base, _) | Origin::MutCast(base, _) => names_parameter(base),
-        Origin::Union(members) => members.iter().any(names_parameter),
+fn names_parameter(ctx: &Context, origin: OriginKey) -> bool {
+    match root_and_path(ctx, origin).0.get(ctx) {
+        OriginPayload::Binder(_) | OriginPayload::OriginOf(_) => true,
+        OriginPayload::MutCast { operand, .. } => names_parameter(ctx, *operand),
+        OriginPayload::Union(members) => {
+            (members.iter()).any(|member| names_parameter(ctx, *member))
+        }
         _ => false,
     }
 }
 
 /// Whether `origin` is `allowed` or a field of it, each member of a union
 /// one of the allowed ones.
-fn holds_field(origin: &Origin, allowed: &Origin) -> bool {
-    if origin == allowed {
-        return *origin != Origin::Unbound;
+fn holds_field(ctx: &Context, origin: OriginKey, allowed: OriginKey) -> bool {
+    if order::same_origin(ctx, origin, allowed) {
+        return !matches!(origin.get(ctx), OriginPayload::Unbound);
     }
-    match (origin, allowed) {
-        (Origin::Union(members), _) => members.iter().all(|member| holds_field(member, allowed)),
-        (_, Origin::Union(allowed)) => allowed.iter().any(|allowed| holds_field(origin, allowed)),
-        (Origin::Projected(base, path), _) => {
-            path.iter()
-                .all(|segment| matches!(segment, OriginSeg::Field(_)))
-                && holds_field(base, allowed)
+    match (origin.get(ctx), allowed.get(ctx)) {
+        (OriginPayload::Union(members), _) => {
+            return (members.iter()).all(|member| holds_field(ctx, *member, allowed));
         }
-        _ => false,
+        (_, OriginPayload::Union(allowed)) => {
+            return (allowed.iter()).any(|allowed| holds_field(ctx, origin, *allowed));
+        }
+        _ => {}
+    }
+    let (root, path) = root_and_path(ctx, origin);
+    !path.is_empty()
+        && place_owner(ctx, root).is_none()
+        && (path.iter()).all(|segment| matches!(segment, PayloadSeg::Field(_)))
+        && holds_field(ctx, root, allowed)
+}
+
+/// The implicit origin `*[0,index]` of a signature.
+fn implicit_origin(ctx: &Context, index: u32) -> OriginKey {
+    Uniqued::new(ctx, OriginPayload::Implicit { depth: 0, index })
+}
+
+/// `reference` at `origin`, as mutable as it is.
+const fn at_origin(reference: RefType, origin: OriginKey) -> RefType {
+    RefType {
+        origin: TypedOrigin {
+            origin,
+            ty: reference.origin.ty,
+        },
+        ..reference
     }
 }

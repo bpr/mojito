@@ -5,6 +5,7 @@
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
+use mojito_dialect::lit::origin::replace_origins;
 
 impl Checker<'_> {
     /// Rebase a symbolic `origin_of(self)` pointer origin in a method result
@@ -152,33 +153,19 @@ impl Checker<'_> {
     /// ([`Self::origin_of_reference`]), as a call binding a callee's
     /// `origin_of(x)` to such an argument leaves it.
     pub(in crate::checker) fn settle_implicit_origin_of(&self, ty: AstType) -> AstType {
-        use mojito_types::origin::Origin;
-        fn settle(
-            origin: &Origin,
-            implicit: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-        ) -> Option<Origin> {
-            if !origin.mentions_origin_of() {
-                return None;
-            }
-            Some(match origin {
-                Origin::Of(id) if implicit(*id) => Origin::Param(*id),
-                Origin::Union(members) => Origin::union(
-                    members
-                        .iter()
-                        .map(|member| settle(member, implicit).unwrap_or_else(|| member.clone())),
-                ),
-                Origin::MutCast(inner, mutability) => Origin::mut_cast(
-                    settle(inner, implicit).unwrap_or_else(|| (**inner).clone()),
-                    mutability.clone(),
-                ),
-                other => other.clone(),
-            })
-        }
         if self.enclosing_param_decls.is_empty() {
             return ty;
         }
-        crate::checker::origins::map_member_origins(&self.seam, ty, &|origin| {
-            settle(origin, &|id| self.is_implicit_ref_binder(id))
+        crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
+            let settled = replace_origins(self.ctx, origin, &|part| match part.get(self.ctx) {
+                OriginPayload::OriginOf(id)
+                    if self.is_implicit_ref_binder(mojito_types::origin::OriginParamId(*id)) =>
+                {
+                    Some(Uniqued::new(self.ctx, OriginPayload::Binder(*id)))
+                }
+                _ => None,
+            });
+            Some(settled)
         })
     }
 
@@ -230,7 +217,13 @@ impl Checker<'_> {
                 if !matches!(origin.uncast().projection_base(), Origin::SelfParam) {
                     continue;
                 }
-                let bound = crate::checker::origins::rebase_self_origin(origin, receiver);
+                let bound =
+                    super::super::generics::rewritten_origin(&self.seam, origin, |origin| {
+                        let receiver = self.seam.origin_key(receiver)?;
+                        Ok(crate::checker::origins::rebase_self_origin(
+                            self.ctx, origin, receiver,
+                        ))
+                    });
                 if let Some(binder) =
                     ParamDecl::governing_mutability_binder(info.params.decls(), *id)
                     && let Some(slot) = info
@@ -252,10 +245,11 @@ impl Checker<'_> {
         if rebase_origins {
             rewritten(&self.seam, &rebased, |rebased| {
                 let bound = crate::checker::origins::bind_self_origin_arguments(
-                    &self.seam,
+                    self.ctx,
                     rebased,
-                    receiver,
-                    &self.origin_of_reference(receiver.clone()),
+                    self.seam.origin_key(receiver)?,
+                    self.seam
+                        .origin_key(&self.origin_of_reference(receiver.clone()))?,
                 );
                 Ok(self.settle_member_mutabilities(bound))
             })

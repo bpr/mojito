@@ -271,7 +271,7 @@ impl Checker<'_> {
             ),
         )?);
         if reference_result.is_none() && captures.is_empty() {
-            self.record_view_result(site, resolved, return_type);
+            self.record_view_result(site, resolved, return_type)?;
         }
         let return_type = self.bind_call_result_origins(span, self.held_type(return_type)?);
         if reference_result.is_none() {
@@ -403,12 +403,16 @@ impl Checker<'_> {
     /// only the origins the receiver's value names: it carries that value's
     /// loans and lends no receiver place
     /// ([`mojito_checked::checked::CheckedCallee::receiver_value_result`]).
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses of an actual's origin.
     fn record_view_result(
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
         return_type: AstType,
-    ) {
+    ) -> Result<(), TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -431,11 +435,11 @@ impl Checker<'_> {
                 })
             };
         if !lends_receiver {
-            return;
+            return Ok(());
         }
         if return_type.is_equal_canon(self.ctx, obj_ty) {
             self.record_at(span.clone()).receiver_value_result = true;
-            return;
+            return Ok(());
         }
         self.record_at(span.clone())
             .view_result
@@ -468,7 +472,7 @@ impl Checker<'_> {
             args,
             kwargs,
             Some(object),
-        );
+        )
     }
 
     /// The selected signature's arguments in slot order, then the variadic and

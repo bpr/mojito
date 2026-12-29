@@ -168,7 +168,7 @@ impl Checker<'_> {
                 return Ok(AccessPath::origin(Origin::Param(id)));
             }
             if let Some((origin, _)) = OriginDecls::value(self, expr) {
-                return Ok(AccessPath::origin(origin));
+                return self.held_origin(origin).map(AccessPath::origin);
             }
             return if qualified {
                 Ok(AccessPath::default())
@@ -377,39 +377,55 @@ impl Checker<'_> {
 }
 
 /// `contract` with the callee's origin binders bound as `bound` binds them.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 pub(in crate::checker) fn bind_access_contract(
+    seam: &Seam<'_>,
     contract: &AccessContract,
-    bound: &dyn Fn(OriginParamId) -> Option<Origin>,
-) -> AccessContract {
-    fn bind(origin: &SigOrigin, bound: &dyn Fn(OriginParamId) -> Option<Origin>) -> SigOrigin {
-        match origin {
+    bound: &dyn Fn(OriginParamId) -> Option<OriginKey>,
+) -> Result<AccessContract, TypeError> {
+    fn bind(
+        seam: &Seam<'_>,
+        origin: &SigOrigin,
+        bound: &dyn Fn(OriginParamId) -> Option<OriginKey>,
+    ) -> Result<SigOrigin, String> {
+        Ok(match origin {
             SigOrigin::Bound(origin) => {
-                SigOrigin::Bound(substitute_origin_params(origin.clone(), &bound))
+                let origin = seam.origin_key(origin)?;
+                SigOrigin::Bound(seam.origin(substitute_origin_params(
+                    seam.ctx(),
+                    origin,
+                    bound,
+                ))?)
             }
             SigOrigin::Projected(base, path) => {
-                SigOrigin::Projected(Box::new(bind(base, bound)), path.clone())
+                SigOrigin::Projected(Box::new(bind(seam, base, bound)?), path.clone())
             }
             other => other.clone(),
-        }
+        })
     }
-    AccessContract {
-        nested: contract.nested,
-        sets: contract
-            .sets
-            .iter()
-            .map(|set| OriginAccessSet {
-                root: bind(&set.root, bound),
-                accesses: set
-                    .accesses
-                    .iter()
-                    .map(|access| OriginAccess {
-                        origin: bind(&access.origin, bound),
+    let sets = (contract.sets.iter())
+        .map(|set| {
+            let accesses = (set.accesses.iter())
+                .map(|access| {
+                    Ok(OriginAccess {
+                        origin: bind(seam, &access.origin, bound)?,
                         mutable: access.mutable,
                     })
-                    .collect(),
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(OriginAccessSet {
+                root: bind(seam, &set.root, bound)?,
+                accesses,
             })
-            .collect(),
-    }
+        })
+        .collect::<Result<_, String>>();
+    Ok(AccessContract {
+        nested: contract.nested,
+        sets: held(sets)?,
+    })
 }
 
 /// An [`OriginAccessSet`] at one call.
@@ -584,11 +600,14 @@ impl<'a> AccessSignature<'a> {
         let Origin::Param(id) = origin else {
             return origin.static_mutability();
         };
-        let (decl, _) = self.decls.iter().find_map(|decl| match decl {
-            ParamDecl::Origin { origin, .. } if origin == id => Some((decl, origin)),
+        self.decls.iter().find_map(|decl| match decl {
+            ParamDecl::Origin {
+                origin,
+                mutability: OriginMutability::Fixed(mutable),
+                ..
+            } if origin == id => Some(*mutable),
             _ => None,
-        })?;
-        origin_decl_mutability(decl, self.decls).known()
+        })
     }
 }
 

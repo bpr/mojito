@@ -4,27 +4,34 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::ast_type::{AstType, Seam};
-use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::boolean::read_binder;
+use mojito_dialect::kgen::param::boolean::{read_binder, truth};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, is_symbolic_cast};
-use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginParamId, OwnerId, PayloadSeg, TypedOrigin, is_specialized_within,
+    is_symbolic_cast, is_untracked, mut_cast, origin_of, overlaps, place_owner, place_parts,
+    places, pointer_parts, projected_binder, reference_mutability, replace_origins, reprojected,
+    same_step, static_at, static_mutability, step, symbolic_cast, try_replace_origins, uncast,
+    union, untracked, without_subtree,
+};
+use mojito_dialect::lit::types::{OriginMutSlot, RefPackType, RefType, StructType};
 use mojito_dialect::types::PayloadTyArg;
+use mojito_types::origin::SigOrigin;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
 /// The mutability a parametric (`Origin[mut=mut]`) origin binder takes when
 /// bound to an origin ([`OriginBindings::inferred`]): one the origin's
 /// context decides, a binder of the scope it names included
 /// ([`crate::checker::Checker::rooted_binder_mutability`]); `None` leaves
 /// its `mut` to what the bound origin alone decides.
+///
+/// It refuses what [`Seam`] refuses.
 pub(in crate::checker) type BinderMutability<'a> =
-    &'a dyn Fn(
-        mojito_types::origin::OriginParamId,
-        &mojito_types::origin::Origin,
-    ) -> Option<mojito_types::origin::Mutability>;
+    &'a dyn Fn(OriginParamId, OriginKey) -> Result<Option<OriginMutSlot>, String>;
 
 /// What one origin substitution ([`replace_struct_origins`]) binds:
 /// each origin binder's origin, and the `mut` its implicit value binder
@@ -33,18 +40,17 @@ pub(in crate::checker) type BinderMutability<'a> =
 /// infers `m` with the origin and substitutes both at once.
 #[derive(Clone, Debug, Default)]
 pub(in crate::checker) struct OriginBindings {
-    pub(in crate::checker) origins:
-        HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-    pub(in crate::checker) mutabilities: HashMap<mojito_types::origin::OriginParamId, ParamExpr>,
+    pub(in crate::checker) origins: HashMap<OriginParamId, OriginKey>,
+    pub(in crate::checker) mutabilities: HashMap<OriginParamId, ParamKey>,
     /// The `mut=` binder of the bound list that governs each origin binder
     /// (`m` in `o: Origin[mut=m]`), whose read in a type binds with its
     /// origin ([`Self::govern`]).
-    governing: HashMap<mojito_types::param_expr::ParamId, mojito_types::origin::OriginParamId>,
+    governing: HashMap<ParamId, OriginParamId>,
     /// The closed `mut` an argument's application bound to each `mut=`
     /// binder its parameter's slot reads (`Span[m, T, o]` against
     /// `Span[True, Int, origin_of(xs)]` binds `m` to `True`), by binder,
     /// until [`Self::govern`] learns which origin each governs.
-    pub(in crate::checker) read_mutabilities: HashMap<mojito_types::param_expr::ParamId, ParamExpr>,
+    pub(in crate::checker) read_mutabilities: HashMap<ParamId, ParamKey>,
     /// Whether [`Self::govern`] learned the bound list, so `governing`
     /// names every `mut=` binder the list declares.
     listed: bool,
@@ -53,15 +59,13 @@ pub(in crate::checker) struct OriginBindings {
     /// read argument's place, an immutable binder. Such an origin binds a
     /// `mut=False` binder as itself, with no `ImmOrigin` conversion
     /// ([`Self::bind_member_origin`]).
-    immutable: std::collections::HashSet<mojito_types::origin::OriginParamId>,
+    immutable: std::collections::HashSet<OriginParamId>,
 }
 
 impl OriginBindings {
     /// `origins` with no binder's `mut` decided: an application whose
     /// `mut` reads a bound binder keeps that binder.
-    pub(in crate::checker) fn of_origins(
-        origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-    ) -> Self {
+    pub(in crate::checker) fn of_origins(origins: HashMap<OriginParamId, OriginKey>) -> Self {
         Self {
             origins,
             mutabilities: HashMap::new(),
@@ -97,35 +101,45 @@ impl OriginBindings {
 
     /// `origins`, each binder's `mut` inferred from the origin it binds
     /// ([`inferred_mut_argument`]).
+    ///
+    /// # Errors
+    ///
+    /// What `binder_mutability` refuses.
     pub(in crate::checker) fn inferred(
-        origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+        ctx: &Context,
+        origins: HashMap<OriginParamId, OriginKey>,
         binder_mutability: BinderMutability<'_>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut bindings = Self::of_origins(origins);
-        bindings.infer_mutabilities(binder_mutability);
-        bindings
+        bindings.infer_mutabilities(ctx, binder_mutability)?;
+        Ok(bindings)
     }
 
     /// Decide the `mut` of every bound binder that has none yet
     /// ([`inferred_mut_argument`]), and learn which bound origins are
     /// already immutable ([`Self::immutable`]) whatever `mut` their binder
     /// takes.
+    ///
+    /// # Errors
+    ///
+    /// What `binder_mutability` refuses.
     pub(in crate::checker) fn infer_mutabilities(
         &mut self,
+        ctx: &Context,
         binder_mutability: BinderMutability<'_>,
-    ) {
+    ) -> Result<(), String> {
         for (id, origin) in &self.origins {
-            if bound_origin_mutability(*id, origin, binder_mutability)
-                == Some(mojito_types::origin::Mutability::Immutable)
-            {
+            let bound = bound_origin_mutability(ctx, *id, *origin, binder_mutability)?;
+            if bound == Some(OriginMutSlot::Known(false)) {
                 self.immutable.insert(*id);
             }
             if !self.mutabilities.contains_key(id)
-                && let Some(value) = inferred_mut_argument(*id, origin, binder_mutability)
+                && let Some(value) = inferred_mut_argument(ctx, *origin, bound)
             {
                 self.mutabilities.insert(*id, value);
             }
         }
+        Ok(())
     }
 
     /// Whether nothing is bound.
@@ -137,16 +151,14 @@ impl OriginBindings {
     /// `None` when undecided or a symbolic cast's expression.
     pub(in crate::checker) fn mutability(
         &self,
-        id: mojito_types::origin::OriginParamId,
-    ) -> Option<mojito_types::origin::Mutability> {
-        if self
-            .origins
-            .get(&id)
-            .is_some_and(|origin| origin.symbolic_cast_mutability().is_some())
-        {
+        ctx: &Context,
+        id: OriginParamId,
+    ) -> Option<OriginMutSlot> {
+        let cast = |origin: &OriginKey| is_symbolic_cast(ctx, *origin);
+        if self.origins.get(&id).is_some_and(cast) {
             return None;
         }
-        mojito_types::origin::Mutability::of_mut_argument(self.mutabilities.get(&id)?)
+        reference_mutability(ctx, *self.mutabilities.get(&id)?)
     }
 
     /// The origin binder of the bound list whose `mut` the `mut=` binder
@@ -157,24 +169,26 @@ impl OriginBindings {
     /// `Self.mut`) is no bound binder's.
     fn governed(
         &self,
-        binder: &mojito_types::param_expr::ParamRef,
-        root: Option<mojito_types::origin::OriginParamId>,
-    ) -> Option<mojito_types::origin::OriginParamId> {
-        self.governing
-            .get(&binder.id)
+        binder: &PayloadBinder,
+        root: Option<OriginParamId>,
+    ) -> Option<OriginParamId> {
+        usize::try_from(binder.slot)
+            .ok()
+            .and_then(|slot| self.governing.get(&ParamId::new(&binder.owner, slot)))
             .copied()
             .or_else(|| root.filter(|id| !self.listed && self.origins.contains_key(id)))
     }
 
-    /// `origin` with each bound binder but those `held` substituted.
+    /// `origin` with each bound binder but the one `held` substituted.
     fn bind_origin(
         &self,
-        origin: &mojito_types::origin::Origin,
-        held: &[mojito_types::origin::OriginParamId],
-    ) -> mojito_types::origin::Origin {
-        substitute_origin_params(origin.clone(), &|id| {
-            (!held.contains(&id))
-                .then(|| self.origins.get(&id).cloned())
+        ctx: &Context,
+        origin: OriginKey,
+        held: Option<OriginParamId>,
+    ) -> OriginKey {
+        substitute_origin_params(ctx, origin, &|id| {
+            (held != Some(id))
+                .then(|| self.origins.get(&id).copied())
                 .flatten()
         })
     }
@@ -188,28 +202,27 @@ impl OriginBindings {
     /// argument's place) is that type already and binds as itself. The
     /// member's own `mut=` argument beside it ([`Self::bound_mut`])
     /// is its own.
-    fn bind_member_origin(
-        &self,
-        origin: &mojito_types::origin::Origin,
-    ) -> mojito_types::origin::Origin {
-        use mojito_types::origin::Origin;
-        match origin {
-            Origin::Param(id) | Origin::Of(id)
-                if self.mutabilities.get(id).and_then(ParamExpr::as_bool) == Some(false)
-                    && !self.immutable.contains(id) =>
-            {
-                self.origins.get(id).map_or_else(
-                    || origin.clone(),
-                    |bound| {
-                        Origin::immutable(match origin {
-                            Origin::Of(_) => Origin::origin_of(bound.clone()),
-                            _ => bound.clone(),
-                        })
-                    },
-                )
-            }
-            _ => self.bind_origin(origin, &[]),
+    fn bind_member_origin(&self, ctx: &Context, origin: OriginKey) -> OriginKey {
+        let (id, place) = match origin.get(ctx) {
+            OriginPayload::Binder(id) => (OriginParamId(*id), false),
+            OriginPayload::OriginOf(id) => (OriginParamId(*id), true),
+            _ => return self.bind_origin(ctx, origin, None),
+        };
+        let fixed = self
+            .mutabilities
+            .get(&id)
+            .and_then(|value| truth(ctx, *value));
+        if fixed != Some(false) || self.immutable.contains(&id) {
+            return self.bind_origin(ctx, origin, None);
         }
+        self.origins.get(&id).map_or(origin, |bound| {
+            let bound = if place {
+                origin_of(ctx, *bound)
+            } else {
+                *bound
+            };
+            mut_cast(ctx, bound, OriginMutSlot::Known(false))
+        })
     }
 
     /// What this binds the `mut` that the `mut` argument `value` reads to:
@@ -217,13 +230,12 @@ impl OriginBindings {
     /// ([`Self::governed`]), a pointer's rooted in `root`.
     fn bound_mut(
         &self,
-        value: &ParamExpr,
-        root: Option<mojito_types::origin::OriginParamId>,
-    ) -> Option<&ParamExpr> {
-        value
-            .as_decl_ref()
-            .and_then(|reference| self.governed(reference, root))
-            .and_then(|id| self.mutabilities.get(&id))
+        ctx: &Context,
+        value: ParamKey,
+        root: Option<OriginParamId>,
+    ) -> Option<ParamKey> {
+        let governed = self.governed(read_binder(ctx, value)?, root)?;
+        self.mutabilities.get(&governed).copied()
     }
 
     /// The binder whose `mut` a pointer's `mut` argument `value` reads, its
@@ -232,12 +244,11 @@ impl OriginBindings {
     /// with the callee's own `mut`.
     fn undecided_mut_binder(
         &self,
-        value: &ParamExpr,
-        root: Option<mojito_types::origin::OriginParamId>,
-    ) -> Option<mojito_types::origin::OriginParamId> {
-        value
-            .as_decl_ref()
-            .and_then(|binder| self.governed(binder, root))
+        ctx: &Context,
+        value: ParamKey,
+        root: Option<OriginParamId>,
+    ) -> Option<OriginParamId> {
+        self.governed(read_binder(ctx, value)?, root)
             .filter(|id| self.origins.contains_key(id) && !self.mutabilities.contains_key(id))
     }
 
@@ -247,30 +258,25 @@ impl OriginBindings {
     /// binder governs ([`Self::govern`]), else of the bound binder the
     /// reference is rooted in, as `Pointer[m, T, o]` over `o:
     /// Origin[mut=m]` spells it.
-    fn bind_reference(
-        &self,
-        origin: &mojito_types::origin::Origin,
-        mutability: &mojito_types::origin::Mutability,
-    ) -> (
-        mojito_types::origin::Origin,
-        mojito_types::origin::Mutability,
-    ) {
-        use mojito_types::origin::Mutability;
-        let (held, bound_mutability) = match mutability {
-            Mutability::Param(binder) => match self.governed(binder, rooted_binder(origin)) {
-                Some(id) => match self.mutability(id) {
-                    Some(bound) => (Vec::new(), bound),
-                    None => (vec![id], mutability.clone()),
-                },
-                None => (Vec::new(), mutability.clone()),
-            },
-            fixed => (Vec::new(), fixed.clone()),
+    fn bind_reference(&self, ctx: &Context, reference: &TypedOrigin) -> TypedOrigin {
+        let Some(mutability) = reference.mutability(ctx) else {
+            return reference.clone();
         };
-        let bound = self.bind_origin(origin, &held);
-        if bound.holdable_by_pointer(&bound_mutability) {
-            (bound, bound_mutability)
+        let governed = match &mutability {
+            OriginMutSlot::Expr(read) => read_binder(ctx, *read)
+                .and_then(|binder| self.governed(binder, projected_binder(ctx, reference.origin))),
+            OriginMutSlot::Known(_) => None,
+        };
+        let (held, bound_mutability) = match governed.map(|id| (id, self.mutability(ctx, id))) {
+            Some((_, Some(bound))) => (None, bound),
+            Some((id, None)) => (Some(id), mutability),
+            None => (None, mutability),
+        };
+        let bound = self.bind_origin(ctx, reference.origin, held);
+        if pointer_parts(ctx, bound, bound_mutability.clone()).is_some() {
+            TypedOrigin::new(ctx, bound, bound_mutability)
         } else {
-            (origin.clone(), mutability.clone())
+            reference.clone()
         }
     }
 }
@@ -282,31 +288,29 @@ impl OriginBindings {
 /// binder. A field path over a binder (`origin_of(o_ref.field)`) stays the
 /// binder, which names no field below itself.
 pub(in crate::checker) fn project_origin(
-    origin: mojito_types::origin::Origin,
-    path: &[mojito_types::origin::OriginSeg],
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::{Origin, OriginSeg};
-    match origin {
-        Origin::Place(mut place) => {
-            place.path.extend_from_slice(path);
-            Origin::Place(place)
-        }
-        Origin::Union(members) => Origin::union(
-            members
-                .into_iter()
-                .map(|member| project_origin(member, path)),
-        ),
-        other
-            if path.iter().all(|segment| {
-                matches!(
-                    segment,
-                    OriginSeg::Interior(_) | OriginSeg::Element(_) | OriginSeg::Subtree
-                )
-            }) =>
-        {
-            other.reprojected(path)
-        }
-        other => other,
+    ctx: &Context,
+    origin: OriginKey,
+    path: &[PayloadSeg],
+) -> OriginKey {
+    if let OriginPayload::Union(members) = origin.get(ctx) {
+        let members = members
+            .iter()
+            .map(|member| project_origin(ctx, *member, path));
+        return union(ctx, members);
+    }
+    if place_owner(ctx, origin).is_some() {
+        return (path.iter().cloned()).fold(origin, |base, segment| step(ctx, base, segment));
+    }
+    let distinct = path.iter().all(|segment| {
+        matches!(
+            segment,
+            PayloadSeg::Interior(_) | PayloadSeg::Element(_) | PayloadSeg::Subtree
+        )
+    });
+    if distinct {
+        reprojected(ctx, origin, path)
+    } else {
+        origin
     }
 }
 
@@ -315,38 +319,29 @@ pub(in crate::checker) fn project_origin(
 /// symbolic. Shared by the iteration protocol and the delegated-call
 /// expression-origin resolution.
 pub(in crate::checker) fn instantiate_bound_origin(
-    origin: &mojito_types::origin::Origin,
-    tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::Origin;
-
-    match origin {
-        Origin::Param(parameter) => match tail.get(parameter) {
-            Some(bound) if !matches!(bound, Origin::Unbound) => bound.clone(),
-            _ => Origin::Param(*parameter),
-        },
-        Origin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| instantiate_bound_origin(member, tail)),
-        ),
-        Origin::Projected(base, path) => instantiate_bound_origin(base, tail).reprojected(path),
-        _ => origin.clone(),
-    }
+    ctx: &Context,
+    origin: OriginKey,
+    tail: &HashMap<OriginParamId, OriginKey>,
+) -> OriginKey {
+    replace_origins(ctx, origin, &|part| match part.get(ctx) {
+        OriginPayload::Binder(id) => bound_argument(ctx, tail, OriginParamId(*id)),
+        OriginPayload::MutCast { .. } => Some(part),
+        _ => None,
+    })
 }
 
 /// A delegated callee's receiver, as the clause that calls the callee names
 /// its parts ([`map_delegated_origin`]).
 pub(in crate::checker) struct DelegatedReceiver<'r> {
     /// The origin of the receiver path.
-    pub origin: &'r mojito_types::origin::Origin,
+    pub origin: OriginKey,
     /// The receiver type's own origin arguments, by the callee's binder.
-    pub arguments: &'r HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    pub arguments: &'r HashMap<OriginParamId, OriginKey>,
     /// The enclosing binder each of the callee's is, along the receiver path
     /// ([`Checker::delegated_receiver_binder_map`]).
     pub correspondences: &'r [(u32, u32)],
     /// What a binder neither of those names is, when it can be only one.
-    pub fallback: Option<&'r mojito_types::origin::Origin>,
+    pub fallback: Option<OriginKey>,
 }
 
 /// `origin`, a delegated callee's `ref` result's as its body names it, in the
@@ -355,58 +350,46 @@ pub(in crate::checker) struct DelegatedReceiver<'r> {
 /// binds it to. One nothing binds is an error, not a silent fallback: a wrong
 /// origin would let a returned reference escape checking.
 pub(in crate::checker) fn map_delegated_origin(
-    origin: &mojito_types::origin::Origin,
+    ctx: &Context,
+    origin: OriginKey,
     receiver: &DelegatedReceiver<'_>,
-) -> Result<mojito_types::origin::Origin, TypeError> {
-    use mojito_types::origin::{Origin, OriginParamId};
-    match origin {
-        Origin::SelfParam => Ok(receiver.origin.clone()),
-        Origin::Param(id) => (receiver.arguments.get(id))
-            .filter(|bound| !matches!(bound, Origin::Unbound))
-            .cloned()
+) -> Result<OriginKey, TypeError> {
+    let named = |id: u32| {
+        bound_argument(ctx, receiver.arguments, OriginParamId(id))
             .or_else(|| {
                 (receiver.correspondences.iter())
-                    .find(|(callee, _)| *callee == id.0)
-                    .map(|(_, enclosing)| Origin::Param(OriginParamId(*enclosing)))
+                    .find(|(callee, _)| *callee == id)
+                    .map(|(_, enclosing)| Uniqued::new(ctx, OriginPayload::Binder(*enclosing)))
             })
-            .or_else(|| receiver.fallback.cloned())
+            .or(receiver.fallback)
             .ok_or_else(|| {
-                TypeError::Unsupported(
-                    "the delegated callee's origin parameter is not bound by the receiver's type \
-                     arguments"
-                        .to_string(),
-                )
-            }),
-        Origin::Union(members) => Ok(Origin::union(
-            members
-                .iter()
-                .map(|member| map_delegated_origin(member, receiver))
-                .collect::<Result<Vec<_>, _>>()?,
-        )),
-        Origin::Projected(base, path) => {
-            map_delegated_origin(base, receiver).map(|base| base.reprojected(path))
-        }
-        Origin::MutCast(base, mutability) => map_delegated_origin(base, receiver)
-            .map(|base| Origin::mut_cast(base, mutability.clone())),
-        Origin::Implicit { .. } | Origin::Unbound => Err(TypeError::Unsupported(
+                "the delegated callee's origin parameter is not bound by the receiver's type \
+                 arguments"
+                    .to_string()
+            })
+    };
+    try_replace_origins(ctx, origin, &|part| match part.get(ctx) {
+        OriginPayload::SelfRef => Ok(Some(receiver.origin)),
+        OriginPayload::Binder(id) => named(*id).map(Some),
+        OriginPayload::Implicit { .. } | OriginPayload::Unbound => Err(
             "the delegated callee's ref-return origin must be declared in terms of its receiver \
              or struct origin parameters"
                 .to_string(),
-        )),
-        other => Ok(other.clone()),
-    }
+        ),
+        _ => Ok(None),
+    })
+    .map_err(TypeError::Unsupported)
 }
 
 /// `signature` with each contract over an origin binder `tails` binds
 /// naming the bound origin instead (`g[origin_of(xs)]` over
 /// `-> ref [o] Int`).
 pub(in crate::checker) fn bind_sig_origin(
-    signature: &mojito_types::origin::SigOrigin,
-    tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-) -> mojito_types::origin::SigOrigin {
-    use mojito_types::origin::{Origin, SigOrigin};
+    signature: &SigOrigin,
+    tails: &HashMap<OriginParamId, mojito_types::origin::Origin>,
+) -> SigOrigin {
     match signature {
-        SigOrigin::Bound(Origin::Param(id)) => tails.get(id).map_or_else(
+        SigOrigin::Bound(mojito_types::origin::Origin::Param(id)) => tails.get(id).map_or_else(
             || signature.clone(),
             |origin| SigOrigin::Bound(origin.clone()),
         ),
@@ -426,13 +409,13 @@ pub(in crate::checker) fn bind_sig_origin(
 /// name.value>` and `index` in `#lit.origin.element<o, index>`. An operand
 /// bound to a value of another type keeps its parameter.
 pub(in crate::checker) fn bind_origin_operands(
-    origin: &mojito_types::origin::Origin,
+    seam: &Seam<'_>,
+    origin: OriginKey,
     bound: &mojito_types::param_expr::ParamBindings,
-) -> mojito_types::origin::Origin {
-    let context = mojito_types::param_expr::ParamContext::shared();
-    origin
-        .try_map_symbolic_exprs(&mut |operand| context.replace(operand, bound))
-        .unwrap_or_else(|_| origin.clone())
+) -> OriginKey {
+    Replacing::new(seam.ctx(), &BoundOperands { seam, bound })
+        .origin(origin)
+        .unwrap_or(origin)
 }
 
 /// Whether any place constituent of `origin` roots at `owner`. Used to detect
@@ -440,27 +423,22 @@ pub(in crate::checker) fn bind_origin_operands(
 /// (no construction-time binding was recorded) rather than naming the borrowed
 /// source — such a resolution is still symbolic for write-legality judgments.
 pub(in crate::checker) fn origin_rooted_at(
-    origin: &mojito_types::origin::Origin,
-    owner: mojito_types::origin::OwnerId,
+    ctx: &Context,
+    origin: OriginKey,
+    owner: OwnerId,
 ) -> bool {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Place(place) => place.root == owner,
-        Origin::Union(members) => members.iter().any(|member| origin_rooted_at(member, owner)),
-        Origin::MutCast(inner, _) => origin_rooted_at(inner, owner),
-        _ => false,
-    }
+    places(ctx, origin)
+        .iter()
+        .any(|place| place_owner(ctx, *place) == Some(owner))
 }
 
 /// Whether a struct field's declared type borrows the origin parameter `id`: a
 /// `ref[o]` field, or a `Pointer[..., o]` or reference pack over it.
 pub(in crate::checker) fn field_carries_origin_param(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
-    id: mojito_types::origin::OriginParamId,
+    id: OriginParamId,
 ) -> bool {
-    use mojito_types::origin::Origin;
-    let ctx = seam.ctx();
     let reference = ty.dyn_cast::<RefType>(ctx).map(|held| held.origin.clone());
     let is_reference = reference.is_some();
     let held = reference
@@ -469,20 +447,22 @@ pub(in crate::checker) fn field_carries_origin_param(
                 .map(|held| held.origin.clone())
         })
         .or_else(|| ty.pointer_lit_ref(ctx).map(|held| held.origin));
-    let Some(Ok((origin, mutability))) = held.map(|held| seam.reference(&held)) else {
+    let Some((origin, mutability)) =
+        held.and_then(|held| Some((held.origin, held.mutability(ctx)?)))
+    else {
         return false;
     };
-    let is_binder = |origin: &Origin| matches!(origin, Origin::Param(named) if *named == id);
     // An origin rooted in the binder through a mutability cast and an interior
     // or subtree projection carries it where a pointer could hold it.
-    (is_reference && is_binder(&origin))
-        || (origin.holdable_by_pointer(&mutability) && is_binder(origin.uncast().projection_base()))
+    (is_reference && matches!(origin.get(ctx), OriginPayload::Binder(named) if *named == id.0))
+        || (projected_binder(ctx, uncast(ctx, origin)) == Some(id)
+            && pointer_parts(ctx, origin, mutability).is_some())
 }
 
 /// Substitute what `bindings` binds into `ty`, simultaneously, recursing
 /// through struct arguments, tuples, and reference referents: every struct
 /// origin argument naming a bound binder, a projection re-applied below
-/// the bound origin ([`Origin::reprojected`]), and every `mut` argument
+/// the bound origin ([`reprojected`]), and every `mut` argument
 /// reading a bound binder's `mut`. A `Pointer` is one more struct
 /// application, so a pointer over a binder bound
 /// to a symbolic cast becomes the nominal symbolic-cast pointer. An
@@ -490,40 +470,36 @@ pub(in crate::checker) fn field_carries_origin_param(
 /// when the bound ones are no pointer's (an unbound slot, a `mut` its
 /// origin contradicts), and a reference or reference pack its own,
 /// alike. It is `ty` itself where a part of it takes no such origin.
-///
-/// [`Origin::reprojected`]: mojito_types::origin::Origin::reprojected
 pub(in crate::checker) fn replace_struct_origins(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
     bindings: &OriginBindings,
 ) -> AstType {
     if bindings.is_empty() {
         return ty;
     }
-    Replacing::new(seam.ctx(), &BoundOrigins { seam, bindings })
+    Replacing::new(ctx, &BoundOrigins(bindings))
         .ty(ty.0)
         .map_or(ty, AstType)
 }
 
 /// `ty` with each associated application's argument naming one of
 /// `implicit`, a callee's bare-`ref` binders (`x_is_origin`), read as
-/// [`Origin::Of`] of it: the callee's signature can name such a binder
-/// only as `origin_of(x)`, which a call binds to upstream's `origin_of`
-/// of the argument's origin ([`Origin::origin_of`]).
-///
-/// [`Origin::Of`]: mojito_types::origin::Origin::Of
-/// [`Origin::origin_of`]: mojito_types::origin::Origin::origin_of
+/// [`OriginPayload::OriginOf`] of it: the callee's signature can name such a
+/// binder only as `origin_of(x)`, which a call binds to upstream's `origin_of`
+/// of the argument's origin ([`origin_of`]).
 pub(in crate::checker) fn mark_implicit_origin_of(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
-    implicit: &[mojito_types::origin::OriginParamId],
+    implicit: &[OriginParamId],
 ) -> AstType {
-    use mojito_types::origin::Origin;
     if implicit.is_empty() {
         return ty;
     }
-    map_member_origins(seam, ty, &|origin| match origin {
-        Origin::Param(id) if implicit.contains(id) => Some(Origin::Of(*id)),
+    map_member_origins(ctx, ty, &|origin| match origin.get(ctx) {
+        OriginPayload::Binder(id) if implicit.contains(&OriginParamId(*id)) => {
+            Some(origin_of(ctx, origin))
+        }
         _ => None,
     })
 }
@@ -532,18 +508,16 @@ pub(in crate::checker) fn mark_implicit_origin_of(
 /// rewrites replaced, through struct and associated arguments and tuple
 /// elements: the arguments an abstract application compares exactly.
 pub(in crate::checker) fn map_member_origins(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
-    map: &dyn Fn(&mojito_types::origin::Origin) -> Option<mojito_types::origin::Origin>,
+    map: &dyn Fn(OriginKey) -> Option<OriginKey>,
 ) -> AstType {
-    replaced(seam.ctx(), ty, &MemberOrigins { seam, map })
+    replaced(ctx, ty, &MemberOrigins(map))
 }
 
 /// The bare-`ref` binders (`x_is_origin`) among `decls`
 /// ([`mojito_ast::ast::ref_binder_names`]).
-pub(in crate::checker) fn implicit_ref_origins(
-    decls: &[ParamDecl],
-) -> Vec<mojito_types::origin::OriginParamId> {
+pub(in crate::checker) fn implicit_ref_origins(decls: &[ParamDecl]) -> Vec<OriginParamId> {
     decls
         .iter()
         .filter_map(|decl| match decl {
@@ -566,147 +540,121 @@ pub(in crate::checker) fn implicit_ref_origins(
 /// `origin_of(o)` through a `ref[o]` receiver), which only such an
 /// application keeps apart from `origin`.
 pub(in crate::checker) fn bind_self_origin_arguments(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
-    origin: &mojito_types::origin::Origin,
-    member: &mojito_types::origin::Origin,
+    origin: OriginKey,
+    member: OriginKey,
 ) -> AstType {
-    replaced(
-        seam.ctx(),
-        ty,
-        &SelfOrigins {
-            seam,
-            origin,
-            member,
-        },
-    )
+    replaced(ctx, ty, &SelfOrigins { origin, member })
 }
 
-/// Replace each `Origin::Param(id)` for which `concrete` yields a binding with that
-/// concrete origin, recursing through unions and leaving every other origin as-is.
+/// `origin` with each origin binder `concrete` binds replaced by what it
+/// binds it to, `origin_of(o)` by the `origin_of` of that.
 pub(in crate::checker) fn substitute_origin_params(
-    origin: mojito_types::origin::Origin,
-    concrete: &impl Fn(mojito_types::origin::OriginParamId) -> Option<mojito_types::origin::Origin>,
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::Param(id) => concrete(id).unwrap_or(Origin::Param(id)),
-        Origin::Of(id) => concrete(id).map_or(Origin::Of(id), Origin::origin_of),
-        Origin::Union(members) => Origin::union(
-            members
-                .into_iter()
-                .map(|member| substitute_origin_params(member, concrete)),
-        ),
-        Origin::MutCast(inner, mutability) => {
-            Origin::mut_cast(substitute_origin_params(*inner, concrete), mutability)
-        }
-        Origin::Projected(base, path) => {
-            substitute_origin_params(*base, concrete).reprojected(&path)
-        }
-        other => other,
-    }
+    ctx: &Context,
+    origin: OriginKey,
+    concrete: &dyn Fn(OriginParamId) -> Option<OriginKey>,
+) -> OriginKey {
+    // The substitution refuses nothing `concrete` does not.
+    try_substitute_origin_params(ctx, origin, &|id| Ok(concrete(id))).unwrap_or(origin)
 }
 
+/// [`substitute_origin_params`] by a binding that may be refused.
+///
+/// # Errors
+///
+/// What `concrete` refuses.
+pub(in crate::checker) fn try_substitute_origin_params(
+    ctx: &Context,
+    origin: OriginKey,
+    concrete: &dyn Fn(OriginParamId) -> Result<Option<OriginKey>, String>,
+) -> Result<OriginKey, String> {
+    try_replace_origins(ctx, origin, &|part| match part.get(ctx) {
+        OriginPayload::Binder(id) => concrete(OriginParamId(*id)),
+        OriginPayload::OriginOf(id) => {
+            Ok(concrete(OriginParamId(*id))?.map(|bound| origin_of(ctx, bound)))
+        }
+        _ => Ok(None),
+    })
+}
+
+/// The origin `signature` names over `actual`, each argument's.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 pub(in crate::checker) fn substitute_sig_origin(
-    signature: &mojito_types::origin::SigOrigin,
-    actual: &[Option<mojito_types::origin::Origin>],
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::{Origin, SigOrigin};
-    match signature {
-        SigOrigin::Self_ | SigOrigin::Carried(_) => Origin::Union(vec![]),
-        SigOrigin::Bound(origin) => origin.clone(),
-        SigOrigin::Param(index) => actual
-            .get(*index)
-            .and_then(Clone::clone)
-            .unwrap_or(Origin::Union(vec![])),
-        SigOrigin::Static => Origin::Static,
-        SigOrigin::Untracked { mutable } | SigOrigin::UnsafeAny { mutable } => {
-            Origin::Untracked { mutable: *mutable }
-        }
-        SigOrigin::Projected(base, path) => {
-            project_origin(substitute_sig_origin(base, actual), path)
-        }
-        SigOrigin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| substitute_sig_origin(member, actual)),
-        ),
-        SigOrigin::Infer => Origin::union(actual.iter().filter_map(Clone::clone)),
-    }
+    seam: &Seam<'_>,
+    signature: &SigOrigin,
+    actual: &[Option<OriginKey>],
+) -> Result<OriginKey, String> {
+    substitute_sig_origin_with_self(seam, signature, actual, None)
 }
 
+/// [`substitute_sig_origin`] at a receiver whose own origin is `self_origin`.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 pub(in crate::checker) fn substitute_sig_origin_with_self(
-    signature: &mojito_types::origin::SigOrigin,
-    actual: &[Option<mojito_types::origin::Origin>],
-    self_origin: Option<mojito_types::origin::Origin>,
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::{Origin, SigOrigin};
-    match signature {
-        SigOrigin::Self_ => self_origin.unwrap_or_else(|| Origin::Union(vec![])),
-        SigOrigin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| substitute_sig_origin_with_self(member, actual, self_origin.clone())),
-        ),
+    seam: &Seam<'_>,
+    signature: &SigOrigin,
+    actual: &[Option<OriginKey>],
+    self_origin: Option<OriginKey>,
+) -> Result<OriginKey, String> {
+    let ctx = seam.ctx();
+    let none = || union(ctx, []);
+    Ok(match signature {
+        SigOrigin::Self_ => self_origin.unwrap_or_else(none),
+        SigOrigin::Carried(_) => none(),
+        SigOrigin::Bound(origin) => seam.origin_key(origin)?,
+        SigOrigin::Param(index) => actual.get(*index).copied().flatten().unwrap_or_else(none),
+        SigOrigin::Static => static_at(ctx, false).origin,
+        SigOrigin::Untracked { mutable } | SigOrigin::UnsafeAny { mutable } => {
+            untracked(ctx, *mutable)
+        }
         SigOrigin::Projected(base, path) => project_origin(
-            substitute_sig_origin_with_self(base, actual, self_origin),
-            path,
+            ctx,
+            substitute_sig_origin_with_self(seam, base, actual, self_origin)?,
+            &seam.path_steps(path)?,
         ),
-        _ => substitute_sig_origin(signature, actual),
-    }
-}
-
-/// Whether `origin` ends in a `._subtree` projection, below which nothing
-/// projects.
-pub(in crate::checker) fn ends_in_subtree(origin: &mojito_types::origin::Origin) -> bool {
-    use mojito_types::origin::{Origin, OriginSeg};
-    match origin {
-        Origin::Place(place) => matches!(place.path.last(), Some(OriginSeg::Subtree)),
-        Origin::Projected(_, path) => matches!(path.last(), Some(OriginSeg::Subtree)),
-        Origin::MutCast(inner, _) => ends_in_subtree(inner),
-        _ => false,
-    }
+        SigOrigin::Union(members) => {
+            let members = (members.iter())
+                .map(|member| substitute_sig_origin_with_self(seam, member, actual, self_origin))
+                .collect::<Result<Vec<_>, _>>()?;
+            union(ctx, members)
+        }
+        SigOrigin::Infer => union(ctx, actual.iter().copied().flatten()),
+    })
 }
 
 /// `origin` with the receiver's symbolic origin (`origin_of(self)`) read as
 /// `receiver`, an interior or subtree projection re-applied below it.
 pub(in crate::checker) fn rebase_self_origin(
-    origin: &mojito_types::origin::Origin,
-    receiver: &mojito_types::origin::Origin,
-) -> mojito_types::origin::Origin {
-    use mojito_types::origin::Origin;
-    match origin {
-        Origin::SelfParam => receiver.clone(),
-        Origin::Projected(base, path) if **base == Origin::SelfParam => receiver
-            .project_path(path)
-            .unwrap_or_else(|| receiver.clone()),
-        Origin::MutCast(inner, mutability) => {
-            Origin::mut_cast(rebase_self_origin(inner, receiver), mutability.clone())
-        }
-        Origin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| rebase_self_origin(member, receiver)),
-        ),
-        other => other.clone(),
-    }
+    ctx: &Context,
+    origin: OriginKey,
+    receiver: OriginKey,
+) -> OriginKey {
+    replace_origins(ctx, origin, &|part| {
+        matches!(part.get(ctx), OriginPayload::SelfRef).then_some(receiver)
+    })
 }
 
+/// Whether every member of `actual` may designate storage a member of
+/// `allowed` does.
 pub(in crate::checker) fn origin_is_within(
-    actual: &mojito_types::origin::Origin,
-    allowed: &mojito_types::origin::Origin,
+    ctx: &Context,
+    actual: OriginKey,
+    allowed: OriginKey,
 ) -> bool {
-    use mojito_types::origin::Origin;
-    match actual {
-        Origin::Union(members) => members
+    match (actual.get(ctx), allowed.get(ctx)) {
+        (OriginPayload::Union(members), _) => members
             .iter()
-            .all(|member| origin_is_within(member, allowed)),
-        _ => match allowed {
-            Origin::Union(members) => members
-                .iter()
-                .any(|member| origin_is_within(actual, member)),
-            _ => actual.overlaps(allowed),
-        },
+            .all(|member| origin_is_within(ctx, *member, allowed)),
+        (_, OriginPayload::Union(members)) => members
+            .iter()
+            .any(|member| origin_is_within(ctx, actual, *member)),
+        _ => overlaps(ctx, actual, allowed),
     }
 }
 
@@ -718,10 +666,12 @@ pub(in crate::checker) fn origin_is_within(
 /// subtree a pointer minted from a `ref` binding takes reads as the binding's
 /// own origin, as upstream's `Pointer(to=r)` is `origin_of(r)`.
 pub(in crate::checker) fn origin_converts_to(
-    actual: &mojito_types::origin::Origin,
-    allowed: &mojito_types::origin::Origin,
+    ctx: &Context,
+    actual: OriginKey,
+    allowed: OriginKey,
 ) -> bool {
-    origin_is_declared(actual, allowed) || origin_is_declared(&actual.without_subtree(), allowed)
+    origin_is_declared(ctx, actual, allowed)
+        || origin_is_declared(ctx, without_subtree(ctx, actual), allowed)
 }
 
 /// Whether a returned reference's origin is one its declaration names: every
@@ -736,70 +686,34 @@ pub(in crate::checker) fn origin_converts_to(
 /// declared origin accepts any reference, and a mutability cast
 /// (`ImmOrigin(o)`) names the storage of the origin it casts.
 pub(in crate::checker) fn origin_is_declared(
-    actual: &mojito_types::origin::Origin,
-    declared: &mojito_types::origin::Origin,
+    ctx: &Context,
+    actual: OriginKey,
+    declared: OriginKey,
 ) -> bool {
-    use mojito_types::origin::{Origin, OriginSeg};
-    let same_segment = |actual: &OriginSeg, declared: &OriginSeg| {
-        let element = |segment: &OriginSeg| {
-            matches!(
-                segment,
-                OriginSeg::AnyIndex | OriginSeg::Element(_) | OriginSeg::Interior(_)
-            )
-        };
-        actual == declared
-            || (matches!(actual, OriginSeg::AnyIndex) && element(declared))
-            || (matches!(declared, OriginSeg::AnyIndex) && element(actual))
-    };
-    let same_path = |actual: &[OriginSeg], declared: &[OriginSeg]| {
-        actual.len() == declared.len()
-            && actual
-                .iter()
-                .zip(declared)
-                .all(|(actual, declared)| same_segment(actual, declared))
-    };
-    match (actual, declared) {
-        (Origin::MutCast(actual, _), _) => origin_is_declared(actual, declared),
-        (_, Origin::MutCast(declared, _)) => origin_is_declared(actual, declared),
-        (Origin::Union(members), _) => members
-            .iter()
-            .all(|member| origin_is_declared(member, declared)),
-        (_, Origin::Union(members)) => members
-            .iter()
-            .any(|member| origin_is_declared(actual, member)),
-        (_, declared) if declared.is_untracked() => true,
-        (Origin::Place(actual), Origin::Place(declared)) => {
-            if actual.root != declared.root {
-                return false;
-            }
-            if let Some((OriginSeg::Subtree, base)) = declared.path.split_last() {
-                return actual
-                    .path
-                    .get(..base.len())
-                    .is_some_and(|prefix| same_path(prefix, base));
-            }
-            // Nothing is within an interior or a dynamic index but itself.
-            let projections = if matches!(
-                declared.path.last(),
-                Some(OriginSeg::Interior(_) | OriginSeg::AnyIndex)
-            ) {
-                0
-            } else {
-                actual
-                    .path
-                    .iter()
-                    .rev()
-                    .take_while(|segment| {
-                        matches!(segment, OriginSeg::Field(_) | OriginSeg::Element(_))
-                    })
-                    .count()
-            };
-            (0..=projections).any(|dropped| {
-                same_path(&actual.path[..actual.path.len() - dropped], &declared.path)
-            })
+    match (actual.get(ctx), declared.get(ctx)) {
+        (OriginPayload::MutCast { operand, .. }, _) => {
+            return origin_is_declared(ctx, *operand, declared);
         }
-        _ => actual.is_specialized_within(declared),
+        (_, OriginPayload::MutCast { operand, .. }) => {
+            return origin_is_declared(ctx, actual, *operand);
+        }
+        (OriginPayload::Union(members), _) => {
+            return (members.iter()).all(|member| origin_is_declared(ctx, *member, declared));
+        }
+        (_, OriginPayload::Union(members)) => {
+            return (members.iter()).any(|member| origin_is_declared(ctx, actual, *member));
+        }
+        _ if is_untracked(ctx, declared) => return true,
+        _ => {}
     }
+    place_parts(ctx, actual)
+        .zip(place_parts(ctx, declared))
+        .map_or_else(
+            || is_specialized_within(ctx, actual, declared),
+            |((owner, actual), (declared_owner, declared))| {
+                owner == declared_owner && path_is_declared(ctx, &actual, &declared)
+            },
+        )
 }
 
 /// Translate a concrete callable's effects through a recorded call-through
@@ -930,57 +844,107 @@ pub(in crate::checker) fn callable_value_argument(
     }
 }
 
+/// Whether a place at `actual` below its owner is one the place at `declared`
+/// below the same owner names ([`origin_is_declared`]).
+fn path_is_declared(ctx: &Context, actual: &[PayloadSeg], declared: &[PayloadSeg]) -> bool {
+    let element = |segment: &PayloadSeg| {
+        matches!(
+            segment,
+            PayloadSeg::AnyIndex | PayloadSeg::Element(_) | PayloadSeg::Interior(_)
+        )
+    };
+    let same_segment = |actual: &PayloadSeg, declared: &PayloadSeg| {
+        same_step(ctx, actual, declared)
+            || (matches!(actual, PayloadSeg::AnyIndex) && element(declared))
+            || (matches!(declared, PayloadSeg::AnyIndex) && element(actual))
+    };
+    let same_path = |actual: &[PayloadSeg], declared: &[PayloadSeg]| {
+        actual.len() == declared.len()
+            && (actual.iter().zip(declared))
+                .all(|(actual, declared)| same_segment(actual, declared))
+    };
+    if let Some((PayloadSeg::Subtree, base)) = declared.split_last() {
+        return actual
+            .get(..base.len())
+            .is_some_and(|prefix| same_path(prefix, base));
+    }
+    // Nothing is within an interior or a dynamic index but itself.
+    let opaque = matches!(
+        declared.last(),
+        Some(PayloadSeg::Interior(_) | PayloadSeg::AnyIndex)
+    );
+    let projections = if opaque {
+        0
+    } else {
+        (actual.iter().rev())
+            .take_while(|segment| matches!(segment, PayloadSeg::Field(_) | PayloadSeg::Element(_)))
+            .count()
+    };
+    (0..=projections).any(|dropped| same_path(&actual[..actual.len() - dropped], declared))
+}
+
+/// The origin `arguments` binds the binder `id` to, unless it is unbound.
+fn bound_argument(
+    ctx: &Context,
+    arguments: &HashMap<OriginParamId, OriginKey>,
+    id: OriginParamId,
+) -> Option<OriginKey> {
+    (arguments.get(&id).copied()).filter(|bound| !matches!(bound.get(ctx), OriginPayload::Unbound))
+}
+
 /// The mutability the origin bound to binder `id` has as its context
 /// decides it, else as the origin alone does; `None` for an unbound slot.
 fn bound_origin_mutability(
-    id: mojito_types::origin::OriginParamId,
-    origin: &mojito_types::origin::Origin,
+    ctx: &Context,
+    id: OriginParamId,
+    origin: OriginKey,
     binder_mutability: BinderMutability<'_>,
-) -> Option<mojito_types::origin::Mutability> {
-    use mojito_types::origin::{Mutability, Origin};
-    if matches!(origin, Origin::Unbound) {
-        return None;
+) -> Result<Option<OriginMutSlot>, String> {
+    if matches!(origin.get(ctx), OriginPayload::Unbound) {
+        return Ok(None);
     }
-    binder_mutability(id, origin).or_else(|| origin.static_mutability().map(Mutability::of))
+    let decided = binder_mutability(id, origin)?;
+    Ok(decided.or_else(|| static_mutability(ctx, origin).map(OriginMutSlot::Known)))
 }
 
-/// The `mut` an `Origin[mut=m]` binder `id` takes bound to `origin`, as
+/// The `mut` an `Origin[mut=m]` binder takes bound to `origin`, as
 /// upstream infers `m` from the bound origin's type: a symbolic cast's
-/// own expression, else `binder_mutability`'s answer (a place below a
-/// `ref` parameter at that parameter's binder, an origin rooted in a
-/// binder at that binder's `mut`), else the mutability the origin alone
-/// decides. An unbound slot decides none.
+/// own expression, else `bound`, the mutability its context decides (a place
+/// below a `ref` parameter at that parameter's binder, an origin rooted in a
+/// binder at that binder's `mut`) or the origin alone does
+/// ([`bound_origin_mutability`]). An unbound slot decides none.
 fn inferred_mut_argument(
-    id: mojito_types::origin::OriginParamId,
-    origin: &mojito_types::origin::Origin,
-    binder_mutability: BinderMutability<'_>,
-) -> Option<ParamExpr> {
-    let context = mojito_types::param_expr::ParamContext::shared();
-    if let Some(expression) = origin.symbolic_cast_mutability() {
-        return Some(context.argument_node(expression.clone()));
-    }
-    bound_origin_mutability(id, origin, binder_mutability)
-        .map(|mutability| mutability.mut_argument())
+    ctx: &Context,
+    origin: OriginKey,
+    bound: Option<OriginMutSlot>,
+) -> Option<ParamKey> {
+    symbolic_cast(ctx, origin).or_else(|| bound.map(|bound| bound.argument(ctx)))
 }
 
-/// The origin binder `origin` is rooted in through interior and subtree
-/// projections, whose `mut` a pointer under it reads; `None` below a
-/// mutability cast, which decides the pointer's `mut` itself.
-fn rooted_binder(
-    origin: &mojito_types::origin::Origin,
-) -> Option<mojito_types::origin::OriginParamId> {
-    (!matches!(origin, mojito_types::origin::Origin::MutCast(..)))
-        .then(|| origin.binder_projection().map(|(id, _)| id))
-        .flatten()
+/// [`bind_origin_operands`]'s replacement.
+struct BoundOperands<'a, 'c> {
+    seam: &'a Seam<'c>,
+    bound: &'a mojito_types::param_expr::ParamBindings,
+}
+
+impl ParameterReplacer for BoundOperands<'_, '_> {
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let operand = self.seam.param(key).map_err(ParamError::Unsupported)?;
+        let replaced = ParamContext::shared().replace(&operand, self.bound)?;
+        (self.seam.key(&replaced))
+            .map(Some)
+            .map_err(ParamError::Unsupported)
+    }
 }
 
 /// [`replace_struct_origins`]'s replacement.
-struct BoundOrigins<'a, 'c> {
-    seam: &'a Seam<'c>,
-    bindings: &'a OriginBindings,
-}
+struct BoundOrigins<'a>(&'a OriginBindings);
 
-impl BoundOrigins<'_, '_> {
+impl BoundOrigins<'_> {
     fn application(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -989,21 +953,13 @@ impl BoundOrigins<'_, '_> {
     ) -> Result<TypeHandle, ParamError> {
         let ctx = walk.context();
         // A pointer's `mut`, its first argument, reads the `mut` of the binder
-        // its origin is rooted in.
+        // its origin is rooted in, below no mutability cast.
         let pointer = ty.pointer_lit_ref(ctx);
-        let root = pointer
-            .as_ref()
-            .map(|reference| self.seam.origin(reference.origin.origin))
-            .transpose()
-            .map_err(ParamError::Unsupported)?
-            .and_then(|origin| rooted_binder(&origin));
+        let root =
+            (pointer.as_ref()).and_then(|reference| projected_binder(ctx, reference.origin.origin));
         let undecided = match (root, held.args.first()) {
             (Some(_), Some(PayloadTyArg::Val(mutability))) => {
-                let mutability = self
-                    .seam
-                    .param(*mutability)
-                    .map_err(ParamError::Unsupported)?;
-                self.bindings.undecided_mut_binder(&mutability, root)
+                self.0.undecided_mut_binder(ctx, *mutability, root)
             }
             _ => None,
         };
@@ -1016,13 +972,12 @@ impl BoundOrigins<'_, '_> {
                     Ok(match argument {
                         PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(walk.ty(*ty)?),
                         PayloadTyArg::Origin { origin, kind } if bind => PayloadTyArg::Origin {
-                            origin: mapped_origin(self.seam, *origin, |origin| {
-                                self.bindings.bind_origin(origin, undecided.as_slice())
-                            })?,
+                            origin: self.0.bind_origin(ctx, *origin, undecided),
                             kind: *kind,
                         },
                         PayloadTyArg::Val(key) if bind => {
-                            PayloadTyArg::Val(self.mut_argument(*key, root.filter(|_| index == 0))?)
+                            let root = root.filter(|_| index == 0);
+                            PayloadTyArg::Val(self.0.bound_mut(ctx, *key, root).unwrap_or(*key))
                         }
                         other => other.clone(),
                     })
@@ -1043,36 +998,9 @@ impl BoundOrigins<'_, '_> {
         }
         Ok(bound)
     }
-
-    /// The `mut` argument `key` with what the bindings decide in place of the
-    /// binder it reads.
-    fn mut_argument(
-        &self,
-        key: ParamKey,
-        root: Option<mojito_types::origin::OriginParamId>,
-    ) -> Result<ParamKey, ParamError> {
-        if read_binder(self.seam.ctx(), key).is_none() {
-            return Ok(key);
-        }
-        self.seam
-            .param(key)
-            .and_then(|read| match self.bindings.bound_mut(&read, root) {
-                Some(bound) => self.seam.key(bound),
-                None => Ok(key),
-            })
-            .map_err(ParamError::Unsupported)
-    }
-
-    fn reference(&self, held: &TypedOrigin) -> Result<TypedOrigin, ParamError> {
-        self.seam
-            .reference(held)
-            .map(|(origin, mutability)| self.bindings.bind_reference(&origin, &mutability))
-            .and_then(|(origin, mutability)| self.seam.typed(&origin, &mutability))
-            .map_err(ParamError::Unsupported)
-    }
 }
 
-impl ParameterReplacer for BoundOrigins<'_, '_> {
+impl ParameterReplacer for BoundOrigins<'_> {
     fn try_replace_type(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -1084,37 +1012,34 @@ impl ParameterReplacer for BoundOrigins<'_, '_> {
         }
         if let Some(reference) = held.dyn_cast::<RefType>(ctx) {
             let referent = walk.ty(reference.referent)?;
-            let origin = self.reference(&reference.origin)?;
+            let origin = self.0.bind_reference(ctx, &reference.origin);
             let space = reference.address_space.clone();
             return Ok(Some(RefType::get(ctx, referent, origin, space).into()));
         }
         if let Some(pack) = held.dyn_cast::<RefPackType>(ctx) {
             let elements = types(walk, &pack.elements)?;
-            let origin = self.reference(&pack.origin)?;
+            let origin = self.0.bind_reference(ctx, &pack.origin);
             return Ok(Some(RefPackType::get(ctx, elements, origin).into()));
         }
         associated(walk, held, |walk, argument| {
             Ok(match argument {
                 PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(walk.ty(*ty)?),
                 PayloadTyArg::Origin { origin, kind } => PayloadTyArg::Origin {
-                    origin: mapped_origin(self.seam, *origin, |origin| {
-                        self.bindings.bind_member_origin(origin)
-                    })?,
+                    origin: self.0.bind_member_origin(ctx, *origin),
                     kind: *kind,
                 },
-                PayloadTyArg::Val(key) => PayloadTyArg::Val(self.mut_argument(*key, None)?),
+                PayloadTyArg::Val(key) => {
+                    PayloadTyArg::Val(self.0.bound_mut(ctx, *key, None).unwrap_or(*key))
+                }
             })
         })
     }
 }
 
 /// [`map_member_origins`]'s replacement.
-struct MemberOrigins<'a, 'c> {
-    seam: &'a Seam<'c>,
-    map: &'a dyn Fn(&mojito_types::origin::Origin) -> Option<mojito_types::origin::Origin>,
-}
+struct MemberOrigins<'a>(&'a dyn Fn(OriginKey) -> Option<OriginKey>);
 
-impl ParameterReplacer for MemberOrigins<'_, '_> {
+impl ParameterReplacer for MemberOrigins<'_> {
     fn try_replace_type(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -1128,9 +1053,7 @@ impl ParameterReplacer for MemberOrigins<'_, '_> {
         }
         associated(walk, held, |walk, argument| match argument {
             PayloadTyArg::Origin { origin, kind } => Ok(PayloadTyArg::Origin {
-                origin: mapped_origin(self.seam, *origin, |origin| {
-                    (self.map)(origin).unwrap_or_else(|| origin.clone())
-                })?,
+                origin: (self.0)(*origin).unwrap_or(*origin),
                 kind: *kind,
             }),
             other => type_argument(walk, other),
@@ -1139,47 +1062,32 @@ impl ParameterReplacer for MemberOrigins<'_, '_> {
 }
 
 /// [`bind_self_origin_arguments`]'s replacement.
-struct SelfOrigins<'a, 'c> {
-    seam: &'a Seam<'c>,
-    origin: &'a mojito_types::origin::Origin,
-    member: &'a mojito_types::origin::Origin,
+struct SelfOrigins {
+    origin: OriginKey,
+    member: OriginKey,
 }
 
-impl SelfOrigins<'_, '_> {
+impl SelfOrigins {
     /// `argument` with the receiver's origin `receiver` in place of
     /// `origin_of(self)`, below an `ImmOrigin(...)` cast and with an interior
     /// or subtree projection re-applied
     /// (`origin_of(self)._get_owned_interior["bytes"]`); a receiver's origin
-    /// that cannot carry the projection binds whole.
-    fn rebased(
-        argument: &mojito_types::origin::Origin,
-        receiver: &mojito_types::origin::Origin,
-    ) -> Option<mojito_types::origin::Origin> {
-        use mojito_types::origin::Origin;
-        match argument {
-            Origin::SelfParam => Some(receiver.clone()),
-            Origin::Projected(base, path) if **base == Origin::SelfParam => Some(
-                receiver
-                    .project_path(path)
-                    .unwrap_or_else(|| receiver.clone()),
-            ),
-            Origin::MutCast(inner, mutability) => Self::rebased(inner, receiver)
-                .map(|origin| Origin::mut_cast(origin, mutability.clone())),
-            _ => None,
+    /// that cannot carry the projection binds whole. A union stays.
+    fn rebased(ctx: &Context, argument: OriginKey, receiver: OriginKey) -> OriginKey {
+        if matches!(uncast(ctx, argument).get(ctx), OriginPayload::Union(_)) {
+            return argument;
         }
+        rebase_self_origin(ctx, argument, receiver)
     }
 
     fn argument(
-        &self,
         walk: &mut Replacing<'_, Self>,
         argument: &PayloadTyArg,
-        receiver: &mojito_types::origin::Origin,
+        receiver: OriginKey,
     ) -> Result<PayloadTyArg, ParamError> {
         match argument {
             PayloadTyArg::Origin { origin, kind } => Ok(PayloadTyArg::Origin {
-                origin: mapped_origin(self.seam, *origin, |origin| {
-                    Self::rebased(origin, receiver).unwrap_or_else(|| origin.clone())
-                })?,
+                origin: Self::rebased(walk.context(), *origin, receiver),
                 kind: *kind,
             }),
             other => type_argument(walk, other),
@@ -1187,7 +1095,7 @@ impl SelfOrigins<'_, '_> {
     }
 }
 
-impl ParameterReplacer for SelfOrigins<'_, '_> {
+impl ParameterReplacer for SelfOrigins {
     fn try_replace_type(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -1196,14 +1104,14 @@ impl ParameterReplacer for SelfOrigins<'_, '_> {
         let held = AstType(ty);
         if let Some(applied) = held.non_pointer_struct(walk.context()) {
             return applied_with(walk, ty, &applied, |walk, argument| {
-                self.argument(walk, argument, self.origin)
+                Self::argument(walk, argument, self.origin)
             });
         }
         if held.isa::<LiteralStructType>(walk.context()) {
             return Ok(Some(ty));
         }
         associated(walk, held, |walk, argument| {
-            self.argument(walk, argument, self.member)
+            Self::argument(walk, argument, self.member)
         })
     }
 }
@@ -1264,24 +1172,6 @@ fn types<R: ParameterReplacer>(
     held: &[TypeHandle],
 ) -> Result<Vec<TypeHandle>, ParamError> {
     held.iter().map(|ty| walk.ty(*ty)).collect()
-}
-
-/// `origin` as `map` rewrites it, through the seam.
-fn mapped_origin(
-    seam: &Seam<'_>,
-    origin: OriginKey,
-    map: impl FnOnce(&mojito_types::origin::Origin) -> mojito_types::origin::Origin,
-) -> Result<OriginKey, ParamError> {
-    seam.origin(origin)
-        .and_then(|held| {
-            let mapped = map(&held);
-            if mapped == held {
-                Ok(origin)
-            } else {
-                seam.origin_key(&mapped)
-            }
-        })
-        .map_err(ParamError::Unsupported)
 }
 
 /// Whether `ty` is an application with a symbolic-cast origin argument

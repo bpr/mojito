@@ -1051,7 +1051,9 @@ impl Checker<'_> {
                 initializing: false,
                 effect_key,
                 method_decls: &signature.decls(),
-                ref_return: (signature.returns_reference).then(|| signature.references()),
+                ref_return: (signature.returns_reference)
+                    .then(|| signature.references(&self.seam))
+                    .transpose()?,
                 return_annotation: None,
                 generic: !signature.decls().is_empty(),
                 ret_ty: signature.result_ty(),

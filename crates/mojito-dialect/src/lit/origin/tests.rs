@@ -85,6 +85,50 @@ fn form_name(origin: &Origin) -> &'static str {
 
 const FORMS: usize = 12;
 
+fn key(ctx: &Context, origin: &Origin) -> OriginKey {
+    import_origin(ctx, origin).unwrap_or_else(|error| panic!("`{origin}`: {error}"))
+}
+
+/// Every [`samples`] origin a program can hold, projections of one place and
+/// of one binder beside it, and unions and casts of those: no `origin_of(o)`
+/// is projected, since its projection is `o`'s.
+fn related(params: &ParamContext) -> Vec<Origin> {
+    let i = binder_expr(params, 0, "i", MetaTy::int());
+    let paths = [
+        vec![OriginSeg::Field("a".to_string())],
+        vec![OriginSeg::AnyIndex],
+        vec![OriginSeg::Element(ElementIndex::Known(0))],
+        vec![OriginSeg::Element(ElementIndex::Known(1))],
+        vec![OriginSeg::Element(ElementIndex::Expr(i))],
+        vec![OriginSeg::Interior("element".into())],
+        vec![OriginSeg::Subtree],
+        vec![OriginSeg::Interior("element".into()), OriginSeg::Subtree],
+        vec![
+            OriginSeg::Field("a".to_string()),
+            OriginSeg::Element(ElementIndex::Known(1)),
+        ],
+    ];
+    let mut origins = samples(params);
+    origins.retain(
+        |origin| !matches!(origin, Origin::Projected(base, _) if matches!(**base, Origin::Of(_))),
+    );
+    for base in [place(3, Vec::new()), Origin::Param(OriginParamId(0))] {
+        origins.extend(paths.iter().map(|path| base.clone().reprojected(path)));
+    }
+    let mutable = LitOriginMut::Known(true);
+    origins.extend([
+        Origin::union([place(3, paths[0].clone()), place(4, Vec::new())]),
+        Origin::union([
+            Origin::Implicit { depth: 0, index: 2 },
+            Origin::Param(OriginParamId(0)),
+        ]),
+        Origin::mut_cast(Origin::Implicit { depth: 0, index: 2 }, mutable.clone()),
+        Origin::mut_cast(place(3, paths[6].clone()), mutable),
+        Origin::Implicit { depth: 0, index: 2 }.reprojected(&paths[7]),
+    ]);
+    origins
+}
+
 fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
     params.decl_ref(ParamId::new("f", slot), name, meta)
 }
@@ -184,6 +228,149 @@ fn equal_sub_origins_share_one_key() {
         panic!("a subtree");
     };
     assert_eq!(base, import_origin(&ctx, &field).expect("imports"));
+}
+
+/// Two origins overlap exactly where the check's own do.
+#[test]
+fn origins_overlap_as_the_checks_own_do() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let origins = related(&params);
+    for left in &origins {
+        for right in &origins {
+            assert_eq!(
+                overlaps(&ctx, key(&ctx, left), key(&ctx, right)),
+                left.overlaps(right),
+                "`{left}` and `{right}`"
+            );
+        }
+    }
+}
+
+/// Each rule over one origin answers as the check's own does.
+#[test]
+fn a_rule_over_one_origin_answers_as_the_checks_own_does() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    for origin in related(&params) {
+        let held = key(&ctx, &origin);
+        assert_eq!(is_untracked(&ctx, held), origin.is_untracked(), "{origin}");
+        assert_eq!(
+            without_subtree(&ctx, held),
+            key(&ctx, &origin.without_subtree()),
+            "{origin}"
+        );
+        assert_eq!(
+            symbolic_cast(&ctx, held),
+            (origin.symbolic_cast_mutability())
+                .map(|read| import_key(&ctx, read).expect("imports")),
+            "{origin}"
+        );
+    }
+}
+
+/// A re-applied projection gives the origin the check's own gives, over every
+/// operand.
+#[test]
+fn a_reprojection_gives_the_origin_the_checks_own_gives() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let path = [OriginSeg::Interior("tag".into()), OriginSeg::Subtree];
+    let steps = import_path(&ctx, &path).expect("imports");
+    for operand in &related(&params) {
+        assert_eq!(
+            reprojected(&ctx, key(&ctx, operand), &steps),
+            key(&ctx, &operand.clone().reprojected(&path)),
+            "below `{operand}`"
+        );
+    }
+}
+
+/// A call puts its operands' origins in the signature's implicit ones,
+/// through a union, a projection, and a cast, each canonical again. One it
+/// leaves open, and one of an enclosing signature, stay as they are.
+#[test]
+fn implicit_origins_take_the_operands() {
+    let ctx = context();
+    let implicit = |depth, index| Origin::Implicit { depth, index };
+    let field = |name: &str| OriginSeg::Field(name.to_string());
+    let (x, y) = (place(1, Vec::new()), place(2, vec![field("n")]));
+    let cast = |base| Origin::MutCast(Box::new(base), LitOriginMut::Known(false));
+    let below = Origin::Projected(Box::new(implicit(0, 1)), vec![field("m")]);
+    for (declared, bound) in [
+        (implicit(0, 0), x.clone()),
+        (implicit(0, 3), implicit(0, 3)),
+        (implicit(1, 0), implicit(1, 0)),
+        (
+            Origin::Union(vec![implicit(0, 0), implicit(0, 1)]),
+            Origin::union([x.clone(), y.clone()]),
+        ),
+        (Origin::Union(vec![implicit(0, 0), x.clone()]), x.clone()),
+        (below, place(2, vec![field("n"), field("m")])),
+        (cast(implicit(0, 0)), Origin::immutable(x.clone())),
+        (cast(implicit(0, 2)), Origin::Static),
+    ] {
+        let substituted = substitute_implicit(&ctx, key(&ctx, &declared), &|index| match index {
+            0 => Some(key(&ctx, &x)),
+            1 => Some(key(&ctx, &y)),
+            2 => Some(key(&ctx, &Origin::Static)),
+            _ => None,
+        });
+        assert_eq!(substituted, key(&ctx, &bound), "`{declared}`");
+    }
+}
+
+/// A rule that refuses a part refuses the origin.
+#[test]
+fn a_refused_part_refuses_the_origin() {
+    let ctx = context();
+    let origin = Origin::union([Origin::Param(OriginParamId(0)), Origin::Static]);
+    let refused = try_replace_origins(&ctx, key(&ctx, &origin), &|part| match part.get(&ctx) {
+        OriginPayload::Binder(_) => Err("no origin".to_string()),
+        _ => Ok(None),
+    });
+    assert_eq!(refused, Err("no origin".to_string()));
+}
+
+/// A mutability slot answers as the check's own mutability does.
+#[test]
+fn a_mutability_slot_answers_as_the_checks_own_does() {
+    let ctx = context();
+    let binder = |slot, name: &str| {
+        Mutability::param(ParamRef {
+            id: ParamId::new("g", slot),
+            name: name.into(),
+        })
+    };
+    let mutabilities = [
+        Mutability::Immutable,
+        Mutability::Mutable,
+        Mutability::unsolved(),
+        binder(3, "m"),
+        binder(3, "renamed"),
+        binder(4, "x_is_mut"),
+        binder(3, "m").and(&binder(4, "n")).expect("two `Bool`s"),
+    ];
+    let slot = |mutability: &Mutability| OriginMutSlot::import(&ctx, mutability).expect("imports");
+    assert_eq!(slot(&Mutability::unsolved()), OriginMutSlot::unsolved(&ctx));
+    for mutability in &mutabilities {
+        let held = slot(mutability);
+        assert_eq!(held.is_unsolved(&ctx), mutability.is_unsolved());
+        assert_eq!(held.reads_binder(&ctx), mutability.binder().is_some());
+        let argument = import_key(&ctx, &mutability.mut_argument()).expect("imports");
+        assert_eq!(held.argument(&ctx), argument);
+        assert_eq!(
+            OriginMutSlot::of_argument(&ctx, argument),
+            Some(held.clone())
+        );
+        for other in &mutabilities {
+            assert_eq!(held.is_same(&ctx, &slot(other)), mutability == other);
+            assert_eq!(
+                held.and(&ctx, &slot(other)),
+                mutability.and(other).as_ref().map(slot)
+            );
+        }
+    }
 }
 
 /// An origin spelled a second way is refused on import.

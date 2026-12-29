@@ -250,38 +250,24 @@ impl Checker<'_> {
     /// origin a return contract names by the parameter (`ref[self]`).
     pub(in crate::checker) fn clause_binders_at_parameters(
         &self,
-        origin: mojito_types::origin::Origin,
+        origin: OriginKey,
         owners: impl IntoIterator<Item = mojito_types::origin::OwnerId>,
-    ) -> mojito_types::origin::Origin {
-        use mojito_types::origin::{Origin, OriginPlace};
+    ) -> OriginKey {
         let places: HashMap<_, _> = owners
             .into_iter()
             .filter_map(|root| {
-                self.reference_parameter_binders.get(&root).map(|&(id, _)| {
-                    (
-                        id,
-                        Origin::Place(OriginPlace {
-                            root,
-                            path: Vec::new(),
-                        }),
-                    )
-                })
+                let (id, _) = self.reference_parameter_binders.get(&root)?;
+                Some((*id, Uniqued::new(self.ctx, OriginPayload::Local(root.0))))
             })
             .collect();
-        if places.is_empty() {
-            return origin;
-        }
-        super::subst::substitute_origin_params(origin, &|id| places.get(&id).cloned())
+        super::substitute_origin_params(self.ctx, origin, &|id| places.get(&id).copied())
     }
 
     /// `origin` with the clause binder of each of the enclosing body's
     /// parameters and receiver read at its place
     /// ([`Self::clause_binders_at_parameters`]), so a body place
     /// (`b.items`) meets the binder (`origin_of(b)`) it projects.
-    pub(in crate::checker) fn clause_binders_in_body(
-        &self,
-        origin: mojito_types::origin::Origin,
-    ) -> mojito_types::origin::Origin {
+    pub(in crate::checker) fn clause_binders_in_body(&self, origin: OriginKey) -> OriginKey {
         let owners: Vec<_> = self
             .transfer_frames
             .borrow()
@@ -884,7 +870,12 @@ impl Checker<'_> {
             .collect();
         carried
             .into_iter()
-            .map(|origin| super::project_origin(origin, &path))
+            .map(|origin| {
+                super::super::generics::rewritten_origin(&self.seam, &origin, |origin| {
+                    let path = self.seam.path_steps(&path)?;
+                    Ok(super::project_origin(self.ctx, origin, &path))
+                })
+            })
             .collect()
     }
 

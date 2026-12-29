@@ -12,7 +12,7 @@ use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::OriginPayload;
+use mojito_dialect::lit::origin::{OriginPayload, mut_cast, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::PayloadTyArg;
@@ -1075,7 +1075,7 @@ impl Checker<'_> {
                                 origin_signatures.get(selected_index),
                                 args,
                                 kwargs,
-                            );
+                            )?;
                         }
                         if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
                             self.require_call_error(
@@ -1286,7 +1286,7 @@ impl Checker<'_> {
             origin_signatures.first(),
             args,
             kwargs,
-        );
+        )?;
         // A call through a module constant's function value (`comptime g =
         // twice[4]`, `g()`, or an overload its annotation selected), typed
         // by the selected signature, is the call of that function, as
@@ -1421,6 +1421,10 @@ impl Checker<'_> {
     /// `CallableOriginSignature::view_return`) against its arguments and
     /// record the result's origin slots; see `record_call_result_origins`.
     /// The slots are matched exactly as the call typing matched them.
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses of an actual's origin.
     fn record_free_call_result_origins(
         &self,
         span: &SourceSpan,
@@ -1428,10 +1432,10 @@ impl Checker<'_> {
         signature: Option<&super::CallableOriginSignature>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) {
+    ) -> Result<(), TypeError> {
         let Some(signature) = signature.filter(|signature| !signature.view_return.is_empty())
         else {
-            return;
+            return Ok(());
         };
         let Some(FuncTy {
             names,
@@ -1443,7 +1447,7 @@ impl Checker<'_> {
             ..
         }) = callee.callable()
         else {
-            return;
+            return Ok(());
         };
         let kw_names: Vec<&str> = kwargs
             .iter()
@@ -1462,7 +1466,7 @@ impl Checker<'_> {
                 keyword: kw_variadic.is_some(),
             },
         ) else {
-            return;
+            return Ok(());
         };
         self.record_call_result_origins(
             span,
@@ -1471,7 +1475,7 @@ impl Checker<'_> {
             args,
             kwargs,
             None,
-        );
+        )
     }
 
     /// Type the bare element-call spelling `call` — `objs[0](3)`,
@@ -1576,7 +1580,7 @@ impl Checker<'_> {
             let callee = self.held_type(ty)?;
             let decls = callee.generator_params().unwrap_or_default();
             let explicit = self.explicit_type_args(name, decls, param_args)?;
-            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins());
+            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins())?;
             return self.infer_generic_call(
                 span,
                 (name, signature),
@@ -1617,7 +1621,13 @@ impl Checker<'_> {
                 got: param_args.len(),
             });
         }
-        let references = CallReferences::of(func, &[], &|_| false, &|_| None);
+        let references = held(CallReferences::of(
+            &self.seam,
+            func,
+            &[],
+            &|_| false,
+            &|_| Ok(None),
+        ))?;
         let params: Vec<Ty> = func.value_types().cloned().collect();
         let ret = func.result_ty().clone();
         let FuncTy {
@@ -1768,6 +1778,9 @@ impl Checker<'_> {
             .solve_call_origins(&call, &references)
             .and_then(|(effective, origins)| {
                 let returned = self.call_reference_result(&call, &references, origins, None)?;
+                let returned = returned
+                    .map(|returned| held(self.seam.reference_record(&returned)))
+                    .transpose()?;
                 Ok((effective, returned))
             })
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
@@ -2025,12 +2038,9 @@ impl Checker<'_> {
         }
         let (use_params, params, variadic, ret) =
             self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
-        let bracket = explicit
-            .origins()
-            .iter()
-            .map(|bound| (bound.id, bound.origin.clone()))
-            .collect::<HashMap<_, _>>();
-        let declared = self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref());
+        let bracket = self.bracket_origin_keys(explicit.origins())?;
+        let declared =
+            self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref())?;
         let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
         let resolve_type = |ty: AstType| {
             let expanded = super::generics::expand_solved_packs(&self.seam, ty, decls, &tyargs);
@@ -2082,14 +2092,19 @@ impl Checker<'_> {
         let collector = (name, *variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
-        let solved = |id| origins.as_ref()?.operand(id, self);
+        let solved = |id| match &origins {
+            Some(origins) => origins.operand(id, self),
+            None => Ok(None),
+        };
         let mut operands = mojito_types::param_expr::ParamBindings::new();
         operands.bind_value_arguments(binders, &declared);
-        let references = CallReferences::of(func, binders, &open, &solved)
-            .with_operands(&operands)
-            .map(&|reference| {
-                close_address_space(reference, &|ty| resolve(ty).unwrap_or_else(|_| ty.clone()))
-            });
+        let references = held(CallReferences::of(
+            &self.seam, func, binders, &open, &solved,
+        ))?
+        .with_operands(&self.seam, &operands)
+        .map(&|reference| {
+            close_address_space(self.ctx, reference, &|ty| resolve_type(ty).unwrap_or(ty))
+        });
         let call = CallArguments {
             slots: &slots,
             conventions,
@@ -2103,6 +2118,9 @@ impl Checker<'_> {
             .solve_call_origins(&call, &references)
             .and_then(|(effective, origins)| {
                 let returned = self.call_reference_result(&call, &references, origins, None)?;
+                let returned = returned
+                    .map(|returned| held(self.seam.reference_record(&returned)))
+                    .transpose()?;
                 Ok((effective, returned))
             })
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
@@ -2111,9 +2129,11 @@ impl Checker<'_> {
         let elements = variadic.as_ref();
         let collected =
             self.generic_collected_arguments(collector, elements, &overflow, args, resolve)?;
-        let accesses = signature.map_or_else(Default::default, |signature| {
-            signature.bound_accesses(&bracket, origins.as_ref())
-        });
+        let accesses = signature
+            .map(|signature| signature.bound_accesses(&self.seam, &bracket, origins.as_ref()))
+            .transpose()?
+            .unwrap_or_default();
+        let accesses = std::borrow::Cow::Owned(accesses);
         let (slot_types, gathers) = ((&declared_types[..], &bound[..]), Some(&collected));
         let site = (span, name);
         let aliasing =
@@ -2224,7 +2244,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Ty {
-        use mojito_types::origin::{Mutability, Origin};
+        use mojito_types::origin::Mutability;
         let ctx = self.ctx;
         let Ok(handle) = self.seam.handle(ret) else {
             return ret.clone();
@@ -2264,7 +2284,16 @@ impl Checker<'_> {
                         .collect()
                 },
             );
-        let actual = self.call_slot_origins(slots, args, kwargs);
+        let actual = (self.call_slot_origins(slots, args, kwargs).iter())
+            .map(|origin| {
+                (origin.as_ref())
+                    .map(|origin| self.seam.origin_key(origin))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let Ok(actual) = actual else {
+            return ret.clone();
+        };
         let mut members = members.clone();
         for (position, sig) in positions {
             let Some(PayloadTyArg::Origin { origin: slot, .. }) = explicit
@@ -2277,20 +2306,22 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            let origin = super::origins::substitute_sig_origin(&sig.origin, &actual);
-            if matches!(&origin, Origin::Union(members) if members.is_empty())
-                || super::origins::mentions_origin_param(&origin)
+            let Ok(origin) =
+                super::origins::substitute_sig_origin(&self.seam, &sig.origin, &actual)
+            else {
+                continue;
+            };
+            if matches!(origin.get(ctx), OriginPayload::Union(members) if members.is_empty())
+                || (self.seam.origin(origin))
+                    .is_ok_and(|origin| super::origins::mentions_origin_param(&origin))
             {
                 continue;
             }
-            let origin = if sig.mutability == Mutability::Immutable {
-                Origin::immutable(origin)
+            *slot = if sig.mutability == Mutability::Immutable {
+                mut_cast(ctx, origin, OriginMutSlot::Known(false))
             } else {
                 origin
             };
-            if let Ok(origin) = self.seam.origin_key(&origin) {
-                *slot = origin;
-            }
         }
         let bound = ParamTypeBody::Assoc {
             base: *base,
@@ -2681,7 +2712,7 @@ impl Checker<'_> {
             .filter(|origins| !origins.is_empty())
             .map(|mut origins| {
                 origins.bound.govern(decls);
-                origins.fix_declared_mutabilities(decls);
+                origins.fix_declared_mutabilities(self.ctx, decls);
                 origins
             })
         };
@@ -2708,7 +2739,7 @@ impl Checker<'_> {
             || lent[..patterns.len()].to_vec(),
             |origins| {
                 origins.substitute_result_all(&self.seam, &lent[..patterns.len()], &|_, origin| {
-                    self.bound_origin_mutability(origin)
+                    self.binder_mutability(origin)
                 })
             },
         );
@@ -2735,7 +2766,7 @@ impl Checker<'_> {
                             let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
                             Ok(origins.as_ref().map_or(ty, |origins| {
                                 origins.substitute_result(&self.seam, ty, &|_, origin| {
-                                    self.bound_origin_mutability(origin)
+                                    self.binder_mutability(origin)
                                 })
                             }))
                         }))
@@ -2837,7 +2868,8 @@ impl Checker<'_> {
         let pattern =
             (origins.as_ref()).map_or(pattern, |origins| origins.bind(&self.seam, pattern));
         let declared =
-            self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
+            (self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref()))
+                .ok()?;
         let view = ParamDecl::argument_view(&binders);
         let CallValues { values, .. } = Self::call_values((&binders, &declared), &view, &arguments);
         let expanded = super::generics::expand_solved_packs(&self.seam, pattern, &view, &arguments);
@@ -2915,13 +2947,12 @@ impl Checker<'_> {
                 .filter_map(|bound| Some((&bound.id, bound.value.as_expr()?))),
             explicit.origins(),
         );
-        let immutable: Vec<_> = fixed
-            .into_iter()
-            .filter(|id| {
-                bindings.bound_mutability(*id, &|owner| self.owner_reference_mutability(owner))
-                    == Some(Mutability::Immutable)
-            })
-            .collect();
+        let mut immutable = Vec::new();
+        for id in fixed {
+            if held(bindings.bound_mutability(id, self))? == Some(Mutability::Immutable) {
+                immutable.push(id);
+            }
+        }
         if immutable.is_empty() {
             return Ok(());
         }
@@ -3440,8 +3471,7 @@ impl Checker<'_> {
         use_params: &[Ty],
         binders: &[ParamDecl],
     ) -> GenericCalleeOrigins {
-        let binder_mutability =
-            |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
+        let binder_mutability = |_, origin| self.binder_mutability(origin);
         let bind = |ty: &Ty| {
             origins.map_or_else(
                 || ty.clone(),
@@ -3455,7 +3485,7 @@ impl Checker<'_> {
         let implicit = super::origins::implicit_ref_origins(binders);
         let ret = rewritten(&self.seam, func.result_ty(), |ret| {
             Ok(super::origins::mark_implicit_origin_of(
-                &self.seam, ret, &implicit,
+                self.ctx, ret, &implicit,
             ))
         });
         (
@@ -3603,21 +3633,30 @@ pub(in crate::checker) fn reject_parametric_interior(
 /// `reference` with a symbolic address space closed as the call closes
 /// its result type (`close`): at the call's bound binders, and a method's
 /// at its receiver's struct arguments (`ref[Self.o, Self.a]`).
-pub(super) fn close_address_space(mut reference: RefTy, close: &dyn Fn(&Ty) -> Ty) -> RefTy {
-    if !reference.address_space.is_symbolic() {
+pub(super) fn close_address_space(
+    ctx: &Context,
+    reference: RefType,
+    close: &dyn Fn(AstType) -> AstType,
+) -> RefType {
+    if reference.address_space.known().is_some() {
         return reference;
     }
     // A pointer in the space holds it as the argument `close` reads.
-    let closed = close(&Ty::pointer_from_lit_ref(&RefTy {
-        referent: Ty::none(),
-        origin: Origin::Static,
-        mutability: Mutability::Immutable,
-        address_space: reference.address_space.clone(),
-    }));
-    if let Some(closed) = closed.pointer_lit_ref() {
-        reference.address_space = closed.address_space;
+    let pointer = AstType::pointer_over(
+        ctx,
+        &RefType {
+            referent: AstType::none(ctx).0,
+            origin: static_at(ctx, false),
+            address_space: reference.address_space.clone(),
+        },
+    );
+    match pointer.and_then(|pointer| close(pointer).pointer_lit_ref(ctx)) {
+        Some(closed) => RefType {
+            address_space: closed.address_space,
+            ..reference
+        },
+        None => reference,
     }
-    reference
 }
 
 /// Rewrite the solver's slot-indexed `ref` argument mismatch, of an exact
@@ -3792,7 +3831,8 @@ fn bind_unbound_origin_attributes(
         let Some(decl @ ParamDecl::Origin { origin, .. }) = decls.get(slot) else {
             continue;
         };
-        if let Some(bound) = origins.and_then(|origins| origins.tail(*origin)) {
+        if let Some(bound) = origins.and_then(|origins| origins.tail(seam.ctx(), *origin)) {
+            let bound = held(seam.origin(bound))?;
             let bound = held(seam.argument(&TyArg::origin_for(decl, bound)))?;
             attributes.bind(slot, position, Some(bound));
         }
@@ -3818,7 +3858,7 @@ fn reject_unresolved_conversions(
         solved
             .origins
             .as_ref()
-            .is_some_and(|origins| origins.tail(id).is_some())
+            .is_some_and(|origins| origins.bound.origins.contains_key(&id))
     };
     let unresolved = |id| open.contains(&id) && !bound(id);
     let ctx = seam.ctx();
@@ -3895,7 +3935,7 @@ fn reject_uninferred_origins(
     let origin_bound = |id| {
         named(id)
             || explicit.origins().iter().any(|bound| bound.id == id)
-            || origins.is_some_and(|origins| origins.tail(id).is_some())
+            || origins.is_some_and(|origins| origins.bound.origins.contains_key(&id))
     };
     let value_bound = |id: &mojito_types::param_expr::ParamId| {
         explicit.mutabilities().iter().any(|bound| bound.id == *id)

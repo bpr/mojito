@@ -20,7 +20,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
 pub(super) use replace::{
     SolvedTypes, StructArguments, holds_instances, replaced, replaced_types, resolve_values,
-    rewritten,
+    rewritten, rewritten_origin,
 };
 use replace::{bind_packs, spread_bounded_by, substitute_values};
 use unify::ValueSolver;
@@ -173,18 +173,19 @@ pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: AstType, bindings: &AssocBin
 /// binder rebound to that origin, a pointer's included, and each bound
 /// binder's `mut` at the mutability `binder_mutability` gives the bound
 /// origin, as upstream infers the binder's `mut` with the origin its
-/// bracket binds ([`super::origins::OriginBindings::inferred`]).
+/// bracket binds ([`super::origins::OriginBindings::inferred`]). `ty` itself
+/// where `binder_mutability` refuses.
 pub(super) fn bind_struct_origins(
     seam: &Seam<'_>,
     ty: AstType,
-    tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    tails: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> AstType {
-    super::origins::replace_struct_origins(
-        seam,
-        ty,
-        &super::origins::OriginBindings::inferred(tails.clone(), binder_mutability),
-    )
+    let ctx = seam.ctx();
+    super::origins::OriginBindings::inferred(ctx, tails.clone(), binder_mutability)
+        .map_or(ty, |bindings| {
+            super::origins::replace_struct_origins(ctx, ty, &bindings)
+        })
 }
 
 /// Solve value parameters from the arguments of one function's application
@@ -535,7 +536,7 @@ impl Checker<'_> {
             ty,
             info,
             targs,
-            Some(&|_, origin| self.bound_origin_mutability(origin)),
+            Some(&|_, origin| self.binder_mutability(origin)),
         )
     }
 
@@ -545,7 +546,8 @@ impl Checker<'_> {
     /// pointer whose `mut` reads a binder still undecided keeps that binder.
     /// Every parameter of the instance binds at once, each origin's `mut=`
     /// binder among them ([`Self::bind_instance_mutabilities`]), as
-    /// upstream substitutes the whole instance into a member's type.
+    /// upstream substitutes the whole instance into a member's type. `ty`
+    /// itself where the seam refuses one of them.
     fn substitute_at_with(
         &self,
         ty: AstType,
@@ -562,12 +564,18 @@ impl Checker<'_> {
         // before the type arguments go in: a caller's origin binder inside a type
         // argument (`Span[Span[Int, o], _]`) shares the id space of the struct's
         // own slots, and must not be captured by them.
-        let mut tails = info.instance_substitution(targs);
-        if let Some(binder_mutability) = binder_mutability {
-            tails.infer_mutabilities(binder_mutability);
-        }
-        tails.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
-        let bound = replace_struct_origins(&self.seam, expanded, &tails);
+        let tails = info.instance_substitution(&self.seam, targs);
+        let tails = tails.and_then(|mut tails| {
+            if let Some(binder_mutability) = binder_mutability {
+                tails.infer_mutabilities(self.ctx, binder_mutability)?;
+            }
+            tails.infer_mutabilities(self.ctx, &|_, origin| self.rooted_mutability(origin))?;
+            Ok(tails)
+        });
+        let Ok(tails) = tails else {
+            return ty;
+        };
+        let bound = replace_struct_origins(self.ctx, expanded, &tails);
         let bound = self.bind_instance_mutabilities(bound, info, targs);
         // Each argument of an instance has a type the dialects hold, so a
         // refused one leaves the member type as its declaration spells it.
@@ -641,6 +649,34 @@ impl Checker<'_> {
             }
         }
         open
+    }
+
+    /// [`Self::bound_origin_mutability`] of an origin the dialects hold.
+    pub(super) fn binder_mutability(
+        &self,
+        origin: OriginKey,
+    ) -> Result<Option<OriginMutSlot>, String> {
+        self.decided_slot(origin, &|origin| self.bound_origin_mutability(origin))
+    }
+
+    /// [`Self::rooted_binder_mutability`] of an origin the dialects hold.
+    pub(super) fn rooted_mutability(
+        &self,
+        origin: OriginKey,
+    ) -> Result<Option<OriginMutSlot>, String> {
+        self.decided_slot(origin, &|origin| self.rooted_binder_mutability(origin))
+    }
+
+    /// The mutability `rule` decides `origin` has, as a reference's type
+    /// holds it.
+    pub(super) fn decided_slot(
+        &self,
+        origin: OriginKey,
+        rule: &dyn Fn(&mojito_types::origin::Origin) -> Option<mojito_types::origin::Mutability>,
+    ) -> Result<Option<OriginMutSlot>, String> {
+        rule(&self.seam.origin(origin)?)
+            .map(|mutability| self.seam.mutability_slot(&mutability))
+            .transpose()
     }
 
     /// The mutability a parametric origin binder (`Origin[mut=mut]`) takes
@@ -860,17 +896,35 @@ impl Checker<'_> {
     /// parameter, collector, and result type naming a bound origin binder
     /// (`Span[Int, o]`, `Pointer[Pointer[Int, o], …]`), and each `ref`
     /// contract over one.
-    pub(super) fn bind_bracket_origins(&self, callable: Ty, origins: &[BoundOrigin]) -> Ty {
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses.
+    pub(super) fn bind_bracket_origins(
+        &self,
+        callable: Ty,
+        origins: &[BoundOrigin],
+    ) -> Result<Ty, TypeError> {
         if origins.is_empty() || callable.callable().is_none() {
-            return callable;
+            return Ok(callable);
         }
-        let tails = origins
-            .iter()
-            .map(|bound| (bound.id, bound.origin.clone()))
-            .collect();
-        bind_callable_origins(&self.seam, callable, &tails, &|_, origin| {
-            self.bound_origin_mutability(origin)
-        })
+        let tails = self.bracket_origin_keys(origins)?;
+        Ok(bind_callable_origins(
+            &self.seam,
+            callable,
+            &tails,
+            &|_, origin| self.binder_mutability(origin),
+        ))
+    }
+
+    /// The origin each of `origins` binds its binder to, by binder.
+    pub(super) fn bracket_origin_keys(
+        &self,
+        origins: &[BoundOrigin],
+    ) -> Result<HashMap<mojito_types::origin::OriginParamId, OriginKey>, TypeError> {
+        (origins.iter())
+            .map(|bound| Ok((bound.id, self.origin_key(&bound.origin)?)))
+            .collect()
     }
 
     /// Materialize the monomorphic checked view of an explicitly specialized
@@ -922,7 +976,7 @@ impl Checker<'_> {
             .cloned()
             .collect();
         let declared = self.declared_symbol_arguments(generic.decls, &tyargs, &origins);
-        let bound = self.bind_bracket_origins(callable.clone(), &origins);
+        let bound = self.bind_bracket_origins(callable.clone(), &origins)?;
         let Some(FuncGeneratorTy { decls, func }) = bound.as_generic_func() else {
             return Ok(BoundCallableValue {
                 contract: bound,
@@ -1458,13 +1512,8 @@ impl Checker<'_> {
         // left open from the arguments' places, beside its type and value
         // binders.
         let explicit = self.explicit_type_args(name, signature.declared.decls(), param_args)?;
-        let bracket_origins: HashMap<_, _> = explicit
-            .origins()
-            .iter()
-            .map(|bound| (bound.id, bound.origin.clone()))
-            .collect();
-        let binder_mutability =
-            |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
+        let bracket_origins = self.bracket_origin_keys(explicit.origins())?;
+        let binder_mutability = |_, origin| self.binder_mutability(origin);
         let bind =
             |ty: AstType| bind_struct_origins(&self.seam, ty, &bracket_origins, &binder_mutability);
         let params: Vec<AstType> = params.iter().copied().map(bind).collect();
@@ -1688,7 +1737,7 @@ impl Checker<'_> {
             &tyargs,
             &bracket_origins,
             origin_bindings.as_ref(),
-        );
+        )?;
         let values = Self::call_values(
             (signature.declared.decls(), &declared),
             &signature.decls(),
@@ -2724,7 +2773,7 @@ fn reject_unspelled_origins(
 fn bind_callable_origins(
     seam: &Seam<'_>,
     mut callable: Ty,
-    tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    tails: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> Ty {
     if tails.is_empty() {

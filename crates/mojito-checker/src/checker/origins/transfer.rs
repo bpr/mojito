@@ -502,8 +502,7 @@ impl Checker<'_> {
                 (Some((_, allowed)), Some(owner)) if allowed.contains(&owner)
             );
             if dest_outlives
-                && sources
-                    .iter()
+                && (self.origin_keys(&sources)?.into_iter())
                     .any(|origin| self.aggregate_origin_escapes(origin))
             {
                 return Err(TypeError::StoredReferenceEscapesOrigin);

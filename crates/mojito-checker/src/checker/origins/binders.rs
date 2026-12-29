@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::lit::origin::{OriginPayload, uncast};
+use mojito_dialect::lit::origin::{OriginPayload, reprojected, uncast};
 use mojito_types::types::{LitOriginMut, nominal_parts};
 
 impl Checker<'_> {
@@ -74,7 +74,7 @@ impl Checker<'_> {
         )>,
         TypeError,
     > {
-        use mojito_types::origin::{Mutability, Origin, OriginSeg};
+        use mojito_types::origin::{Mutability, OriginSeg};
 
         // Strip trailing field projections down to the delegated call.
         let mut expr = operand;
@@ -146,13 +146,14 @@ impl Checker<'_> {
             )));
         };
         let result = callee
-            .references_at(info.params.decls(), receiver_args)
-            .receiver_result()
+            .references_at(&self.seam, info.params.decls(), receiver_args)?
+            .receiver_result(self.ctx)
             .expect("filtered above");
         let path: Vec<OriginSeg> = (fields.iter())
             .map(|field| OriginSeg::Field((*field).clone()))
             .collect();
-        let receiver = base.reprojected(&path);
+        let path = held(self.seam.path_steps(&path))?;
+        let receiver = reprojected(self.ctx, self.origin_key(&base)?, &path);
         // Origin arguments are validated then erased from struct type
         // identity, so the receiver's type args usually cannot name the
         // binding. The adapter pattern's unambiguous case remains resolvable:
@@ -168,7 +169,9 @@ impl Checker<'_> {
             _ => None,
         });
         let caller_binder = match (caller_binders.next(), caller_binders.next()) {
-            (Some(origin), None) if callee_origin_binders == 1 => Some(Origin::Param(origin)),
+            (Some(origin), None) if callee_origin_binders == 1 => {
+                Some(Uniqued::new(self.ctx, OriginPayload::Binder(origin.0)))
+            }
             _ => None,
         };
         // A receiver rooted at a bare carrier argument (`ref[c.current().key]`
@@ -179,19 +182,22 @@ impl Checker<'_> {
         // a conservative encoding of upstream's exact origin (Mojito
         // additionally rejects mutating the carrier while the reference
         // lives).
-        let fallback = caller_binder.or_else(|| (name != "self").then(|| receiver.clone()));
+        let fallback = caller_binder.or_else(|| (name != "self").then_some(receiver));
         let origin = super::map_delegated_origin(
-            &result.origin,
+            self.ctx,
+            result.origin.origin,
             &super::DelegatedReceiver {
-                origin: &receiver,
-                arguments: &info.instance_origin_bindings(receiver_args),
+                origin: receiver,
+                arguments: &held(info.instance_origin_bindings(&self.seam, receiver_args))?,
                 correspondences: &self
                     .delegated_receiver_binder_map(object)
                     .unwrap_or_default(),
-                fallback: fallback.as_ref(),
+                fallback,
             },
         )?;
-        let mutability = match &result.mutability {
+        let origin = self.held_origin(origin)?;
+        let (_, declared) = held(self.seam.reference(&result.origin))?;
+        let mutability = match &declared {
             Mutability::Param(binder) => (info.params.decls().iter())
                 .position(|decl| *decl.id() == binder.id)
                 .and_then(|index| receiver_args.get(index)?.as_bool())
@@ -433,6 +439,7 @@ impl Checker<'_> {
                 segment => Some(segment),
             })
             .collect::<Option<Vec<_>>>()?;
+        let path = self.seam.path_steps(&path).ok()?;
         Some(super::OriginApplication {
             operand,
             path,
@@ -678,7 +685,7 @@ impl Checker<'_> {
         // Nothing projects below a `._subtree`.
         let below = |base: &Expr| {
             let origin = self.explicit_origin_argument(&ParamArg::Value(base.clone()))?;
-            if super::ends_in_subtree(&origin) {
+            if origin.ends_in_subtree() {
                 return Err(super::subtree_is_terminal_error());
             }
             Ok(origin)
@@ -885,7 +892,8 @@ impl Checker<'_> {
         if let Some(application) = self.applied_origin_projection(expression) {
             let (operand, mutability) =
                 self.resolve_origin_param_arg(&ParamArg::Value(application.operand.clone()))?;
-            let origin = operand.project_path(&application.path).unwrap_or(operand);
+            let path = held(self.seam.path(&application.path))?;
+            let origin = operand.project_path(&path).unwrap_or(operand);
             return Ok((origin, mutability.filter(|_| application.follows_operand)));
         }
         let named_param_mutability = |name: &str| match self.enclosing_origin_type_param(name) {
@@ -1199,9 +1207,10 @@ pub(in crate::checker) fn origin_method_receiver(value: &Expr) -> Option<&Expr> 
 }
 
 impl super::OriginDecls for Checker<'_> {
-    fn value(&self, expr: &Expr) -> Option<(mojito_types::origin::Origin, bool)> {
-        self.named_origin_value(&mojito_ast::ast::ParamArg::Value(expr.clone()))?
-            .ok()
+    fn value(&self, expr: &Expr) -> Option<(OriginKey, bool)> {
+        let argument = mojito_ast::ast::ParamArg::Value(expr.clone());
+        let (origin, mutable) = self.named_origin_value(&argument)?.ok()?;
+        Some((self.origin_key(&origin).ok()?, mutable))
     }
 
     fn conversion<'e>(&self, expr: &'e Expr) -> Option<Result<(&'e Expr, bool), TypeError>> {
@@ -1606,7 +1615,7 @@ impl Checker<'_> {
                 }
             }
         };
-        if super::ends_in_subtree(&origin) {
+        if origin.ends_in_subtree() {
             return Err(super::subtree_is_terminal_error());
         }
         let projected = match projection {

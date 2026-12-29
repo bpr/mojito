@@ -231,7 +231,8 @@ impl Checker<'_> {
         }
         if let Some(application) = self.application(operand) {
             let (base, mutability) = self.clause_operand(application.operand, scope)?;
-            return Ok((base.reprojected(&application.path), mutability));
+            let path = held(self.seam.path(&application.path))?;
+            return Ok((base.reprojected(&path), mutability));
         }
         if let ExprKind::Call {
             name,
@@ -271,7 +272,7 @@ impl Checker<'_> {
                 return Ok((pack, Mutability::Immutable));
             }
             if let Some((origin, mutable)) = self.value(operand) {
-                return Ok((origin, Mutability::of(mutable)));
+                return Ok((self.held_origin(origin)?, Mutability::of(mutable)));
             }
         }
         if let Some(delegated) = self.delegated_call_origin(operand, scope)? {
@@ -645,10 +646,11 @@ impl ImplicitOrigins {
     /// the same argument's here.
     pub(in crate::checker) fn redeclared(
         &self,
+        seam: &Seam<'_>,
         sig: &MethodSig,
         self_ty: &Ty,
     ) -> Result<ReferenceTypes, TypeError> {
-        let declared = sig.references();
+        let declared = sig.references(seam)?;
         let receiver = sig.has_self.then_some(CalleeArgument::Receiver);
         let own = |argument: CalleeArgument| match argument {
             CalleeArgument::Receiver => self.receiver.as_ref(),

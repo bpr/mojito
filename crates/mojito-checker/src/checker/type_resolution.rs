@@ -18,7 +18,7 @@ use mojito_dialect::kgen::types::{FuncType, ParamType, ParamTypeBody, SimdDtypeS
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{OriginKey, OriginPayload};
 use mojito_dialect::lit::signature::PayloadEnvironment;
-use mojito_dialect::lit::types::{RefType, StructType, TraitType};
+use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::pop::types::ArraySizeSlot;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -509,10 +509,7 @@ impl StructBracket {
     /// binders its instantiation bound.
     pub(super) fn application<'a>(
         &'a self,
-        own: &'a [(
-            mojito_types::origin::OriginParamId,
-            mojito_types::origin::Origin,
-        )],
+        own: &'a [(mojito_types::origin::OriginParamId, OriginKey)],
     ) -> super::origins::StructApplication<'a> {
         super::origins::StructApplication {
             origins: &self.bound,
@@ -3003,15 +3000,12 @@ impl Checker<'_> {
         // The origin arguments bind the alias's origin binders wherever the
         // template names them, a pointer's provenance included, at the
         // mutability each bound origin gives a parametric binder.
-        let tails = origins
-            .into_iter()
-            .map(|bound| (bound.id, bound.origin))
-            .collect();
+        let tails = self.bracket_origin_keys(&origins)?;
         let substituted = super::generics::bind_struct_origins(
             &self.seam,
             substitute_assoc(&self.seam, template, &bindings),
             &tails,
-            &|_, origin| self.bound_origin_mutability(origin),
+            &|_, origin| self.binder_mutability(origin),
         );
         let substituted =
             bind_alias_origin_placeholders(&self.seam, substituted, alias.params.decls(), args);
@@ -3231,13 +3225,18 @@ impl Checker<'_> {
         // mutability each bound origin gives a parametric binder. A
         // mutability no `Mutability` spells (a cast to a value binder,
         // `o.unsafe_mut_cast[m]()`) keeps the binder's own.
+        let tails = (origins.iter())
+            .map(|(id, origin)| Ok((*id, self.origin_key(origin)?)))
+            .collect::<Result<HashMap<_, _>, TypeError>>()?;
         let substituted = super::generics::bind_struct_origins(
             &self.seam,
             substitute_assoc(&self.seam, template, &bindings),
-            &origins,
+            &tails,
             &|id, origin| {
-                self.bound_origin_mutability(origin)
-                    .or_else(|| ParamDecl::origin_mutability(declared, id))
+                self.decided_slot(origin, &|origin| {
+                    self.bound_origin_mutability(origin)
+                        .or_else(|| ParamDecl::origin_mutability(declared, id))
+                })
             },
         );
         Ok(self.resolve_assoc_ty(substituted))
@@ -5338,7 +5337,7 @@ fn bind_alias_origin_placeholders(
     args: &[mojito_ast::ast::ParamArg],
 ) -> AstType {
     use super::origins::{OriginBindings, replace_struct_origins};
-    use mojito_types::origin::{Mutability, Origin};
+    let ctx = seam.ctx();
     let Ok(slots) = mojito_ast::call::bracket_unbound_slots(decls, args) else {
         return ty;
     };
@@ -5352,18 +5351,15 @@ fn bind_alias_origin_placeholders(
             Some(_),
         ) = (decl, open)
         {
-            let mutable = matches!(mutability, OriginMutability::Fixed(true));
-            tails.origins.insert(*origin, Origin::Unbound);
-            pointers
-                .origins
-                .insert(*origin, Origin::UnsafeAny { mutable });
-            pointers
-                .mutabilities
-                .insert(*origin, Mutability::of(mutable).mut_argument());
+            let mutable = OriginMutSlot::Known(matches!(mutability, OriginMutability::Fixed(true)));
+            let any = OriginPayload::Any(OriginType::get(ctx, mutable.clone()).into());
+            (tails.origins).insert(*origin, Uniqued::new(ctx, OriginPayload::Unbound));
+            pointers.origins.insert(*origin, Uniqued::new(ctx, any));
+            pointers.mutabilities.insert(*origin, mutable.argument(ctx));
         }
     }
-    let unbound = replace_struct_origins(seam, ty, &tails);
-    replace_struct_origins(seam, unbound, &pointers)
+    let unbound = replace_struct_origins(ctx, ty, &tails);
+    replace_struct_origins(ctx, unbound, &pointers)
 }
 
 fn origin_placeholder(argument: &mojito_ast::ast::ParamArg) -> bool {

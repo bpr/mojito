@@ -4856,8 +4856,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `method_signature_owned_by`, `traits.rs`; `check_method`, `declarations.rs`;
   `in_def_context`, `statements.rs`; `lower_parameterized_member`,
   `constraints.rs`). Origin signatures read their binders from a classified
-  list only, through `origins::origin_decl` and `origin_decl_mutability`
-  (`origins/sig.rs`): the clause lowering of `origins/clause.rs`
+  list only, through `origins::origin_decl` (`origins/sig.rs`): the clause
+  lowering of `origins/clause.rs`
   (`Checker::reference_types`, the `!lit.ref` type of each argument passed by
   address and of a `ref` result, from a declaration's `SignatureClauses` and
   `ReferentTypes`; `Checker::lower_ref_clause`, one clause as a `RefTy`, whose
@@ -4879,7 +4879,11 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   each implicit origin is the own one of, and `Checker::{solve_call_origins,
   check_receiver_ref, call_reference_result}` (`origins/solve.rs`) take the
   operands (`CallArguments`, `CallReceiver`), judge them, and type the result,
-  over `Origin::substitute_implicit` (`mojito-types/src/origin.rs`).
+  over the dialects' origins (`substitute_implicit`, `replace_origins`, and
+  `try_replace_origins`, `mojito-dialect/src/lit/origin.rs`), which
+  `Checker::{origin_key, held_origin, held_ref}` (`checker.rs`) and
+  `generics::rewritten_origin` convert to and from for a site still over a Rust
+  `Origin`.
   `Checker::with_reference_types` (`traits.rs`) types a
   method's signature, `MethodSig::{arguments, result, receiver_ref}`, whose
   values' types are `MethodSig::{value_types, param_handles, result_ty}` and

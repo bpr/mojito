@@ -320,6 +320,18 @@ pub(in crate::checker) fn rewritten(
         .unwrap_or_else(|_| ty.clone())
 }
 
+/// [`rewritten`] of an origin.
+pub(in crate::checker) fn rewritten_origin(
+    seam: &Seam<'_>,
+    origin: &mojito_types::origin::Origin,
+    rule: impl FnOnce(OriginKey) -> Result<OriginKey, String>,
+) -> mojito_types::origin::Origin {
+    seam.origin_key(origin)
+        .and_then(rule)
+        .and_then(|replaced| seam.origin(replaced))
+        .unwrap_or_else(|_| origin.clone())
+}
+
 /// `ty`, the spread of a pack, over the pack's binder at the traits `bounds`;
 /// any other type itself.
 pub(super) fn spread_bounded_by(ctx: &Context, ty: TypeHandle, bounds: &[String]) -> TypeHandle {

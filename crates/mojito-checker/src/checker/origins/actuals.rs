@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::{AddressOp, DecidedOp};
+use mojito_dialect::lit::origin::{PayloadSeg, place_owner, uncast, union};
 
 /// Whether a substituted origin still names a signature origin parameter.
 pub(in crate::checker) fn mentions_origin_param(origin: &mojito_types::origin::Origin) -> bool {
@@ -154,7 +155,9 @@ impl Checker<'_> {
             && reference.origin.names_no_binder()
             && !matches!(reference.origin, Origin::Place(_))
         {
-            return Ok(super::project_origin(reference.origin, &fields));
+            let origin = self.origin_key(&reference.origin)?;
+            let fields = held(self.seam.path_steps(&fields))?;
+            return self.held_origin(super::project_origin(self.ctx, origin, &fields));
         }
         self.origin_place(expr).map(Origin::Place)
     }
@@ -209,26 +212,23 @@ impl Checker<'_> {
                     .pointer_lit_ref(self.ctx)?;
                 self.seam.reference_record(&held).ok()
             })?;
-        reference.origin = self.origin_in_body(reference.origin);
+        reference.origin = self.origin_in_body(&reference.origin);
         Some(reference)
     }
 
     /// `origin` as the enclosing body's places name it, below its mutability
     /// casts: `origin_of(self)` at the receiver's place, and the clause
     /// binder of a `ref[o]` parameter at the parameter's.
-    fn origin_in_body(&self, origin: mojito_types::origin::Origin) -> mojito_types::origin::Origin {
-        use mojito_types::origin::{Origin, OriginPlace};
-        let origin = match self.lookup_owner("self") {
-            Some(root) => super::subst::rebase_self_origin(
-                &origin,
-                &Origin::Place(OriginPlace {
-                    root,
-                    path: Vec::new(),
-                }),
-            ),
-            None => origin,
-        };
-        self.clause_binders_in_body(origin).uncast().clone()
+    fn origin_in_body(
+        &self,
+        origin: &mojito_types::origin::Origin,
+    ) -> mojito_types::origin::Origin {
+        rewritten_origin(&self.seam, origin, |origin| {
+            let origin = self.receiver_origin().map_or(origin, |receiver| {
+                rebase_self_origin(self.ctx, origin, receiver)
+            });
+            Ok(uncast(self.ctx, self.clause_binders_in_body(origin)))
+        })
     }
 
     /// Resolve the reference capability actually supplied by an expression.
@@ -341,12 +341,9 @@ impl Checker<'_> {
     pub(in crate::checker) fn receiver_reference_actual(
         &self,
         object: &Expr,
-        reference: &mojito_types::origin::RefTy,
+        reference: &RefType,
     ) -> Result<mojito_types::origin::RefTy, TypeError> {
-        let mutable = matches!(
-            reference.mutability,
-            mojito_types::origin::Mutability::Mutable
-        );
+        let mutable = reference.is_mutable(self.ctx);
         self.reference_actual_lending(object, mutable, mojito_types::origin::Mutability::Immutable)
     }
 
@@ -382,7 +379,8 @@ impl Checker<'_> {
                 ..reference
             });
         }
-        self.receiver_reference_actual(expr, reference).ok()
+        let reference = self.held_ref(reference).ok()?;
+        self.receiver_reference_actual(expr, &reference).ok()
     }
 
     /// The place a borrow of a non-place expression lends, as upstream's
@@ -583,6 +581,10 @@ impl Checker<'_> {
     /// pointer field is judged by the callee's capability, as upstream
     /// judges it. Nothing is recorded for a slot that resolves to no
     /// concrete place.
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses.
     pub(in crate::checker) fn record_call_result_origins(
         &self,
         span: &SourceSpan,
@@ -591,10 +593,10 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
         receiver: Option<&Expr>,
-    ) {
+    ) -> Result<(), TypeError> {
         use mojito_types::origin::{Mutability, Origin};
         if contract.is_empty() {
-            return;
+            return Ok(());
         }
         let actual = self.call_slot_origins(slots, args, kwargs);
         // A receiver place, or a temporary receiver the view-result rule has
@@ -611,20 +613,28 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
+        let key = |origin: &Option<Origin>| {
+            (origin.as_ref())
+                .map(|origin| self.origin_key(origin))
+                .transpose()
+        };
+        let actual = actual.iter().map(key).collect::<Result<Vec<_>, _>>()?;
+        let self_origin = key(&self_origin)?;
         let mut resolved = Vec::new();
         for (slot, sig) in contract.iter().filter_map(|origin| match &origin.slot {
             ViewReturnSlot::Struct(slot) => Some((slot, &origin.sig)),
             ViewReturnSlot::Member(_) => None,
         }) {
-            let origin = super::subst::substitute_sig_origin_with_self(
+            let origin = held(super::subst::substitute_sig_origin_with_self(
+                &self.seam,
                 &sig.origin,
                 &actual,
-                self_origin.clone(),
-            );
-            let origin = match receiver {
+                self_origin,
+            ))?;
+            let origin = self.held_origin(match receiver {
                 Some(receiver) => self.resolve_receiver_origin_arguments(origin, receiver),
                 None => origin,
-            };
+            })?;
             if matches!(&origin, Origin::Union(members) if members.is_empty()) {
                 continue;
             }
@@ -646,12 +656,12 @@ impl Checker<'_> {
             };
             resolved.push((slot.clone(), origin, mutability));
         }
-        if resolved.is_empty() {
-            return;
+        if !resolved.is_empty() {
+            self.call_result_origins
+                .borrow_mut()
+                .insert(span.clone(), resolved);
         }
-        self.call_result_origins
-            .borrow_mut()
-            .insert(span.clone(), resolved);
+        Ok(())
     }
 
     /// The hidden owner a call result has been materialized as, if any.
@@ -783,7 +793,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
     ) -> Option<mojito_types::origin::Origin> {
-        use mojito_types::origin::{Origin, OriginSeg};
+        use mojito_types::origin::Origin;
         fn is_abstract(origin: &Origin) -> bool {
             match origin {
                 Origin::Place(_) => false,
@@ -838,12 +848,14 @@ impl Checker<'_> {
                 .filter(is_abstract)
                 .or_else(|| {
                     let object = self.returned_reference_parameter_origin(object)?;
-                    let place = self.clause_binders_in_body(object.clone());
-                    Some(if matches!(place.uncast(), Origin::Place(_)) {
-                        super::project_origin(place, &[OriginSeg::Field(field.clone())])
-                    } else {
-                        object
-                    })
+                    Some(rewritten_origin(&self.seam, &object, |object| {
+                        let place = self.clause_binders_in_body(object);
+                        let field = [PayloadSeg::Field(field.clone())];
+                        Ok(match place_owner(self.ctx, uncast(self.ctx, place)) {
+                            Some(_) => super::project_origin(self.ctx, place, &field),
+                            None => object,
+                        })
+                    }))
                 }),
             // A subscript's selected getter names the origin its reference
             // result has, as upstream reads it off the getter's result type:
@@ -896,7 +908,9 @@ impl Checker<'_> {
                     .get(method)?
                     .iter()
                     .find(|signature| signature.returns_reference)?;
-                let references = signature.references_at(info.params.decls(), arguments);
+                let references = signature
+                    .references_at(&self.seam, info.params.decls(), arguments)
+                    .ok()?;
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
                 // (`ref[origin_of(self)._get_owned_interior["element"]]`)
@@ -904,14 +918,17 @@ impl Checker<'_> {
                 // itself carries an abstract origin resolves abstractly; a
                 // concrete receiver place leaves the call's concrete record
                 // to the caller's `reference_actual`.
-                if references.result_is_self_rooted() {
+                if references.result_is_self_rooted(self.ctx) {
                     let receiver = self.returned_reference_parameter_origin(object)?;
-                    return references.result_at(&receiver).filter(is_abstract);
+                    let receiver = self.origin_key(&receiver).ok()?;
+                    let origin = references.result_at(self.ctx, receiver)?;
+                    return self.held_origin(origin).ok().filter(is_abstract);
                 }
-                let declared = references.receiver_result()?;
+                let declared = references.receiver_result(self.ctx)?;
                 let mut origin = instantiate_bound_origin(
-                    &declared.origin,
-                    &info.instance_origin_bindings(arguments),
+                    self.ctx,
+                    declared.origin.origin,
+                    &(info.instance_origin_bindings(&self.seam, arguments)).ok()?,
                 );
                 // Origin arguments erase from struct type identity, so the
                 // callee's origin binder usually stays symbolic in its own
@@ -924,13 +941,12 @@ impl Checker<'_> {
                     .delegated_receiver_binder_map(object)
                     .unwrap_or_default();
                 let unmapped = std::cell::Cell::new(false);
-                origin = super::origins::substitute_origin_params(origin, &|id| {
+                let binder = |id: u32| Uniqued::new(self.ctx, OriginPayload::Binder(id));
+                origin = super::origins::substitute_origin_params(self.ctx, origin, &|id| {
                     let mapped = map
                         .iter()
                         .find(|(callee_index, _)| *callee_index == id.0)
-                        .map(|(_, enclosing)| {
-                            Origin::Param(mojito_types::origin::OriginParamId(*enclosing))
-                        });
+                        .map(|(_, enclosing)| binder(*enclosing));
                     if mapped.is_none() {
                         unmapped.set(true);
                     }
@@ -953,10 +969,10 @@ impl Checker<'_> {
                     if let (Some(id), None, 1) =
                         (enclosing.next(), enclosing.next(), callee_binders)
                     {
-                        let binder = Origin::Param(id);
-                        origin = super::origins::substitute_origin_params(origin, &|_| {
-                            Some(binder.clone())
-                        });
+                        origin =
+                            super::origins::substitute_origin_params(self.ctx, origin, &|_| {
+                                Some(binder(id.0))
+                            });
                     } else if !receiver_rooted_at_self(object) {
                         // A parameter-rooted delegation nothing can name
                         // resolves to the carrier itself (the signature
@@ -965,7 +981,7 @@ impl Checker<'_> {
                         return self.origin_place(object).ok().map(Origin::Place);
                     }
                 }
-                Some(origin).filter(is_abstract)
+                self.held_origin(origin).ok().filter(is_abstract)
             }
             _ => None,
         }
@@ -986,7 +1002,7 @@ impl Checker<'_> {
         expr: &Expr,
         receiver: Option<mojito_types::origin::OwnerId>,
     ) -> Option<mojito_types::origin::Origin> {
-        use mojito_types::origin::{Origin, OriginPlace};
+        use mojito_types::origin::Origin;
         fn designates_storage(origin: &Origin) -> bool {
             match origin {
                 Origin::Place(_) | Origin::Untracked { .. } => true,
@@ -1002,10 +1018,10 @@ impl Checker<'_> {
         }
         let origin = self.pointer_subscript_reference(expr)?.origin;
         let origin = match receiver {
-            Some(root) => {
-                let path = Vec::new();
-                rebase_self_origin(&origin, &Origin::Place(OriginPlace { root, path }))
-            }
+            Some(root) => rewritten_origin(&self.seam, &origin, |origin| {
+                let receiver = Uniqued::new(self.ctx, OriginPayload::Local(root.0));
+                Ok(rebase_self_origin(self.ctx, origin, receiver))
+            }),
             None => origin,
         };
         designates_storage(&origin).then_some(origin)
@@ -1069,9 +1085,9 @@ impl Checker<'_> {
     /// receiver binds `Pointer`'s own `origin` to its origin argument.
     pub(in crate::checker) fn resolve_receiver_origin_arguments(
         &self,
-        origin: mojito_types::origin::Origin,
+        origin: OriginKey,
         object: &Expr,
-    ) -> mojito_types::origin::Origin {
+    ) -> OriginKey {
         let Ok(inferred) = self.infer(object) else {
             return origin;
         };
@@ -1091,59 +1107,66 @@ impl Checker<'_> {
         // `Span[T, Self.origin]`) names that binder. An unbound slot,
         // or a call result's not-yet-resolved `origin_of(self)`, falls back to
         // the aggregate's construction-time facts.
-        let tail = info.instance_origin_bindings(arguments);
+        let Ok(tail) = info.instance_origin_bindings(&self.seam, arguments) else {
+            return origin;
+        };
         let field_origins = self.aggregate_field_origins(object);
         let flat = self.aggregate_origins(object);
         // The concrete origin(s) the receiver's field carrying origin parameter
         // `id` borrows, from the aggregate's construction-time bindings (falling
         // back to the flat receiver origins for a single-origin-param struct).
-        let concrete =
-            |id: mojito_types::origin::OriginParamId| -> Option<mojito_types::origin::Origin> {
-                if let Some(bound) = tail.get(&id)
-                    && !matches!(
-                        bound,
-                        mojito_types::origin::Origin::Unbound
-                            | mojito_types::origin::Origin::SelfParam
-                    )
-                {
-                    return Some(bound.clone());
-                }
-                let mut retained: Vec<mojito_types::origin::Origin> = Vec::new();
-                for (field, ty) in &info.fields {
-                    // A direct ref/pointer field names its binder in its checked
-                    // type; a struct-typed field's linkage survives only in the
-                    // recorded origin application (`var second: EntryCursor[Self.o2]`).
-                    let carries = field_carries_origin_param(&self.seam, ty.handle(), id)
-                        || info.field_origin_arguments.get(field).is_some_and(|pairs| {
-                            pairs.iter().any(|(_, enclosing)| *enclosing == id.0)
-                        });
-                    if !carries {
-                        continue;
-                    }
-                    let origins = field_origins
+        let concrete = |id: mojito_types::origin::OriginParamId| {
+            if let Some(bound) = tail.get(&id)
+                && !matches!(
+                    bound.get(self.ctx),
+                    OriginPayload::Unbound | OriginPayload::SelfRef
+                )
+            {
+                return Ok(Some(*bound));
+            }
+            let mut retained: Vec<mojito_types::origin::Origin> = Vec::new();
+            for (field, ty) in &info.fields {
+                // A direct ref/pointer field names its binder in its checked
+                // type; a struct-typed field's linkage survives only in the
+                // recorded origin application (`var second: EntryCursor[Self.o2]`).
+                let carries = field_carries_origin_param(self.ctx, ty.handle(), id)
+                    || info
+                        .field_origin_arguments
                         .get(field)
-                        .filter(|origins| !origins.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| flat.clone());
-                    for origin in origins {
-                        if !retained.contains(&origin) {
-                            retained.push(origin);
-                        }
+                        .is_some_and(|pairs| pairs.iter().any(|(_, enclosing)| *enclosing == id.0));
+                if !carries {
+                    continue;
+                }
+                let origins = field_origins
+                    .get(field)
+                    .filter(|origins| !origins.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| flat.clone());
+                for origin in origins {
+                    if !retained.contains(&origin) {
+                        retained.push(origin);
                     }
                 }
-                if retained.is_empty() {
-                    let origin_params = info
-                        .origin_decls()
-                        .filter(|(_, decl)| !is_origin_set(decl))
-                        .map(|(id, _)| id)
-                        .collect::<Vec<_>>();
-                    if origin_params.as_slice() == [id] {
-                        retained.extend(flat.clone());
-                    }
+            }
+            if retained.is_empty() {
+                let origin_params = info
+                    .origin_decls()
+                    .filter(|(_, decl)| !is_origin_set(decl))
+                    .map(|(id, _)| id)
+                    .collect::<Vec<_>>();
+                if origin_params.as_slice() == [id] {
+                    retained.extend(flat.clone());
                 }
-                (!retained.is_empty()).then(|| mojito_types::origin::Origin::union(retained))
-            };
-        substitute_origin_params(origin, &concrete)
+            }
+            if retained.is_empty() {
+                return Ok(None);
+            }
+            let retained = (retained.iter())
+                .map(|origin| self.seam.origin_key(origin))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(union(self.ctx, retained)))
+        };
+        try_substitute_origin_params(self.ctx, origin, &concrete).unwrap_or(origin)
     }
 
     /// The immutable borrow of the temporary a compile-time value (a value
@@ -1317,12 +1340,16 @@ impl Checker<'_> {
             .find(|signature| signature.overload.as_deref() == qualifier)?;
         let applied = self.held_type(inferred).ok()?;
         let (_, arguments) = applied.kind().as_non_pointer_struct()?;
-        let declared = signature.references_at(info.params.decls(), arguments);
-        if !declared.result_is_self_rooted() {
+        let declared = signature
+            .references_at(&self.seam, info.params.decls(), arguments)
+            .ok()?;
+        if !declared.result_is_self_rooted(self.ctx) {
             return None;
         }
         let receiver = self.returned_reference_parameter_origin(object)?;
-        declared.result_at(&receiver)
+        let receiver = self.origin_key(&receiver).ok()?;
+        let origin = declared.result_at(self.ctx, receiver)?;
+        self.held_origin(origin).ok()
     }
 
     /// `ty` with the origin binder `slot` of the struct at `path` below it

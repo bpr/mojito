@@ -2650,7 +2650,9 @@ impl Checker<'_> {
                 ),
             effect_key,
             method_decls: &method_decls,
-            ref_return: signature.returns_reference.then(|| signature.references()),
+            ref_return: (signature.returns_reference)
+                .then(|| signature.references(&self.seam))
+                .transpose()?,
             return_annotation: Self::body_return_annotation(
                 m.ret.as_ref(),
                 m.ret_reference.as_ref(),
@@ -2808,10 +2810,10 @@ impl Checker<'_> {
         self.raise_observation_frames
             .borrow_mut()
             .push((self.handled_raise_depth, false));
-        self.return_ref_contracts.push(
-            ref_return
-                .and_then(|references| ReturnRefContract::of(&references, owners, self_owner)),
-        );
+        self.return_ref_contracts
+            .push(ref_return.and_then(|references| {
+                ReturnRefContract::of(self.ctx, &references, owners, self_owner)
+            }));
         self.return_annotations.push(return_annotation);
         // A method body is a function scope for nested closures just as a
         // top-level `def` body is. In particular, an explicit capture list on a
@@ -2907,10 +2909,7 @@ impl Checker<'_> {
                 }
                 Some(ArgSlot::Default) | None => continue,
             };
-            arguments.push((
-                source,
-                reference.mutability == mojito_types::origin::Mutability::Mutable,
-            ));
+            arguments.push((source, reference.is_mutable(self.ctx)));
         }
         if !arguments.is_empty() {
             self.record_at(span.clone()).borrowed_arguments = Some(arguments);
@@ -3405,13 +3404,13 @@ impl Checker<'_> {
         let struct_view = ParamDecl::argument_binders(struct_params).count();
         let arguments = match arguments.split_at_checked(struct_view) {
             Some((struct_arguments, _)) if own_declared.len() == own.len() => self
-                .declared_call_arguments(struct_params, struct_arguments, &HashMap::new(), None)
+                .declared_call_arguments(struct_params, struct_arguments, &HashMap::new(), None)?
                 .into_iter()
                 .chain(own_declared.iter().cloned())
                 .collect(),
             _ => {
                 let declared: Vec<ParamDecl> = struct_params.iter().chain(own).cloned().collect();
-                self.declared_call_arguments(&declared, arguments, &HashMap::new(), None)
+                self.declared_call_arguments(&declared, arguments, &HashMap::new(), None)?
             }
         };
         self.record_at(span.clone()).generic_instantiation =
@@ -3759,24 +3758,28 @@ impl Checker<'_> {
     /// ([`Self::constructed_prefix`]), then the constructor's, each own
     /// origin binder at the origin its argument bound it to
     /// (`own_origins`).
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses.
     pub(super) fn construction_arguments(
         &self,
         name: &str,
         constructed: &Ty,
         (own, own_origins): (
             &[ParamDecl],
-            &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+            &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
         ),
         arguments: &[TyArg],
-    ) -> Vec<TyArg> {
+    ) -> Result<Vec<TyArg>, TypeError> {
         let Some(info) = self.structs.get(name) else {
-            return arguments.to_vec();
+            return Ok(arguments.to_vec());
         };
         let declared: Vec<ParamDecl> = info.params.decls().iter().chain(own).cloned().collect();
-        let mut origins = Self::constructed_origins(info, name, constructed);
-        origins.extend(own_origins.iter().map(|(id, origin)| (*id, origin.clone())));
-        let derived = self.declared_call_arguments(&declared, arguments, &origins, None);
-        Self::constructed_prefix(info, name, constructed, derived)
+        let mut origins = self.constructed_origins(info, name, constructed)?;
+        origins.extend(own_origins);
+        let derived = self.declared_call_arguments(&declared, arguments, &origins, None)?;
+        Ok(Self::constructed_prefix(info, name, constructed, derived))
     }
 
     /// Bind the struct prefix of the arguments the construction at `span`
@@ -3792,7 +3795,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(name) else {
             return Ok(());
         };
-        let origins = Self::constructed_origins(info, name, constructed);
+        let origins = self.constructed_origins(info, name, constructed)?;
         if origins.is_empty() {
             return Ok(());
         }
@@ -3814,7 +3817,7 @@ impl Checker<'_> {
             info,
             name,
             constructed,
-            self.declared_call_arguments(decls, &view, &origins, None),
+            self.declared_call_arguments(decls, &view, &origins, None)?,
         ))?;
         if let Some(instantiation) = self.record_at(span.clone()).generic_instantiation.as_mut() {
             instantiation.arguments.splice(..decls.len(), bound);
@@ -3862,16 +3865,17 @@ impl Checker<'_> {
     /// The origin each origin binder of the struct `info`, named `name`,
     /// binds in the instance `constructed`, by binder.
     fn constructed_origins(
+        &self,
         info: &StructInfo,
         name: &str,
         constructed: &Ty,
-    ) -> HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin> {
+    ) -> Result<HashMap<mojito_types::origin::OriginParamId, OriginKey>, TypeError> {
         let Some((_, instance)) =
             nominal_parts(constructed).filter(|(constructed, _)| *constructed == name)
         else {
-            return HashMap::new();
+            return Ok(HashMap::new());
         };
-        info.instance_origin_bindings(&instance)
+        held(info.instance_origin_bindings(&self.seam, &instance))
     }
 
     /// [`Self::infer_construction_of`] inside its argument memo.
@@ -4107,7 +4111,7 @@ impl Checker<'_> {
                                 sig,
                                 self.held_self_instance(name).as_ref(),
                             )),
-                            references: sig.references(),
+                            references: sig.references(&self.seam)?,
                             param_types: params,
                             param_decls: sig.declared.clone(),
                             instantiation: self
@@ -4119,9 +4123,9 @@ impl Checker<'_> {
                             view_return: Vec::new(),
                             declared_return: None,
                             declared_params: sig.param_handles(self.ctx),
-                            accesses: bind_access_contract(&sig.accesses, &|id| {
-                                origin_bindings.bound.origins.get(&id).cloned()
-                            }),
+                            accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                                origin_bindings.bound.origins.get(&id).copied()
+                            })?,
                             bracket_attributes,
                             refined_bound: None,
                         });
@@ -4323,7 +4327,7 @@ impl Checker<'_> {
                 // Each origin's `mut=` binder takes the mutability its bound
                 // origin decides, as upstream binds every declared parameter.
                 let mut values = solved_value_bindings(&decls, &tyargs);
-                values.extend(self.own_mutability_values(info.params.decls(), &pointer_origins));
+                values.extend(self.own_mutability_values(info.params.decls(), &pointer_origins)?);
                 let struct_subst = struct_binders_only(&subst, sig);
                 // The struct's own origin binders are bound before its type
                 // parameters, so an argument type's binder of the same slot
@@ -4425,9 +4429,9 @@ impl Checker<'_> {
                         .map(|parameter| pointer_origins.bind(&self.seam, *parameter))
                         .collect(),
                     bound,
-                    accesses: bind_access_contract(&sig.accesses, &|id| {
-                        pointer_origins.bound.origins.get(&id).cloned()
-                    }),
+                    accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                        pointer_origins.bound.origins.get(&id).copied()
+                    })?,
                     gathered: self.signature_collected_arguments(sig, &[], args, Ok)?,
                 };
                 let error = sig
@@ -4448,7 +4452,13 @@ impl Checker<'_> {
                     (
                         &ConstructorBinding {
                             error,
-                            ..ConstructorBinding::of_signature(sig, &slots, &[], exclusivity)
+                            ..ConstructorBinding::of_signature(
+                                &self.seam,
+                                sig,
+                                &slots,
+                                &[],
+                                exclusivity,
+                            )?
                         },
                         Some(ConstructedInstance {
                             instance: constructed,
@@ -4681,7 +4691,7 @@ impl Checker<'_> {
                     let own_origins: Vec<_> = refined_own
                         .iter()
                         .flat_map(|own| &own.bracket)
-                        .map(|(id, origin)| (*id, origin.clone()))
+                        .map(|(id, origin)| (*id, *origin))
                         .collect();
                     let pointer_origins = match self.bind_constructor_origins(
                         name,
@@ -4703,7 +4713,7 @@ impl Checker<'_> {
                     // binder takes the mutability its bound origin decides.
                     let mut values = solved_value_bindings(&decls, &tyargs);
                     values
-                        .extend(self.own_mutability_values(info.params.decls(), &pointer_origins));
+                        .extend(self.own_mutability_values(info.params.decls(), &pointer_origins)?);
                     let bindings = AssocBindings {
                         types: struct_binders_only(&subst, sig),
                         values,
@@ -5052,9 +5062,9 @@ impl Checker<'_> {
                         .map(|parameter| pointer_origins.bind(&self.seam, parameter))
                         .collect(),
                     bound,
-                    accesses: bind_access_contract(&sig.accesses, &|id| {
-                        pointer_origins.bound.origins.get(&id).cloned()
-                    }),
+                    accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                        pointer_origins.bound.origins.get(&id).copied()
+                    })?,
                     gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve)?,
                 };
                 self.record_constructor_call(
@@ -5063,7 +5073,13 @@ impl Checker<'_> {
                     (
                         &ConstructorBinding {
                             error,
-                            ..ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity)
+                            ..ConstructorBinding::of_signature(
+                                &self.seam,
+                                &sig,
+                                &slots,
+                                &overflow,
+                                exclusivity,
+                            )?
                         },
                         Some(ConstructedInstance {
                             instance: constructed,
@@ -5226,7 +5242,7 @@ impl Checker<'_> {
         // `mut=` binder to the mutability its bound origin decides, as
         // upstream binds every declared parameter of the instance.
         let mut values = solved_value_bindings(&decls, &tyargs);
-        values.extend(self.own_mutability_values(info.params.decls(), &origin_bindings));
+        values.extend(self.own_mutability_values(info.params.decls(), &origin_bindings)?);
         let bindings = AssocBindings {
             types: subst,
             values,
@@ -6546,7 +6562,7 @@ impl Checker<'_> {
         // Each origin's `mut=` binder takes the mutability its bound origin
         // decides, as upstream binds every declared parameter.
         let values: HashMap<_, _> = self
-            .own_mutability_values(struct_params, &bindings)
+            .own_mutability_values(struct_params, &bindings)?
             .into_iter()
             .collect();
         // The struct's bindings go into a parameter naming the struct's
@@ -6697,13 +6713,8 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         let decls = ParamDecl::argument_view(&declared);
         let explicit_types = self.explicit_type_args(&initializer, &declared, explicit)?;
-        let bracket: HashMap<_, _> = explicit_types
-            .origins()
-            .iter()
-            .map(|bound| (bound.id, bound.origin.clone()))
-            .collect();
-        let binder_mutability =
-            |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
+        let bracket = self.bracket_origin_keys(explicit_types.origins())?;
+        let binder_mutability = |_, origin| self.binder_mutability(origin);
         let (mut patterns, mut actuals) = (Vec::new(), Vec::new());
         for (pattern, actual) in bound {
             patterns.push(super::generics::bind_struct_origins(
@@ -6743,7 +6754,7 @@ impl Checker<'_> {
             solve_value_args(&self.seam, pattern, *actual, &mut solved);
         }
         let mut declared_arguments =
-            self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref());
+            self.declared_call_arguments(&declared, &arguments, &bracket, origins.as_ref())?;
         if declared_arguments.len() == declared.len() {
             for (argument, decl) in declared_arguments.iter_mut().zip(&declared) {
                 if argument.is_unsolved()
@@ -8113,7 +8124,7 @@ struct OwnParameters {
     /// their `mut=` binders in place ([`Checker::declared_call_arguments`]).
     declared: Vec<TyArg>,
     /// The own origin binders the explicit `T.__init__[ks]` list bound.
-    bracket: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    bracket: HashMap<mojito_types::origin::OriginParamId, OriginKey>,
     /// The own origin binders the arguments' places bound.
     origins: Option<ConstructorOriginBindings>,
     /// The own `mut=` binders the construction leaves open
@@ -8125,8 +8136,7 @@ impl OwnParameters {
     /// `ty`, a parameter type over the struct's arguments, at these own
     /// parameters too, the bracket's origins first.
     fn apply(&self, checker: &Checker, ty: AstType) -> Result<AstType, TypeError> {
-        let binder_mutability =
-            |_, origin: &mojito_types::origin::Origin| checker.bound_origin_mutability(origin);
+        let binder_mutability = |_, origin| checker.binder_mutability(origin);
         let ty = super::generics::bind_struct_origins(
             &checker.seam,
             ty,
@@ -8185,22 +8195,27 @@ struct ConstructorBinding<'a> {
 impl<'a> ConstructorBinding<'a> {
     /// `overflow` holds the positions the signature's `*args` collector
     /// gathers.
+    ///
+    /// # Errors
+    ///
+    /// What [`Seam`] refuses.
     fn of_signature(
+        seam: &Seam<'_>,
         sig: &'a MethodSig,
         slots: &'a [ArgSlot],
         overflow: &'a [usize],
         exclusivity: ConstructorExclusivity<'a>,
-    ) -> Self {
+    ) -> Result<Self, TypeError> {
         let collected = Gathered::of_convention(sig.variadic_convention, overflow);
-        Self {
+        Ok(Self {
             slots,
             conventions: &sig.conventions,
-            references: std::borrow::Cow::Owned(sig.references()),
+            references: std::borrow::Cow::Owned(sig.references(seam)?),
             collected,
             raises: sig.raises,
             error: sig.error.as_ref().map(TableType::handle),
             exclusivity,
-        }
+        })
     }
 
     /// The synthesized fieldwise `__init__`'s binding of the field-ordered

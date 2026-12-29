@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::origin::{root_and_path, union};
 use mojito_dialect::lit::types::RefType;
 use mojito_symbol::symbol::TRAIT_DISPATCH;
 
@@ -881,18 +882,23 @@ impl Checker<'_> {
         let referent = instantiate(signature.result_ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
-        let reference_result = (signature.references_at(info.params.decls(), receiver_arguments))
-            .receiver_result()
-            .map(|reference| {
-                instantiate_iterator_reference(
-                    reference,
-                    referent.clone(),
-                    (info.params.decls(), &semantic_arguments),
-                    &info.instance_origin_bindings(receiver_arguments),
-                    signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                    &|origin| self.rooted_binder_mutability(origin),
-                )
-            });
+        let reference_result = (signature
+            .references_at(&self.seam, info.params.decls(), receiver_arguments)
+            .ok()?)
+        .receiver_result(self.ctx)
+        .map(|reference| {
+            instantiate_iterator_reference(
+                &self.seam,
+                &reference,
+                referent.clone(),
+                (info.params.decls(), &semantic_arguments),
+                &info.instance_origin_bindings(&self.seam, receiver_arguments)?,
+                signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
+                &|origin| self.rooted_binder_mutability(origin),
+            )
+        })
+        .transpose()
+        .ok()?;
         let result = reference_result.as_ref().map_or_else(
             || referent.clone(),
             |reference| Ty::lit_ref(reference.clone()),
@@ -982,11 +988,12 @@ impl Checker<'_> {
             return Ok(());
         };
         let place = source.clone();
+        let key = self.origin_key(source)?;
         let bound = crate::checker::origins::bind_self_origin_arguments(
-            &self.seam,
+            self.ctx,
             protocol.iterator_ty,
-            &place,
-            &place,
+            key,
+            key,
         );
         let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = bound
             .dyn_cast::<ParamType>(self.ctx)
@@ -1172,19 +1179,26 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
 
 /// The reference `declared`, an iterator method's `ref` result over its own
 /// receiver, is at an iterator whose origin arguments are `receiver_tail`.
+///
+/// # Errors
+///
+/// What [`Seam`] refuses.
 fn instantiate_iterator_reference(
-    declared: mojito_types::origin::RefTy,
+    seam: &Seam<'_>,
+    declared: &RefType,
     referent: Ty,
     (decls, arguments): (&[ParamDecl], &[TyArg]),
-    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
+    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(
         &mojito_types::origin::Origin,
     ) -> Option<mojito_types::origin::Mutability>,
-) -> mojito_types::origin::RefTy {
+) -> Result<mojito_types::origin::RefTy, String> {
     use mojito_types::origin::{Mutability, RefTy};
 
-    let origin = iterator_result_origin(&declared.origin, receiver_tail);
+    let origin = iterator_result_origin(seam.ctx(), declared.origin.origin, receiver_tail);
+    let origin = seam.origin(origin)?;
+    let declared = seam.reference_record(declared)?;
     let mutability = match &declared.mutability {
         Mutability::Immutable => Mutability::Immutable,
         Mutability::Mutable => Mutability::Mutable,
@@ -1206,12 +1220,12 @@ fn instantiate_iterator_reference(
             _ => Mutability::Immutable,
         },
     };
-    RefTy {
+    Ok(RefTy {
         referent,
         origin,
         mutability,
         address_space: declared.address_space,
-    }
+    })
 }
 
 /// The origin `declared`, an iterator method's `ref` result's, is at an
@@ -1219,22 +1233,23 @@ fn instantiate_iterator_reference(
 /// holds (`self.src[][0]`) is its `self`, which the loop resolves to the
 /// source it borrows.
 fn iterator_result_origin(
-    declared: &mojito_types::origin::Origin,
-    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
-) -> mojito_types::origin::Origin {
+    ctx: &Context,
+    declared: OriginKey,
+    receiver_tail: &HashMap<mojito_types::origin::OriginParamId, OriginKey>,
+) -> OriginKey {
     use crate::checker::origins::{instantiate_bound_origin, project_origin};
-    use mojito_types::origin::Origin;
 
-    match declared {
-        Origin::Projected(base, path) if **base == Origin::SelfParam => {
-            project_origin(Origin::SelfParam, path)
-        }
-        Origin::Union(members) => Origin::union(
-            members
-                .iter()
-                .map(|member| iterator_result_origin(member, receiver_tail)),
-        ),
-        _ => instantiate_bound_origin(declared, receiver_tail),
+    if let OriginPayload::Union(members) = declared.get(ctx) {
+        let members = members.iter();
+        return union(
+            ctx,
+            members.map(|member| iterator_result_origin(ctx, *member, receiver_tail)),
+        );
+    }
+    let (root, path) = root_and_path(ctx, declared);
+    match root.get(ctx) {
+        OriginPayload::SelfRef if !path.is_empty() => project_origin(ctx, root, &path),
+        _ => instantiate_bound_origin(ctx, declared, receiver_tail),
     }
 }
 

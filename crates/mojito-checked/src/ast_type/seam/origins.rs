@@ -2,7 +2,7 @@
 //! the way back of `import_origin`.
 
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
 use mojito_dialect::types::dyn_cast;
@@ -19,22 +19,45 @@ use super::Seam;
 impl Seam<'_> {
     /// A reference's origin, and the permission its type holds.
     pub(super) fn typed_origin(&self, typed: &TypedOrigin) -> Result<(Origin, Mutability)> {
-        let mutability = match self.origin_type(typed.ty)? {
-            LitOriginMut::Known(mutable) => Mutability::of(mutable),
-            LitOriginMut::Expr(read) => match Mutability::of_bool(&read) {
-                Some(mutability)
-                    if mutability.known().is_none() && mutability.mut_argument() == read =>
-                {
-                    mutability
-                }
-                _ => {
-                    return input_err_noloc!(
-                        "a reference's origin type `!lit.origin<{read}>` holds no open `Bool`"
-                    );
-                }
-            },
+        let mutability = dyn_cast::<OriginType>(self.ctx, typed.ty)
+            .ok_or_else(|| input_error_noloc!("an origin's type is `!lit.origin<m>`"))?;
+        Ok((
+            self.exported_origin(typed.origin)?,
+            self.slot_mutability(&mutability.0)?,
+        ))
+    }
+
+    /// The permission a reference as mutable as `slot` has.
+    pub(super) fn slot_mutability(&self, slot: &OriginMutSlot) -> Result<Mutability> {
+        let read = match slot {
+            OriginMutSlot::Known(mutable) => return Ok(Mutability::of(*mutable)),
+            OriginMutSlot::Expr(key) => self.exported_param(*key)?,
         };
-        Ok((self.exported_origin(typed.origin)?, mutability))
+        match Mutability::of_bool(&read) {
+            Some(mutability)
+                if mutability.known().is_none() && mutability.mut_argument() == read =>
+            {
+                Ok(mutability)
+            }
+            _ => input_err_noloc!(
+                "a reference's origin type `!lit.origin<{read}>` holds no open `Bool`"
+            ),
+        }
+    }
+
+    /// The segments that `path` is the steps of.
+    pub(super) fn exported_path(&self, path: &[PayloadSeg]) -> Result<Vec<OriginSeg>> {
+        path.iter()
+            .map(|step| {
+                Ok(match step {
+                    PayloadSeg::Field(name) => OriginSeg::Field(name.clone()),
+                    PayloadSeg::AnyIndex => OriginSeg::AnyIndex,
+                    PayloadSeg::Element(index) => OriginSeg::Element(self.index(index)?),
+                    PayloadSeg::Interior(tag) => OriginSeg::Interior(self.tag(tag)?),
+                    PayloadSeg::Subtree => OriginSeg::Subtree,
+                })
+            })
+            .collect()
     }
 
     fn index(&self, index: &PayloadIndex) -> Result<ElementIndex> {

@@ -331,13 +331,14 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, sig, Some((info.params.decls(), targs)));
+            let references =
+                instantiated.references(self, sig, Some((info.params.decls(), targs)))?;
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_handle(self.ctx), info, targs),
             );
-            let accesses =
-                instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(targs));
+            let enclosing = held(info.instance_substitution(&self.seam, targs))?;
+            let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
             let MethodInstantiation {
                 params,
                 variadic,
@@ -373,12 +374,10 @@ impl Checker<'_> {
                 }
                 continue;
             }
-            let close_space = |ty: &Ty| {
-                rewritten(&self.seam, ty, |ty| {
-                    let ty = self.substitute_at_instance(ty, info, targs);
-                    let ty = method_subst.rebound_type(self.ctx, ty);
-                    Ok(self.close_method_values(ty, &call_values))
-                })
+            let close_space = |ty: AstType| {
+                let ty = self.substitute_at_instance(ty, info, targs);
+                let ty = method_subst.rebound_type(self.ctx, ty);
+                self.close_method_values(ty, &call_values)
             };
             if let Ok(scored) =
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
@@ -434,7 +433,11 @@ impl Checker<'_> {
                         None
                     },
                     references: references.map(&|reference| {
-                        super::super::call_inference::close_address_space(reference, &close_space)
+                        super::super::call_inference::close_address_space(
+                            self.ctx,
+                            reference,
+                            &close_space,
+                        )
                     }),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,
                     declared_instantiation: self
@@ -531,7 +534,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, &sig, None);
+            let references = instantiated.references(self, &sig, None)?;
             let declared_ret =
                 instantiated.bound_result(self, at_receiver(sig.result_handle(self.ctx)));
             let MethodInstantiation {
@@ -575,20 +578,18 @@ impl Checker<'_> {
                 method_subst.rebound_type(self.ctx, declared_ret),
                 &call_values,
             );
-            let close_space = |ty: &Ty| {
-                rewritten(&self.seam, ty, |ty| {
-                    let ty = self.substitute_self_members(ty, obj_ty);
-                    let ty = method_subst.rebound_type(self.ctx, ty);
-                    Ok(self.close_method_values(ty, &call_values))
-                })
+            let close_space = |ty: AstType| {
+                let ty = self.substitute_self_members(ty, obj_ty);
+                let ty = method_subst.rebound_type(self.ctx, ty);
+                self.close_method_values(ty, &call_values)
             };
             let return_type = match &receiver_origin {
                 Some(origin) => self.settle_member_mutabilities(
                     crate::checker::origins::bind_self_origin_arguments(
-                        &self.seam,
+                        self.ctx,
                         return_type,
-                        origin,
-                        &self.origin_of_reference(origin.clone()),
+                        self.origin_key(origin)?,
+                        self.origin_key(&self.origin_of_reference(origin.clone()))?,
                     ),
                 ),
                 None => return_type,
@@ -632,7 +633,11 @@ impl Checker<'_> {
                 // prefix once the concrete type is known.
                 lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
                 references: references.map(&|reference| {
-                    super::super::call_inference::close_address_space(reference, &close_space)
+                    super::super::call_inference::close_address_space(
+                        self.ctx,
+                        reference,
+                        &close_space,
+                    )
                 }),
                 param_types: params,
                 param_decls: sig.declared.clone(),

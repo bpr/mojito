@@ -5,6 +5,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, union};
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value
@@ -31,7 +32,7 @@ pub(in crate::checker) trait OriginDecls {
     /// The origin a use of a declared origin value names, and whether it is
     /// mutable ([`Checker::named_origin_value`]); `None` for an expression
     /// naming no origin value.
-    fn value(&self, expr: &Expr) -> Option<(mojito_types::origin::Origin, bool)>;
+    fn value(&self, expr: &Expr) -> Option<(OriginKey, bool)>;
 
     /// The operand of an `Origin` conversion (`ImmOrigin(o)`), read
     /// through `Origin`'s declared `@implicit` initializer
@@ -91,7 +92,7 @@ pub(in crate::checker) struct OriginApplication<'e> {
     /// The bracket operand the value's origin projects from.
     pub(in crate::checker) operand: &'e Expr,
     /// The closed path the value's origin takes below the operand's.
-    pub(in crate::checker) path: Vec<mojito_types::origin::OriginSeg>,
+    pub(in crate::checker) path: Vec<PayloadSeg>,
     /// Whether the value's `mut` is the operand's own.
     pub(in crate::checker) follows_operand: bool,
 }
@@ -243,10 +244,7 @@ pub(in crate::checker) fn view_return_interior_tags(
                     expression = base;
                 } else if let Some(application) = values.application(expression) {
                     for segment in application.path.iter().rev() {
-                        let mojito_types::origin::OriginSeg::Interior(
-                            mojito_types::origin::InteriorTag::Known(tag),
-                        ) = segment
-                        else {
+                        let PayloadSeg::Interior(PayloadTag::Known(tag)) = segment else {
                             return None;
                         };
                         tags.push(tag.clone());
@@ -464,7 +462,7 @@ impl Checker<'_> {
         };
         // A binder the result names stands for the `ref` arguments whose
         // clause names it alone, as a call binds it.
-        let mut bound = HashMap::<OriginParamId, Vec<Origin>>::new();
+        let mut bound = HashMap::<OriginParamId, Vec<OriginKey>>::new();
         let clause_of = |param: &FnParam| (param.convention, param.origin.clone());
         for (index, (convention, clause)) in (0..).zip(
             std::iter::once((self_convention, clauses.receiver.cloned())).chain(
@@ -479,7 +477,10 @@ impl Checker<'_> {
                 && let Some((_, id)) =
                     origin_binder_name(operand).and_then(|name| origin_decl(clauses.decls, name))
             {
-                (bound.entry(id).or_default()).push(Origin::Implicit { depth: 0, index });
+                (bound.entry(id).or_default()).push(Uniqued::new(
+                    self.ctx,
+                    OriginPayload::Implicit { depth: 0, index },
+                ));
             }
         }
         let scope = ClauseScope::of_view_result(clauses, &held, self_convention);
@@ -495,9 +496,11 @@ impl Checker<'_> {
             let reference = self
                 .lower_ref_clause(std::slice::from_ref(expression), Ty::none(), &scope)
                 .ok()?;
-            let origin = super::substitute_origin_params(reference.origin, &|id| {
-                bound.get(&id).cloned().map(Origin::union)
+            let origin = self.origin_key(&reference.origin).ok()?;
+            let origin = super::substitute_origin_params(self.ctx, origin, &|id| {
+                (bound.get(&id)).map(|origins| union(self.ctx, origins.iter().copied()))
             });
+            let origin = self.held_origin(origin).ok()?;
             let mutability = Some(reference.mutability)
                 .filter(|mutability| !mutability.is_unsolved())
                 .or_else(|| place_mutability(&origin))
@@ -727,30 +730,6 @@ pub(in crate::checker) fn origin_decl<'a>(
         }
         _ => None,
     })
-}
-
-/// The declared mutability of `decl`, an origin binder of `decls`, as a
-/// signature reads it: a closed one, a sibling `Bool` binder, and anything
-/// else unsolved.
-pub(in crate::checker) fn origin_decl_mutability(
-    decl: &ParamDecl,
-    decls: &[ParamDecl],
-) -> mojito_types::origin::Mutability {
-    use mojito_types::origin::Mutability;
-    use mojito_types::types::OriginMutability;
-    match decl {
-        ParamDecl::Origin {
-            mutability: OriginMutability::Fixed(mutable),
-            ..
-        } => Mutability::of(*mutable),
-        ParamDecl::Origin {
-            mutability: OriginMutability::Binder(binder),
-            ..
-        } if decls.iter().any(|sibling| *sibling.id() == binder.id) => {
-            Mutability::param(binder.clone())
-        }
-        _ => Mutability::unsolved(),
-    }
 }
 
 /// The root of every `origin_of(...)` place a result annotation names, in
