@@ -20,7 +20,7 @@ use super::param::boolean::read_binder;
 use super::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogMetadata, VariadicKind};
 use super::types::{FuncType, GeneratorType, NoneType};
 use super::utils::signature_types;
-use crate::lit::origin::{OriginPayload, implicit_origins};
+use crate::lit::origin::{ImplicitOriginRefAttr, implicit_origins};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType, TraitType};
 use crate::mojito::FnDeclAttr;
@@ -299,12 +299,10 @@ fn verify_addresses(
         .zip(&func.metadata.conventions)
     {
         let implicit = dyn_cast::<RefType>(ctx, *ty).and_then(|reference| {
-            match *reference.origin.uncast(ctx).get(ctx) {
-                OriginPayload::Implicit { depth, index } => {
-                    Some((depth, index, reference.origin.mutability(ctx)))
-                }
-                _ => None,
-            }
+            let origin = reference.origin.uncast(ctx);
+            let implicit = origin.dyn_cast::<ImplicitOriginRefAttr>(ctx)?;
+            let mutability = reference.origin.mutability(ctx);
+            Some((implicit.depth, implicit.index, mutability))
         });
         let regular = pog.variadic == VariadicKind::NotVararg;
         let mutable = match convention {

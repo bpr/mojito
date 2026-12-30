@@ -25,8 +25,9 @@ use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
 
 use crate::destructor_rules::may_alias_owned_storage;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::binder::ParamId;
-use crate::lit::origin::{OriginKey, OriginPayload, loan_origin};
+use crate::lit::origin::{SelfOriginAttr, loan_origin, named_parameter};
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::loan_lattice::{LoanGenerationState, join_loan_generation_states};
@@ -230,12 +231,8 @@ pub fn tracked_pointer(ctx: &Context, ty: TypeHandle) -> bool {
 /// Whether `ty` is a reference of the empty origin (a converted
 /// `!kgen.pointer`).
 pub fn untracked_reference(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| {
-        matches!(
-            reference.origin.uncast(ctx).get(ctx),
-            OriginPayload::Untracked
-        )
-    })
+    dyn_cast::<RefType>(ctx, ty)
+        .is_some_and(|reference| reference.origin.uncast(ctx).is_empty_union(ctx))
 }
 
 /// Whether a read through a reference of type `reference` into a value of
@@ -273,29 +270,16 @@ pub fn names_operand_storage(ctx: &Context, dest: &[NamedStorage], operand: Type
 /// place's root, an origin parameter, or the receiver's origin, through
 /// unions.
 pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
-    fn flatten(ctx: &Context, origin: OriginKey, out: &mut Vec<NamedStorage>) {
-        match origin.get(ctx) {
-            OriginPayload::Local(root) => out.push(NamedStorage::Root(*root)),
-            OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-                out.push(NamedStorage::Param(id.param_id()));
-            }
-            OriginPayload::SelfRef => out.push(NamedStorage::SelfParam),
-            OriginPayload::Union(members) | OriginPayload::Set(members) => {
-                for member in members {
-                    flatten(ctx, *member, out);
-                }
-            }
-            OriginPayload::MutCast(base)
-            | OriginPayload::Field { base, .. }
-            | OriginPayload::Element { base, .. }
-            | OriginPayload::Interior { base, .. }
-            | OriginPayload::Subtree(base)
-            | OriginPayload::AnyIndex(base) => flatten(ctx, *base, out),
-            OriginPayload::StaticRoot
-            | OriginPayload::Untracked
-            | OriginPayload::Any
-            | OriginPayload::Unbound
-            | OriginPayload::Implicit { .. } => {}
+    fn flatten(ctx: &Context, origin: ParamKey, out: &mut Vec<NamedStorage>) {
+        if let Some(root) = origin.local_owner(ctx) {
+            out.push(NamedStorage::Root(root.0));
+        } else if let Some(binder) = named_parameter(ctx, origin) {
+            out.push(NamedStorage::Param(binder.param_id()));
+        } else if origin.isa::<SelfOriginAttr>(ctx) {
+            out.push(NamedStorage::SelfParam);
+        }
+        for part in origin.origin_parts(ctx) {
+            flatten(ctx, part, out);
         }
     }
     let mut storage = Vec::new();

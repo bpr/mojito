@@ -39,7 +39,7 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType,
 };
 use mojito_dialect::lit::attrs::PayloadField;
-use mojito_dialect::lit::origin::{root_and_path, static_at};
+use mojito_dialect::lit::origin::{LocalOriginAttr, root_and_path, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
@@ -6863,7 +6863,8 @@ impl Checker<'_> {
             .collect();
         let mut reads = false;
         param::visit(self.ctx, folded, &mut |part| {
-            reads |= (self.declared_binder(part)).is_some_and(|binder| rebound.contains(&binder));
+            reads |= !part.is_origin(self.ctx)
+                && (self.declared_binder(part)).is_some_and(|binder| rebound.contains(&binder));
         });
         reads
     }
@@ -7449,12 +7450,10 @@ fn applies_name_or_member(object: &Expr, args: &[ParamArg]) -> bool {
 
 /// Whether `origin` names a place of the frame it is written in, under a
 /// mutability cast or a projection, or as a member of a union.
-fn names_place(ctx: &Context, origin: OriginKey) -> bool {
-    match root_and_path(ctx, origin.uncast(ctx)).0.get(ctx) {
-        OriginPayload::Local(_) => true,
-        OriginPayload::Union(members) => members.iter().any(|member| names_place(ctx, *member)),
-        _ => false,
-    }
+fn names_place(ctx: &Context, origin: ParamKey) -> bool {
+    let root = root_and_path(ctx, origin.uncast(ctx)).0;
+    root.isa::<LocalOriginAttr>(ctx)
+        || (root.union_members(ctx).into_iter().flatten()).any(|member| names_place(ctx, *member))
 }
 
 /// Whether `value` is a scalar or a string attribute.

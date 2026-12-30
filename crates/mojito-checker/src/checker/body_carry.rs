@@ -33,7 +33,6 @@ use mojito_common::timing;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::ExplicitDestroyInfo;
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::OwnerId;
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
@@ -156,7 +155,7 @@ impl CarryRefusal {
 pub struct InternalStores {
     transfer_effects: FactMap<String, Vec<TransferEffect>>,
     call_through_effects: FactMap<String, Vec<CallThroughEffect>>,
-    transferred_origins: FactMap<OwnerId, Vec<OriginKey>>,
+    transferred_origins: FactMap<OwnerId, Vec<ParamKey>>,
     call_result_origins: FactMap<SourceSpan, Vec<super::CallResultOrigin>>,
     comprehension_iterables: FactMap<SourceSpan, Vec<SourceSpan>>,
     nested_def_params: FactMap<SourceSpan, Vec<OwnerId>>,

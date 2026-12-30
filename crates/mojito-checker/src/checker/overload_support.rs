@@ -9,10 +9,10 @@ use mojito_dialect::call_contract::{
     CallShape, CalleeResults, CalleeSignature, declared_reference,
 };
 use mojito_dialect::kgen::constraint::{condition_and_message, map_operands};
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{PassingKind, VariadicKind};
 pub(super) use mojito_dialect::kgen::pog::{always, is_always};
-use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::mangling::HandleForm;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::SignatureKey;
@@ -734,9 +734,7 @@ pub(super) fn inferred_origin_count(
         let applied = param.non_pointer_struct(ctx)?;
         let inferred = applied.args.iter().map(|argument| match argument {
             PayloadTyArg::Ty(ty) => count(ctx, AstType(*ty)).unwrap_or(0),
-            PayloadTyArg::Origin(origin) => {
-                usize::from(matches!(origin.get(ctx), OriginPayload::Unbound))
-            }
+            PayloadTyArg::Origin(origin) => usize::from(origin.isa::<UnknownAttr>(ctx)),
             PayloadTyArg::Val(_) => 0,
         });
         Some(inferred.sum())

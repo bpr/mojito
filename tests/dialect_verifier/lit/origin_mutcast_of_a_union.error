@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a mutability cast holds `origin_of(#3) | origin_of(#4)`, which takes the mutability itself

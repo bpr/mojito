@@ -1035,8 +1035,11 @@ impl ContinueWalk<'_> {
 }
 
 /// Add to `binders` each parameter `key` names in itself or an operand
-/// below it. One only a type within it names is none.
+/// below it. One only a type or an origin within it names is none.
 fn declared_reads(ctx: &Context, key: ParamKey, binders: &mut BTreeSet<(String, u64)>) {
+    if key.is_origin(ctx) {
+        return;
+    }
     if let Some(binder) = key.decl_ref(ctx) {
         binders.insert((binder.owner.clone(), binder.slot));
     }

@@ -48,7 +48,7 @@ use crate::kgen::types::{
     self as kgen, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, VariantType,
 };
 use crate::lit::application::application;
-use crate::lit::origin::{OriginKey, static_mutability};
+use crate::lit::origin::static_mutability;
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::param::ParamListIndexOfAttr;
 use crate::mojito::slot::peeled;
@@ -119,7 +119,7 @@ impl Arguments<'_> {
     }
 
     /// The origin each origin parameter of `declared`, the callee's, takes.
-    pub fn origins(&self, declared: &DeclaredParams<'_>) -> Vec<(ParamId, OriginKey)> {
+    pub fn origins(&self, declared: &DeclaredParams<'_>) -> Vec<(ParamId, ParamKey)> {
         if self.is_whole(declared) {
             declared.origins(self.compile_time).collect()
         } else {
@@ -748,7 +748,7 @@ fn governed_origin(
     declared: &DeclaredParams<'_>,
     mutability: &DeclaredParam<'_>,
     arguments: &[PayloadTyArg],
-) -> Option<OriginKey> {
+) -> Option<ParamKey> {
     let governed = declared.params().iter().find_map(|param| {
         let id = param.is_origin().then(|| param.param_id())?;
         let OriginMutSlot::Expr(read) = dyn_cast::<OriginType>(ctx, param.input)?.0 else {

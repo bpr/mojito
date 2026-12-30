@@ -23,7 +23,6 @@ use super::param::value::PayloadValue;
 use super::parameter_evaluation_context::{Evaluation, ParameterEvaluationContext};
 use super::parameter_replacer::Replaced;
 use crate::display::PrinterContext;
-use crate::lit::origin::OriginKey;
 
 /// An attribute that is a parameter expression, upstream's
 /// `ParameterAttrInterface`.
@@ -194,13 +193,6 @@ pub trait SubElementReplacer {
     ///
     /// As the replacer.
     fn declared(&mut self, ty: TypeHandle) -> std::result::Result<TypeHandle, ParamError>;
-
-    /// The origin `origin` with its parts replaced.
-    ///
-    /// # Errors
-    ///
-    /// As the replacer.
-    fn origin(&mut self, origin: OriginKey) -> std::result::Result<OriginKey, ParamError>;
 
     /// The compile-time value `value` with its parts replaced.
     ///

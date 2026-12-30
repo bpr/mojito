@@ -42,15 +42,12 @@ use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, TypeType,
 };
-use crate::kgen::param::attrs::ParamDeclRefAttr;
+use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{ParamRef, signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
-use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, binder_origin, cast_to,
-    mut_cast, origin_set, projected, type_mutability, union, union_operands,
-};
+use crate::lit::origin::{binder_origin, cast_to};
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
 use crate::mojito::{
@@ -69,6 +66,8 @@ pub type Replaced<T> = Result<Option<T>, ParamError>;
 /// walk parts itself through `walk`, whose [`Replacing::depth`] is the number
 /// of parameter scopes around the part.
 pub trait ParameterReplacer {
+    /// The replacement of a parameter, an origin among them. One whose rule is
+    /// for a value alone asks [`ParamKey::is_origin`] first.
     fn try_replace_param(
         &self,
         _walk: &mut Replacing<'_, Self>,
@@ -82,14 +81,6 @@ pub trait ParameterReplacer {
         _walk: &mut Replacing<'_, Self>,
         _ty: TypeHandle,
     ) -> Replaced<TypeHandle> {
-        Ok(None)
-    }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        _origin: OriginKey,
-    ) -> Replaced<OriginKey> {
         Ok(None)
     }
 
@@ -224,73 +215,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         Ok(replaced)
     }
 
-    /// The origin `origin` with its parts replaced.
-    ///
-    /// A root's type is replaced as any other type is. A projection whose base
-    /// became an origin naming no tracked storage is that origin, which has no
-    /// region to project.
-    pub fn origin(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
-        let replacer = self.replacer;
-        if let Some(replaced) = replacer.try_replace_origin(self, origin)? {
-            return Ok(replaced);
-        }
-        let ctx = self.ctx;
-        let (base, segment) = match origin.get(ctx) {
-            OriginPayload::Binder(_)
-            | OriginPayload::SelfRef
-            | OriginPayload::Local(_)
-            | OriginPayload::OriginOf(_)
-            | OriginPayload::StaticRoot
-            | OriginPayload::Untracked
-            | OriginPayload::Any
-            | OriginPayload::Unbound
-            | OriginPayload::Implicit { .. } => return self.root_type(origin),
-            OriginPayload::Union(members) => {
-                let members = union_operands(ctx, origin, members);
-                let replaced = self.each(&members, Self::origin)?;
-                return Ok(if replaced == members {
-                    origin
-                } else {
-                    union(ctx, replaced)
-                });
-            }
-            OriginPayload::Set(members) => {
-                let replaced = self.each(members, Self::origin)?;
-                return Ok(if replaced == *members {
-                    origin
-                } else {
-                    origin_set(ctx, replaced)
-                });
-            }
-            OriginPayload::MutCast(operand) => {
-                let ty = origin.ty(ctx);
-                let (replaced, cast) = (self.origin(*operand)?, self.ty(ty)?);
-                if (replaced, cast) == (*operand, ty) {
-                    return Ok(origin);
-                }
-                let mutability = type_mutability(ctx, cast).ok_or_else(|| self.unlisted(cast))?;
-                return Ok(mut_cast(ctx, replaced, mutability));
-            }
-            OriginPayload::Field { base, name } => (*base, PayloadSeg::Field(name.clone())),
-            OriginPayload::Element { base, index } => (*base, PayloadSeg::Element(index.clone())),
-            OriginPayload::Interior { base, tag } => (*base, PayloadSeg::Interior(tag.clone())),
-            OriginPayload::Subtree(base) => (*base, PayloadSeg::Subtree),
-            OriginPayload::AnyIndex(base) => (*base, PayloadSeg::AnyIndex),
-        };
-        let (replaced, step) = (self.origin(base)?, self.segment(&segment)?);
-        Ok(if replaced == base && step == segment {
-            origin
-        } else {
-            projected(ctx, replaced, &step).unwrap_or(replaced)
-        })
-    }
-
-    /// The root `origin` with its type's parts replaced.
-    pub fn root_type(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
-        let ty = self.ty(origin.ty(self.ctx))?;
-        Ok(origin.retyped(self.ctx, ty))
-    }
-
     /// The compile-time value `value` with its types, its symbols' arguments,
     /// and its generators replaced.
     pub fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
@@ -388,7 +312,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     replaced
                 })
             }
-            PayloadTyArg::Origin(origin) => PayloadTyArg::Origin(self.origin(*origin)?),
+            PayloadTyArg::Origin(origin) => PayloadTyArg::Origin(self.param(*origin)?),
         })
     }
 
@@ -793,11 +717,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         let Some(binder) = raw.as_ref() else {
             return Ok(OptionalBinder::Absent);
         };
-        let moved = self.origin(binder_origin(self.ctx, &ParamRef::from(binder), input))?;
-        Ok(match moved.get(self.ctx) {
-            OriginPayload::Binder(moved) => OptionalBinder::Some(moved.clone()),
-            _ => raw.clone(),
-        })
+        let moved = self.param(binder_origin(self.ctx, &ParamRef::from(binder), input))?;
+        Ok(moved
+            .decl_ref(self.ctx)
+            .map_or_else(|| raw.clone(), |moved| OptionalBinder::Some(moved.clone())))
     }
 
     /// An argument or parameter list: its defaults, and its constraints.
@@ -921,7 +844,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadEnvironment::Capturing(captures) => {
                 PayloadEnvironment::Capturing(self.each_of(captures, |walk, capture| {
                     Ok(PayloadCapture {
-                        origin: walk.origin(capture.origin)?,
+                        origin: walk.param(capture.origin)?,
                         write: capture.write,
                     })
                 })?)
@@ -930,25 +853,12 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         })
     }
 
-    /// A projection step: an index or a tag that became constant is known.
-    fn segment(&mut self, segment: &PayloadSeg) -> Result<PayloadSeg, ParamError> {
-        Ok(match segment {
-            PayloadSeg::Element(PayloadIndex::Expr(key)) => {
-                PayloadSeg::Element(PayloadIndex::of(self.ctx, self.param(*key)?)?)
-            }
-            PayloadSeg::Interior(PayloadTag::Expr(key)) => {
-                PayloadSeg::Interior(PayloadTag::of(self.ctx, self.param(*key)?)?)
-            }
-            closed => closed.clone(),
-        })
-    }
-
     /// A reference's origin. One an unbound slot replaces is kept, at the
     /// mutability that replaces its own.
-    fn reference_origin(&mut self, held: OriginKey) -> Result<OriginKey, ParamError> {
+    fn reference_origin(&mut self, held: ParamKey) -> Result<ParamKey, ParamError> {
         let ctx = self.ctx;
-        let origin = self.origin(held)?;
-        if matches!(origin.get(ctx), OriginPayload::Unbound) {
+        let origin = self.param(held)?;
+        if origin.isa::<UnknownAttr>(ctx) {
             let ty = self.ty(held.ty(ctx))?;
             return Ok(cast_to(ctx, held, ty));
         }
@@ -1068,10 +978,6 @@ impl<R: ParameterReplacer + ?Sized> SubElementReplacer for Replacing<'_, R> {
 
     fn declared(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
         self.declared(ty)
-    }
-
-    fn origin(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
-        self.origin(origin)
     }
 
     fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {

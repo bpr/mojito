@@ -7,14 +7,14 @@
 //! `accessSets`), which Mojito keeps with its checked declarations as an
 //! [`AccessContract`]. A `ref`
 //! argument's or result's origin is its type's, `!lit.ref<T, o>`, where an
-//! implicit origin is `*[0,k]` ([`OriginPayload::Implicit`]).
-//!
-//! [`OriginPayload::Implicit`]: super::origin::OriginPayload::Implicit
+//! implicit origin is `*[0,k]`
+//! ([`ImplicitOriginRefAttr`](super::origin::ImplicitOriginRefAttr)).
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 
-use super::origin::{OriginKey, OriginPayload, compare_members, union_operands};
+use super::origin::{compare_members, union_operands};
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::order;
 
 /// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
@@ -46,19 +46,19 @@ pub enum PayloadEnvironment {
 #[format("`<` $origin `, ` $write `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadCapture {
-    pub origin: OriginKey,
+    pub origin: ParamKey,
     pub write: bool,
 }
 
 impl PayloadCapture {
-    pub const fn read(origin: OriginKey) -> Self {
+    pub const fn read(origin: ParamKey) -> Self {
         Self {
             origin,
             write: false,
         }
     }
 
-    pub const fn write(origin: OriginKey) -> Self {
+    pub const fn write(origin: ParamKey) -> Self {
         Self {
             origin,
             write: true,
@@ -72,9 +72,9 @@ impl PayloadCapture {
         let mut members: Vec<Self> = captures
             .into_iter()
             .flat_map(|capture| {
-                let origins = match capture.origin.get(ctx) {
-                    OriginPayload::Union(members) => union_operands(ctx, capture.origin, members),
-                    _ => vec![capture.origin],
+                let origins = match capture.origin.union_members(ctx) {
+                    Some(members) => union_operands(ctx, capture.origin, members),
+                    None => vec![capture.origin],
                 };
                 origins.into_iter().map(move |origin| Self {
                     origin,
@@ -118,10 +118,10 @@ pub enum NestedOriginAccess {
 pub struct OriginAccessSet {
     /// An argument's own storage, its implicit origin, or an origin the
     /// argument types name: never a cast or a projection.
-    pub root: OriginKey,
+    pub root: ParamKey,
     /// The root or a projection of it, each as mutable as its type says: an
     /// `imm` access is a cast. None is no access at all.
-    pub accesses: Vec<OriginKey>,
+    pub accesses: Vec<ParamKey>,
 }
 
 /// What a signature says of the storage and origins its callee reaches:
@@ -142,7 +142,7 @@ impl AccessContract {
     /// parameters their origins read.
     pub fn is_same(&self, ctx: &Context, other: &Self) -> bool {
         let same_access =
-            |(left, right): (&OriginKey, &OriginKey)| order::same_origin(ctx, *left, *right);
+            |(left, right): (&ParamKey, &ParamKey)| order::same_origin(ctx, *left, *right);
         self.nested == other.nested
             && self.sets.len() == other.sets.len()
             && self.sets.iter().zip(&other.sets).all(|(left, right)| {

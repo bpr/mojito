@@ -40,8 +40,8 @@ use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    PayloadIndex, is_untracked, may_overlap, place_owner, places, root_and_path, static_mutability,
-    stepped, without_subtree,
+    OriginSetAttr, PayloadIndex, is_untracked, may_overlap, place_owner, places, root_and_path,
+    static_mutability, stepped, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess};
 use mojito_dialect::lit::types::RefType;
@@ -142,13 +142,13 @@ pub(super) struct ArgumentAccess {
     /// Which of the callee's arguments this is; `None` for one a collector
     /// gathers.
     pub(super) slot: Option<ArgumentSlot>,
-    pub(super) own: Vec<(OriginKey, bool)>,
-    pub(super) carried: Vec<(OriginKey, bool)>,
+    pub(super) own: Vec<(ParamKey, bool)>,
+    pub(super) carried: Vec<(ParamKey, bool)>,
     /// The places the declared parameter type carries, and those the
     /// argument reaches at all, which a refined origin is attributed by;
     /// empty for a callee that refines none.
-    pub(super) declared: Vec<OriginKey>,
-    pub(super) reached: Vec<OriginKey>,
+    pub(super) declared: Vec<ParamKey>,
+    pub(super) reached: Vec<ParamKey>,
     /// The callee only reads the places the argument's type carries.
     pub(super) carried_read_only: bool,
     /// A parameter type it fills names an `OriginSet` slot, which carries
@@ -167,17 +167,17 @@ impl ArgumentAccess {
         }
     }
 
-    fn carry(&mut self, ctx: &Context, place: OriginKey, mutable: bool) {
+    fn carry(&mut self, ctx: &Context, place: ParamKey, mutable: bool) {
         let place = without_subtree(ctx, place);
         let mutable = mutable && !self.carried_read_only;
-        let known = |(known, _): &&mut (OriginKey, bool)| same_origin(ctx, *known, place);
+        let known = |(known, _): &&mut (ParamKey, bool)| same_origin(ctx, *known, place);
         match self.carried.iter_mut().find(known) {
             Some((_, known_mutable)) => *known_mutable |= mutable,
             None => self.carried.push((place, mutable)),
         }
     }
 
-    pub(super) fn paths(&self) -> impl Iterator<Item = &(OriginKey, bool)> {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &(ParamKey, bool)> {
         self.own.iter().chain(&self.carried)
     }
 }
@@ -464,7 +464,7 @@ impl Checker<'_> {
     /// (`p[]`, `p[].a`). Empty for a value, a value getter's
     /// result among them, which a `mut` argument writes back once the call
     /// returns, and for a reference of an untracked origin.
-    pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<OriginKey> {
+    pub(in crate::checker) fn designated_places(&self, argument: &Expr) -> Vec<ParamKey> {
         if self.is_owned_subscript(argument) {
             return Vec::new();
         }
@@ -509,7 +509,7 @@ impl Checker<'_> {
     /// Whether accesses to `left` and `right` may reach common storage in
     /// some instance the enclosing scope allows, as upstream's
     /// `ExclusivityChecker` judges a pair of paths.
-    pub(super) fn may_alias(&self, left: OriginKey, right: OriginKey) -> bool {
+    pub(super) fn may_alias(&self, left: ParamKey, right: ParamKey) -> bool {
         may_overlap(self.ctx, left, right).is_some_and(|unequal| !self.any_proven_unequal(&unequal))
     }
 
@@ -579,7 +579,7 @@ impl Checker<'_> {
         convention: Option<ArgConvention>,
         writes: bool,
         (nested, declared): (NestedOriginAccess, Option<AstType>),
-    ) -> Vec<(OriginKey, bool)> {
+    ) -> Vec<(ParamKey, bool)> {
         let (designator, transferred) = match &argument.kind {
             ExprKind::Transfer(inner) => (inner.as_ref(), true),
             _ => (argument, false),
@@ -715,7 +715,7 @@ impl Checker<'_> {
     fn record_origin_places(
         &self,
         access: &mut ArgumentAccess,
-        origin: OriginKey,
+        origin: ParamKey,
         mutable: Option<bool>,
     ) {
         for (place, mutable) in self.origin_places(origin, mutable) {
@@ -728,26 +728,27 @@ impl Checker<'_> {
     /// else as the place's owner allows.
     pub(super) fn origin_places(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         mutable: Option<bool>,
-    ) -> Vec<(OriginKey, bool)> {
-        match origin.get(self.ctx) {
-            OriginPayload::Union(members) | OriginPayload::Set(members) => members
-                .iter()
+    ) -> Vec<(ParamKey, bool)> {
+        let set = origin.dyn_cast::<OriginSetAttr>(self.ctx);
+        let members = (set.map(|set| &set.operands[..])).or_else(|| origin.union_members(self.ctx));
+        if let Some(members) = members {
+            return (members.iter())
                 .flat_map(|member| self.origin_places(*member, mutable))
-                .collect(),
-            OriginPayload::MutCast(operand) => {
-                self.origin_places(*operand, static_mutability(self.ctx, origin).or(mutable))
-            }
-            _ => (place_owner(self.ctx, origin).into_iter())
-                .map(|owner| {
-                    (
-                        origin,
-                        mutable.unwrap_or_else(|| self.owner_is_mutable(owner)),
-                    )
-                })
-                .collect(),
+                .collect();
         }
+        if let Some(operand) = origin.cast_operand(self.ctx) {
+            return self.origin_places(operand, static_mutability(self.ctx, origin).or(mutable));
+        }
+        (place_owner(self.ctx, origin).into_iter())
+            .map(|owner| {
+                (
+                    origin,
+                    mutable.unwrap_or_else(|| self.owner_is_mutable(owner)),
+                )
+            })
+            .collect()
     }
 
     /// Each gathered argument at `positions` with the types its access
@@ -794,7 +795,7 @@ enum CarriedSlots {
 }
 
 /// `place`'s projections, rooted at each of `referents` instead.
-fn project_places(ctx: &Context, referents: &[OriginKey], place: OriginKey) -> Vec<OriginKey> {
+fn project_places(ctx: &Context, referents: &[ParamKey], place: ParamKey) -> Vec<ParamKey> {
     let (_, path) = root_and_path(ctx, place);
     referents
         .iter()

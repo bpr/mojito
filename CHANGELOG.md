@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An origin is an attribute of the class upstream has for its kind (R3790), where
+  every origin was a variant of one payload. An origin parameter is
+  `kgen.param_decl_ref`, as any other parameter is, and four kinds upstream has no
+  class for are the `mojito` dialect's. Each class has a verifier, which refuses an
+  origin no program can name, such as a projection of a union. What a program
+  prints does not change. The artifact format is 24.0 and the package format 404, so
+  an older artifact must be written again.
+
 - An origin argument of a struct type or a call is one typed origin (R3825), as
   upstream's attribute is, where it held an origin and a type beside it. An origin
   at another mutability than its parameter's is cast to it, a set

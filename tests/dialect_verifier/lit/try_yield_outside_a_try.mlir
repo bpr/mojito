@@ -10,9 +10,9 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier raises_reg, mojito_symbol: builtin.string "raises_reg", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Reg" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Var(0), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block3v1():
-        s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Reg" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !0;
+        s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
         r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"Reg.__init__", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Reg" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Reg" []>)> !1;
-        lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Reg" []>), false>]: <(lit.struct <"Reg" []>, lit.ref <lit.struct <"Reg" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> ()>;
+        lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Reg" []>), false>]: <(lit.struct <"Reg" []>, lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
         lit.try_yield () [] []: <() -> ()>
     }
 }

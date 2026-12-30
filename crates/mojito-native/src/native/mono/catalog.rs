@@ -6,8 +6,8 @@
 use super::*;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::{Callee, KgenModule};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::types::GeneratorType;
-use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use std::cell::Ref;
@@ -74,7 +74,7 @@ impl StructCatalog {
         ctx: &Context,
         name: &str,
         arguments: &[PayloadTyArg],
-        close: impl Fn(&PayloadTyArg, Option<OriginKey>) -> Option<PayloadTyArg>,
+        close: impl Fn(&PayloadTyArg, Option<ParamKey>) -> Option<PayloadTyArg>,
     ) -> Vec<PayloadTyArg> {
         let Some(generator) = self.params(ctx, name) else {
             return arguments.to_vec();

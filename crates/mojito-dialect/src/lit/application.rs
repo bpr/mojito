@@ -14,7 +14,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
-use super::origin::{OriginKey, mut_cast, static_at, storage_of, untracked};
+use super::origin::{mut_cast, static_at, storage_of, untracked};
 use super::types::{OriginMutSlot, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
@@ -324,7 +324,7 @@ fn literal_argument(
 fn pointer_at(
     ctx: &Context,
     element: TypeHandle,
-    (origin, mutable): (OriginKey, bool),
+    (origin, mutable): (ParamKey, bool),
     address_space: &PayloadAddressSpace,
 ) -> TypeHandle {
     let args = vec![

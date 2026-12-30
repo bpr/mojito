@@ -25,7 +25,7 @@ use crate::kgen::types::{
 };
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{pointer_over, static_pointer, vector};
-use crate::lit::origin::{OriginKey, mut_cast, static_at};
+use crate::lit::origin::{mut_cast, static_at};
 use crate::lit::types::{MetaType, OriginMutSlot};
 use crate::mojito::IndexType;
 use crate::named_types;
@@ -251,7 +251,7 @@ fn a_type_is_translated_as_its_one_register_field() {
     assert_eq!(asked.translated(mutable), asked.translated(immutable));
 }
 
-fn static_storage(ctx: &Context) -> OriginKey {
+fn static_storage(ctx: &Context) -> ParamKey {
     static_at(ctx, false)
 }
 

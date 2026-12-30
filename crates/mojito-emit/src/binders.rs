@@ -110,7 +110,7 @@ impl EnclosingBinders {
         let declared = self.declarations.params(ctx);
         let mut bindings = ParameterEvaluator::new();
         visit(ctx, value, &mut |key| {
-            let Some(read) = read_binder(ctx, key) else {
+            let Some(read) = read_binder(ctx, key).filter(|_| !key.is_origin(ctx)) else {
                 return;
             };
             if declared.params().iter().any(|param| param.is(read)) {
@@ -358,9 +358,10 @@ impl NodeNames {
     /// Add each parameter the value `key` reads; a closed one reads none.
     fn expression(&mut self, ctx: &Context, key: ParamKey) {
         visit(ctx, key, &mut |key| {
-            (self.read).extend(read_binder(ctx, key).map(|binder| binder.name.clone()));
             if key.origin(ctx).is_some() {
                 (self.origins).extend(named_in(ctx, &PayloadTyArg::Val(key)));
+            } else {
+                (self.read).extend(read_binder(ctx, key).map(|binder| binder.name.clone()));
             }
         });
     }

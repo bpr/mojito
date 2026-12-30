@@ -1,5 +1,5 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <23, 0>]
+  [mojito_artifact_version: mojito.artifact_version <24, 0>]
 {
   ^block1v1():
     lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bool, mojito_symbol: builtin.string "Bool", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Boolable", "Comparable", "Defaultable", "__module$std$builtin$enum$like$EnumLike", "Floatable", "Hashable", "ImplicitlyCopyable", "Intable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.bool", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
@@ -175,11 +175,11 @@ builtin.module @main
             
         }
     };
-    kgen.generator () [] [builtin_sym_name: builtin.identifier fail, mojito_symbol: builtin.string "fail", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.simd <Known(1), Known(int)>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, mojito_slots: mojito.slots <[<"n", false>]>, mojito_body: mojito.body <Var(1), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    kgen.generator () [] [builtin_sym_name: builtin.identifier fail, mojito_symbol: builtin.string "fail", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.simd <Known(1), Known(int)>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, mojito_slots: mojito.slots <[<"n", false>]>, mojito_body: mojito.body <Var(1), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
-      ^block34v1(s0_v0: lit.ref <kgen.simd <Known(1), Known(int)>, Untracked : lit.origin <Known(true)>, Known(0)>) !0:
-        s1_v1 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !1;
-        r0_v2 = lit.ref_load (s0_v0) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !2;
+      ^block34v1(s0_v0: lit.ref <kgen.simd <Known(1), Known(int)>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) !0:
+        s1_v1 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !1;
+        r0_v2 = lit.ref_load (s0_v0) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !2;
         r1_v3 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
         r3_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
         r2_v5 = pop.cmp (r0_v2, r1_v3) [] [pred: kgen.cmp_pred <Gt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Bool" []>)> !5;
@@ -187,7 +187,7 @@ builtin.module @main
         {
           ^block35v1():
             r4_v6 = kgen.struct_create (r0_v2, r3_v4) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Code" []>)> !6;
-            lit.ref_store (r4_v6, s1_v1) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Code" []>), false>]: <(lit.struct <"Code" []>, lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            lit.ref_store (r4_v6, s1_v1) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Code" []>), false>]: <(lit.struct <"Code" []>, lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
             lit.error_return () [] []: <() -> ()>
         }
         
@@ -200,27 +200,27 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier stop, mojito_symbol: builtin.string "stop", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Stop" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Var(0), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block37v1():
-        s0_v7 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Stop" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !7;
+        s0_v7 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Stop" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !7;
         r0_v8 = kgen.struct_create () [] []: <() -> (lit.struct <"Stop" []>)> !8;
-        lit.ref_store (r0_v8, s0_v7) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Stop" []>), false>]: <(lit.struct <"Stop" []>, lit.ref <lit.struct <"Stop" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> ()>;
+        lit.ref_store (r0_v8, s0_v7) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Stop" []>), false>]: <(lit.struct <"Stop" []>, lit.ref <lit.struct <"Stop" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
         lit.error_return () [] []: <() -> ()>
     };
     kgen.generator () [] [builtin_sym_name: builtin.identifier main, mojito_symbol: builtin.string "main", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Stop" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Var(1), [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block38v1():
-        s0_v9 = lit.var_decl () [] [mojito_var: mojito.var <"e", false>]: <() -> (lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !9;
-        s1_v10 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Stop" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !10;
+        s0_v9 = lit.var_decl () [] [mojito_var: mojito.var <"e", false>]: <() -> (lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !9;
+        s1_v10 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Stop" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !10;
         r0_v11 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
         r1_v12 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(5))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !12;
         r9_v13 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(10))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !13;
         r11_v14 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(50))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !14;
         r13_v15 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !15;
         r17_v16 = kgen.param_constant () [] [value: interp.uninitmem <lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !16;
-        mojito.var_declare (s0_v9) [] []: <(lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> ()>;
+        mojito.var_declare (s0_v9) [] []: <(lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
         r7_v17 = lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Var(0)]>]: <() -> (kgen.simd <Known(1), Known(int)>)>
         {
           ^block39v1():
-            r3_v22, r2_v23 = kgen.call (r0_v11, s0_v9) [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !17;
+            r3_v22, r2_v23 = kgen.call (r0_v11, s0_v9) [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !17;
             hlcf.if (r3_v22) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block40v1():
@@ -231,7 +231,7 @@ builtin.module @main
               ^block41v1():
                 hlcf.yield () [] []: <() -> ()>
             };
-            r5_v24, r4_v25 = kgen.call (r1_v12, s0_v9) [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !18;
+            r5_v24, r4_v25 = kgen.call (r1_v12, s0_v9) [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, lit.struct <"Code" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !18;
             hlcf.if (r5_v24) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block42v1():
@@ -258,14 +258,14 @@ builtin.module @main
         
         {
           ^block46v1():
-            v28 = lit.ref_struct_ger (s0_v9) [] [field: builtin.string "value"]: <(lit.ref <lit.struct <"Code" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, Untracked : lit.origin <Known(true)>, Known(0)>)>;
-            r8_v29 = lit.ref_load (v28) [] [mojito_place: mojito.place <Some(lit.struct <"Code" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
+            v28 = lit.ref_struct_ger (s0_v9) [] [field: builtin.string "value"]: <(lit.ref <lit.struct <"Code" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)>;
+            r8_v29 = lit.ref_load (v28) [] [mojito_place: mojito.place <Some(lit.struct <"Code" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
             r10_v30 = pop.mul (r8_v29, r9_v13) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !21;
             lit.try_yield (r10_v30) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
         } !22;
         r12_v18 = pop.sub (r7_v17, r11_v14) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !23;
         r14_v19 = pop.floordiv (r13_v15, r12_v18) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !24;
-        r16_v20, r15_v21 = kgen.call (s1_v10) [] [callee: kgen.func_symbol <"stop", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Stop" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Stop" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.none )> !25;
+        r16_v20, r15_v21 = kgen.call (s1_v10) [] [callee: kgen.func_symbol <"stop", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Stop" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Stop" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.none )> !25;
         hlcf.if (r16_v20) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block47v1():

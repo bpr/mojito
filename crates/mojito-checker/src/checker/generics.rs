@@ -18,7 +18,7 @@ use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
-use mojito_dialect::lit::origin::{OriginPayload, cast_parts, mut_cast, union};
+use mojito_dialect::lit::origin::{AnyOriginAttr, cast_parts, mut_cast, union};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
 use mojito_dialect::mojito::RuntimePackType;
@@ -147,7 +147,7 @@ pub(super) enum CallableValueSource<'n> {
 }
 
 /// The origin each of `origins` binds its binder to, by binder.
-pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, OriginKey> {
+pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, ParamKey> {
     (origins.iter())
         .map(|bound| (bound.id.clone(), bound.origin))
         .collect()
@@ -160,7 +160,7 @@ pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, 
 pub(super) fn bind_struct_origins(
     ctx: &Context,
     ty: AstType,
-    tails: &HashMap<ParamRef, OriginKey>,
+    tails: &HashMap<ParamRef, ParamKey>,
 ) -> AstType {
     let bindings = super::origins::OriginBindings::of_origins(tails.clone());
     super::origins::replace_struct_origins(ctx, ty, &bindings)
@@ -224,9 +224,7 @@ fn check_custom_receiver(
             .is_equal_canon(ctx, found.erase_origins(ctx))
     };
     let matches = match (declared.pointer_lit_ref(ctx), actual.pointer_lit_ref(ctx)) {
-        (Some(expected), Some(found))
-            if matches!(expected.origin.uncast(ctx).get(ctx), OriginPayload::Any) =>
-        {
+        (Some(expected), Some(found)) if expected.origin.uncast(ctx).isa::<AnyOriginAttr>(ctx) => {
             same_space(ctx, &expected.address_space, &found.address_space)
                 && same_but_origins(AstType(expected.referent), AstType(found.referent))
         }
@@ -1851,7 +1849,7 @@ impl Checker<'_> {
     /// origin arguments: a cast `o.unsafe_mut_cast[m]()` (`ImmOrigin(o)`
     /// at `m = False`) to the mutability `o` already has is `o`, as the pin
     /// compares them.
-    pub(in crate::checker) fn fold_origin_mut_cast(&self, origin: OriginKey) -> OriginKey {
+    pub(in crate::checker) fn fold_origin_mut_cast(&self, origin: ParamKey) -> ParamKey {
         if let Some((operand, mutability)) = cast_parts(self.ctx, origin) {
             let operand = self.fold_origin_mut_cast(operand);
             return if self.origin_has_mutability(operand, &mutability) {
@@ -1860,25 +1858,23 @@ impl Checker<'_> {
                 mut_cast(self.ctx, operand, mutability)
             };
         }
-        match origin.get(self.ctx) {
-            OriginPayload::Union(members) => {
-                let members = members
-                    .iter()
-                    .map(|member| self.fold_origin_mut_cast(*member));
-                union(self.ctx, members)
-            }
-            _ => origin,
-        }
+        origin.union_members(self.ctx).map_or(origin, |members| {
+            let members = members.iter();
+            union(
+                self.ctx,
+                members.map(|member| self.fold_origin_mut_cast(*member)),
+            )
+        })
     }
 
     /// Whether `origin` is an `Origin[mut=mutability]` value already: an
     /// immutable one for `False`, a mutable one for `True`, and an origin
     /// binder declared `Origin[mut=m]` for a read of its own `m`.
-    fn origin_has_mutability(&self, origin: OriginKey, mutability: &OriginMutSlot) -> bool {
+    fn origin_has_mutability(&self, origin: ParamKey, mutability: &OriginMutSlot) -> bool {
         match mutability {
             OriginMutSlot::Known(_) => origin.mutability(self.ctx).as_ref() == Some(mutability),
             OriginMutSlot::Expr(read) => {
-                let OriginPayload::Binder(id) = origin.get(self.ctx) else {
+                let Some(id) = origin.decl_ref(self.ctx) else {
                     return false;
                 };
                 let declared = (self.origin_parameter_in_scope(&id.param_id()))

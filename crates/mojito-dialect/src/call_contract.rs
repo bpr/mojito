@@ -29,6 +29,8 @@ use mojito_symbol::symbol::{
 
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::ParamKey;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::order::same_origin;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -39,7 +41,7 @@ use crate::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
 };
 use crate::kgen::utils::{function, signature_types};
-use crate::lit::origin::{OriginKey, OriginPayload, root_and_path};
+use crate::lit::origin::{AnyOriginAttr, ImplicitOriginRefAttr, root_and_path};
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
 use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
 use crate::mangling::requirement_target;
@@ -590,7 +592,7 @@ pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType
             let mut reference = reference
                 .filter(|_| convention.is_none_or(|held| *held == PayloadConvention::Ref))?;
             reference.origin = Replacing::new(ctx, &owners)
-                .origin(reference.origin)
+                .param(reference.origin)
                 .unwrap_or(reference.origin);
             Some(reference)
         })
@@ -600,7 +602,7 @@ pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType
 /// The `!lit.ref` a signature types its by-address input by.
 ///
 /// It is a `ref` argument's, or any other one's over the implicit origin its
-/// signature gives it ([`OriginPayload::Implicit`]), an `out` one's aside.
+/// signature gives it ([`ImplicitOriginRefAttr`]), an `out` one's aside.
 /// `None` for an input typed by its value, a `read` one of a reference type
 /// among them.
 pub fn declared_reference(
@@ -609,10 +611,7 @@ pub fn declared_reference(
     convention: Option<ArgConvention>,
 ) -> Option<RefType> {
     let reference = dyn_cast::<RefType>(ctx, ty)?;
-    let implicit = matches!(
-        *reference.origin.uncast(ctx).get(ctx),
-        OriginPayload::Implicit { .. }
-    );
+    let implicit = reference.over_implicit_origin(ctx);
     let declared = match convention {
         Some(ArgConvention::Ref) => true,
         Some(ArgConvention::Out) => false,
@@ -749,16 +748,18 @@ pub fn contract_permits_mutability(ctx: &Context, contract: &RefType, returned: 
 /// An origin over the function type's own binders or implicit origins is the
 /// call's to bind, so any origin meets it, as any meets `UnsafeAnyOrigin`.
 pub fn contract_permits_origin(ctx: &Context, contract: &RefType, returned: &RefType) -> bool {
-    fn binds(ctx: &Context, origin: OriginKey) -> bool {
-        match root_and_path(ctx, origin).0.get(ctx) {
-            OriginPayload::Binder(_)
-            | OriginPayload::Implicit { .. }
-            | OriginPayload::Unbound
-            | OriginPayload::Any => true,
-            OriginPayload::MutCast(operand) => binds(ctx, *operand),
-            OriginPayload::Union(members) => members.iter().any(|member| binds(ctx, *member)),
-            _ => false,
+    fn binds(ctx: &Context, origin: ParamKey) -> bool {
+        let (root, _) = root_and_path(ctx, origin);
+        if let Some(operand) = root.cast_operand(ctx) {
+            return binds(ctx, operand);
         }
+        if let Some(members) = root.union_members(ctx) {
+            return members.iter().any(|member| binds(ctx, *member));
+        }
+        root.decl_ref(ctx).is_some()
+            || root.isa::<ImplicitOriginRefAttr>(ctx)
+            || root.isa::<UnknownAttr>(ctx)
+            || root.isa::<AnyOriginAttr>(ctx)
     }
     let origin = contract.origin.uncast(ctx);
     binds(ctx, origin) || same_origin(ctx, returned.origin.uncast(ctx), origin)
@@ -860,8 +861,8 @@ fn implicit_owners<'a>(
     let mut owners = HashMap::new();
     let mut clauses = Vec::new();
     for (at, (reference, convention)) in arguments.enumerate() {
-        let Some(OriginPayload::Implicit { depth: 0, index }) =
-            reference.map(|reference| reference.origin.uncast(ctx).get(ctx).clone())
+        let Some(index) =
+            reference.and_then(|reference| reference.origin.uncast(ctx).implicit_index(ctx))
         else {
             continue;
         };
@@ -885,16 +886,15 @@ struct Owners {
 
 impl ParameterReplacer for Owners {
     /// An origin no input is typed over keeps its index past every position.
-    fn try_replace_origin(
+    fn try_replace_param(
         &self,
         walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        let OriginPayload::Implicit { depth: 0, index } = *origin.get(walk.context()) else {
-            return Ok(None);
-        };
-        let index = (self.positions.get(&index).copied()).unwrap_or(self.inputs + index);
-        Ok(Some(origin.renumbered(walk.context(), index)))
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(key.implicit_index(walk.context()).map(|index| {
+            let position = self.positions.get(&index).copied();
+            key.renumbered(walk.context(), position.unwrap_or(self.inputs + index))
+        }))
     }
 }
 

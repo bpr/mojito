@@ -37,9 +37,7 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::library_names::binds_pack_elementwise;
-use crate::lit::origin::{
-    OriginKey, OriginPayload, binder_origin, cast_to, static_mutability, unbound_origin,
-};
+use crate::lit::origin::{binder_origin, cast_to, static_mutability, unbound_origin};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -99,9 +97,9 @@ impl<'g> DeclaredParams<'g> {
 
     /// The origin the positional collector `name` types its elements' references
     /// by, which the callable declares as an implicit parameter
-    /// ([`collector_origin_name`]); [`OriginPayload::Unbound`] in a list that
+    /// ([`collector_origin_name`]); the unbound origin in a list that
     /// declares none.
-    pub fn collector_origin(&self, ctx: &Context, name: &str) -> OriginKey {
+    pub fn collector_origin(&self, ctx: &Context, name: &str) -> ParamKey {
         self.named(&collector_origin_name(name))
             .and_then(|param| param.own_origin(ctx))
             .unwrap_or_else(|| {
@@ -306,7 +304,7 @@ impl<'g> DeclaredParams<'g> {
     /// its `*`, to the argument paired with it.
     ///
     /// Each raw `_mlir_origin` binder is bound to the origin its sibling takes,
-    /// any other origin to [`OriginPayload::Unbound`], and any other parameter
+    /// any other origin to the unbound one, and any other parameter
     /// to its own read. It is what the compiler spells when it builds an
     /// instance of a declaration it knows by its parameters' names.
     pub fn apply_named(&self, ctx: &Context, named: &[(&str, PayloadTyArg)]) -> Vec<PayloadTyArg> {
@@ -633,7 +631,7 @@ impl<'g> DeclaredParams<'g> {
     pub(crate) fn origins<'a>(
         &'a self,
         arguments: &'a [PayloadTyArg],
-    ) -> impl Iterator<Item = (ParamId, OriginKey)> + 'a {
+    ) -> impl Iterator<Item = (ParamId, ParamKey)> + 'a {
         (self.0.iter())
             .filter(|param| param.is_origin())
             .map(DeclaredParam::param_id)
@@ -780,7 +778,7 @@ impl DeclaredParam<'_> {
     /// origin parameter is bound to `origin`: its `_mlir_origin` is `origin`,
     /// and its mutability the one `origin` alone decides, else still the
     /// `mut=` parameter's. `None` for any other parameter.
-    pub fn origin_argument_type(&self, ctx: &Context, origin: OriginKey) -> Option<TypeHandle> {
+    pub fn origin_argument_type(&self, ctx: &Context, origin: ParamKey) -> Option<TypeHandle> {
         if !self.is_origin() {
             return None;
         }
@@ -1010,15 +1008,14 @@ impl DeclaredParam<'_> {
 
     /// The origin an origin parameter stands for, of the type its declaration
     /// gives it. `None` for any other parameter.
-    pub fn own_origin(&self, ctx: &Context) -> Option<OriginKey> {
+    pub fn own_origin(&self, ctx: &Context) -> Option<ParamKey> {
         self.origin_reference()
             .map(|origin| binder_origin(ctx, &origin, self.input))
     }
 
     /// Whether `origin` is the origin parameter itself.
-    pub fn is_origin_read(&self, ctx: &Context, origin: OriginKey) -> bool {
-        self.is_origin()
-            && matches!(origin.get(ctx), OriginPayload::Binder(binder) if self.is(binder))
+    pub fn is_origin_read(&self, ctx: &Context, origin: ParamKey) -> bool {
+        self.is_origin() && (origin.decl_ref(ctx)).is_some_and(|binder| self.is(binder))
     }
 
     /// The raw binder the origin parameter's type names as its `_mlir_origin`.
@@ -1080,7 +1077,7 @@ impl DeclaredParam<'_> {
     }
 
     /// The argument that leaves the parameter for a later phase to bind: its own
-    /// read, or for an origin [`OriginPayload::Unbound`].
+    /// read, or for an origin the unbound one.
     pub fn deferred(&self, ctx: &Context) -> PayloadTyArg {
         if !self.is_origin() {
             return PayloadTyArg::Val(self.own_read(ctx));

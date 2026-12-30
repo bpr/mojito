@@ -1340,7 +1340,7 @@ package's checked syntax.
 | W7.22n | R3804 (landed 2026-12-29) | `**` over parameters is an operator, where upstream applies `__pow__`. Landed as the application, for `//` and `%` over an `Int` too. What was found is below. | `Pow` and `is_unfolded_call` are gone. | W7.22m |
 | W7.22e | R3789 (landed 2026-12-30) | A type, struct, or reflection expression is a variant. Landed as 14 classes, each with a verifier. A type's member is W7.22o. What was found is below. | Seven of the eight variants are gone. | W7.22m |
 | W7.22o | R3808 (landed 2026-12-30) | A type's member is a variant, which names no trait. Landed as `GetWitnessAttr`, with the trait. What was found is below. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
-| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
+| W7.22f | R3790 (landed 2026-12-30) | An origin is a payload, where upstream has `lit` classes. Landed as ten `lit` classes and four `mojito` ones, each with a verifier. What was found is below. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |
@@ -2616,7 +2616,7 @@ package's checked syntax.
     - a bracket's `TyArg` (R3763), and a lowered declaration's `receiver_ref`
       (R3781, landed 2026-12-29).
   - The checked facts had to move with their writers. A reference fact is a
-    `RefType`, a capture a `PayloadCapture`, and an interior an `OriginKey`, so
+    `RefType`, a capture a `PayloadCapture`, and an interior an origin's handle, so
     the emitter's imports of them are gone and the package format is 375.
   - A contract's own binders are renamed by binding each in a
     `ParameterEvaluator` (`set_origin_binding`). The struct substitution
@@ -3134,6 +3134,28 @@ package's checked syntax.
     declarations of one member are not merged (R3814).
   - `check` over 3,917 fixtures prints what it did.
   - The artifact is version 16.0 and the package format is 396.
+- What R3790 (W7.22f) found, on 2026-12-30:
+  - The payload had 17 kinds. Ten are `lit` classes, the untracked origin being the
+    union of nothing, as upstream's is. Four have no upstream class and are the
+    `mojito` dialect's: a local's origin (R3832), a bound receiver's (R3767), and
+    the two of R3157. An origin parameter is `ParamDeclRefAttr` and an unbound
+    origin `UnknownAttr`, as any parameter's are.
+  - An origin argument of a function was a node that held the origin and a type. It is
+    now what upstream's is, a constant of the struct `Origin`, whose type holds the
+    origin (`value::origin_value`).
+  - `ParameterReplacer` has one hook where it had one for origins and one for the
+    rest, so each rule for values alone asks `ParamKey::is_origin` first. The walks
+    that ask what a body reads skip origins too.
+  - A union of nothing used to be kept apart from the untracked origin, and it stood for
+    "no argument lends a place here". That answer is now an `Option`
+    (`origins/subst.rs`), since the two are one attribute.
+  - The verifiers refuse what no constructor builds. The library and the corpus
+    broke no rule, and four samples of the unit tests did.
+  - The evaluator still binds origins in a map of its own, which goes when a struct
+    type's argument is one attribute (R3834). An interior's name is still a
+    `StringLiteral` (R3833), and a union keeps members upstream's absorbs (R3835).
+  - `check` over 3,934 files and `run` over 854 print what they did.
+  - The artifact is version 24.0 and the package format is 404.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

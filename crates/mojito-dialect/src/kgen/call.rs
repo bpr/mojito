@@ -67,9 +67,9 @@ use crate::fold::rules::calls_directly;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::type_expr;
-use crate::lit::origin::OriginPayload;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::mojito::ATTR_KEY_MOJITO_DECLARATION;
@@ -385,7 +385,7 @@ impl Verify for CallOp {
         }
         if let Some(index) = callee.arguments.iter().position(|argument| {
             matches!(argument, PayloadTyArg::Origin(origin)
-                if *origin.get(ctx) == OriginPayload::Unbound)
+                if origin.isa::<UnknownAttr>(ctx))
         }) {
             return verify_err!(
                 self.loc(ctx),

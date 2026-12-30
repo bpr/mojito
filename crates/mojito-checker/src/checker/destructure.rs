@@ -48,7 +48,8 @@ use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
-use mojito_dialect::lit::origin::{OriginKey, mut_cast};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::lit::origin::mut_cast;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -809,7 +810,7 @@ fn binds_reference(items: &[DestructureTarget]) -> bool {
 /// The reference a temporary tuple of type `vt` held at `place` is read
 /// through: mutable when its elements are `consumed`, taken out of the
 /// owned value as upstream's subscript of an owned rvalue is.
-fn temporary_source(ctx: &Context, place: OriginKey, vt: AstType, consumed: bool) -> RefType {
+fn temporary_source(ctx: &Context, place: ParamKey, vt: AstType, consumed: bool) -> RefType {
     RefType {
         referent: vt.0,
         origin: mut_cast(ctx, place, OriginMutSlot::Known(consumed)),

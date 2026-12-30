@@ -35,7 +35,7 @@ pub(in crate::checker) trait OriginDecls {
     /// The origin a use of a declared origin value names, and whether it is
     /// mutable ([`Checker::named_origin_value`]); `None` for an expression
     /// naming no origin value.
-    fn value(&self, expr: &Expr) -> Option<(OriginKey, bool)>;
+    fn value(&self, expr: &Expr) -> Option<(ParamKey, bool)>;
 
     /// The operand of an `Origin` conversion (`ImmOrigin(o)`), read
     /// through `Origin`'s declared `@implicit` initializer
@@ -459,7 +459,7 @@ impl Checker<'_> {
         };
         // A binder the result names stands for the `ref` arguments whose
         // clause names it alone, as a call binds it.
-        let mut bound = HashMap::<ParamRef, Vec<OriginKey>>::new();
+        let mut bound = HashMap::<ParamRef, Vec<ParamKey>>::new();
         let clause_of = |param: &FnParam| (param.convention, param.origin.clone());
         let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
         for (argument, (convention, clause)) in std::iter::once((
@@ -487,7 +487,7 @@ impl Checker<'_> {
         // A slot's argument as a contract. A struct's own origin binder
         // (`Self.origin`) names no place of the callee, so it is no view
         // slot.
-        let contract = |expression: &Expr| -> Option<OriginKey> {
+        let contract = |expression: &Expr| -> Option<ParamKey> {
             if matches!(&expression.kind, ExprKind::Identifier(name) if name == "_" || name == "...")
                 || expression.self_member().is_some()
             {
@@ -549,7 +549,7 @@ impl Checker<'_> {
     fn struct_view_return_slots(
         &self,
         ty: &Expr,
-        contract: &dyn Fn(&Expr) -> Option<OriginKey>,
+        contract: &dyn Fn(&Expr) -> Option<ParamKey>,
         path: &mut Vec<usize>,
         slots: &mut Vec<ViewReturnOrigin>,
     ) {
@@ -624,8 +624,8 @@ pub(in crate::checker) fn check_member_view_return(
 ) -> Result<(), TypeError> {
     // Whether `origin` roots at a parameter, and whether at a projection of
     // the receiver.
-    fn roots(ctx: &Context, origin: OriginKey) -> (bool, bool) {
-        if let OriginPayload::Union(members) = origin.get(ctx) {
+    fn roots(ctx: &Context, origin: ParamKey) -> (bool, bool) {
+        if let Some(members) = origin.union_members(ctx) {
             return (members.iter()).map(|member| roots(ctx, *member)).fold(
                 (false, false),
                 |(param, field), (member_param, member_field)| {
@@ -715,7 +715,7 @@ pub(in crate::checker) fn origin_named(
     ctx: &Context,
     params: &TableParams,
     name: &str,
-) -> Option<(usize, OriginKey)> {
+) -> Option<(usize, ParamKey)> {
     let params = params.generator(ctx);
     (DeclaredParams::new(ctx, &params)
         .params()

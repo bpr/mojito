@@ -41,7 +41,7 @@ use super::value::PayloadValue;
 use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
-    print_operator, write_applied, write_parameters,
+    print_operator, print_origin, write_applied, write_parameters,
 };
 use crate::kgen::attr_interfaces::{
     ContextuallyEvaluatedAttrInterface, OperationAttr, ParameterAttr, SubElementReplacer,
@@ -52,6 +52,7 @@ use crate::kgen::parameter_replacer::Replaced;
 use crate::kgen::types::{
     FuncType, GeneratorType, ParamListType, PointerType, SimdType, StringType, TargetType,
 };
+use crate::lit::origin::is_origin_type;
 use crate::lit::types::RefType;
 use crate::mojito::IndexType;
 use crate::named_types;
@@ -117,8 +118,9 @@ impl ParameterAttr for ParamDeclRefAttr {
         ParamKey::new(ctx, Self { binder, ty })
     }
 
-    fn is_closed(&self, _: &Context) -> bool {
-        false
+    /// An origin decides nothing an instance waits for, whatever it names.
+    fn is_closed(&self, ctx: &Context) -> bool {
+        is_origin_type(ctx, self.ty)
     }
 
     fn replace_sub_elements(
@@ -141,10 +143,13 @@ impl ParameterAttr for ParamDeclRefAttr {
     fn print_display_value(
         &self,
         f: &mut fmt::Formatter<'_>,
-        _: PrinterContext<'_>,
-        _: ParamKey,
+        printer: PrinterContext<'_>,
+        key: ParamKey,
         _: u8,
     ) -> fmt::Result {
+        if is_origin_type(printer.ctx, self.ty) {
+            return print_origin(f, printer, key);
+        }
         f.write_str(&self.binder.name)
     }
 }
@@ -254,8 +259,9 @@ impl ParameterAttr for UnknownAttr {
         Self::get(ctx, ty)
     }
 
-    fn is_closed(&self, _: &Context) -> bool {
-        false
+    /// An origin decides nothing an instance waits for, whatever it names.
+    fn is_closed(&self, ctx: &Context) -> bool {
+        is_origin_type(ctx, self.ty)
     }
 
     fn replace_sub_elements(
@@ -278,11 +284,15 @@ impl ParameterAttr for UnknownAttr {
     fn print_display_value(
         &self,
         f: &mut fmt::Formatter<'_>,
-        _: PrinterContext<'_>,
+        printer: PrinterContext<'_>,
         _: ParamKey,
         _: u8,
     ) -> fmt::Result {
-        f.write_str("?")
+        f.write_str(if is_origin_type(printer.ctx, self.ty) {
+            "_"
+        } else {
+            "?"
+        })
     }
 }
 

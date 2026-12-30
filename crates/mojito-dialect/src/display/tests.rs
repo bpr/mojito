@@ -5,6 +5,7 @@ use mojito_ast::ast::ref_binder_names;
 
 use super::*;
 use crate::interp::StoreToMemAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamOperatorAttr, SIMDSplatAttr,
 };
@@ -15,7 +16,7 @@ use crate::kgen::param::{PayloadBinder, PayloadOp, boolean, comparison};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
 use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use crate::lit::origin::{OriginKey, mut_cast, owner_origin, static_at, step};
+use crate::lit::origin::{mut_cast, owner_origin, static_at, step};
 use crate::mlir::CmpPredicate;
 use crate::named_types;
 use crate::pop::attrs::{
@@ -583,7 +584,7 @@ fn a_diagnostic_names_the_origins() {
 }
 
 /// `symbol[True, Bool, origin]`.
-fn held_by(ctx: &Context, symbol: &str, origin: OriginKey) -> TypeHandle {
+fn held_by(ctx: &Context, symbol: &str, origin: ParamKey) -> TypeHandle {
     let arguments = vec![
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(named_types::bool(ctx)),

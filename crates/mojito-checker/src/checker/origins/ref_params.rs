@@ -3,9 +3,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, append_origins, binder_origin, loan_origin, mut_cast,
-    origin_parameter, place_owner, place_parts,
+    AnyOriginAttr, PayloadSeg, PayloadTag, SelfOriginAttr, append_origins, binder_origin,
+    loan_origin, mut_cast, origin_parameter, place_owner, place_parts,
 };
 use mojito_dialect::lit::signature::{PayloadCapture, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType};
@@ -22,7 +23,7 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         referent: AstType,
-        binder: Option<OriginKey>,
+        binder: Option<ParamKey>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -50,7 +51,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn register_reference_clause_binder(
         &mut self,
         name: &str,
-        binder: OriginKey,
+        binder: ParamKey,
     ) {
         if let Some(owner) = self.lookup_owner(name) {
             self.reference_parameter_binders.insert(owner, binder);
@@ -142,7 +143,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn reference_parameter_clause_binder(
         &self,
         origin: Option<&[Expr]>,
-    ) -> Option<OriginKey> {
+    ) -> Option<ParamKey> {
         let origins = clause_origins(self.ctx, origin, &self.enclosing_params)?;
         let [expression] = &*origins else {
             return None;
@@ -161,7 +162,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_reference_parameter_binder(
         &self,
         name: &str,
-    ) -> Option<OriginKey> {
+    ) -> Option<ParamKey> {
         let owner = self.lookup_owner(name)?;
         self.reference_parameter_binders.get(&owner).copied()
     }
@@ -175,7 +176,7 @@ impl Checker<'_> {
     /// below it is the argument slot's projection, which each call binds to
     /// its argument's place, since an `Origin::Param` carries no field path
     /// (R1213).
-    pub(in crate::checker) fn clause_bound_place(&self, place: &Expr) -> Option<OriginKey> {
+    pub(in crate::checker) fn clause_bound_place(&self, place: &Expr) -> Option<ParamKey> {
         if let Some(binder) = crate::checker::places::place_path(place)
             .filter(|(_, path)| path.is_empty())
             .and_then(|(root, _)| self.signature_argument_binder(root))
@@ -185,21 +186,14 @@ impl Checker<'_> {
         match &place.kind {
             ExprKind::Identifier(name) => {
                 self.lookup_reference_parameter_binder(name).or_else(|| {
-                    match self
-                        .ref_binding(name)?
-                        .origin
-                        .uncast(self.ctx)
-                        .get(self.ctx)
-                    {
-                        OriginPayload::Local(owner) => {
-                            self.reference_parameter_binders.get(&OwnerId(*owner))
-                        }
-                        OriginPayload::SelfRef => self
-                            .lookup_owner("self")
-                            .and_then(|owner| self.reference_parameter_binders.get(&owner)),
-                        _ => None,
-                    }
-                    .copied()
+                    let storage = self.ref_binding(name)?.origin.uncast(self.ctx);
+                    let receiver = || {
+                        (storage.isa::<SelfOriginAttr>(self.ctx))
+                            .then(|| self.lookup_owner("self"))
+                            .flatten()
+                    };
+                    let owner = storage.local_owner(self.ctx).or_else(receiver)?;
+                    self.reference_parameter_binders.get(&owner).copied()
                 })
             }
             _ => None,
@@ -232,9 +226,9 @@ impl Checker<'_> {
     /// origin a return contract names by the parameter (`ref[self]`).
     pub(in crate::checker) fn clause_binders_at_parameters(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         owners: impl IntoIterator<Item = OwnerId>,
-    ) -> OriginKey {
+    ) -> ParamKey {
         let places: HashMap<_, _> = owners
             .into_iter()
             .filter_map(|root| {
@@ -249,7 +243,7 @@ impl Checker<'_> {
     /// parameters and receiver read at its place
     /// ([`Self::clause_binders_at_parameters`]), so a body place
     /// (`b.items`) meets the binder (`origin_of(b)`) it projects.
-    pub(in crate::checker) fn clause_binders_in_body(&self, origin: OriginKey) -> OriginKey {
+    pub(in crate::checker) fn clause_binders_in_body(&self, origin: ParamKey) -> ParamKey {
         let owners: Vec<_> = self
             .transfer_frames
             .borrow()
@@ -386,7 +380,7 @@ impl Checker<'_> {
             if let Some(captures) = environment_captures(ctx, ty) {
                 return captures.iter().any(|capture| {
                     place_owner(ctx, capture.origin).is_some()
-                        || matches!(capture.origin.get(ctx), OriginPayload::Binder(_))
+                        || capture.origin.decl_ref(ctx).is_some()
                 });
             }
             if !seen.insert(ty.0) {
@@ -404,7 +398,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn type_contains_unsafe_any_pointer(&self, ty: AstType) -> bool {
         let ctx = self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
-            return matches!(reference.origin.uncast(ctx).get(ctx), OriginPayload::Any)
+            return reference.origin.uncast(ctx).isa::<AnyOriginAttr>(ctx)
                 || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
         }
         (held_values(ctx, ty).into_iter().flatten())
@@ -413,8 +407,8 @@ impl Checker<'_> {
 
     /// Origins retained by a value expression. This follows only value flow;
     /// ordinary arithmetic and reads cannot invent a stored reference handle.
-    pub(in crate::checker) fn aggregate_origins(&self, expression: &Expr) -> Vec<OriginKey> {
-        let append_unique = |into: &mut Vec<OriginKey>, values: Vec<OriginKey>| {
+    pub(in crate::checker) fn aggregate_origins(&self, expression: &Expr) -> Vec<ParamKey> {
+        let append_unique = |into: &mut Vec<ParamKey>, values: Vec<ParamKey>| {
             append_origins(self.ctx, into, values);
         };
 
@@ -672,7 +666,7 @@ impl Checker<'_> {
     /// The origins the view-typed subscript `expression` of `object`
     /// carries: its receiver's carried origins, or the receiver's place when
     /// it is itself the owner. None when the result is no view.
-    fn view_result_origins(&self, expression: &Expr, object: &Expr) -> Vec<OriginKey> {
+    fn view_result_origins(&self, expression: &Expr, object: &Expr) -> Vec<ParamKey> {
         if self.has_fact(&expression.source_span(), |facts| {
             facts.view_result.is_some()
         }) {
@@ -693,7 +687,7 @@ impl Checker<'_> {
 
     /// The origins a view-constructor implicit conversion's result carries,
     /// when `expression` is one.
-    fn conversion_borrow_origins(&self, expression: &Expr) -> Option<Vec<OriginKey>> {
+    fn conversion_borrow_origins(&self, expression: &Expr) -> Option<Vec<ParamKey>> {
         // A view-constructor implicit conversion produces a value borrowing
         // its source place: the conversion result carries that origin exactly
         // like the explicit construction's `ref [origin]` argument does, so
@@ -713,13 +707,13 @@ impl Checker<'_> {
         }
         // A constructor refining `out self` to an interior of its source
         // names what the result carries in its type.
-        let interior = |origin: &OriginKey| {
+        let interior = |origin: &ParamKey| {
             place_parts(self.ctx, *origin).is_some_and(|(_, path)| {
                 path.iter()
                     .any(|segment| matches!(segment, PayloadSeg::Interior(_)))
             })
         };
-        let named: Vec<OriginKey> = self
+        let named: Vec<ParamKey> = self
             .fact(&expression.source_span(), |facts| {
                 facts.implicit_conversion.as_ref()
             })
@@ -755,7 +749,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn call_result_bound_origins(
         &self,
         expression: &Expr,
-    ) -> Option<Vec<OriginKey>> {
+    ) -> Option<Vec<ParamKey>> {
         let recorded = self.call_result_origins.borrow();
         let slots = recorded.get(&expression.source_span())?;
         let mut origins = Vec::new();
@@ -770,8 +764,8 @@ impl Checker<'_> {
     pub(in crate::checker) fn project_view_result_interior(
         &self,
         call: &Expr,
-        carried: Vec<OriginKey>,
-    ) -> Vec<OriginKey> {
+        carried: Vec<ParamKey>,
+    ) -> Vec<ParamKey> {
         let Some(tags) = self
             .view_result_interiors
             .borrow()
@@ -827,7 +821,7 @@ impl Checker<'_> {
     /// The origins a call whose checked result is a pointer carries: its
     /// origin, as its type names it, and none for a `!kgen.pointer`. `None`
     /// for any other expression.
-    fn pointer_result_origins(&self, expression: &Expr) -> Option<Vec<OriginKey>> {
+    fn pointer_result_origins(&self, expression: &Expr) -> Option<Vec<ParamKey>> {
         let ty = self.fact(&expression.source_span(), |facts| facts.ty.as_ref())?;
         if ty.kgen_pointee(self.ctx).is_some() {
             return Some(Vec::new());
@@ -837,7 +831,7 @@ impl Checker<'_> {
     }
 
     /// The origin a use of a pointer of `ty` borrows.
-    fn pointer_loan_origin(&self, ty: AstType) -> Option<OriginKey> {
+    fn pointer_loan_origin(&self, ty: AstType) -> Option<ParamKey> {
         let pointer = ty.pointer_lit_ref(self.ctx)?;
         loan_origin(self.ctx, pointer.origin.uncast(self.ctx))
     }

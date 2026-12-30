@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use expect_test::expect_file;
+use pliron::attribute::verify_attr;
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
@@ -18,39 +19,15 @@ use crate::samples::{
 };
 use crate::types::PayloadAddressSpace;
 
-/// Every [`OriginPayload`] form's name; a new form fails to compile here until
-/// a sample covers it.
-const fn form_name(origin: &OriginPayload) -> &'static str {
-    match origin {
-        OriginPayload::Binder(_) => "Binder",
-        OriginPayload::SelfRef => "SelfRef",
-        OriginPayload::Local(_) => "Local",
-        OriginPayload::OriginOf(_) => "OriginOf",
-        OriginPayload::StaticRoot => "StaticRoot",
-        OriginPayload::Field { .. } => "Field",
-        OriginPayload::Element { .. } => "Element",
-        OriginPayload::Interior { .. } => "Interior",
-        OriginPayload::Subtree(_) => "Subtree",
-        OriginPayload::AnyIndex(_) => "AnyIndex",
-        OriginPayload::Union(_) => "Union",
-        OriginPayload::Set(_) => "Set",
-        OriginPayload::Untracked => "Untracked",
-        OriginPayload::Any => "Any",
-        OriginPayload::MutCast(_) => "MutCast",
-        OriginPayload::Unbound => "Unbound",
-        OriginPayload::Implicit { .. } => "Implicit",
-    }
-}
+/// How many classes of an origin a reference's takes: every one but a set,
+/// which only an argument is.
+const CLASSES: usize = 15;
 
-/// How many of them a reference's origin takes: every one but a set, which
-/// only an argument is.
-const FORMS: usize = 16;
-
-fn place(ctx: &Context, root: u32) -> OriginKey {
+fn place(ctx: &Context, root: u32) -> ParamKey {
     owner_origin(ctx, OwnerId(root), OriginMutSlot::Known(true))
 }
 
-fn implicit(ctx: &Context, depth: u32, index: u32) -> OriginKey {
+fn implicit(ctx: &Context, depth: u32, index: u32) -> ParamKey {
     implicit_origin(ctx, depth, index, OriginMutSlot::Known(false))
 }
 
@@ -67,12 +44,13 @@ const fn element(index: i64) -> PayloadSeg {
 }
 
 /// The union of `members` as it is stored, reduced or not.
-fn stored_union(ctx: &Context, members: Vec<OriginKey>) -> OriginKey {
+fn stored_union(ctx: &Context, members: Vec<ParamKey>) -> ParamKey {
     let ty = union_type(ctx, &members);
-    OriginKey::new(ctx, OriginPayload::Union(members), ty)
+    let operands = members;
+    ParamKey::new(ctx, OriginUnionAttr { operands, ty })
 }
 
-fn static_storage(ctx: &Context) -> OriginKey {
+fn static_storage(ctx: &Context) -> ParamKey {
     static_at(ctx, false)
 }
 
@@ -81,18 +59,13 @@ fn deciding(ctx: &Context, slot: usize, name: &str) -> OriginMutSlot {
     OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&binder("g", slot, name)))
 }
 
-/// Every sampled origin a program can hold, projections of one place and of
-/// one binder beside it, and unions and casts of those: no `origin_of(o)` is
-/// projected, since its projection is `o`'s.
-fn related(ctx: &mut Context) -> Vec<OriginKey> {
+/// Every sampled origin, projections of one place and of one binder beside it,
+/// and unions and casts of those.
+fn related(ctx: &mut Context) -> Vec<ParamKey> {
     let mut origins: Vec<_> = (samples::origins(ctx).into_iter())
         .map(|sample| sample.node)
         .collect();
     let ctx = &*ctx;
-    origins.retain(|origin| {
-        let (root, path) = root_and_path(ctx, *origin);
-        path.is_empty() || !matches!(root.get(ctx), OriginPayload::OriginOf(_))
-    });
     let i = read(ctx, &binder("f", 0, "i"), named_types::int(ctx));
     let paths = [
         vec![field("a")],
@@ -122,30 +95,30 @@ fn related(ctx: &mut Context) -> Vec<OriginKey> {
     origins
 }
 
-fn shown(ctx: &Context, origin: OriginKey) -> String {
+fn shown(ctx: &Context, origin: ParamKey) -> String {
     match source(ctx, origin).to_string() {
         empty if empty.is_empty() => "origin_of()".to_string(),
         shown => shown,
     }
 }
 
+/// Every class of an origin is sampled, each as its verifier takes it.
 #[test]
-fn samples_cover_every_form() {
+fn samples_cover_every_class() {
+    fn verify(ctx: &Context, origin: ParamKey) {
+        let verified = verify_attr(&*origin.attribute(ctx), ctx);
+        assert!(verified.is_ok(), "`{}`", shown(ctx, origin));
+        (origin.origin_parts(ctx)).for_each(|part| verify(ctx, part));
+    }
     let mut ctx = registered_context();
     let samples = samples::origins(&mut ctx);
-    let base = |origin: &OriginKey| match origin.get(&ctx) {
-        OriginPayload::Field { base, .. }
-        | OriginPayload::Element { base, .. }
-        | OriginPayload::Interior { base, .. }
-        | OriginPayload::Subtree(base)
-        | OriginPayload::AnyIndex(base) => Some(*base),
-        _ => None,
-    };
-    let forms: BTreeSet<_> = (samples.iter())
+    let base = |origin: &ParamKey| origin.projection_base(&ctx);
+    let classes: BTreeSet<_> = (samples.iter())
         .flat_map(|sample| std::iter::successors(Some(sample.node), base))
-        .map(|origin| form_name(origin.get(&ctx)))
+        .map(|origin| origin.expression(&ctx).get_attr_id().to_string())
         .collect();
-    assert_eq!(forms.len(), FORMS, "{forms:?}");
+    assert_eq!(classes.len(), CLASSES, "{classes:?}");
+    (samples.iter()).for_each(|sample| verify(&ctx, sample.node));
 }
 
 /// Each sample, as a reference's origin at each permission, prints to a text
@@ -203,7 +176,7 @@ fn equal_sub_origins_share_one_key() {
     let ctx = &registered_context();
     let below = step(ctx, place(ctx, 3), field("a"));
     let deeper = stepped(ctx, place(ctx, 3), [field("a"), PayloadSeg::Subtree]);
-    assert_eq!(*deeper.get(ctx), OriginPayload::Subtree(below));
+    assert_eq!(deeper.projection(ctx), Some((below, PayloadSeg::Subtree)));
 }
 
 /// The origins each overlaps, by their place in the list.
@@ -306,7 +279,6 @@ fn a_place_and_untracked_storage_name_no_binder() {
         (any(false), true),
         (stored_union(ctx, vec![x, storage]), true),
         (stored_union(ctx, vec![binder, x]), false),
-        (stored_union(ctx, Vec::new()), false),
         (binder, false),
         (self_origin(ctx, OriginMutSlot::Known(false)), false),
         (samples::unbound(ctx), false),
@@ -419,9 +391,9 @@ fn a_type_behind_an_implicit_origin_names_each_one_later() {
 fn a_refused_part_refuses_the_origin() {
     let ctx = &registered_context();
     let both = union(ctx, [own_origin(ctx, 0), static_storage(ctx)]);
-    let refused = try_replace_origins(ctx, both, &|part| match part.get(ctx) {
-        OriginPayload::Binder(_) => Err("no origin".to_string()),
-        _ => Ok(None),
+    let refused = try_replace_origins(ctx, both, &|part| match part.decl_ref(ctx) {
+        Some(_) => Err("no origin".to_string()),
+        None => Ok(None),
     });
     assert_eq!(refused, Err("no origin".to_string()));
 }
@@ -522,7 +494,7 @@ fn a_union_is_as_mutable_as_its_members_together() {
         (m, unsolved.clone(), unsolved),
     ] {
         let both = union(ctx, [of(1, left.clone()), of(2, right.clone())]);
-        assert!(matches!(both.get(ctx), OriginPayload::Union(_)));
+        assert!(both.union_members(ctx).is_some());
         assert_eq!(both.mutability(ctx).as_ref(), Some(&expected));
         assert_eq!(
             union(ctx, [of(1, right), of(2, left)]).mutability(ctx),
@@ -545,7 +517,7 @@ fn a_substitution_rewrites_the_type_of_a_root() {
     let mut bound = ParameterEvaluator::new();
     let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
     bound.set_decl_binding(&m.id.owner, m.id.slot as u64, mutable);
-    let replaced = bound.rebound_origin(ctx, below(at(open)));
+    let replaced = bound.rebound_param(ctx, below(at(open)));
     assert_eq!(replaced, Ok(below(at(OriginMutSlot::Known(true)))));
 }
 
@@ -556,15 +528,15 @@ fn a_reference_s_origin_spells_its_cast() {
     let mut ctx = registered_context();
     let x = place(&ctx, 1);
     for (mutable, spelled) in [
-        (true, "Local(1) : lit.origin <Known(true)>"),
+        (true, "mojito.local_origin <1> : lit.origin <Known(true)>"),
         (
             false,
-            "MutCast(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(false)>",
+            "lit.origin_mutcast <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(false)>",
         ),
     ] {
         let typed = mut_cast(&ctx, x, OriginMutSlot::Known(mutable));
         assert_eq!(typed.disp(&ctx).to_string(), spelled);
-        let parsed = parse_from_str(OriginKey::parser(()), &mut ctx, spelled);
+        let parsed = parse_from_str(ParamKey::parser(()), &mut ctx, spelled);
         assert_eq!(parsed.expect("the text parses"), typed);
     }
 }
@@ -622,7 +594,7 @@ fn a_replaced_member_takes_its_union_s_cast() {
     let known = OriginMutSlot::Known;
     let [x, z] = [1, 3].map(|root| place(ctx, root));
     let y = owner_origin(ctx, OwnerId(2), known(false));
-    let becoming = |from: OriginKey, to: OriginKey| {
+    let becoming = |from: ParamKey, to: ParamKey| {
         move |origin| replace_origins(ctx, origin, &|part| (part == from).then_some(to))
     };
     let mixed = union(ctx, [x, y]);
@@ -642,14 +614,14 @@ fn a_union_and_a_capture_set_have_one_form() {
     let [a, b, c] = [1, 2, 3].map(|root| place(ctx, root));
     let nested = union(ctx, [b, union(ctx, [a, b])]);
     assert_eq!(nested, union(ctx, [a, b]));
-    assert!(matches!(nested.get(ctx), OriginPayload::Union(held) if *held == [a, b]));
+    assert_eq!(nested.union_members(ctx), Some(&[a, b][..]));
     for base in [a, own_origin(ctx, 2)] {
         let [zeroth, first] = [0, 1].map(|index| reprojected(ctx, base, &[element(index)]));
         let deep = reprojected(ctx, base, &[element(0), element(1)]);
         assert_eq!(union(ctx, [zeroth, base]), base);
         assert_eq!(union(ctx, [deep, base]), base);
         let siblings = union(ctx, [zeroth, first]);
-        assert!(matches!(siblings.get(ctx), OriginPayload::Union(held) if held.len() == 2));
+        assert_eq!(siblings.union_members(ctx).map(<[_]>::len), Some(2));
     }
     let captures = [
         PayloadCapture::read(b),
@@ -764,10 +736,10 @@ fn a_set_holds_its_origins_without_their_casts() {
     let immutable = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
     let [x, y] = [1, 2].map(|root| place(ctx, root));
     let read = owner_origin(ctx, OwnerId(3), OriginMutSlot::Known(false));
-    let set = |origins: &[OriginKey]| origin_set(ctx, origins.iter().copied());
-    let held = |set: OriginKey| match set.get(ctx) {
-        OriginPayload::Set(members) => members.clone(),
-        other => panic!("`{}` is no set", form_name(other)),
+    let set = |origins: &[ParamKey]| origin_set(ctx, origins.iter().copied());
+    let held = |set: ParamKey| {
+        let set = set.dyn_cast::<OriginSetAttr>(ctx).expect("a set");
+        set.operands.clone()
     };
     assert_eq!(held(set(&[immutable(x)])), [x]);
     assert_eq!(set(&[x, y]), set(&[y, x]));
@@ -804,7 +776,7 @@ fn an_unbound_origin_takes_its_slots_type() {
     let ctx = &registered_context();
     let known = OriginMutSlot::Known(false);
     let unbound = mut_cast(ctx, samples::unbound(ctx), known.clone());
-    assert_eq!(*unbound.get(ctx), OriginPayload::Unbound);
+    assert!(unbound.isa::<UnknownAttr>(ctx));
     assert_eq!(unbound.mutability(ctx), Some(known));
     let x = place(ctx, 1);
     let o = own_origin(ctx, 3);

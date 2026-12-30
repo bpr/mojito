@@ -49,7 +49,7 @@ def each_element[
 # CHECK: [[SOURCE:[a-z0-9_]+]] = mojito.ref_make ([[ITEMS]])
 # CHECK-NEXT: lit.ref_store ([[SOURCE]], {{[a-z0-9_]+}})
 # CHECK: [[SELF:[a-z0-9_]+]] = mojito.ref_make ([[ITEMS]])
-# CHECK: [[ITERATOR:[a-z0-9_]+]] = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "__module$std$iter$Iterable", "__trait_dispatch.__iter__$ov$SelfRef"{{.*}}mojito.call_param <{{.*}}<[<"$self_is_mut", Inferred, NotVararg, Absent>, <"$self_is_origin", Inferred, NotVararg, Absent>] {}>, {{.*}}[Val(mojito.param <{{.*}}Constant(Simd<bool [Bool(false)]>)>), Origin<Local({{[0-9]+}}) : lit.origin <Known(false)>>], Absent, []>]
+# CHECK: [[ITERATOR:[a-z0-9_]+]] = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "__module$std$iter$Iterable", "__trait_dispatch.__iter__$ov$SelfRef"{{.*}}mojito.call_param <{{.*}}<[<"$self_is_mut", Inferred, NotVararg, Absent>, <"$self_is_origin", Inferred, NotVararg, Absent>] {}>, {{.*}}[Val(mojito.param <{{.*}}Constant(Simd<bool [Bool(false)]>)>), Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(false)>>], Absent, []>]
 # CHECK-NEXT: lit.ref_store ([[ITERATOR]], [[SLOT:[a-z0-9_]+]])
 # CHECK: [[STEPPED:[a-z0-9_]+]] = mojito.ref_make ([[SLOT]])
 # CHECK: kgen.call_param ([[STEPPED]], {{[a-z0-9_]+}}) [] [callee: kgen.get_witness <{{.*}}, "__module$std$iter$Iterator", "__trait_dispatch.__next__$ov$"{{.*}}CopyIteratorReference(

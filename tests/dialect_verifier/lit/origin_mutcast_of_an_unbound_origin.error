@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a mutability cast holds `_`, which takes the mutability itself

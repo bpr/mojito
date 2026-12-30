@@ -4,7 +4,7 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier f, mojito_symbol: builtin.string "f", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(mojito.index ) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(mojito.index ) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block2v1(r0_v0: mojito.index ):
-        r1_v1 = mojito.store_to_mem (r0_v0) [] []: <(mojito.index ) -> (lit.ref <mojito.index , Untracked : lit.origin <Known(true)>, Known(0)>)> !0;
+        r1_v1 = mojito.store_to_mem (r0_v0) [] []: <(mojito.index ) -> (lit.ref <mojito.index , lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
         hlcf.return 
     }
 }

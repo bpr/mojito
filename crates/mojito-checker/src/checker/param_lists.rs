@@ -5,10 +5,10 @@ use super::origins::MLIR_ORIGIN_BINDER;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::param::value::origin_value;
 use mojito_dialect::kgen::types::TypeType;
-use mojito_dialect::mojito::param::ParamNodeAttr;
 
 /// The `where` clauses the parameters of `params` carry.
 pub(super) fn clauses(params: &DeclaredParams<'_>) -> impl Iterator<Item = ConstraintKey> {
@@ -100,8 +100,7 @@ impl Checker<'_> {
                             found: param.pog.name.clone(),
                         })
                     })?;
-                let node = PayloadNode::Origin(*origin);
-                Ok(ParamNodeAttr::get(self.ctx, ty, node))
+                Ok(origin_value(self.ctx, *origin, ty))
             }
         }
     }

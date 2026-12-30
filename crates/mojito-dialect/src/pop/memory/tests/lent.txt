@@ -26,10 +26,6 @@ m lends m
 True lends nothing
 False lends nothing
 m lends nothing
-# (nothing)
-True lends True
-False lends False
-m lends m
 # ImmStaticOrigin
 True lends nothing
 False lends nothing
@@ -62,10 +58,6 @@ m lends m
 True lends True
 False lends False
 m lends m
-# origin_of(q).x
-True lends nothing
-False lends nothing
-m lends nothing
 # MutUnsafeAnyOrigin
 True lends nothing
 False lends nothing

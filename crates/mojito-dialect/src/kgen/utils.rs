@@ -25,7 +25,7 @@ use super::types::{
 };
 use crate::kgen::param::attrs::ParamIndexRefAttr;
 use crate::kgen::param::binder::{signature_depth, signature_owner};
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, union_operands};
+use crate::lit::origin::{OriginMutCastAttr, union_operands};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::pointer_struct;
@@ -313,6 +313,9 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
             key: ParamKey,
         ) -> Replaced<ParamKey> {
             let ctx = walk.context();
+            if key.is_origin(ctx) {
+                return Ok(None);
+            }
             if let Some(binder) = key.decl_ref(ctx) {
                 self.found(walk, binder);
             } else if let Some(read) = key.dyn_cast::<ParamIndexRefAttr>(ctx)
@@ -366,44 +369,21 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
 /// The parameters `origin` holds: each open mutability cast, interior tag,
 /// and element index. A root's own type is its declaration's, whose parameters
 /// open no instance.
-fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
+fn origin_params(ctx: &Context, origin: ParamKey) -> Vec<ParamKey> {
     let mut params = Vec::new();
     let mut pending = vec![origin];
     while let Some(origin) = pending.pop() {
-        match origin.get(ctx) {
-            OriginPayload::MutCast(operand) => {
-                pending.push(*operand);
-                params.extend(Parts::of(ctx, origin.ty(ctx)).params);
-            }
-            OriginPayload::Union(members) => {
-                pending.extend(union_operands(ctx, origin, members).into_iter().rev());
-            }
-            OriginPayload::Set(members) => pending.extend(members.iter().rev()),
-            OriginPayload::Element { base, index } => {
-                pending.push(*base);
-                if let PayloadIndex::Expr(index) = index {
-                    params.push(*index);
-                }
-            }
-            OriginPayload::Interior { base, tag } => {
-                pending.push(*base);
-                if let PayloadTag::Expr(tag) = tag {
-                    params.push(*tag);
-                }
-            }
-            OriginPayload::Field { base, .. }
-            | OriginPayload::Subtree(base)
-            | OriginPayload::AnyIndex(base) => pending.push(*base),
-            OriginPayload::Binder(_)
-            | OriginPayload::SelfRef
-            | OriginPayload::Local(_)
-            | OriginPayload::OriginOf(_)
-            | OriginPayload::StaticRoot
-            | OriginPayload::Untracked
-            | OriginPayload::Any
-            | OriginPayload::Unbound
-            | OriginPayload::Implicit { .. } => {}
+        if origin.isa::<OriginMutCastAttr>(ctx) {
+            params.extend(Parts::of(ctx, origin.ty(ctx)).params);
         }
+        let parts = match origin.union_members(ctx) {
+            Some(members) => union_operands(ctx, origin, members),
+            None => origin.operands(ctx),
+        };
+        let (origins, read): (Vec<_>, Vec<_>) =
+            parts.into_iter().partition(|part| part.is_origin(ctx));
+        pending.extend(origins.into_iter().rev());
+        params.extend(read);
     }
     params
 }

@@ -25,7 +25,7 @@ use crate::kgen::parameter_evaluator::{
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
-use crate::lit::origin::{OriginKey, cast_to};
+use crate::lit::origin::cast_to;
 use crate::lit::types::{OriginSetType, OriginType, StructType, TraitType};
 use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -396,8 +396,12 @@ pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
 }
 
 /// Whether `key` resolves nothing more at an instance: no parameter, index,
-/// or hole occurs in it, nor in a type it holds.
+/// or hole occurs in it, nor in a type it holds. An origin resolves nothing,
+/// since an instance erases it.
 pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
+    if key.is_origin(ctx) {
+        return true;
+    }
     let closed = |ty: TypeHandle| !is_elaborated_parametric(ctx, ty);
     if let Some(ty) = open_type(ctx, key) {
         return closed(ty);
@@ -478,7 +482,7 @@ fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
 
 /// The argument of an origin parameter the origin value `origin`, of the type
 /// `ty`, is: a raw `!lit.origin<m>`, or an `Origin` value's own one.
-fn origin_argument(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> PayloadTyArg {
+fn origin_argument(ctx: &Context, origin: ParamKey, ty: TypeHandle) -> PayloadTyArg {
     if isa::<OriginType>(ctx, ty) || isa::<OriginSetType>(ctx, ty) {
         return PayloadTyArg::Origin(cast_to(ctx, origin, ty));
     }
@@ -495,7 +499,7 @@ fn origin_argument(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> PayloadT
 /// The parameter argument `value` is in a function symbol's bracket.
 fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
     match value.node(ctx) {
-        Some(PayloadNode::Origin(origin)) => origin_argument(ctx, *origin, value.ty(ctx)),
+        _ if let Some(origin) = value.origin(ctx) => origin_argument(ctx, origin, value.ty(ctx)),
         _ if is_type(ctx, value.ty(ctx)) => PayloadTyArg::Ty(resolve(ctx, value)),
         _ => PayloadTyArg::Val(value),
     }

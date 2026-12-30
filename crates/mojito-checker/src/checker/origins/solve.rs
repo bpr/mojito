@@ -2,13 +2,15 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, PayloadSeg, cast_to, coerces_to, implicit_origins,
-    is_static, is_untracked, mut_cast, place_owner, provenance_coerces, root_and_path,
-    static_mutability, stepped, substitute_implicit, union,
+    ImplicitOriginRefAttr, OwnerId, PayloadSeg, SelfOriginAttr, cast_to, coerces_to,
+    implicit_origins, is_static, is_untracked, mut_cast, place_owner, provenance_coerces,
+    root_and_path, static_mutability, stepped, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 
@@ -37,11 +39,11 @@ pub(in crate::checker) type CallReceiver<'c> = (&'c Expr, Option<ArgConvention>)
 #[derive(Default)]
 pub(in crate::checker) struct CallOrigins {
     /// Of each `ref` argument, and of each origin parameter the call bound.
-    lent: HashMap<u32, OriginKey>,
+    lent: HashMap<u32, ParamKey>,
     /// Of each argument the `ref` result names that is no `ref` itself. A
     /// clause naming one takes no operand of the call, since upstream checks
     /// it against the implicit origin itself.
-    borrowed: HashMap<u32, OriginKey>,
+    borrowed: HashMap<u32, ParamKey>,
 }
 
 impl<'c> CallArguments<'c> {
@@ -143,34 +145,32 @@ impl Checker<'_> {
         let receiver = self_owner.map(|root| self.owner_place(root));
         // The receiver's symbolic origin names its place in the body, and
         // each parameter's clause binder its parameter's place.
-        let here = |origin: OriginKey| {
+        let here = |origin: ParamKey| {
             let origin = receiver.map_or(origin, |receiver| {
                 super::rebase_self_origin(ctx, origin, receiver)
             });
             self.clause_binders_in_body(origin)
         };
         // The owner whose whole storage `origin` is.
-        let whole = |origin: OriginKey| match origin.get(ctx) {
-            OriginPayload::Local(owner) => Some(OwnerId(*owner)),
-            _ => None,
-        };
-        let fits = |actual: OriginKey, bound: OriginKey| {
+        let whole = |origin: ParamKey| origin.local_owner(ctx);
+        let fits = |actual: ParamKey, bound: ParamKey| {
             let (actual, bound) = (here(actual), here(bound));
             if coerces_to(ctx, actual, bound) {
                 return true;
             }
             let (actual, bound) = (actual.uncast(ctx), bound.uncast(ctx));
-            let names = |symbolic: OriginKey, place: OriginKey| match symbolic.get(ctx) {
-                OriginPayload::SelfRef => whole(place).is_some_and(|root| self_owner == Some(root)),
-                OriginPayload::Binder(_) => whole(place).is_some_and(is_param_owner),
-                _ => false,
+            let names = |symbolic: ParamKey, place: ParamKey| {
+                whole(place).is_some_and(|root| {
+                    symbolic.isa::<SelfOriginAttr>(ctx) && self_owner == Some(root)
+                        || symbolic.decl_ref(ctx).is_some() && is_param_owner(root)
+                })
             };
             names(bound, actual)
                 || names(actual, bound)
                 || (place_owner(ctx, actual).is_some() && order::same_origin(ctx, actual, bound))
         };
         let converts = |actual: &RefType, bound: &RefType| {
-            let at = |origin: OriginKey| cast_to(ctx, here(origin.uncast(ctx)), origin.ty(ctx));
+            let at = |origin: ParamKey| cast_to(ctx, here(origin.uncast(ctx)), origin.ty(ctx));
             provenance_coerces(ctx, at(actual.origin), at(bound.origin))
         };
         let mut mismatch = false;
@@ -212,10 +212,10 @@ impl Checker<'_> {
     /// grounded where the storage lives.
     pub(in crate::checker) fn abstract_body_origin(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         param_owners: &[OwnerId],
         self_owner: Option<OwnerId>,
-    ) -> Option<OriginKey> {
+    ) -> Option<ParamKey> {
         let abstracted = |origin| self.abstract_body_origin(origin, param_owners, self_owner);
         // An argument's slot is as mutable as its place.
         let mutability = || or_immutable(origin.mutability(self.ctx));
@@ -226,28 +226,25 @@ impl Checker<'_> {
                     (self.owner_in_enclosing_scope(owner)).then(|| self.owner_place(owner))
                 });
         }
-        match origin.get(self.ctx) {
-            OriginPayload::SelfRef => Some(super::argument_slot(
-                self.ctx,
-                CalleeArgument::Receiver,
-                mutability(),
-            )),
-            OriginPayload::MutCast(operand) => abstracted(*operand),
-            OriginPayload::Union(origins) => {
-                let members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
-                (!members.is_empty()).then(|| union(self.ctx, members))
-            }
-            _ => {
-                let (root, path) = root_and_path(self.ctx, origin);
-                if path.is_empty() {
-                    return None;
-                }
-                Some(stepped(self.ctx, abstracted(root)?, path))
-            }
+        if origin.isa::<SelfOriginAttr>(self.ctx) {
+            let receiver = CalleeArgument::Receiver;
+            return Some(super::argument_slot(self.ctx, receiver, mutability()));
         }
+        if let Some(operand) = origin.cast_operand(self.ctx) {
+            return abstracted(operand);
+        }
+        if let Some(origins) = origin.union_members(self.ctx) {
+            let members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
+            return (!members.is_empty()).then(|| union(self.ctx, members));
+        }
+        let (root, path) = root_and_path(self.ctx, origin);
+        if path.is_empty() {
+            return None;
+        }
+        Some(stepped(self.ctx, abstracted(root)?, path))
     }
 
-    pub(in crate::checker) fn aggregate_origin_escapes(&self, origin: OriginKey) -> bool {
+    pub(in crate::checker) fn aggregate_origin_escapes(&self, origin: ParamKey) -> bool {
         let ctx = self.ctx;
         let Some((base, allowed)) = self.aggregate_escape_contexts.last() else {
             return false;
@@ -259,13 +256,9 @@ impl Checker<'_> {
             let local = self.owner_scope(root).is_none_or(|scope| scope >= *base);
             return local && !allowed.contains(&root);
         }
-        match origin.get(ctx) {
-            OriginPayload::Union(origins) => origins
-                .iter()
-                .any(|origin| self.aggregate_origin_escapes(*origin)),
-            OriginPayload::MutCast(operand) => self.aggregate_origin_escapes(*operand),
-            _ => false,
-        }
+        (origin.union_members(ctx).into_iter().flatten().copied())
+            .chain(origin.cast_operand(ctx))
+            .any(|part| self.aggregate_origin_escapes(part))
     }
 
     /// Check the `ref` receiver `object` of `call` against its type in
@@ -466,7 +459,7 @@ impl Checker<'_> {
         // the origin the receiver's `ref[o]` field borrows, so the returned
         // reference records a loan on its ultimate source rather than an
         // abstract parameter the loan machinery would drop.
-        let at_receiver = |origin: OriginKey| match receiver {
+        let at_receiver = |origin: ParamKey| match receiver {
             Some((object, _)) => self.resolve_receiver_origin_arguments(origin, object),
             None => origin,
         };
@@ -475,7 +468,7 @@ impl Checker<'_> {
             references.collector.as_ref(),
             call,
         )?);
-        let unbound = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Unbound);
+        let unbound = |origin: ParamKey| origin.isa::<UnknownAttr>(ctx);
         let origin = if unbound(declared) {
             let mut lent: Vec<_> = origins.lent.iter().collect();
             lent.sort_by_key(|(index, _)| **index);
@@ -509,7 +502,7 @@ impl Checker<'_> {
         &self,
         call: &CallArguments<'_>,
         references: &CallReferences,
-    ) -> Result<HashMap<u32, OriginKey>, TypeError> {
+    ) -> Result<HashMap<u32, ParamKey>, TypeError> {
         let mut borrowed = HashMap::new();
         let Some(result) = &references.result else {
             return Ok(borrowed);
@@ -560,7 +553,7 @@ impl Checker<'_> {
         &self,
         call: &CallArguments<'_>,
         references: &CallReferences,
-        lent: &HashMap<u32, OriginKey>,
+        lent: &HashMap<u32, ParamKey>,
         (argument, reference): (CalleeArgument, &RefType),
         (expression, actual): (&Expr, &RefType),
     ) -> Result<(), TypeError> {
@@ -572,7 +565,7 @@ impl Checker<'_> {
             CalleeArgument::Receiver => 0,
             CalleeArgument::Regular(slot) => slot,
         };
-        let over = |operands: &HashMap<u32, OriginKey>| {
+        let over = |operands: &HashMap<u32, ParamKey>| {
             substitute_implicit(ctx, reference.origin.uncast(ctx), &|index| {
                 operands.get(&index).copied()
             })
@@ -630,39 +623,47 @@ impl Checker<'_> {
         &self,
         call: &CallArguments<'_>,
         references: &CallReferences,
-        origin: OriginKey,
+        origin: ParamKey,
     ) -> String {
-        fn place(ctx: &Context, origin: OriginKey, name: &dyn Fn(OriginKey) -> String) -> String {
+        fn place(ctx: &Context, origin: ParamKey, name: &dyn Fn(ParamKey) -> String) -> String {
             let origin = origin.uncast(ctx);
             let (root, path) = root_and_path(ctx, origin);
-            match root.get(ctx) {
-                _ if !path.is_empty() && place_owner(ctx, root).is_none() => {
-                    path.iter()
-                        .fold(place(ctx, root, name), |text, segment| match segment {
-                            PayloadSeg::Field(field) => format!("{text}.{field}"),
-                            _ => text,
-                        })
-                }
-                OriginPayload::Union(members) => (members.iter())
-                    .map(|member| place(ctx, *member, name))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                _ => name(origin),
+            if !path.is_empty() && place_owner(ctx, root).is_none() {
+                return path
+                    .iter()
+                    .fold(place(ctx, root, name), |text, segment| match segment {
+                        PayloadSeg::Field(field) => format!("{text}.{field}"),
+                        _ => text,
+                    });
             }
+            root.union_members(ctx).map_or_else(
+                || name(origin),
+                |members| {
+                    (members.iter())
+                        .map(|member| place(ctx, *member, name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            )
         }
         let ctx = self.ctx;
         if implicit_origins(ctx, origin).is_empty() {
             return self.printed_origin_key(origin);
         }
-        let text = place(ctx, origin, &|origin| match origin.get(ctx) {
-            OriginPayload::Implicit { depth: 0, index } => (references.owner(*index))
-                .map_or("argument", |owner| call.name(owner))
-                .to_string(),
-            _ => self.printed_origin_key(origin),
+        let text = place(ctx, origin, &|origin| {
+            origin.implicit_index(ctx).map_or_else(
+                || self.printed_origin_key(origin),
+                |index| {
+                    (references.owner(index))
+                        .map_or("argument", |owner| call.name(owner))
+                        .to_string()
+                },
+            )
         });
-        match origin.get(ctx) {
-            OriginPayload::Implicit { .. } => text,
-            _ => format!("origin_of({text})"),
+        if origin.isa::<ImplicitOriginRefAttr>(ctx) {
+            text
+        } else {
+            format!("origin_of({text})")
         }
     }
 
@@ -677,10 +678,10 @@ impl Checker<'_> {
     /// upstream's pack refers to each element where it lies.
     fn bind_pack_origin(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         collector: Option<&ParamRef>,
         call: &CallArguments<'_>,
-    ) -> Result<OriginKey, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let names = |collector: &&ParamRef| {
             let named = std::cell::Cell::new(false);
             substitute_origin_params(self.ctx, origin, &|id| {
@@ -760,8 +761,8 @@ impl Checker<'_> {
     pub(in crate::checker) fn check_storage_origin_demands(
         &self,
         context: &str,
-        demands: &[(String, OriginKey)],
-        actuals: &[OriginKey],
+        demands: &[(String, ParamKey)],
+        actuals: &[ParamKey],
     ) -> Result<(), TypeError> {
         let ctx = self.ctx;
         for (parameter, demand) in demands {
@@ -834,14 +835,15 @@ fn reference_binder<'c>(ctx: &'c Context, reference: &RefType) -> Option<&'c Pay
 /// actual whose permission covers the demand.
 fn exact_origin_mismatch(
     ctx: &Context,
-    expected: OriginKey,
-    actual: OriginKey,
+    expected: ParamKey,
+    actual: ParamKey,
 ) -> Option<&'static str> {
     if is_static(ctx, expected) {
         return (!is_static(ctx, actual)).then_some(LangItem::ImmStaticOrigin.name());
     }
-    let untracked = |origin: OriginKey| {
-        matches!(origin.get(ctx), OriginPayload::Untracked)
+    let untracked = |origin: ParamKey| {
+        origin
+            .is_empty_union(ctx)
             .then(|| static_mutability(ctx, origin) == Some(true))
     };
     let mutable = untracked(expected)?;
@@ -876,7 +878,7 @@ fn spelled_origin(expression: &Expr) -> Option<String> {
 fn reconcile_origins(
     ctx: &Context,
     [found, declared, bound]: [AstType; 3],
-    fits: &dyn Fn(OriginKey, OriginKey) -> bool,
+    fits: &dyn Fn(ParamKey, ParamKey) -> bool,
     converts: &dyn Fn(&RefType, &RefType) -> bool,
     mismatch: &mut bool,
 ) -> Result<AstType, String> {
@@ -1008,7 +1010,7 @@ fn reconcile_origins(
 fn reconcile_origin_arguments(
     ctx: &Context,
     [found, declared, bound]: [&[PayloadTyArg]; 3],
-    fits: &dyn Fn(OriginKey, OriginKey) -> bool,
+    fits: &dyn Fn(ParamKey, ParamKey) -> bool,
     mismatch: &mut bool,
 ) -> Result<Vec<PayloadTyArg>, String> {
     found
@@ -1032,7 +1034,7 @@ fn reconcile_origin_arguments(
                     PayloadTyArg::Origin(declared),
                     PayloadTyArg::Origin(bound),
                 ) => {
-                    if matches!(actual.get(ctx), OriginPayload::Unbound) {
+                    if actual.isa::<UnknownAttr>(ctx) {
                         Ok(found.clone())
                     } else if fits(*actual, *bound) {
                         Ok(found.with_origin(ctx, *declared))
@@ -1061,12 +1063,12 @@ fn associated_parts(ctx: &Context, ty: AstType) -> Option<(AstType, String, Vec<
 /// Whether a found tail names the body's own storage — a place, or a union
 /// of places — rather than a symbolic origin left from a callee's signature,
 /// which the return annotation cannot judge.
-fn body_place_origin(ctx: &Context, origin: OriginKey) -> bool {
-    match origin.get(ctx) {
-        OriginPayload::Union(members) => {
-            (members.iter()).all(|member| body_place_origin(ctx, *member))
-        }
-        OriginPayload::MutCast(operand) => body_place_origin(ctx, *operand),
-        _ => place_owner(ctx, origin).is_some(),
+fn body_place_origin(ctx: &Context, origin: ParamKey) -> bool {
+    if let Some(members) = origin.union_members(ctx) {
+        return (members.iter()).all(|member| body_place_origin(ctx, *member));
     }
+    origin.cast_operand(ctx).map_or_else(
+        || place_owner(ctx, origin).is_some(),
+        |operand| body_place_origin(ctx, operand),
+    )
 }

@@ -3,7 +3,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::origin::{OriginKey, coerces_to};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
+use mojito_dialect::lit::origin::coerces_to;
 
 /// What a static call bound its struct application to: the instance's
 /// arguments and its bracket arguments' attributes, keyed by the struct's
@@ -218,8 +220,8 @@ impl Checker<'_> {
                 .collect()
         };
         let (held, declared) = (types(&actual.args), types(&expected.args));
-        let widens = |held: OriginKey, declared: OriginKey| {
-            matches!(declared.get(ctx), OriginPayload::Unbound)
+        let widens = |held: ParamKey, declared: ParamKey| {
+            declared.isa::<UnknownAttr>(ctx)
                 || coerces_to(ctx, held, declared)
                 || super::super::origins::is_immutable_cast_of(ctx, declared, held)
         };
@@ -861,8 +863,8 @@ impl Checker<'_> {
         param_types: &[AstType],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Vec<OriginKey>> {
-        let open = |origin: &OriginKey| matches!(origin.get(self.ctx), OriginPayload::Unbound);
+    ) -> Option<Vec<ParamKey>> {
+        let open = |origin: &ParamKey| origin.isa::<UnknownAttr>(self.ctx);
         if receiver.is_some() || !bracket.origins.iter().any(open) {
             return None;
         }

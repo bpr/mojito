@@ -10,8 +10,9 @@ use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
 use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
+use mojito_dialect::kgen::param::ParamKey;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
-use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
+use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::struct_value::apply;
@@ -28,9 +29,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::{application, pointer_over, simd, static_pointer};
 use mojito_dialect::lit::ops::TryOp;
-use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, binder_origin, mut_cast, static_at, unbound_origin, untracked,
-};
+use mojito_dialect::lit::origin::{binder_origin, mut_cast, static_at, unbound_origin, untracked};
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::{
     MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType,
@@ -424,7 +423,7 @@ fn int_read(ctx: &Context, binder: &ParamRef) -> PayloadTyArg {
 }
 
 /// The `!lit.ref` to `referent` over `origin`, mutable or not.
-fn reference(ctx: &Context, referent: TypeHandle, origin: OriginKey, mutable: bool) -> TypeHandle {
+fn reference(ctx: &Context, referent: TypeHandle, origin: ParamKey, mutable: bool) -> TypeHandle {
     let origin = mut_cast(ctx, origin, OriginMutSlot::Known(mutable));
     RefType::get(ctx, referent, origin, PayloadAddressSpace::GENERIC).into()
 }
@@ -810,7 +809,7 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
             OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
         ),
     );
-    let pop_array = |size: u64, origin: OriginKey, element: TypeHandle| {
+    let pop_array = |size: u64, origin: ParamKey, element: TypeHandle| {
         let origin = PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false));
         let element = application(ctx, "Storage", vec![PayloadTyArg::Ty(element), origin]);
         let array = ArrayType::get(ctx, ArraySizeSlot::Known(size), element);
@@ -2026,7 +2025,7 @@ fn a_method_value_call_is_the_receiver_call_of_its_instance() {
 }
 
 /// Every struct origin argument each of `types` carries, at any depth.
-fn struct_origins<'c>(ctx: &'c Context, types: &[TypeHandle]) -> Vec<&'c OriginPayload> {
+fn struct_origins(ctx: &Context, types: &[TypeHandle]) -> Vec<ParamKey> {
     types
         .iter()
         .flat_map(|&ty| {
@@ -2041,7 +2040,7 @@ fn struct_origins<'c>(ctx: &'c Context, types: &[TypeHandle]) -> Vec<&'c OriginP
                     .iter()
                     .flat_map(|argument| match argument {
                         PayloadTyArg::Ty(inner) => struct_origins(ctx, &[*inner]),
-                        PayloadTyArg::Origin(origin) => vec![origin.get(ctx)],
+                        PayloadTyArg::Origin(origin) => vec![*origin],
                         PayloadTyArg::Val(_) => Vec::new(),
                     })
                     .collect()
@@ -2083,7 +2082,7 @@ fn an_instance_binds_origin_erased_types() {
         !origins.is_empty()
             && origins
                 .iter()
-                .all(|origin| matches!(origin, OriginPayload::Unbound)),
+                .all(|origin| origin.isa::<UnknownAttr>(&first_run.ctx)),
         "`keep`'s bound `T` carries no caller origin: {:?}",
         first_run.all_spelled(&keep)
     );
@@ -2091,7 +2090,7 @@ fn an_instance_binds_origin_erased_types() {
     assert!(
         struct_origins(&first_run.ctx, &first)
             .iter()
-            .any(|origin| matches!(origin, OriginPayload::Binder(_))),
+            .any(|origin| origin.decl_ref(&first_run.ctx).is_some()),
         "`first` keeps its own origin binder: {:?}",
         first_run.all_spelled(&first)
     );
@@ -2125,7 +2124,7 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
         !origins.is_empty()
             && origins
                 .iter()
-                .all(|origin| matches!(origin, OriginPayload::Binder(_))),
+                .all(|origin| origin.decl_ref(&specialized.ctx).is_some()),
         "`same`'s `Self` keeps `View`'s own origin binder: {origins:?}"
     );
 }

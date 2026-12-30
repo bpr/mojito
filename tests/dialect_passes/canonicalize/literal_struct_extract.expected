@@ -7,8 +7,8 @@ builtin.module @main
         r6_v2 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Known(0)>)> !1;
         pop.stack_alloc_lifetime_start (r6_v2) [] []: <(kgen.pointer <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Known(0)>) -> ()>;
         pop.store (r5_v0, r6_v2) [] []: <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, kgen.pointer <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Known(0)>) -> ()>;
-        r1_v3 = mojito.pointer_convert (r7_v1) [] []: <(kgen.pointer <lit.struct <"Bool" []>, Known(0)>) -> (lit.ref <lit.struct <"Bool" []>, Untracked : lit.origin <Known(false)>, Known(0)>)> !2;
-        r4_v4 = pop.load (r1_v3) [] []: <(lit.ref <lit.struct <"Bool" []>, Untracked : lit.origin <Known(false)>, Known(0)>) -> (lit.struct <"Bool" []>)> !3;
+        r1_v3 = mojito.pointer_convert (r7_v1) [] []: <(kgen.pointer <lit.struct <"Bool" []>, Known(0)>) -> (lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(false)>, Known(0)>)> !2;
+        r4_v4 = pop.load (r1_v3) [] []: <(lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(false)>, Known(0)>) -> (lit.struct <"Bool" []>)> !3;
         hlcf.return r4_v4
     }
 }

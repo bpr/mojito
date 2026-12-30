@@ -31,7 +31,7 @@ use crate::kgen::types::{
 };
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
-use crate::lit::origin::OriginKey;
+use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
@@ -669,11 +669,35 @@ pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey 
     ParamNodeAttr::get(ctx, ty, node)
 }
 
-/// The origin attribute `origin` as a value of its parameter's `Origin` type
-/// `ty`.
-pub fn origin_value(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> ParamKey {
-    let (ty, node) = (domain::value_type(ctx, ty), PayloadNode::Origin(origin));
-    ParamNodeAttr::get(ctx, ty, node)
+/// The value of an origin parameter of the type `ty` bound to `origin`: the
+/// origin at a `!lit.origin<m>` or a set's, and otherwise the fieldless
+/// `Origin` whose type holds it.
+pub fn origin_value(ctx: &Context, origin: ParamKey, ty: TypeHandle) -> ParamKey {
+    let ty = domain::value_type(ctx, ty);
+    let Some(applied) = dyn_cast::<StructType>(ctx, ty).map(|held| held.clone()) else {
+        return cast_to(ctx, origin, ty);
+    };
+    let args = (applied.args.iter())
+        .map(|argument| match argument {
+            PayloadTyArg::Origin(_) => argument.with_origin(ctx, origin),
+            argument => argument.clone(),
+        })
+        .collect();
+    let name = applied.symbol.clone();
+    let ty = StructType::get(ctx, applied.symbol, args).into();
+    let fields = Vec::new();
+    constant(ctx, ty, PayloadValue::Struct { name, fields })
+}
+
+/// The origin the type of the `Origin` value `value` holds.
+pub(super) fn held_origin(ctx: &Context, value: ParamKey) -> Option<ParamKey> {
+    let Some(PayloadValue::Struct { name, fields }) = value.value(ctx) else {
+        return None;
+    };
+    let held = dyn_cast::<StructType>(ctx, value.ty(ctx))?;
+    (fields.is_empty() && *name == LangItem::Origin.linked())
+        .then(|| held.args.iter().find_map(PayloadTyArg::as_origin))
+        .flatten()
 }
 
 /// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its

@@ -9,7 +9,8 @@ use mojito_ast::ast::DeclaredParam as SpelledParam;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{holds_place, is_open, is_spread};
-use mojito_dialect::kgen::param::attrs::ParamListConcatAttr;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::{ParamListConcatAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::holds_value;
@@ -27,7 +28,7 @@ use mojito_dialect::kgen::types::{
     DeferredType, FuncType, NoneType, ParamListType, ParamType, ParamTypeBody,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, binder_projection, mut_cast, root_and_path, untracked,
+    SelfOriginAttr, binder_projection, mut_cast, named_parameter, root_and_path, untracked,
 };
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
@@ -1435,10 +1436,10 @@ impl Checker<'_> {
         };
         let argument = |name: &str| applied.args.get(self.origin_struct_slot(name)?);
         let mlir_origin = match argument("_mlir_origin") {
-            Some(PayloadTyArg::Origin(origin)) => match origin.get(ctx) {
-                OriginPayload::Binder(raw) => OptionalBinder::Some(raw.clone()),
-                _ => OptionalBinder::Absent,
-            },
+            Some(PayloadTyArg::Origin(origin)) => (origin.decl_ref(ctx))
+                .map_or(OptionalBinder::Absent, |raw| {
+                    OptionalBinder::Some(raw.clone())
+                }),
             _ => OptionalBinder::Absent,
         };
         // A sibling the list declares ahead of the binder is the one its
@@ -1629,7 +1630,11 @@ impl Checker<'_> {
             return binder_projection(ctx, reference.origin.uncast(ctx))
                 .is_some_and(|(id, _)| among(&id));
         }
-        let is_among = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Binder(id) if among(&ParamRef::from(id)));
+        let is_among = |origin: ParamKey| {
+            origin
+                .decl_ref(ctx)
+                .is_some_and(|id| among(&ParamRef::from(id)))
+        };
         if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
             return is_among(reference.origin.uncast(ctx));
         }
@@ -2542,7 +2547,7 @@ impl Checker<'_> {
         &mut self,
         self_ty: AstType,
         writable: bool,
-        binder: Option<OriginKey>,
+        binder: Option<ParamKey>,
     ) -> Result<(), TypeError> {
         self.declare_with_mutability("self", self_ty, writable)?;
         if let Some(binder) = binder {
@@ -2565,7 +2570,7 @@ impl Checker<'_> {
         param: BodyParam<'_>,
         pty: AstType,
         writable: bool,
-        binder: Option<OriginKey>,
+        binder: Option<ParamKey>,
     ) -> Result<(), TypeError> {
         let BodyParam {
             name,
@@ -3578,7 +3583,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         constructed: AstType,
-        (own, own_origins): (&TableParams, &HashMap<ParamRef, OriginKey>),
+        (own, own_origins): (&TableParams, &HashMap<ParamRef, ParamKey>),
         arguments: &[PayloadTyArg],
     ) -> Vec<PayloadTyArg> {
         let Some(info) = self.structs.get(name) else {
@@ -3674,7 +3679,7 @@ impl Checker<'_> {
         info: &StructInfo,
         name: &str,
         constructed: AstType,
-    ) -> HashMap<ParamRef, OriginKey> {
+    ) -> HashMap<ParamRef, ParamKey> {
         (constructed.dyn_cast::<StructType>(self.ctx))
             .filter(|constructed| constructed.symbol == name)
             .map_or_default(|applied| info.instance_origin_bindings(self.ctx, &applied.args))
@@ -6941,17 +6946,13 @@ fn collector_takes_bound_pack(
 }
 
 /// Whether `origin` names one of the origin binders `own`.
-fn names_own_origin_binder(ctx: &Context, origin: OriginKey, own: &[ParamRef]) -> bool {
-    match root_and_path(ctx, origin).0.get(ctx) {
-        OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-            own.contains(&ParamRef::from(id))
-        }
-        OriginPayload::MutCast(operand) => names_own_origin_binder(ctx, *operand, own),
-        OriginPayload::Union(members) => {
-            (members.iter()).any(|member| names_own_origin_binder(ctx, *member, own))
-        }
-        _ => false,
-    }
+fn names_own_origin_binder(ctx: &Context, origin: ParamKey, own: &[ParamRef]) -> bool {
+    let root = root_and_path(ctx, origin).0;
+    named_parameter(ctx, root).is_some_and(|id| own.contains(&ParamRef::from(id)))
+        || (root.cast_operand(ctx))
+            .is_some_and(|operand| names_own_origin_binder(ctx, operand, own))
+        || (root.union_members(ctx).into_iter().flatten())
+            .any(|member| names_own_origin_binder(ctx, *member, own))
 }
 
 /// `subst` without the bindings of `sig`'s own compile-time parameters,
@@ -7678,7 +7679,7 @@ struct OwnParameters {
     /// their `mut=` binders in place ([`Checker::declared_call_arguments`]).
     declared: Vec<PayloadTyArg>,
     /// The own origin binders the explicit `T.__init__[ks]` list bound.
-    bracket: HashMap<ParamRef, OriginKey>,
+    bracket: HashMap<ParamRef, ParamKey>,
     /// The own origin binders the arguments' places bound.
     origins: Option<ConstructorOriginBindings>,
     /// The own `mut=` binders the construction leaves open
@@ -7830,10 +7831,9 @@ fn bind_instance_origins(
     let binders = (declared.params().iter().enumerate())
         .filter_map(|(slot, param)| param.origin_reference().map(|id| (slot, id)));
     for (tail, ((slot, id), origin)) in binders.zip(origins).enumerate() {
-        if matches!(
-            origin.get(ctx),
-            OriginPayload::Unbound | OriginPayload::SelfRef
-        ) || bracket.bound.iter().any(|explicit| explicit.id == id)
+        if origin.isa::<UnknownAttr>(ctx)
+            || origin.isa::<SelfOriginAttr>(ctx)
+            || bracket.bound.iter().any(|explicit| explicit.id == id)
         {
             continue;
         }

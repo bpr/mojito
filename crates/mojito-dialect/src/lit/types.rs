@@ -12,7 +12,7 @@ use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
-use super::origin::{OriginKey, OriginPayload, implicit_origin, mut_cast, untracked_at};
+use super::origin::{ImplicitOriginRefAttr, implicit_origin, mut_cast, untracked_at};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -90,7 +90,7 @@ pub struct OriginSetType;
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefType {
     pub referent: TypeHandle,
-    pub origin: OriginKey,
+    pub origin: ParamKey,
     pub address_space: PayloadAddressSpace,
 }
 
@@ -135,10 +135,7 @@ impl RefType {
     /// address without a `ref` clause: a reference over the argument's own
     /// implicit origin ([`Self::implicit`]).
     pub fn over_implicit_origin(&self, ctx: &Context) -> bool {
-        matches!(
-            self.origin.uncast(ctx).get(ctx),
-            OriginPayload::Implicit { .. }
-        )
+        (self.origin.uncast(ctx)).isa::<ImplicitOriginRefAttr>(ctx)
     }
 
     /// The reference with its permission immutable, its origin and address
@@ -160,7 +157,7 @@ impl RefType {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefPackType {
     pub elements: Vec<TypeHandle>,
-    pub origin: OriginKey,
+    pub origin: ParamKey,
 }
 
 impl RefPackType {

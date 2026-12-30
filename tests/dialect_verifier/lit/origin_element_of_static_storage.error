@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a `lit.origin_element` projects static storage, which has one field alone

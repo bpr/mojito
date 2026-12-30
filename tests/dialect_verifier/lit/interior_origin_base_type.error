@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a `lit.interior_origin` of type `LITImmOrigin` projects `origin_of(#3)` of type `LITMutOrigin`

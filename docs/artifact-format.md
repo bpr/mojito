@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 23.0
+# Mojito Artifact Format, Version 24.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <23, 0>]
+  [mojito_artifact_version: mojito.artifact_version <24, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -92,7 +92,12 @@ argument, a set's origins a union (`Origin<Local(3) : lit.origin <Known(true)> a
 lit.origin <Known(false)>>`, `… as lit.origin_set`), where 23 casts the argument's
 origin and spells a set by its own class
 (`Set[Local(3) : lit.origin <Known(true)>] : lit.origin_set`), each member without
-its cast. `as` is gone.
+its cast, and major 23 wrote an origin as a variant of one payload, where 24 gives
+each kind its class (`mojito.local_origin <3> : lit.origin <Known(true)>` for
+`Local(3) : …`, `kgen.param_decl_ref <"f", 2, "o">` for `Binder(<"f", 2, "o">)`,
+`lit.origin_field <…, "x">`, `lit.origin_union [] : …` for `Untracked : …`), and a
+function's origin argument as an `Origin` struct value for a kind of
+`mojito.param`. `as` is gone.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

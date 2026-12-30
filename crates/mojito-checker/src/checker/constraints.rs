@@ -874,7 +874,7 @@ impl Checker<'_> {
     /// that it evaluates to a value ([`MemberBodyError::NotAType`]). The
     /// declaration's own parameters are put in scope (any enclosing struct's
     /// parameters already are), so type parameters resolve to their binders, value
-    /// parameters to a residual parameter expression, and origin parameters to [`OriginPayload::Binder`];
+    /// parameters to a residual parameter expression, and origin parameters to a reference to their declaration;
     /// concrete resolution substitutes an application's arguments into the result.
     /// A bracket whose head names no type (`__mlir_attr[...]`) is evaluated
     /// like any other body, so a type result is a type template whatever
@@ -887,7 +887,7 @@ impl Checker<'_> {
         body: &Expr,
     ) -> Result<AstType, MemberBodyError> {
         // Member type parameters resolve as their binders, like a generic def's
-        // parameters; origin parameters resolve to [`OriginPayload::Binder`] via
+        // parameters; origin parameters resolve to a reference to their declaration via
         // `enclosing_params`; value parameters resolve to a residual
         // parameter expression through the value scope `declared` opens.
         let saved = self.enclosing_type_params.len();
@@ -7205,7 +7205,7 @@ impl Checker<'_> {
     /// The origin a value's struct type binds at its origin parameter
     /// `field` (`other.origin` in `ImmOrigin(other.origin)`): upstream's
     /// `type_of(other).origin`, read where an origin argument is expected.
-    pub(super) fn struct_origin_argument(&self, object: &Expr, field: &str) -> Option<OriginKey> {
+    pub(super) fn struct_origin_argument(&self, object: &Expr, field: &str) -> Option<ParamKey> {
         let subject = self.member_subject(object)?;
         let applied = self.nominal_struct(subject)?;
         let info = self.structs.get(applied.symbol.as_str())?;
@@ -7713,7 +7713,7 @@ pub(super) struct ConstraintEnvironment<'a> {
     /// declaring list, so two lists bound at once (a struct's and its
     /// member's) may share one: a slot bound to two different origins is
     /// ambiguous and stays a parameter.
-    origins: HashMap<ParamRef, Vec<OriginKey>>,
+    origins: HashMap<ParamRef, Vec<ParamKey>>,
 }
 
 impl<'a> ConstraintEnvironment<'a> {
@@ -7801,7 +7801,7 @@ impl<'a> ConstraintEnvironment<'a> {
     }
 
     /// The origin each unambiguously bound origin binder takes, by slot.
-    fn origin_bindings(&self, ctx: &Context) -> HashMap<ParamRef, OriginKey> {
+    fn origin_bindings(&self, ctx: &Context) -> HashMap<ParamRef, ParamKey> {
         (self.origins.iter())
             .filter_map(|(slot, origins)| {
                 let (origin, others) = origins.split_first()?;
@@ -8281,8 +8281,11 @@ fn is_construction(ctx: &Context, expression: ParamKey) -> bool {
 }
 
 /// Whether `expression`, or a parameter below it, is one `holds` answers
-/// for. A type within it is not read into.
+/// for. A type or an origin within it is not read into.
 fn reads(ctx: &Context, expression: ParamKey, holds: &dyn Fn(ParamKey) -> bool) -> bool {
+    if expression.is_origin(ctx) {
+        return false;
+    }
     holds(expression)
         || (expression.operands(ctx).into_iter()).any(|operand| reads(ctx, operand, holds))
 }

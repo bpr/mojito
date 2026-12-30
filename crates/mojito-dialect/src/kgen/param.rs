@@ -46,7 +46,6 @@ use crate::kgen::attr_interfaces::{OperationAttr, ParameterAttr};
 use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamOperatorAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
 use crate::kgen::param::param_op::ParamOp;
-use crate::lit::origin::OriginKey;
 use crate::mojito::param::ParamNodeAttr;
 use crate::spelled::spelled_leaf;
 
@@ -187,12 +186,13 @@ impl ParamKey {
         self.node(ctx)?.as_constant()
     }
 
-    /// The origin an origin's value is; `None` for any other expression.
-    pub fn origin(self, ctx: &Context) -> Option<OriginKey> {
-        match self.node(ctx)? {
-            PayloadNode::Origin(origin) => Some(*origin),
-            PayloadNode::Constant(_) => None,
+    /// The origin an origin's value is: itself, or the one the type of an
+    /// `Origin` value holds. `None` for any other expression.
+    pub fn origin(self, ctx: &Context) -> Option<Self> {
+        if self.is_origin(ctx) {
+            return Some(self);
         }
+        value::held_origin(ctx, self)
     }
 
     /// The type of the expression's value.
@@ -357,9 +357,6 @@ impl From<&PayloadBinder> for ParamRef {
 pub enum PayloadNode {
     /// The value's own attribute ([`PayloadValue`]).
     Constant(PayloadValue),
-    /// A `lit` origin attribute ([`crate::lit::origin`]), typed by the
-    /// node's meta-type.
-    Origin(OriginKey),
 }
 
 impl PayloadNode {
@@ -367,7 +364,6 @@ impl PayloadNode {
     pub const fn as_constant(&self) -> Option<&PayloadValue> {
         match self {
             Self::Constant(value) => Some(value),
-            Self::Origin(_) => None,
         }
     }
 }

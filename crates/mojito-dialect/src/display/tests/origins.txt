@@ -114,22 +114,6 @@ Pointer[Int, o | origin_of(#4) | ImmStaticOrigin, address_space=AddressSpace.sha
 Pointer[Int, o | origin_of(#4) | ImmStaticOrigin, address_space=AddressSpace(9)] | ref[o | origin_of(#4) | ImmStaticOrigin, AddressSpace(9)] Int
 Pointer[Int, o | origin_of(#4) | ImmStaticOrigin, address_space=a] | ref[o | origin_of(#4) | ImmStaticOrigin, a] Int
 __mlir_type.`!lit.ref.pack<[Int, Bool], o | origin_of(#4) | ImmStaticOrigin>`
-# (nothing)
-Pointer[Int, ] | ref[] Int
-Pointer[Int, , address_space=AddressSpace.shared] | ref[, AddressSpace.shared] Int
-Pointer[Int, , address_space=AddressSpace(9)] | ref[, AddressSpace(9)] Int
-Pointer[Int, , address_space=a] | ref[, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], >`
-Pointer[Int, ImmOrigin()] | ref[ImmOrigin()] Int
-Pointer[Int, ImmOrigin(), address_space=AddressSpace.shared] | ref[ImmOrigin(), AddressSpace.shared] Int
-Pointer[Int, ImmOrigin(), address_space=AddressSpace(9)] | ref[ImmOrigin(), AddressSpace(9)] Int
-Pointer[Int, ImmOrigin(), address_space=a] | ref[ImmOrigin(), a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], ImmOrigin()>`
-Pointer[Int, ] | ref[] Int
-Pointer[Int, , address_space=AddressSpace.shared] | ref[, AddressSpace.shared] Int
-Pointer[Int, , address_space=AddressSpace(9)] | ref[, AddressSpace(9)] Int
-Pointer[Int, , address_space=a] | ref[, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], >`
 # ImmStaticOrigin
 Pointer[Int, ImmStaticOrigin.unsafe_mut_cast[True]()] | ref[ImmStaticOrigin.unsafe_mut_cast[True]()] Int
 Pointer[Int, ImmStaticOrigin.unsafe_mut_cast[True](), address_space=AddressSpace.shared] | ref[ImmStaticOrigin.unsafe_mut_cast[True](), AddressSpace.shared] Int
@@ -258,22 +242,6 @@ Pointer[Int, origin_of(self)._subtree, address_space=AddressSpace.shared] | ref[
 Pointer[Int, origin_of(self)._subtree, address_space=AddressSpace(9)] | ref[origin_of(self)._subtree, AddressSpace(9)] Int
 Pointer[Int, origin_of(self)._subtree, address_space=a] | ref[origin_of(self)._subtree, a] Int
 __mlir_type.`!lit.ref.pack<[Int, Bool], origin_of(self)._subtree>`
-# origin_of(q).x
-Pointer[Int, origin_of(q).x] | ref[origin_of(q).x] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace.shared] | ref[origin_of(q).x, AddressSpace.shared] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace(9)] | ref[origin_of(q).x, AddressSpace(9)] Int
-Pointer[Int, origin_of(q).x, address_space=a] | ref[origin_of(q).x, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], origin_of(q).x>`
-Pointer[Int, origin_of(q).x] | ref[origin_of(q).x] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace.shared] | ref[origin_of(q).x, AddressSpace.shared] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace(9)] | ref[origin_of(q).x, AddressSpace(9)] Int
-Pointer[Int, origin_of(q).x, address_space=a] | ref[origin_of(q).x, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], origin_of(q).x>`
-Pointer[Int, origin_of(q).x] | ref[origin_of(q).x] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace.shared] | ref[origin_of(q).x, AddressSpace.shared] Int
-Pointer[Int, origin_of(q).x, address_space=AddressSpace(9)] | ref[origin_of(q).x, AddressSpace(9)] Int
-Pointer[Int, origin_of(q).x, address_space=a] | ref[origin_of(q).x, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], origin_of(q).x>`
 # MutUnsafeAnyOrigin
 Pointer[Int, MutUnsafeAnyOrigin] | ref[MutUnsafeAnyOrigin] Int
 Pointer[Int, MutUnsafeAnyOrigin, address_space=AddressSpace.shared] | ref[MutUnsafeAnyOrigin, AddressSpace.shared] Int

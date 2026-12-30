@@ -116,7 +116,7 @@ pub enum HirInstr {
     BorrowIter {
         dest: VarId,
         expr: HirExpr,
-        origin: mojito_checked::checked::OriginKey,
+        origin: mojito_checked::checked::ParamKey,
         /// Whether the loop binds the yielded references mutably (`for ref x`
         /// over a mutable source): the retained loan is then exclusive against
         /// a whole-place loan of the same source, a value loop's is shared.

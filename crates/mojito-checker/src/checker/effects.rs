@@ -9,8 +9,9 @@
 //! a call reads its loans off the callee's declared types (R3588, R3589).
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::order::same_origin;
-use mojito_dialect::lit::origin::{OriginKey, append_origins};
+use mojito_dialect::lit::origin::append_origins;
 use pliron::context::Context;
 
 use super::same_each;
@@ -33,7 +34,7 @@ pub struct TransferEffect {
     /// An argument's slot, or the place of an owner the callable captures,
     /// projected by the path the store spells.
     #[serde(with = "mojito_dialect::bytecode::recorded")]
-    pub dest: OriginKey,
+    pub dest: ParamKey,
     pub src: TransferSource,
     /// Whether the loan roots at the source parameter's own (borrowed)
     /// storage — a `mut`/`ref` actual's place is loaned at the call — as
@@ -55,7 +56,7 @@ impl Effect for TransferEffect {
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum TransferSource {
     /// An argument's slot, or the place of an owner the callable captures.
-    Origin(#[serde(with = "mojito_dialect::bytecode::recorded")] OriginKey),
+    Origin(#[serde(with = "mojito_dialect::bytecode::recorded")] ParamKey),
     /// The loans of a stored value of this type, over the callable's
     /// binders, whose origins only a call names.
     Stored(AstType),
@@ -109,10 +110,10 @@ pub enum CallThroughCallee {
 pub struct CallThroughArg {
     /// The actual's own place, when rooted at the enclosing signature.
     #[serde(with = "mojito_dialect::bytecode::recorded")]
-    pub place: Option<OriginKey>,
+    pub place: Option<ParamKey>,
     /// Origins carried by the actual that abstract to the signature.
     #[serde(with = "mojito_dialect::bytecode::recorded")]
-    pub carried: Vec<OriginKey>,
+    pub carried: Vec<ParamKey>,
     /// Whether the actual's place or carried loans root at frame-local
     /// storage — an escape if the inner callee stores them outward.
     pub local: bool,
@@ -120,12 +121,12 @@ pub struct CallThroughArg {
 
 impl CallThroughArg {
     /// Add each of `origins` that is not carried yet.
-    pub fn carry(&mut self, ctx: &Context, origins: impl IntoIterator<Item = OriginKey>) {
+    pub fn carry(&mut self, ctx: &Context, origins: impl IntoIterator<Item = ParamKey>) {
         append_origins(ctx, &mut self.carried, origins);
     }
 
     fn is_same(&self, ctx: &Context, other: &Self) -> bool {
-        let same = |left: &OriginKey, right: &OriginKey| same_origin(ctx, *left, *right);
+        let same = |left: &ParamKey, right: &ParamKey| same_origin(ctx, *left, *right);
         same_each(self.place.as_slice(), other.place.as_slice(), same)
             && same_each(&self.carried, &other.carried, same)
             && self.local == other.local

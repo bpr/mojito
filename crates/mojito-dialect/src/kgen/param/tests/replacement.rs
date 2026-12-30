@@ -7,6 +7,7 @@ use pliron::builtin::types::FP64Type;
 
 use super::super::value::PayloadLane;
 use super::*;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{CONTRACT_BINDER_OWNER, ParamId, signature_owner};
 use crate::kgen::param::domain::BoolDomain;
@@ -16,7 +17,7 @@ use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, DeclExtra};
 use crate::kgen::types::{StringType, VariantType};
 use crate::lit::application::{simd, vector};
 use crate::lit::origin::{
-    OriginKey, PayloadIndex, PayloadSeg, mut_cast, self_origin, static_at, step, union, untracked,
+    PayloadIndex, PayloadSeg, mut_cast, self_origin, static_at, step, union, untracked,
 };
 use crate::lit::types::{MetaType, OriginMutSlot, RefPackType, RefType};
 use crate::mojito::{RuntimePackType, VariadicPackType};
@@ -56,7 +57,7 @@ fn value_param(ctx: &Context, owner: &str, slot: usize, name: &str) -> Parameter
 }
 
 /// `referent` over `origin` as mutable as `slot`.
-fn reference(ctx: &Context, origin: OriginKey, slot: OriginMutSlot) -> TypeHandle {
+fn reference(ctx: &Context, origin: ParamKey, slot: OriginMutSlot) -> TypeHandle {
     let space = PayloadAddressSpace::GENERIC;
     samples::reference(ctx, named_types::int(ctx), origin, slot, space)
 }
@@ -80,7 +81,7 @@ fn a_walk_that_replaces_nothing_gives_back_each_handle() {
         assert_eq!(walk.ty(node), Ok(node), "{spelling}");
     }
     for Sample { node, spelling } in origins {
-        assert_eq!(walk.origin(node), Ok(node), "{spelling}");
+        assert_eq!(walk.param(node), Ok(node), "{spelling}");
     }
     let foreign = FP64Type::get(&ctx).into();
     assert!(matches!(walk.ty(foreign), Err(ParamError::Unsupported(_))));
@@ -829,12 +830,12 @@ fn an_origins_step_is_rebound() {
     let read = element(1, PayloadIndex::Expr(index));
     let mut bound = bound(&[(("S", 0), int(ctx, 2))]);
     assert_eq!(
-        bound.rebound_origin(ctx, read),
+        bound.rebound_param(ctx, read),
         Ok(element(1, PayloadIndex::Known(2)))
     );
     bound.set_origin_binding(&origin_binder(1).id, own_origin(ctx, 7));
     assert_eq!(
-        bound.rebound_origin(ctx, read),
+        bound.rebound_param(ctx, read),
         Ok(element(7, PayloadIndex::Known(2)))
     );
 }

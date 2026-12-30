@@ -8,11 +8,12 @@
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
 use mojito_checked::ast_type::{AstType, TableParams};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, mut_cast};
+use mojito_dialect::lit::origin::mut_cast;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
@@ -684,7 +685,7 @@ fn closure_storage<S: BuildHasher>(
     let mut position = 0..;
     let own_origins =
         (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
-    let origins: Vec<OriginKey> = (own_origins.params(ctx).params().iter())
+    let origins: Vec<ParamKey> = (own_origins.params(ctx).params().iter())
         .filter_map(|param| param.own_origin(ctx))
         .collect();
     let fields: Vec<(String, AstType)> = declared
@@ -748,7 +749,7 @@ fn capture_referent(ctx: &Context, capture: &NestedCapture) -> AstType {
 fn reference_to(
     ctx: &Context,
     referent: AstType,
-    origin: OriginKey,
+    origin: ParamKey,
     mutability: &OriginMutSlot,
 ) -> AstType {
     let origin = mut_cast(ctx, origin, mutability.clone());

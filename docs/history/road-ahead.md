@@ -2,6 +2,8 @@
 
 Moved here from `docs/road-ahead.md`, newest first.
 
+- **W7, origins and parameters** (`waist-w7c`): an origin and an expression over
+  parameters are attribute classes, as upstream's are. Landed 2026-12-30.
 - **W7, first parts** (`waist-w7a`, `waist-w7b`, `waist-w7b2`): the checker
   uses the dialects' types.
 - **W6** (`waist-w6a` to `waist-w6d`): everything below the check reads the

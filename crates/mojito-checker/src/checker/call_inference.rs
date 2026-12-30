@@ -12,12 +12,12 @@ use mojito_checked::ast_type::{AstType, SignatureTypes};
 use mojito_checked::checked::FunctionReference;
 use mojito_dialect::call_contract::{CallShape, CalleeResults};
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
-use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, binder_origin, has_parametric_interior, mut_cast, static_at,
-};
+use mojito_dialect::lit::origin::{binder_origin, has_parametric_interior, mut_cast, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, StructType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
@@ -270,7 +270,7 @@ impl Checker<'_> {
                 .zip(&expected.args)
                 .map(|pair| match pair {
                     (PayloadTyArg::Origin(origin), expected @ PayloadTyArg::Origin(_))
-                        if *origin.get(ctx) == OriginPayload::Unbound =>
+                        if origin.isa::<UnknownAttr>(ctx) =>
                     {
                         expected.clone()
                     }
@@ -2174,21 +2174,21 @@ impl Checker<'_> {
                 .and_then(|index| members.get_mut(*index))
                 .filter(|member| {
                     matches!(member, PayloadTyArg::Origin(origin)
-                        if *origin.get(ctx) == OriginPayload::Unbound)
+                        if origin.isa::<UnknownAttr>(ctx))
                 })
             else {
                 continue;
             };
-            let origin =
+            let lent =
                 super::origins::at_arguments(ctx, view.uncast(ctx), &|argument| match argument {
                     CalleeArgument::Receiver => None,
                     CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
                 });
-            if matches!(origin.get(ctx), OriginPayload::Union(members) if members.is_empty())
-                || super::origins::mentions_origin_param(ctx, origin)
-            {
+            let Some(origin) =
+                lent.filter(|origin| !super::origins::mentions_origin_param(ctx, *origin))
+            else {
                 continue;
-            }
+            };
             let mutability = view.mutability(ctx).and_then(|slot| slot.known());
             *slot = if mutability == Some(false) {
                 mut_cast(ctx, origin, OriginMutSlot::Known(false))
@@ -3154,12 +3154,9 @@ impl Checker<'_> {
             return None;
         }
         let unbound = |argument: &PayloadTyArg| match argument {
-            PayloadTyArg::Origin(origin) => match origin.get(self.ctx) {
-                OriginPayload::Binder(id) if own(ParamRef::from(id)) => {
-                    Some(argument.with_origin(self.ctx, self.unbound_origin()))
-                }
-                _ => None,
-            },
+            PayloadTyArg::Origin(origin) => (origin.decl_ref(self.ctx))
+                .filter(|id| own(ParamRef::from(*id)))
+                .map(|_| argument.with_origin(self.ctx, self.unbound_origin())),
             _ => None,
         };
         let open: Vec<_> = (params.params().iter().zip(&view.args))
@@ -3208,7 +3205,7 @@ impl Checker<'_> {
                 .is_some_and(|applied| {
                     !applied.args.iter().any(|argument| {
                         matches!(argument, PayloadTyArg::Origin(origin)
-                            if *origin.get(self.ctx) == OriginPayload::Unbound)
+                            if origin.isa::<UnknownAttr>(self.ctx))
                     })
                 })
                 .then_some(constructed);
@@ -3322,7 +3319,7 @@ pub(super) fn lent_reference_solve_pair(
     (reference, params): (&RefType, &TableParams),
     id: &ParamRef,
     (parameter, actual): (AstType, AstType),
-    lent: OriginKey,
+    lent: ParamKey,
     address_space: &PayloadAddressSpace,
 ) -> (AstType, AstType) {
     let params = params.generator(ctx);
@@ -3354,9 +3351,7 @@ pub(super) fn own_origin_parameter(
     (name, reference): (&str, &RefType),
     params: &TableParams,
 ) -> Option<ParamRef> {
-    let OriginPayload::Binder(id) = reference.origin.uncast(ctx).get(ctx) else {
-        return None;
-    };
+    let id = reference.origin.uncast(ctx).decl_ref(ctx)?;
     let params = params.generator(ctx);
     (DeclaredParams::new(ctx, &params).declaring(&id.param_id()))
         .filter(|param| {
@@ -3632,10 +3627,9 @@ fn reject_unresolved_conversions(
                     .non_pointer_struct(ctx)
                     .is_none_or(|source| source.symbol != view.symbol);
                 let id = view.args.iter().find_map(|argument| match argument {
-                    PayloadTyArg::Origin(origin) => match origin.get(ctx) {
-                        OriginPayload::Binder(id) => Some(ParamRef::from(id)).filter(&unresolved),
-                        _ => None,
-                    },
+                    PayloadTyArg::Origin(origin) => (origin.decl_ref(ctx))
+                        .map(ParamRef::from)
+                        .filter(&unresolved),
                     _ => None,
                 })?;
                 converts.then_some((index, id))

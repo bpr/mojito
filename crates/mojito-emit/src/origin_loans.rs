@@ -13,10 +13,11 @@ use mojito_checked::checked::{
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::order::compare_paths;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadSeg, PayloadTag, compare_members, is_static_storage,
-    place_owner, place_parts, places, static_mutability,
+    ImplicitOriginRefAttr, PayloadSeg, PayloadTag, StaticOriginAttr, compare_members,
+    is_static_storage, is_untracked, place_owner, place_parts, places, static_mutability,
 };
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
@@ -25,6 +26,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use crate::places::slot_root;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 
 /// The places a construction's result type names, and whether it names a
 /// binder.
@@ -32,7 +34,7 @@ use crate::places::slot_root;
 /// Each place carries the mutability a cast over it gives. An origin
 /// binder or the receiver names the storage the `ref` arguments bound to
 /// it reach.
-pub type ConstructionPlaces = (Vec<(OriginKey, Option<bool>)>, bool);
+pub type ConstructionPlaces = (Vec<(ParamKey, Option<bool>)>, bool);
 
 /// The loans a call's transfers gave each interior destination domain,
 /// keyed by its root slot and its path below that root.
@@ -56,7 +58,7 @@ impl LoanSlots<'_> {
     /// `None` when neither holds it, and for an origin that is no place.
     pub fn interior_origin(
         &mut self,
-        origin: OriginKey,
+        origin: ParamKey,
         fallback: Option<VarId>,
     ) -> Option<InteriorOrigin> {
         let (owner, path) = place_parts(self.ctx, origin)?;
@@ -128,7 +130,7 @@ pub fn transfer_destinations<S: BuildHasher>(
 /// `None` when the transfer adds no loan.
 pub fn transferred_loans(
     slots: &mut LoanSlots<'_>,
-    (sources, mutable): (&[OriginKey], bool),
+    (sources, mutable): (&[ParamKey], bool),
     held: Vec<PlaceLoan>,
 ) -> Option<Vec<PlaceLoan>> {
     let ctx = slots.ctx;
@@ -211,7 +213,7 @@ pub fn source_within(fields: Option<&[&str]>, path: &[PayloadSeg]) -> bool {
 /// The owners the places `origin` names are rooted at ([`places`]), in
 /// order.
 #[must_use]
-pub fn origin_place_roots(ctx: &Context, origin: OriginKey) -> Vec<OwnerId> {
+pub fn origin_place_roots(ctx: &Context, origin: ParamKey) -> Vec<OwnerId> {
     places(ctx, origin)
         .into_iter()
         .filter_map(|place| place_owner(ctx, place))
@@ -222,10 +224,10 @@ pub fn origin_place_roots(ctx: &Context, origin: OriginKey) -> Vec<OwnerId> {
 /// names, in canonical order, each once.
 pub fn named_places(
     ctx: &Context,
-    interior: Option<OriginKey>,
-    read: Option<OriginKey>,
-) -> Vec<OriginKey> {
-    let mut named: Vec<OriginKey> = interior
+    interior: Option<ParamKey>,
+    read: Option<ParamKey>,
+) -> Vec<ParamKey> {
+    let mut named: Vec<ParamKey> = interior
         .into_iter()
         .chain(read.map_or_default(|origin| places(ctx, origin)))
         .collect();
@@ -245,7 +247,7 @@ pub fn construction_origin_places(ctx: &Context, ty: TypeHandle) -> Option<Const
         construction_places(ctx, origin, None, &mut named);
     }
     let binders = named.iter().any(|(place, _)| place.is_none());
-    let named: Vec<(OriginKey, Option<bool>)> = named
+    let named: Vec<(ParamKey, Option<bool>)> = named
         .into_iter()
         .filter_map(|(place, cast)| place.map(|place| (place, cast)))
         .collect();
@@ -295,7 +297,7 @@ pub fn field_interior(place: &Place, named: &[String]) -> Option<InteriorOrigin>
 /// owner no slot holds loans nothing.
 pub fn pointer_place_loan(
     slots: &mut LoanSlots<'_>,
-    place: OriginKey,
+    place: ParamKey,
     mutable: bool,
     source: Option<Place>,
     shared: bool,
@@ -325,7 +327,7 @@ pub fn pointer_place_loan(
 /// of its union. `None` for an origin naming neither.
 pub fn pointer_origin_loans(
     slots: &mut LoanSlots<'_>,
-    origin: OriginKey,
+    origin: ParamKey,
     mutable: bool,
 ) -> Option<Vec<PlaceLoan>> {
     let storage = origin.uncast(slots.ctx);
@@ -338,8 +340,8 @@ pub fn pointer_origin_loans(
 }
 
 /// Whether `origin` is a union.
-pub fn is_union(ctx: &Context, origin: OriginKey) -> bool {
-    matches!(origin.get(ctx), OriginPayload::Union(_))
+pub fn is_union(ctx: &Context, origin: ParamKey) -> bool {
+    origin.union_members(ctx).is_some()
 }
 
 /// The interior loans a value of type `ty` takes on the owned interiors
@@ -385,7 +387,7 @@ pub fn view_type_interior_loans(
 /// Whether the place `origin` lies in an owned interior or a subtree of its
 /// owner.
 #[must_use]
-pub fn lies_in_interior(ctx: &Context, origin: OriginKey) -> bool {
+pub fn lies_in_interior(ctx: &Context, origin: ParamKey) -> bool {
     place_parts(ctx, origin).is_some_and(|(_, path)| {
         path.iter()
             .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
@@ -439,26 +441,26 @@ fn same_path(ctx: &Context, left: &InteriorOrigin, right: &InteriorOrigin) -> bo
 /// origin binder or the receiver.
 fn construction_places(
     ctx: &Context,
-    origin: OriginKey,
+    origin: ParamKey,
     cast: Option<bool>,
-    out: &mut Vec<(Option<OriginKey>, Option<bool>)>,
+    out: &mut Vec<(Option<ParamKey>, Option<bool>)>,
 ) {
-    match origin.get(ctx) {
-        OriginPayload::Union(members) => {
-            for member in members {
-                construction_places(ctx, *member, cast, out);
-            }
+    if let Some(members) = origin.union_members(ctx) {
+        for member in members {
+            construction_places(ctx, *member, cast, out);
         }
-        OriginPayload::MutCast(operand) => {
-            construction_places(ctx, *operand, static_mutability(ctx, origin).or(cast), out);
-        }
-        OriginPayload::StaticRoot
-        | OriginPayload::Untracked
-        | OriginPayload::Any
-        | OriginPayload::Unbound
-        | OriginPayload::Implicit { .. } => {}
-        _ if is_static_storage(ctx, origin) => {}
-        _ => out.push((place_owner(ctx, origin).map(|_| origin), cast)),
+        return;
+    }
+    if let Some(operand) = origin.cast_operand(ctx) {
+        return construction_places(ctx, operand, static_mutability(ctx, origin).or(cast), out);
+    }
+    let names_nothing = origin.isa::<StaticOriginAttr>(ctx)
+        || is_untracked(ctx, origin)
+        || origin.isa::<UnknownAttr>(ctx)
+        || origin.isa::<ImplicitOriginRefAttr>(ctx)
+        || is_static_storage(ctx, origin);
+    if !names_nothing {
+        out.push((place_owner(ctx, origin).map(|_| origin), cast));
     }
 }
 

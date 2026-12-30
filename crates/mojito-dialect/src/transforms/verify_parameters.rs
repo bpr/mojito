@@ -74,9 +74,7 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{
-    ParamKey, PayloadBinder, PayloadNode, canonical_operation, spelled_param,
-};
+use crate::kgen::param::{ParamKey, PayloadBinder, canonical_operation, spelled_param};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType,
@@ -89,7 +87,7 @@ use crate::kgen::types::{
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
+use crate::lit::origin::{OriginMutCastAttr, named_parameter};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
@@ -981,46 +979,18 @@ impl<'a> ParameterCollector<'a> {
 
     /// The uses in `origin`: each origin parameter it names, declared around
     /// it, each expression a projection holds, and the type of a root or a cast.
-    fn origin(&mut self, origin: OriginKey) -> Held {
+    fn origin(&mut self, origin: ParamKey) -> Held {
         let ctx = self.ctx;
-        if origin.get(ctx).is_root() {
+        verify_attr(&*origin.attribute(ctx), ctx)
+            .map_err(|error| format!("`{}`: {error}", spelled_param(ctx, origin)))?;
+        if origin.is_origin_root(ctx) || origin.isa::<OriginMutCastAttr>(ctx) {
             self.ty(origin.ty(ctx))?;
         }
-        match origin.get(ctx) {
-            OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) => {
-                let declared = self.declared(binder)?.map(|ty| origin_type(ctx, ty));
-                self.agrees(binder, origin.ty(ctx), declared)
-            }
-            OriginPayload::Union(members) | OriginPayload::Set(members) => {
-                members.iter().try_for_each(|member| self.origin(*member))
-            }
-            OriginPayload::MutCast(operand) => {
-                self.ty(origin.ty(ctx))?;
-                self.origin(*operand)
-            }
-            OriginPayload::Element { base, index } => {
-                if let PayloadIndex::Expr(index) = index {
-                    self.expression(*index)?;
-                }
-                self.origin(*base)
-            }
-            OriginPayload::Interior { base, tag } => {
-                if let PayloadTag::Expr(tag) = tag {
-                    self.expression(*tag)?;
-                }
-                self.origin(*base)
-            }
-            OriginPayload::Field { base, .. }
-            | OriginPayload::Subtree(base)
-            | OriginPayload::AnyIndex(base) => self.origin(*base),
-            OriginPayload::Untracked
-            | OriginPayload::Any
-            | OriginPayload::SelfRef
-            | OriginPayload::Local(_)
-            | OriginPayload::StaticRoot
-            | OriginPayload::Unbound
-            | OriginPayload::Implicit { .. } => Ok(()),
+        if let Some(binder) = named_parameter(ctx, origin) {
+            let declared = self.declared(binder)?.map(|ty| origin_type(ctx, ty));
+            return self.agrees(binder, origin.ty(ctx), declared);
         }
+        (origin.operands(ctx).into_iter()).try_for_each(|part| self.expression(part))
     }
 
     /// A pointer's or a reference's address space, and the `element` it
@@ -1158,6 +1128,9 @@ impl<'a> ParameterCollector<'a> {
     /// The uses in `value` and in the expressions and types it holds.
     fn expression(&mut self, value: ParamKey) -> Held {
         let ctx = self.ctx;
+        if value.is_origin(ctx) {
+            return self.origin(value);
+        }
         verify_attr(&*value.attribute(ctx), ctx)
             .map_err(|error| format!("`{}`: {error}", spelled_param(ctx, value)))?;
         let ty = value.ty(ctx);
@@ -1195,9 +1168,8 @@ impl<'a> ParameterCollector<'a> {
                     spelled(ctx, ty)
                 ));
             }
-            Some(PayloadNode::Origin(origin)) => {
+            _ if value.origin(ctx).is_some() => {
                 self.ty(ty)?;
-                self.origin(*origin)?;
             }
             _ if let Some(ty) = as_type(ctx, value) => self.ty(ty)?,
             None if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) => {

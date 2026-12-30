@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a set holds `origin_of(#4)` before `origin_of(#3)`, out of its order

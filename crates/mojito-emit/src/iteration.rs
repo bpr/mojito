@@ -24,13 +24,13 @@ use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{BreakOp, UnreachableOp, loop_label_name, set_label};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places,
-    root_and_path, step, union,
+    PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places, root_and_path, step, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
@@ -64,7 +64,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (dest, expression): (VarId, &HirExpr),
-        origin: OriginKey,
+        origin: ParamKey,
         mutable: bool,
     ) -> Result<(), EmitError> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
@@ -389,16 +389,13 @@ impl Emitter<'_> {
 }
 
 /// `origin` with each place it names cut before its first interior step.
-fn outside_interiors(ctx: &Context, origin: OriginKey) -> OriginKey {
-    match origin.get(ctx) {
-        OriginPayload::Union(members) => {
-            let members = members.iter();
-            return union(ctx, members.map(|member| outside_interiors(ctx, *member)));
-        }
-        OriginPayload::MutCast(operand) => {
-            return cast_to(ctx, outside_interiors(ctx, *operand), origin.ty(ctx));
-        }
-        _ => {}
+fn outside_interiors(ctx: &Context, origin: ParamKey) -> ParamKey {
+    if let Some(members) = origin.union_members(ctx) {
+        let members = members.iter();
+        return union(ctx, members.map(|member| outside_interiors(ctx, *member)));
+    }
+    if let Some(operand) = origin.cast_operand(ctx) {
+        return cast_to(ctx, outside_interiors(ctx, operand), origin.ty(ctx));
     }
     let Some((_, path)) = place_parts(ctx, origin) else {
         return origin;

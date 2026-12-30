@@ -11,7 +11,9 @@ use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
 use mojito_dialect::lit::application::dtype_slot;
-use mojito_dialect::lit::origin::{binder_projection, place_owner, places, root_and_path};
+use mojito_dialect::lit::origin::{
+    SelfOriginAttr, binder_projection, place_owner, places, root_and_path,
+};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::types::isa;
 
@@ -1274,16 +1276,18 @@ impl Checker<'_> {
     pub(super) fn pointer_write_capability(
         &self,
         pointer: &Expr,
-        (origin, mutability): &(OriginKey, OriginMutSlot),
+        (origin, mutability): &(ParamKey, OriginMutSlot),
     ) -> Option<bool> {
         if let Some(known) = mutability.known() {
             return Some(known);
         }
         let base = root_and_path(self.ctx, *origin).0;
         let binder = root_and_path(self.ctx, origin.uncast(self.ctx)).0;
-        match (base.get(self.ctx), binder_projection(self.ctx, *origin)) {
-            (OriginPayload::SelfRef, _) => Some(self.self_mutable),
-            (_, Some((id, _))) => {
+        if base.isa::<SelfOriginAttr>(self.ctx) {
+            return Some(self.self_mutable);
+        }
+        match binder_projection(self.ctx, *origin) {
+            Some((id, _)) => {
                 let ExprKind::Member { object, .. } = &pointer.kind else {
                     return None;
                 };

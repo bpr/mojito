@@ -12,8 +12,9 @@ use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, PayloadTag, has_parametric_interior, implicit_origin, mut_cast,
-    place_owner, reprojected, root_and_path, substitute_implicit, union, union_operands,
+    ImplicitOriginRefAttr, PayloadIndex, PayloadSeg, PayloadTag, has_parametric_interior,
+    implicit_origin, mut_cast, place_owner, reprojected, root_and_path, substitute_implicit, union,
+    union_operands,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -51,7 +52,7 @@ pub(in crate::checker) struct ClauseScope<'s> {
     /// The `read` heterogeneous collector, whose origin a clause names
     /// `args.origin` ([`pack_collector`]), and the parameter declared for it.
     /// `None` too where the signature declares none, as a function type's.
-    collector: Option<(&'s str, OriginKey)>,
+    collector: Option<(&'s str, ParamKey)>,
     /// Whether a name that is no argument is looked up in the scopes around
     /// the signature.
     encloses: bool,
@@ -63,7 +64,7 @@ struct ScopedArgument<'s> {
     ty: AstType,
     /// The origin its type is over and how mutable that origin is. `None`
     /// for one with no memory to borrow.
-    origin: Option<(OriginKey, OriginMutSlot)>,
+    origin: Option<(ParamKey, OriginMutSlot)>,
 }
 
 impl Checker<'_> {
@@ -131,7 +132,7 @@ impl Checker<'_> {
     }
 
     /// The `!lit.ref` to `referent` the clause `spec` spells: its origin
-    /// operands joined, [`OriginPayload::Unbound`] where it leaves the origin to be
+    /// operands joined, an [`UnknownAttr`] where it leaves the origin to be
     /// inferred (`_`, or an address space alone), and the address space it
     /// names. It is as mutable as its origin, a union as the `and` of its
     /// members.
@@ -225,7 +226,7 @@ impl Checker<'_> {
         &self,
         operand: &Expr,
         scope: &ClauseScope<'_>,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         // A mutability cast names the storage of the origin it casts.
         if let Some(conversion) = self.conversion(operand) {
             let (cast, mutable) = conversion?;
@@ -305,7 +306,7 @@ impl Checker<'_> {
         &self,
         place: &Expr,
         scope: &ClauseScope<'_>,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         let (root, path) = place_path(place).ok_or_else(|| {
             TypeError::Unsupported("origin_of requires parameter places".to_string())
         })?;
@@ -342,7 +343,7 @@ impl Checker<'_> {
     /// union's members', else the one the origin's type holds.
     pub(super) fn clause_origin_mutability(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         scope: &ClauseScope<'_>,
     ) -> Option<OriginMutSlot> {
         let (base, path) = root_and_path(self.ctx, origin);
@@ -350,24 +351,23 @@ impl Checker<'_> {
             return self.clause_origin_mutability(base, scope);
         }
         let bound = || origin.solved_mutability(self.ctx);
-        match origin.get(self.ctx) {
-            OriginPayload::Binder(id) => {
-                let declared = scope.declared.generator(self.ctx);
-                (DeclaredParams::new(self.ctx, &declared).declaring(&id.param_id()))
-                    .and_then(|param| param.declared_mutability(self.ctx))
-                    .or_else(bound)
-            }
-            OriginPayload::Implicit { .. } => (scope.arguments.iter())
+        if let Some(id) = origin.decl_ref(self.ctx) {
+            let declared = scope.declared.generator(self.ctx);
+            (DeclaredParams::new(self.ctx, &declared).declaring(&id.param_id()))
+                .and_then(|param| param.declared_mutability(self.ctx))
+                .or_else(bound)
+        } else if origin.isa::<ImplicitOriginRefAttr>(self.ctx) {
+            (scope.arguments.iter())
                 .filter_map(|argument| argument.origin.as_ref())
                 .find(|(named, _)| same_origin(self.ctx, *named, origin))
-                .map(|(_, mutability)| mutability.clone()),
-            OriginPayload::Union(members) => {
-                let mut members = (union_operands(self.ctx, origin, members).into_iter())
-                    .map(|member| self.clause_origin_mutability(member, scope));
-                let first = members.next()??;
-                members.try_fold(first, |union, member| union.and(self.ctx, &member?))
-            }
-            _ => bound(),
+                .map(|(_, mutability)| mutability.clone())
+        } else if let Some(members) = origin.union_members(self.ctx) {
+            let mut members = (union_operands(self.ctx, origin, members).into_iter())
+                .map(|member| self.clause_origin_mutability(member, scope));
+            let first = members.next()??;
+            members.try_fold(first, |union, member| union.and(self.ctx, &member?))
+        } else {
+            bound()
         }
     }
 
@@ -375,8 +375,8 @@ impl Checker<'_> {
     /// `OriginUnionAttr::get`.
     fn joined_origins(
         &self,
-        origins: Vec<(OriginKey, OriginMutSlot)>,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+        origins: Vec<(ParamKey, OriginMutSlot)>,
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         let (origins, mutabilities): (Vec<_>, Vec<_>) = origins.into_iter().unzip();
         let origin = union(self.ctx, origins);
         let mutability = mutabilities
@@ -482,7 +482,7 @@ impl<'s> ClauseScope<'s> {
         &self,
         printer: PrinterContext<'_>,
         name: &str,
-    ) -> Option<Result<(AstType, OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(AstType, ParamKey, OriginMutSlot), TypeError>> {
         self.argument(name).map(|argument| {
             let (origin, mutability) = argument.origin(printer)?;
             Ok((argument.ty, origin, mutability))
@@ -495,7 +495,7 @@ impl<'s> ClauseScope<'s> {
 
     /// The origin parameter `operand` names, bare (`o`) or, for the
     /// enclosing struct's, qualified (`Self.o`), as the pin requires there.
-    fn binder(&self, ctx: &Context, operand: &Expr) -> Result<Option<OriginKey>, TypeError> {
+    fn binder(&self, ctx: &Context, operand: &Expr) -> Result<Option<ParamKey>, TypeError> {
         let Some((position, binder)) =
             origin_binder_name(operand).and_then(|name| origin_named(ctx, self.declared, name))
         else {
@@ -590,7 +590,7 @@ impl<'s> ClauseScope<'s> {
 
 impl ScopedArgument<'_> {
     /// The origin a clause naming this argument names.
-    fn origin(&self, printer: PrinterContext<'_>) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    fn origin(&self, printer: PrinterContext<'_>) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         self.origin
             .clone()
             .ok_or_else(|| no_memory_origin(printer, self.ty))
@@ -639,7 +639,7 @@ pub(in crate::checker) struct ImplicitOrigin {
 
 impl ImplicitOrigin {
     /// The origin itself, of the signature that declares it.
-    fn origin(&self, ctx: &Context) -> OriginKey {
+    fn origin(&self, ctx: &Context) -> ParamKey {
         implicit_origin(ctx, 0, self.index, self.mutability.clone())
     }
 
@@ -744,7 +744,7 @@ impl ImplicitOrigins {
         ctx: &Context,
         receiver: bool,
         references: impl IntoIterator<Item = Option<&'r RefType>>,
-    ) -> Vec<Option<OriginKey>> {
+    ) -> Vec<Option<ParamKey>> {
         (receiver.then_some(&self.receiver).into_iter())
             .chain(&self.regular)
             .zip(references)

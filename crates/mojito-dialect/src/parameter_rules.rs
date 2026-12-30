@@ -29,13 +29,14 @@ use crate::call_contract::{CalleeSignature, value_types};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{PassingKind, VariadicKind};
 use crate::kgen::types::{GeneratorType, ParamType, ParamTypeBody, PointerType};
 use crate::kgen::utils::{function, mentions};
-use crate::lit::origin::{OriginKey, OriginPayload};
+use crate::lit::origin::LocalOriginAttr;
 use crate::lit::types::RefType;
 use crate::mojito::call::{OptionalParam, PayloadParamArg, name_of};
 use crate::mojito::slot::referent;
@@ -498,25 +499,6 @@ fn names_a_place(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// Whether `origin` is a local value's, a union naming one, or either behind a
 /// mutability cast.
-fn is_place(ctx: &Context, origin: OriginKey) -> bool {
-    match origin.get(ctx) {
-        OriginPayload::Local(_) => true,
-        OriginPayload::Union(members) | OriginPayload::Set(members) => {
-            members.iter().any(|member| is_place(ctx, *member))
-        }
-        OriginPayload::MutCast(base)
-        | OriginPayload::Field { base, .. }
-        | OriginPayload::Element { base, .. }
-        | OriginPayload::Interior { base, .. }
-        | OriginPayload::Subtree(base)
-        | OriginPayload::AnyIndex(base) => is_place(ctx, *base),
-        OriginPayload::Binder(_)
-        | OriginPayload::SelfRef
-        | OriginPayload::OriginOf(_)
-        | OriginPayload::StaticRoot
-        | OriginPayload::Untracked
-        | OriginPayload::Any
-        | OriginPayload::Unbound
-        | OriginPayload::Implicit { .. } => false,
-    }
+fn is_place(ctx: &Context, origin: ParamKey) -> bool {
+    origin.isa::<LocalOriginAttr>(ctx) || origin.origin_parts(ctx).any(|part| is_place(ctx, part))
 }

@@ -30,8 +30,9 @@ use mojito_checked::checked::{
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::origin::{OriginKey, place_owner, places};
+use mojito_dialect::lit::origin::{place_owner, places};
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
@@ -397,7 +398,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (value, reference): (&HirExpr, VarId),
-        (mutable, origin): (bool, Option<OriginKey>),
+        (mutable, origin): (bool, Option<ParamKey>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
         let Some((result, call)) = self.read_reference(value) else {
@@ -622,7 +623,7 @@ impl<'a> Emitter<'a> {
 /// The places call `node`'s reference result may point into: the call's
 /// interior reference, and the places the result's origin, `origin`,
 /// names.
-fn checked_places(ctx: &Context, node: &CheckedExpr, origin: OriginKey) -> Vec<OriginKey> {
+fn checked_places(ctx: &Context, node: &CheckedExpr, origin: ParamKey) -> Vec<ParamKey> {
     let interior = node
         .op
         .callee()

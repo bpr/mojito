@@ -28,6 +28,7 @@ use mojito_symbol::symbol::{is_nominal_instance, struct_template};
 use crate::call_contract::{reference_contracts, value_types};
 use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
     BoolDomain, LiteralKind, declared_struct, held_vector, is_bool_or_i1, is_numeric_literal,
@@ -51,8 +52,7 @@ use crate::kgen::utils::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, is_held_by_pointer, is_static_storage, loan_origin, static_at,
-    unbound_origin,
+    is_held_by_pointer, is_static_storage, loan_origin, static_at, unbound_origin,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
@@ -415,7 +415,7 @@ pub fn names_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
 /// expression no argument has decided computes.
 pub fn nests_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
     if let PayloadTyArg::Origin(origin) = argument {
-        return *origin.get(ctx) != OriginPayload::Unbound && names_unbound(ctx, *origin);
+        return !origin.isa::<UnknownAttr>(ctx) && names_unbound(ctx, *origin);
     }
     let finder = UnboundOrigins(Cell::new(false));
     // The walk replaces nothing, so only what it found matters.
@@ -809,7 +809,7 @@ pub fn pointer_or_lit_ref(ctx: &Context, ty: TypeHandle) -> Option<RefType> {
 /// origin argument, through type arguments, tuples, and referents. A value of
 /// the type keeps the storage these origins name live, as upstream's lifetime
 /// checking keeps an origin's memory live while a value whose type names it is.
-pub fn named_origins(ctx: &Context, ty: TypeHandle) -> Vec<OriginKey> {
+pub fn named_origins(ctx: &Context, ty: TypeHandle) -> Vec<ParamKey> {
     let mut origins = Vec::new();
     collect_named_origins(ctx, ty, &mut origins);
     origins
@@ -902,7 +902,7 @@ pub fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// [`named_origins`], into `out`.
-fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>) {
+fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<ParamKey>) {
     if let Some(reference) = pointer_or_lit_ref(ctx, ty) {
         out.extend(loan_origin(ctx, reference.origin.uncast(ctx)));
         collect_named_origins(ctx, reference.referent, out);
@@ -938,27 +938,9 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
 }
 
 /// Whether `origin` is, or is built over, the unbound placeholder.
-fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
-    match origin.get(ctx) {
-        OriginPayload::Unbound => true,
-        OriginPayload::Union(members) | OriginPayload::Set(members) => {
-            members.iter().any(|member| names_unbound(ctx, *member))
-        }
-        OriginPayload::MutCast(base)
-        | OriginPayload::Field { base, .. }
-        | OriginPayload::Element { base, .. }
-        | OriginPayload::Interior { base, .. }
-        | OriginPayload::Subtree(base)
-        | OriginPayload::AnyIndex(base) => names_unbound(ctx, *base),
-        OriginPayload::Binder(_)
-        | OriginPayload::SelfRef
-        | OriginPayload::Local(_)
-        | OriginPayload::OriginOf(_)
-        | OriginPayload::StaticRoot
-        | OriginPayload::Untracked
-        | OriginPayload::Any
-        | OriginPayload::Implicit { .. } => false,
-    }
+fn names_unbound(ctx: &Context, origin: ParamKey) -> bool {
+    origin.isa::<UnknownAttr>(ctx)
+        || (origin.origin_parts(ctx)).any(|part| names_unbound(ctx, part))
 }
 
 /// The search [`nests_unbound_origin`] is, which notes what it finds.
@@ -1546,7 +1528,7 @@ mod tests {
     use crate::kgen::param::struct_value::apply;
     use crate::kgen::param::type_value::type_expr;
     use crate::kgen::param::value::PayloadValue;
-    use crate::lit::origin::{OriginKey, static_at};
+    use crate::lit::origin::static_at;
     use crate::named_types;
     use crate::samples::{self, applied, binder, held, origin_argument, own_origin, read};
 
@@ -1555,7 +1537,7 @@ mod tests {
         nests_unbound_origin(ctx, &argument(ctx))
     }
 
-    fn span(ctx: &Context, mutability: PayloadTyArg, origin: OriginKey) -> TypeHandle {
+    fn span(ctx: &Context, mutability: PayloadTyArg, origin: ParamKey) -> TypeHandle {
         let element = PayloadTyArg::Ty(named_types::int(ctx));
         applied(
             ctx,
@@ -1565,7 +1547,7 @@ mod tests {
     }
 
     /// `Span[mut=False, Int, origin]`.
-    fn immutable(ctx: &Context, origin: OriginKey) -> TypeHandle {
+    fn immutable(ctx: &Context, origin: ParamKey) -> TypeHandle {
         let mutability = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(false)));
         span(ctx, mutability, origin)
     }
@@ -1574,16 +1556,16 @@ mod tests {
         PayloadTyArg::Ty(applied(ctx, "List", vec![PayloadTyArg::Ty(element)]))
     }
 
-    fn unbound(ctx: &Context) -> OriginKey {
+    fn unbound(ctx: &Context) -> ParamKey {
         samples::unbound(ctx)
     }
 
-    fn immortal(ctx: &Context) -> OriginKey {
+    fn immortal(ctx: &Context) -> ParamKey {
         static_at(ctx, false)
     }
 
     /// `function[Span[Int, origin]]()`, an `Int`.
-    fn call(ctx: &Context, function: &str, origin: OriginKey) -> ParamKey {
+    fn call(ctx: &Context, function: &str, origin: ParamKey) -> ParamKey {
         let shape = type_expr(ctx, immutable(ctx, origin));
         apply(ctx, function, vec![shape], named_types::int(ctx))
     }

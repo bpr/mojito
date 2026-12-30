@@ -1,36 +1,35 @@
 # An origin of each form, projections, casts, and unions among them.
 
-Local(1) : lit.origin <Known(true)>
-Local(2) : lit.origin <Known(true)>
-Field<Local(1) : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>
-Field<Field<Local(1) : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>, "b"> : lit.origin <Known(true)>
-Element<Local(1) : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
-Element<Field<Local(1) : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
-AnyIndex(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(true)>
-Interior<Local(1) : lit.origin <Known(true)>, Known("element")> : lit.origin <Known(true)>
-Subtree(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(true)>
-Subtree(Field<Local(1) : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>) : lit.origin <Known(true)>
-Binder(<"f", 2, "o">) : lit.origin <Known(true)>
-OriginOf(<"f", 2, "o">) : lit.origin <Known(true)>
-SelfRef : lit.origin <Known(true)>
-Element<Binder(<"f", 2, "o">) : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
-Subtree(Binder(<"f", 2, "o">) : lit.origin <Known(true)>) : lit.origin <Known(true)>
-Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>
-Untracked : lit.origin <Known(false)>
-Untracked : lit.origin <Known(true)>
-Any : lit.origin <Known(false)>
-Any : lit.origin <Known(true)>
-Unbound : lit.origin <Known(true)>
-MutCast(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(false)>
-MutCast(Field<Local(1) : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>) : lit.origin <Known(false)>
-MutCast(Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>) : lit.origin <Known(true)>
-MutCast(Binder(<"f", 2, "o">) : lit.origin <Known(false)>) : lit.origin <Known(true)>
-MutCast(OriginOf(<"f", 2, "o">) : lit.origin <Known(false)>) : lit.origin <Known(true)>
-MutCast(Binder(<"f", 2, "o">) : lit.origin <Known(true)>) : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>
-Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>] : lit.origin <Known(true)>
-Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>, Local(3) : lit.origin <Known(true)>] : lit.origin <Known(true)>
-Union[MutCast(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(false)>, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin <Known(false)>
-Union[Binder(<"f", 2, "o">) : lit.origin <Known(true)>, Local(1) : lit.origin <Known(true)>] : lit.origin <Known(true)>
-Union[Local(1) : lit.origin <Known(true)>, OriginOf(<"f", 2, "o">) : lit.origin <Known(true)>] : lit.origin <Known(true)>
-MutCast(Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>] : lit.origin <Known(true)>) : lit.origin <Known(false)>
-Union[] : lit.origin <Known(true)>
+mojito.local_origin <1> : lit.origin <Known(true)>
+mojito.local_origin <2> : lit.origin <Known(true)>
+lit.origin_field <mojito.local_origin <1> : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>
+lit.origin_field <lit.origin_field <mojito.local_origin <1> : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>, "b"> : lit.origin <Known(true)>
+lit.origin_element <mojito.local_origin <1> : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
+lit.origin_element <lit.origin_field <mojito.local_origin <1> : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
+mojito.any_index_origin <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(true)>
+lit.interior_origin <mojito.local_origin <1> : lit.origin <Known(true)>, Known("element")> : lit.origin <Known(true)>
+lit.origin_subtree <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(true)>
+lit.origin_subtree <lit.origin_field <mojito.local_origin <1> : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>> : lit.origin <Known(true)>
+kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(true)>
+mojito.origin_of <"f", 2, "o"> : lit.origin <Known(true)>
+mojito.self_origin  : lit.origin <Known(true)>
+lit.origin_element <kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(true)>, Known(0)> : lit.origin <Known(true)>
+lit.origin_subtree <kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(true)>> : lit.origin <Known(true)>
+lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>
+lit.origin_union [] : lit.origin <Known(false)>
+lit.origin_union [] : lit.origin <Known(true)>
+lit.any_origin  : lit.origin <Known(false)>
+lit.any_origin  : lit.origin <Known(true)>
+kgen.unknown  : lit.origin <Known(true)>
+lit.origin_mutcast <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(false)>
+lit.origin_mutcast <lit.origin_field <mojito.local_origin <1> : lit.origin <Known(true)>, "a"> : lit.origin <Known(true)>> : lit.origin <Known(false)>
+lit.origin_mutcast <lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>> : lit.origin <Known(true)>
+lit.origin_mutcast <kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(false)>> : lit.origin <Known(true)>
+lit.origin_mutcast <mojito.origin_of <"f", 2, "o"> : lit.origin <Known(false)>> : lit.origin <Known(true)>
+lit.origin_mutcast <kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(true)>> : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>
+lit.origin_union [mojito.local_origin <1> : lit.origin <Known(true)>, mojito.local_origin <2> : lit.origin <Known(true)>] : lit.origin <Known(true)>
+lit.origin_union [mojito.local_origin <1> : lit.origin <Known(true)>, mojito.local_origin <2> : lit.origin <Known(true)>, mojito.local_origin <3> : lit.origin <Known(true)>] : lit.origin <Known(true)>
+lit.origin_union [lit.origin_mutcast <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(false)>, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin <Known(false)>
+lit.origin_union [kgen.param_decl_ref <"f", 2, "o"> : lit.origin <Known(true)>, mojito.local_origin <1> : lit.origin <Known(true)>] : lit.origin <Known(true)>
+lit.origin_union [mojito.local_origin <1> : lit.origin <Known(true)>, mojito.origin_of <"f", 2, "o"> : lit.origin <Known(true)>] : lit.origin <Known(true)>
+lit.origin_union [lit.origin_mutcast <mojito.local_origin <1> : lit.origin <Known(true)>> : lit.origin <Known(false)>, lit.origin_mutcast <mojito.local_origin <2> : lit.origin <Known(true)>> : lit.origin <Known(false)>] : lit.origin <Known(false)>

@@ -17,7 +17,7 @@ def borrow[
 # CHECK: [[VALUE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"value"
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
 # CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"result", true>]
-# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"borrow" [Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>, Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>]>)
+# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"borrow" [Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>, Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>]>)
 # CHECK-NEXT: lit.ref_store ([[INSTANCE]], [[FUNCTION]])
 # CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[FUNCTION]])
 # CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[VALUE]])
@@ -63,7 +63,7 @@ def choose[
 # CHECK-NOT: kgen.call (
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[VALUE]])
 # CHECK-NOT: kgen.call (
-# CHECK: kgen.call ([[REFERENCE]]) [] [callee: kgen.func_symbol <"choose$ov$Int", [Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>, Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>]{{.*}}mojito.call <Absent, Absent, [<Some("origin"), false, Absent>]>
+# CHECK: kgen.call ([[REFERENCE]]) [] [callee: kgen.func_symbol <"choose$ov$Int", [Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>, Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>]{{.*}}mojito.call <Absent, Absent, [<Some("origin"), false, Absent>]>
 def selected_overload():
     var value = 40
     ref selected = choose[origin_of(value)](value)
@@ -74,7 +74,7 @@ def selected_overload():
 # the constant.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contextual_overload"
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
-# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<Local({{.*}} -> (kgen.func <builtin.function <(lit.ref <lit.struct <"SIMD" {{.*}}Dtype(int){{.*}}, <[Ref], <false, true>
+# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<mojito.local_origin <{{.*}} -> (kgen.func <builtin.function <(lit.ref <lit.struct <"SIMD" {{.*}}Dtype(int){{.*}}, <[Ref], <false, true>
 # CHECK-NEXT: lit.ref_store ([[INSTANCE]], [[FUNCTION]])
 # CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[FUNCTION]])
 # CHECK: kgen.call_indirect ([[CALLEE]], {{[a-z0-9_]+}})
@@ -96,7 +96,7 @@ def contextual_overload():
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
 # CHECK-NOT: mojito.var <"lend"
 # CHECK-NOT: FuncSymbol<
-# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend", [Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>, Origin<Local({{[0-9]+}}) : lit.origin <Known(true)>>]{{.*}} -> (kgen.func <builtin.function <(lit.ref <{{.*}}, Local({{[0-9]+}}) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <{{.*}}, Local({{[0-9]+}}) : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>, <{{[0-9]+}}, Thin>>
+# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend", [Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>, Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>]{{.*}} -> (kgen.func <builtin.function <(lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>, <{{[0-9]+}}, Thin>>
 # CHECK-NEXT: lit.ref_store ([[CLOSURE]], [[FUNCTION]])
 # CHECK-NOT: FuncSymbol<
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_function_value$lend"
@@ -196,7 +196,7 @@ def forwarded_through_a_parameter[
 # A function parameter is read as a constant of its parameter, from no slot,
 # and is no argument of the function.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "called_parameter"
-# CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, Untracked : lit.origin <Known(true)>, Known(0)>)
+# CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)
 # CHECK-NOT: lit.var_decl
 # CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"called_parameter", 0, "callback">
 # CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = lit.ref_load ([[VALUE]])

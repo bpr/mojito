@@ -22,7 +22,6 @@
 
 mod entry_table;
 
-use crate::lit::origin::OriginKey;
 use std::any::{Any, TypeId};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -727,16 +726,6 @@ impl<T: AttributeEntry> Bytecode for Uniqued<T> {
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let child = reader.child()?;
         reader.table.attribute_at(reader.ctx, child)
-    }
-}
-
-impl Bytecode for OriginKey {
-    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
-        self.entry().write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
-        Uniqued::read(reader).map(Self::of_entry)
     }
 }
 

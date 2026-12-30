@@ -36,7 +36,6 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::kgen::utils;
 use mojito_dialect::library_names::SCALAR_RANGE_FAMILY;
 use mojito_dialect::lit::application::{application, pointer_over, scalar, vector};
-use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{
     MetaType, OriginSetType, RefPackType, RefType, StructType, TraitType,
@@ -280,7 +279,7 @@ impl AstType {
 
     /// The references at `origin` to values of the types `elements`.
     #[must_use]
-    pub fn reference_pack(ctx: &Context, elements: Vec<Self>, origin: OriginKey) -> Self {
+    pub fn reference_pack(ctx: &Context, elements: Vec<Self>, origin: ParamKey) -> Self {
         let elements = elements.into_iter().map(|element| element.0).collect();
         Self(RefPackType::get(ctx, elements, origin).into())
     }
@@ -867,7 +866,7 @@ impl AstType {
 
     /// The loan-tracked origins the type names.
     #[must_use]
-    pub fn named_origins(self, ctx: &Context) -> Vec<OriginKey> {
+    pub fn named_origins(self, ctx: &Context) -> Vec<ParamKey> {
         type_facts::named_origins(ctx, self.0)
     }
 

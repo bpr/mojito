@@ -20,12 +20,16 @@ use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
 };
 use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
     DeclExtra, OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogMetadata,
 };
 use crate::kgen::types as kgen;
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
+use crate::lit::origin::{
+    AnyOriginAttr, ImplicitOriginRefAttr, LocalOriginAttr, OriginOfAttr, OriginSetAttr,
+    PayloadIndex, PayloadTag, SelfOriginAttr, root_and_path,
+};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::{origin::PayloadSeg, types as lit};
 use crate::mojito::{
@@ -66,7 +70,7 @@ pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
 }
 
 /// Whether two origins are one, whatever spells the parameters they read.
-pub fn same_origin(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
+pub fn same_origin(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
     left == right || same_term(ctx, &origin_term(ctx, left), &origin_term(ctx, right))
 }
 
@@ -148,7 +152,6 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 pub const fn node_rank(node: &PayloadNode) -> u8 {
     match node {
         PayloadNode::Constant(_) => 0,
-        PayloadNode::Origin(_) => 20,
     }
 }
 
@@ -156,13 +159,15 @@ pub const fn node_rank(node: &PayloadNode) -> u8 {
 pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
     match node {
         PayloadNode::Constant(value) => vec![value_term(ctx, value)],
-        PayloadNode::Origin(origin) => vec![origin_term(ctx, *origin)],
     }
 }
 
 /// The place in the canonical order of every operation that is folded from its
 /// operands, whichever class it is of.
 pub const OPERATION_RANK: u8 = 3;
+
+/// The place of every origin attribute in the canonical order.
+pub const ORIGIN_RANK: u8 = 20;
 
 /// What tells one operation from another: its place among them, then its
 /// operands.
@@ -669,55 +674,47 @@ fn space_term(space: &PayloadAddressSpace) -> Term {
 
 /// An origin, its projections read as one path from their root. A root's and a
 /// cast's type is part of it, which decide the type of every origin over them.
-fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
-    let mut path = Vec::new();
-    let mut root = origin;
-    loop {
-        let (base, segment) = match root.get(ctx) {
-            OriginPayload::Field { base, name } => {
-                if matches!(base.get(ctx), OriginPayload::StaticRoot) {
-                    break;
-                }
-                (*base, PayloadSeg::Field(name.clone()))
-            }
-            OriginPayload::Element { base, index } => (*base, PayloadSeg::Element(index.clone())),
-            OriginPayload::Interior { base, tag } => (*base, PayloadSeg::Interior(tag.clone())),
-            OriginPayload::Subtree(base) => (*base, PayloadSeg::Subtree),
-            OriginPayload::AnyIndex(base) => (*base, PayloadSeg::AnyIndex),
-            _ => break,
-        };
-        path.push(segment);
-        root = base;
+pub fn origin_term(ctx: &Context, origin: ParamKey) -> Term {
+    let (root, path) = root_and_path(ctx, origin);
+    if let Some(LocalOriginAttr { owner, ty: held }) = root.dyn_cast(ctx) {
+        return form(2, [number(*owner), ty(*held), path_term(&path)]);
     }
-    path.reverse();
-    let root = match root.get(ctx) {
-        OriginPayload::Local(owner) => {
-            return form(2, [number(*owner), ty(root.ty(ctx)), path_term(&path)]);
-        }
-        OriginPayload::Binder(named) => form(0, [binder(named), ty(root.ty(ctx))]),
-        OriginPayload::SelfRef => form(1, [ty(root.ty(ctx))]),
-        OriginPayload::OriginOf(named) => form(3, [binder(named), ty(root.ty(ctx))]),
-        OriginPayload::Union(members) => {
-            form(6, [list(members, |member| origin_term(ctx, *member))])
-        }
-        OriginPayload::Set(members) => {
-            form(12, [list(members, |member| origin_term(ctx, *member))])
-        }
-        OriginPayload::Untracked => form(7, [ty(root.ty(ctx))]),
-        OriginPayload::Any => form(8, [ty(root.ty(ctx))]),
-        OriginPayload::MutCast(operand) => form(9, [origin_term(ctx, *operand), ty(root.ty(ctx))]),
-        OriginPayload::Unbound => form(10, [ty(root.ty(ctx))]),
-        OriginPayload::Implicit { depth, index } => {
-            form(11, [number(*depth), number(*index), ty(root.ty(ctx))])
-        }
-        // `StaticConstantOrigin`, a field of the static root; the root
-        // itself is no origin.
-        _ => form(4, []),
-    };
+    let root = root_term(ctx, root);
     if path.is_empty() {
         root
     } else {
         form(5, [root, path_term(&path)])
+    }
+}
+
+/// An origin no projection is, the static origin among them.
+fn root_term(ctx: &Context, root: ParamKey) -> Term {
+    let held = ty(root.ty(ctx));
+    let members = |members: &[ParamKey]| list(members, |member| origin_term(ctx, *member));
+    if let Some(named) = root.decl_ref(ctx) {
+        form(0, [binder(named), held])
+    } else if root.isa::<SelfOriginAttr>(ctx) {
+        form(1, [held])
+    } else if let Some(named) = root.dyn_cast::<OriginOfAttr>(ctx) {
+        form(3, [binder(&named.binder), held])
+    } else if let Some(union) = root.union_members(ctx) {
+        form(6, [members(union)])
+    } else if let Some(set) = root.dyn_cast::<OriginSetAttr>(ctx) {
+        form(12, [members(&set.operands)])
+    } else if root.is_empty_union(ctx) {
+        form(7, [held])
+    } else if root.isa::<AnyOriginAttr>(ctx) {
+        form(8, [held])
+    } else if let Some(operand) = root.cast_operand(ctx) {
+        form(9, [origin_term(ctx, operand), held])
+    } else if root.isa::<UnknownAttr>(ctx) {
+        form(10, [held])
+    } else if let Some(implicit) = root.dyn_cast::<ImplicitOriginRefAttr>(ctx) {
+        form(11, [number(implicit.depth), number(implicit.index), held])
+    } else {
+        // `StaticConstantOrigin`, a field of the static root; the root itself
+        // is no origin.
+        form(4, [])
     }
 }
 

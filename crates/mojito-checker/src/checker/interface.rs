@@ -2393,7 +2393,7 @@ mod tests {
         // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
         let int = AstType::int(&ctx);
         let float64 = AstType::scalar(&ctx, Dtype::Float64);
-        let over = |referent: AstType, origin: OriginKey, mutable: bool| RefType {
+        let over = |referent: AstType, origin: ParamKey, mutable: bool| RefType {
             referent: referent.0,
             origin: mut_cast(&ctx, origin, OriginMutSlot::Known(mutable)),
             address_space: PayloadAddressSpace::GENERIC,

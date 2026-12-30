@@ -21,9 +21,8 @@ use mojito_checked::checked::{
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
-use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, place_owner, place_parts, step,
-};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, place_owner, place_parts, step};
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
 use mojito_dialect::pop::memory::pointer_struct;
@@ -646,7 +645,7 @@ impl Emitter<'_> {
     /// The places the reference value of `expression` may point into: its
     /// interior references, and those the origin of the reference it reads
     /// names.
-    pub fn reference_places(&self, ctx: &Context, expression: &HirExpr) -> Vec<OriginKey> {
+    pub fn reference_places(&self, ctx: &Context, expression: &HirExpr) -> Vec<ParamKey> {
         let interior = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
@@ -735,7 +734,7 @@ impl Emitter<'_> {
     /// The origins a view receiver `source` read through a subscript lies
     /// at: those of the reference the subscript returns, below which its
     /// fields lie; none for a receiver no name's subscript reaches.
-    fn subscripted_origins(&self, ctx: &Context, source: &HirExpr) -> Vec<OriginKey> {
+    fn subscripted_origins(&self, ctx: &Context, source: &HirExpr) -> Vec<ParamKey> {
         if self.subscript_root(source).is_none() {
             return Vec::new();
         }
@@ -761,7 +760,7 @@ impl Emitter<'_> {
     /// The places borrowed place `expression` lies in when a subscript or a
     /// call's reference result reaches it: each place that reference may
     /// point into, then the fields projected below it.
-    fn projected_origins(&self, ctx: &Context, expression: &HirExpr) -> Vec<OriginKey> {
+    fn projected_origins(&self, ctx: &Context, expression: &HirExpr) -> Vec<ParamKey> {
         let mut fields = Vec::new();
         let mut current = expression;
         while !self.crosses_reference(current) {
@@ -1140,7 +1139,7 @@ pub fn positional_then_keyword<'e>(
 
 /// The origin a `Pointer` of type `ty` holds and whether it lends it mutably;
 /// `None` for any other type, and at a binder's mutability.
-fn pointer_loan_parts(ctx: &Context, ty: TypeHandle) -> Option<(OriginKey, bool)> {
+fn pointer_loan_parts(ctx: &Context, ty: TypeHandle) -> Option<(ParamKey, bool)> {
     let reference = pointer_struct(ctx, ty)?.reference(ctx)?;
     let mutable = reference.origin.mutability(ctx)?.known()?;
     Some((reference.origin.uncast(ctx), mutable))

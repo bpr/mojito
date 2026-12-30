@@ -55,7 +55,6 @@ use crate::kgen::pog::{
 use crate::kgen::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
 use crate::kgen::utils::space_expr;
 use crate::lit::application::application;
-use crate::lit::origin::OriginKey;
 use crate::lit::types::{RefPackType, RefType, StructType};
 use crate::mojito::call::{OptionalParam, PayloadParamArg};
 use crate::mojito::param::HoleAttr;
@@ -985,7 +984,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         // as its origin is none, since both erase from the layout.
         if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
             walk.ty(reference.referent)?;
-            walk.origin(reference.origin.uncast(ctx))?;
+            walk.param(reference.origin.uncast(ctx))?;
             if let Some(space) = space_expr(&reference.address_space) {
                 walk.param(space)?;
             }
@@ -995,7 +994,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             for element in &pack.elements {
                 walk.ty(*element)?;
             }
-            walk.origin(pack.origin.uncast(ctx))?;
+            walk.param(pack.origin.uncast(ctx))?;
             return Ok(Some(ty));
         }
         if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
@@ -1037,6 +1036,11 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
+        // An origin is no read, and a root's type holds a mutability alone, no
+        // read as a reference's is none.
+        if key.is_origin(ctx) {
+            return Ok(key.is_origin_root(ctx).then_some(key));
+        }
         let first = self.census.params.borrow_mut().insert((key, self.reading));
         if !first {
             return Ok(Some(key));
@@ -1045,9 +1049,6 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         match key.node(ctx) {
             None if let Some(binder) = key.decl_ref(ctx) => self.note(&binder.owner, binder.slot),
             None if key.isa::<HoleAttr>(ctx) => self.census.found.borrow_mut().reads_all = true,
-            Some(PayloadNode::Origin(origin)) => {
-                walk.origin(*origin)?;
-            }
             Some(PayloadNode::Constant(value)) => {
                 walk.value(value)?;
             }
@@ -1075,16 +1076,6 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             walk.param(operand)?;
         }
         Ok(Some(key))
-    }
-
-    /// A root's type holds a mutability alone, no read as a reference's is
-    /// none.
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(origin.get(walk.context()).is_root().then_some(origin))
     }
 
     fn try_replace_value(

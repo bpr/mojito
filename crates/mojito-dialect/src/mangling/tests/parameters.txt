@@ -28,6 +28,10 @@ W$mono$TAssoc$Int$Element$VBuf$5bn$20$2b$201$5d
 # ImmStaticOrigin
 W$mono$VImmStaticOrigin
 W$mono$TAssoc$Int$Element$VImmStaticOrigin
+# ImmStaticOrigin
+W$mono$VOrigin$28$29
+W$mono$TAssoc$Int$Element$VOrigin$28$29
+W$mono$V$28Origin$28$29$29
 # type_sequence[Int, Bool][n]
 W$mono$Vtype$5fsequence$5bInt$2c$20Bool$5d$5bn$5d
 W$mono$TAssoc$Int$Element$Vtype$5fsequence$5bInt$2c$20Bool$5d$5bn$5d

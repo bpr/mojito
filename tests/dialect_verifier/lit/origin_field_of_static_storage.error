@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+static storage has the field `other`, where its one field is `__constants__`

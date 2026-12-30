@@ -25,7 +25,7 @@ use mojito_dialect::kgen::parameter_replacer::{
 };
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintKey, ConstraintOwner};
 use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
-use mojito_dialect::lit::origin::{OriginKey, renamed_binder};
+use mojito_dialect::lit::origin::{named_parameter, naming};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 
 /// The move of a storage's enclosing binders over the dialects' types: the
@@ -110,9 +110,21 @@ impl ParameterReplacer for StorageReplacement {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        let Some(binder) = key.decl_ref(ctx) else {
+        let Some(binder) = named_parameter(ctx, key) else {
             return Ok(None);
         };
+        if key.is_origin(ctx) {
+            return Self::bound(walk, binder, &self.owned)
+                .map(|own| {
+                    Ok(naming(
+                        ctx,
+                        key,
+                        own.binder.clone(),
+                        walk.declared(key.ty(ctx))?,
+                    ))
+                })
+                .transpose();
+        }
         if let Some(value) = Self::bound(walk, binder, &self.values) {
             return Ok(Some(*value));
         }
@@ -132,18 +144,6 @@ impl ParameterReplacer for StorageReplacement {
             }
             _ => None,
         })
-    }
-
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        renamed_binder(walk.context(), origin, |binder| {
-            Self::bound(walk, binder, &self.owned).map(|own| own.binder.clone())
-        })
-        .map(|renamed| walk.root_type(renamed))
-        .transpose()
     }
 
     fn try_replace_binder(

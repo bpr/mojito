@@ -25,6 +25,7 @@ Buf[n + 1]
   closed: Buf[2] : Type
   open: Buf[j + 1] : Type
 ImmStaticOrigin
+ImmStaticOrigin
 type_sequence[Int, Bool][n]
   closed: Bool : Type
   open: type_sequence[Int, Bool][j] : Type

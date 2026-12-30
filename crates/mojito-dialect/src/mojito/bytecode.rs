@@ -4,6 +4,7 @@
 
 use pliron::uniqued_any::Uniqued;
 
+use super::origin::{AnyIndexOriginAttr, LocalOriginAttr, OriginOfAttr, SelfOriginAttr};
 use super::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
     PayloadHole, TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
@@ -35,6 +36,10 @@ expressions! {
     0x84 ParamListIndexOfAttr { param_list, element },
     0x85 TypeIsTrivialAttr { lifecycle, type_value },
     0x86 UnqualifiedTypeNameAttr { type_value },
+    0x87 LocalOriginAttr { owner, ty },
+    0x88 SelfOriginAttr { ty },
+    0x89 OriginOfAttr { binder, ty },
+    0x8a AnyIndexOriginAttr { base, ty },
 }
 
 bytecode! {

@@ -20,6 +20,7 @@ pub(crate) mod bytecode;
 pub(crate) mod canonicalizers;
 pub mod ops;
 pub mod origin;
+pub(crate) mod origin_attrs;
 pub mod ownership;
 pub mod pack;
 pub mod pointer;

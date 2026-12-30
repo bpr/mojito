@@ -14,7 +14,7 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, binder_origin, mut_cast};
+use mojito_dialect::lit::origin::{binder_origin, mut_cast};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
@@ -57,7 +57,7 @@ pub fn generators(ctx: &mut Context) -> Vec<Sample> {
 }
 
 /// An origin of each form, projections, casts, and unions among them.
-pub fn origins(ctx: &mut Context) -> Vec<OriginKey> {
+pub fn origins(ctx: &mut Context) -> Vec<ParamKey> {
     let rows = parsed(ctx, include_str!("samples/origins.txt"));
     rows.into_iter().map(|(origin, _)| origin).collect()
 }
@@ -116,12 +116,12 @@ pub fn over(ctx: &Context, name: &str, arguments: &[AstType]) -> AstType {
 }
 
 /// The argument `origin` of an immutable `Origin` parameter.
-pub fn origin_argument(ctx: &Context, origin: OriginKey) -> PayloadTyArg {
+pub fn origin_argument(ctx: &Context, origin: ParamKey) -> PayloadTyArg {
     PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false))
 }
 
 /// The reference to an `Int` over `origin`, as mutable as `mutability`.
-pub fn referent(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> RefType {
+pub fn referent(ctx: &Context, origin: ParamKey, mutability: OriginMutSlot) -> RefType {
     RefType {
         referent: AstType::int(ctx).0,
         origin: mut_cast(ctx, origin, mutability),
@@ -237,7 +237,7 @@ where
 }
 
 /// The origin parameter `binder` as an origin, whose `mut` nothing solves.
-pub fn origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
+pub fn origin(ctx: &Context, binder: &ParamRef) -> ParamKey {
     let ty = OriginType::get(ctx, OriginMutSlot::unsolved(ctx)).into();
     binder_origin(ctx, binder, ty)
 }

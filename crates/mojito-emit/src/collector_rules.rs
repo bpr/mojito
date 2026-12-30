@@ -35,7 +35,7 @@ use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{self as kgen, ParamType, ParamTypeBody};
-use mojito_dialect::lit::origin::{OriginKey, mut_cast};
+use mojito_dialect::lit::origin::mut_cast;
 use mojito_dialect::lit::types::{OriginMutSlot, RefPackType, StructType};
 use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use mojito_dialect::place::Place;
@@ -361,7 +361,7 @@ pub fn kept_order(
 fn reference_pack_at(
     ctx: &Context,
     elements: Vec<TypeHandle>,
-    origin: OriginKey,
+    origin: ParamKey,
     mutable: bool,
 ) -> TypeHandle {
     RefPackType::get(

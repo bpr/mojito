@@ -12,9 +12,10 @@ use super::exclusivity::{ArgumentAccess, ArgumentSlot};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{AccessEntry, AccessKind, AccessesClause, Decorator, UncheckedAccess};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadIndex, PayloadSeg, cast_to, is_specialized_within, may_overlap,
+    AnyOriginAttr, OwnerId, PayloadIndex, PayloadSeg, cast_to, is_specialized_within, may_overlap,
     mut_cast, owner_origin, root_and_path, static_mutability, step, stepped, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess, OriginAccessSet};
@@ -34,7 +35,7 @@ pub(in crate::checker) struct AccessSignature<'a> {
     pub(in crate::checker) result: AstType,
     /// The origin each argument is stored at, `self`'s first
     /// ([`ImplicitOrigins::storage`]).
-    pub(in crate::checker) storage: Vec<Option<OriginKey>>,
+    pub(in crate::checker) storage: Vec<Option<ParamKey>>,
 }
 
 impl Checker<'_> {
@@ -259,15 +260,15 @@ impl Checker<'_> {
 
     /// Whether an argument of `signature` is stored at or carries the origin
     /// `named`, a result returned in memory being an argument as well.
-    fn reaches_origin(&self, signature: &AccessSignature<'_>, named: OriginKey) -> bool {
+    fn reaches_origin(&self, signature: &AccessSignature<'_>, named: ParamKey) -> bool {
         !signature.stored_at(self.ctx, named).is_empty()
             || (signature.arguments()).any(|argument| self.names_origin(argument.ty, named))
             || (self.names_origin(signature.result, named) && self.memory_only(signature.result))
     }
 
     /// Whether `ty` names `origin` or a projection of it.
-    fn names_origin(&self, ty: AstType, origin: OriginKey) -> bool {
-        let is_named = |named: OriginKey| {
+    fn names_origin(&self, ty: AstType, origin: ParamKey) -> bool {
+        let is_named = |named: ParamKey| {
             let (root, _) = root_and_path(self.ctx, named.uncast(self.ctx));
             same_origin(self.ctx, root, origin)
         };
@@ -299,10 +300,7 @@ impl Checker<'_> {
         accesses: &[ArgumentAccess],
     ) -> SpecializedAccessSet {
         SpecializedAccessSet {
-            storage: matches!(
-                set.root.get(self.ctx),
-                OriginPayload::Implicit { depth: 0, .. }
-            ),
+            storage: set.root.implicit_index(self.ctx).is_some(),
             root: self
                 .access_places(set.root, None, (references, accesses))
                 .into_iter()
@@ -331,15 +329,15 @@ impl Checker<'_> {
     /// storage of the argument whose own it is.
     fn access_places(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         mutable: Option<bool>,
         (references, accesses): (&CallReferences, &[ArgumentAccess]),
-    ) -> Vec<(OriginKey, bool)> {
+    ) -> Vec<(ParamKey, bool)> {
         let (root, path) = root_and_path(self.ctx, origin.uncast(self.ctx));
-        let OriginPayload::Implicit { depth: 0, index } = root.get(self.ctx) else {
+        let Some(index) = root.implicit_index(self.ctx) else {
             return self.origin_places(origin, mutable);
         };
-        let slot = (references.owner(*index)).map(|argument| match argument {
+        let slot = (references.owner(index)).map(|argument| match argument {
             CalleeArgument::Receiver => ArgumentSlot::Receiver,
             CalleeArgument::Regular(at) => ArgumentSlot::Parameter(at),
         });
@@ -360,7 +358,7 @@ impl Checker<'_> {
 pub(in crate::checker) fn bind_access_contract(
     ctx: &Context,
     contract: &AccessContract,
-    bound: &dyn Fn(ParamRef) -> Option<OriginKey>,
+    bound: &dyn Fn(ParamRef) -> Option<ParamKey>,
 ) -> AccessContract {
     let sets = (contract.sets.iter())
         .map(|set| OriginAccessSet {
@@ -384,8 +382,8 @@ pub(super) struct SpecializedAccessSet {
     /// The set refines an argument's own storage, not an origin the
     /// argument types name.
     pub(super) storage: bool,
-    pub(super) root: Vec<OriginKey>,
-    pub(super) accesses: Vec<(OriginKey, bool)>,
+    pub(super) root: Vec<ParamKey>,
+    pub(super) accesses: Vec<(ParamKey, bool)>,
 }
 
 /// Replace the default `accesses` below each set's root with the set's own.
@@ -406,7 +404,7 @@ pub(super) fn refine_accesses(
     let attributed: Vec<Option<usize>> = sets
         .iter()
         .map(|set| {
-            let reaches = |places: &[OriginKey]| {
+            let reaches = |places: &[ParamKey]| {
                 places.iter().any(|place| {
                     set.root
                         .iter()
@@ -457,7 +455,7 @@ struct AccessArgument {
     ty: AstType,
     /// The origin of its storage; `None` for one a collector gathers, the
     /// named result, and one held in a register.
-    storage: Option<OriginKey>,
+    storage: Option<ParamKey>,
     collected: bool,
 }
 
@@ -523,7 +521,7 @@ impl AccessSignature<'_> {
     }
 
     /// The arguments stored at `root`.
-    fn stored_at(&self, ctx: &Context, root: OriginKey) -> Vec<AccessArgument> {
+    fn stored_at(&self, ctx: &Context, root: ParamKey) -> Vec<AccessArgument> {
         self.arguments()
             .filter(|argument| {
                 (argument.storage).is_some_and(|storage| same_origin(ctx, storage, root))
@@ -534,15 +532,15 @@ impl AccessSignature<'_> {
     /// How mutable a `mut` access of `root` is: an argument's own storage is
     /// written, and an origin parameter is what its `mut=` binder decides at
     /// each call.
-    fn binder_mutability(&self, ctx: &Context, root: OriginKey) -> OriginMutSlot {
-        let decided = match root.get(ctx) {
-            OriginPayload::Implicit { depth: 0, .. } => Some(OriginMutSlot::Known(true)),
-            OriginPayload::Binder(id) => {
-                let declared = self.declared.generator(ctx);
-                (DeclaredParams::new(ctx, &declared).declaring(&id.param_id()))
-                    .and_then(|param| param.declared_mutability(ctx))
-            }
-            _ => static_mutability(ctx, root).map(OriginMutSlot::Known),
+    fn binder_mutability(&self, ctx: &Context, root: ParamKey) -> OriginMutSlot {
+        let decided = if root.implicit_index(ctx).is_some() {
+            Some(OriginMutSlot::Known(true))
+        } else if let Some(id) = root.decl_ref(ctx) {
+            let declared = self.declared.generator(ctx);
+            (DeclaredParams::new(ctx, &declared).declaring(&id.param_id()))
+                .and_then(|param| param.declared_mutability(ctx))
+        } else {
+            static_mutability(ctx, root).map(OriginMutSlot::Known)
         };
         decided.unwrap_or_else(|| OriginMutSlot::unsolved(ctx))
     }
@@ -552,7 +550,7 @@ impl AccessSignature<'_> {
 #[derive(Default)]
 struct AccessPath {
     /// `None` for a value held in a register, and for what is no origin.
-    origin: Option<OriginKey>,
+    origin: Option<ParamKey>,
     /// The type of the value the path names, when it names one.
     ty: Option<AstType>,
     /// It starts at an argument a collector gathers, or at the collector.
@@ -560,7 +558,7 @@ struct AccessPath {
 }
 
 impl AccessPath {
-    fn origin(origin: OriginKey) -> Self {
+    fn origin(origin: ParamKey) -> Self {
         Self {
             origin: Some(origin),
             ..Self::default()
@@ -578,10 +576,10 @@ impl AccessPath {
 
 /// One specifier's origin, as its root and the path below it.
 struct SpecifiedOrigin {
-    root: OriginKey,
+    root: ParamKey,
     path: Vec<PayloadSeg>,
     /// The access it allows; `None` for `none`.
-    allowed: Option<OriginKey>,
+    allowed: Option<ParamKey>,
 }
 
 /// Add `access` to its root's set, unless a specifier of `specified`
@@ -638,8 +636,9 @@ fn access_path_root(expr: &Expr) -> Option<&str> {
 }
 
 /// Whether an access specifier may not name the origin `path` below `root`.
-fn names_opaque_origin(ctx: &Context, root: OriginKey, path: &[PayloadSeg]) -> bool {
-    matches!(root.get(ctx), OriginPayload::Any | OriginPayload::Union(_))
+fn names_opaque_origin(ctx: &Context, root: ParamKey, path: &[PayloadSeg]) -> bool {
+    root.isa::<AnyOriginAttr>(ctx)
+        || root.union_members(ctx).is_some()
         || path
             .iter()
             .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
@@ -648,7 +647,7 @@ fn names_opaque_origin(ctx: &Context, root: OriginKey, path: &[PayloadSeg]) -> b
 /// Whether `place` is `root` or a field or element projection of it,
 /// upstream's `isSpecializedOriginWithin`. A `_subtree` root is itself
 /// alone.
-fn is_within(ctx: &Context, place: OriginKey, root: OriginKey) -> bool {
+fn is_within(ctx: &Context, place: ParamKey, root: ParamKey) -> bool {
     same_origin(ctx, without_subtree(ctx, place), without_subtree(ctx, root))
         || is_specialized_within(ctx, place, root)
 }
@@ -661,16 +660,16 @@ mod tests {
     const X: OwnerId = OwnerId(1);
     const Y: OwnerId = OwnerId(2);
 
-    fn field(ctx: &Context, root: OwnerId, name: &str) -> OriginKey {
+    fn field(ctx: &Context, root: OwnerId, name: &str) -> ParamKey {
         step(ctx, whole(ctx, root), PayloadSeg::Field(name.to_string()))
     }
 
-    fn whole(ctx: &Context, root: OwnerId) -> OriginKey {
+    fn whole(ctx: &Context, root: OwnerId) -> ParamKey {
         owner_origin(ctx, root, OriginMutSlot::Known(true))
     }
 
     /// A `mut` argument stored at `place`.
-    fn stored(index: usize, place: OriginKey) -> ArgumentAccess {
+    fn stored(index: usize, place: ParamKey) -> ArgumentAccess {
         ArgumentAccess {
             slot: Some(ArgumentSlot::Parameter(index)),
             reached: vec![place],
@@ -680,7 +679,7 @@ mod tests {
     }
 
     /// An argument whose bound type carries `place`, mutably.
-    fn carrying(index: usize, place: OriginKey) -> ArgumentAccess {
+    fn carrying(index: usize, place: ParamKey) -> ArgumentAccess {
         ArgumentAccess {
             slot: Some(ArgumentSlot::Parameter(index)),
             reached: vec![place],
@@ -689,7 +688,7 @@ mod tests {
         }
     }
 
-    fn paths(accesses: &[ArgumentAccess]) -> Vec<(usize, OriginKey, bool)> {
+    fn paths(accesses: &[ArgumentAccess]) -> Vec<(usize, ParamKey, bool)> {
         accesses
             .iter()
             .flat_map(|access| {

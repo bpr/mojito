@@ -142,14 +142,14 @@ def stored(k: Int) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "storage_origins"
 # CHECK: [[K:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"k"
 # CHECK: [[M:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"m"
-# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"g", false>]: <() -> (lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<MutCast(Local({{[0-9]+}}) : lit.origin <Known(true)>) : lit.origin <Known(false)>>]>, Untracked
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"g", false>]: <() -> (lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<lit.origin_mutcast <mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>> : lit.origin <Known(false)>>]>, lit.origin_union []
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[K]])
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[M]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[REFERENCE]], [[VALUE]]) [] [callee: kgen.func_symbol <"storage_origins$f$__storage.__init__"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "storage_origins$f$__storage.__init__"
-# CHECK: ^{{.*}}([[K:[a-z0-9_]+]]: lit.ref <{{.*}}, [[M:[a-z0-9_]+]]: lit.ref <{{.*}}, [[SELF:[a-z0-9_]+]]: lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<Binder(<"storage_origins$f$__storage", 0, "__origin_k">) : lit.origin <Known(false)>>]>
+# CHECK: ^{{.*}}([[K:[a-z0-9_]+]]: lit.ref <{{.*}}, [[M:[a-z0-9_]+]]: lit.ref <{{.*}}, [[SELF:[a-z0-9_]+]]: lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<kgen.param_decl_ref <"storage_origins$f$__storage", 0, "__origin_k"> : lit.origin <Known(false)>>]>
 # CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[K]])
-# CHECK-NEXT: [[FIELD:[a-z0-9_]+]] = lit.ref_struct_ger ([[SELF]]) [] [field: builtin.string "k"]: {{.*}} -> (lit.ref <lit.ref <lit.struct <"SIMD" {{.*}}, Binder(<"storage_origins$f$__storage", 0, "__origin_k">) : lit.origin <Known(false)>, Known(0)>, Untracked
+# CHECK-NEXT: [[FIELD:[a-z0-9_]+]] = lit.ref_struct_ger ([[SELF]]) [] [field: builtin.string "k"]: {{.*}} -> (lit.ref <lit.ref <lit.struct <"SIMD" {{.*}}, kgen.param_decl_ref <"storage_origins$f$__storage", 0, "__origin_k"> : lit.origin <Known(false)>, Known(0)>, lit.origin_union []
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[FIELD]])
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[M]])
 # CHECK-NEXT: [[FIELD:[a-z0-9_]+]] = lit.ref_struct_ger ([[SELF]]) [] [field: builtin.string "m"]: {{.*}} -> (lit.ref <lit.struct <"SIMD"

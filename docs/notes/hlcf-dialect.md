@@ -1014,9 +1014,10 @@ it an interface over a class per kind
    - A type's member is `kgen.get_witness<type, trait, "member"> : TYPE`, the
      class a `kgen.call_param`'s callee is too, its subject a parameter and its
      trait part of its identity (R3808).
-   - Every other kind, a constant or an origin, is a `PayloadNode` variant in one
+   - An origin is a class of its own kind (R3790, §Origin attributes).
+   - Every other kind, a constant, is a `PayloadNode` variant in one
      class, `mojito.param`, whose documentation names the class it stands for.
-     R3790 to R3795 give each its own.
+     R3791 to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's
@@ -1040,8 +1041,8 @@ it an interface over a class per kind
    node as written, so nothing folds (A1 finding 7). An operator node must
    be a fixed point of `kgen::param::operator::rebuild`; export refuses one
    that is not rather than give it another identity.
-6. **Origins are `lit` origin attributes** (§Origin attributes), a payload
-   uniqued apart from the expression's.
+6. **Origins are `lit` origin attributes** (§Origin attributes), each a
+   `ParamKey` as any other parameter is.
 7. **A generator constant's type is built over its value's own
    parameters**, not re-owned as `Ty::generator` owns them, so the binders
    its body names come back exactly.
@@ -1179,32 +1180,33 @@ form, and each refusal.
 ## Origin attributes
 
 R3064 landed the `lit` origin attributes
-(`crates/mojito-dialect/src/lit/origin.rs`). `import_origin` saves an
-`origin::Origin` as an `OriginKey`, Pliron's `Uniqued<OriginNode>`, an
-`OriginPayload` with its `!lit.origin<m>` type (R3819), and
-`export_origin` rebuilds it raw. Children are keys, so equal sub-origins
-share one node, and each `OriginPayload` variant names the upstream
-class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
+as one payload, and R3790 gave each kind the class upstream has
+(`crates/mojito-dialect/src/lit/origin_attrs.rs`), or one of the `mojito`
+dialect's where upstream has none (`mojito/origin.rs`). An origin is a
+`ParamKey`, uniqued as every parameter is, so equal sub-origins share one node,
+and each class holds its `!lit.origin<m>` type (R3819) and has a verifier
+(`LITAttrs.td`, `proposals/origin-design.md`). The first column is the form the
+MIR text gave each.
 
-| `Origin` | Payload | Upstream |
+| MIR origin | Class | Upstream |
 |---|---|---|
-| `Param(id)` | `Binder(id)` | `#kgen.param.decl.ref`, by number where upstream names it |
-| `SelfParam` | `SelfRef` | `#kgen.param.decl.ref<"self">` |
-| `Place { root, path }` | `Local(owner)` under one projection node per step | `#kgen.param.decl.ref` to the local, under its projections |
-| `Of(id)` | `OriginOf(id)` | no attribute: compared apart from `o` only in an abstract associated application |
-| `Static` | `Field { StaticRoot, "__constants__" }` | `#lit.origin.field<#lit.static.origin, "__constants__">` (`StaticConstantOrigin`) |
-| `Projected(base, path)` | one projection node per step over `base` | as for a place |
-| `OriginSeg::Field` | `Field` | `#lit.origin.field<base, "name">` |
-| `OriginSeg::Element` | `Element` (index `Known`, `Expr(key)`, or contract `Binder`) | `#lit.origin.element<base, index>` |
-| `OriginSeg::Interior` | `Interior` (tag likewise) | `#lit.interior.origin<base, userName>` |
-| `OriginSeg::Subtree` | `Subtree` | `#lit.origin.subtree<base>` |
-| `OriginSeg::AnyIndex` | `AnyIndex` | no attribute: an index outside the origin's identity |
-| `Union(members)` | `Union` | `#lit.origin.union<…>` |
-| `Untracked { mutable }` | `Untracked` | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
-| `Implicit { depth, index }` | `Implicit<depth, index>` | `#lit.implicit.origin.ref<depth, index>` |
-| `UnsafeAny { mutable }` | `Any` | `#lit.any.origin : !lit.origin<m>` |
-| `MutCast(o, m)` | `MutCast(o)` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
-| `Unbound` | `Unbound` | `#kgen.unknown` |
+| `Param(id)` | `ParamDeclRefAttr` | `#kgen.param.decl.ref` |
+| `SelfParam` | `SelfOriginAttr` | `#kgen.param.decl.ref<"self">` |
+| `Place { root, path }` | `LocalOriginAttr(owner)` under one projection per step | `#kgen.param.decl.ref` to the local, under its projections |
+| `Of(id)` | `OriginOfAttr` | no attribute: compared apart from `o` only in an abstract associated application |
+| `Static` | `OriginFieldAttr` of `StaticOriginAttr`, `"__constants__"` | `#lit.origin.field<#lit.static.origin, "__constants__">` (`StaticConstantOrigin`) |
+| `Projected(base, path)` | one projection per step over `base` | as for a place |
+| `OriginSeg::Field` | `OriginFieldAttr` | `#lit.origin.field<base, "name">` |
+| `OriginSeg::Element` | `OriginElementAttr` (index `Known`, `Expr(key)`, or contract `Binder`) | `#lit.origin.element<base, index>` |
+| `OriginSeg::Interior` | `InteriorOriginAttr` (tag likewise) | `#lit.interior.origin<base, userName>` |
+| `OriginSeg::Subtree` | `OriginSubtreeAttr` | `#lit.origin.subtree<base>` |
+| `OriginSeg::AnyIndex` | `AnyIndexOriginAttr` | no attribute: an index outside the origin's identity |
+| `Union(members)` | `OriginUnionAttr` | `#lit.origin.union<…>` |
+| `Untracked { mutable }` | `OriginUnionAttr` of nothing | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
+| `Implicit { depth, index }` | `ImplicitOriginRefAttr` | `#lit.implicit.origin.ref<depth, index>` |
+| `UnsafeAny { mutable }` | `AnyOriginAttr` | `#lit.any.origin : !lit.origin<m>` |
+| `MutCast(o, m)` | `OriginMutCastAttr(o)` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
+| `Unbound` | `UnknownAttr` | `#kgen.unknown` |
 
 Notes:
 
@@ -1218,14 +1220,15 @@ Notes:
   prints as `node : type`. A projection has its base's type, a union the `and`
   of its members', and a cast, an untracked origin, and an unsafe-any one the
   type they are written at. A union casts each member to its own type, and a
-  reference at another mutability than its place holds a `MutCast` of the place.
+  reference at another mutability than its place holds a cast of the place.
   So does an origin argument at another type than its parameter has at the
-  arguments beside it. One a set parameter takes is a `Set`, which holds each
-  origin without its cast, sorted by mutability and then by value.
-- **Import refuses what export would not give back.** A projection with no
-  step, or over a place, a projection, or the static origin, would come
-  back in another shape, so import refuses it by name; export refuses the
-  static root alone or under another field.
+  arguments beside it. One a set parameter takes is an `OriginSetAttr`, which holds
+  each origin without its cast, sorted by mutability and then by value.
+- **A verifier refuses what no constructor builds** (R3790): a type that is not
+  the one the class's rule gives, a projection of a union, a cast, a subtree, an `origin_of`, an
+  untracked, an unsafe-any, or an unbound origin, static storage under any field
+  but `__constants__`, and a union or set out of its order
+  (`tests/dialect_verifier/lit`, `tests/dialect_verifier/mojito`).
 
 `dialect_census --params --types` round-trips every origin these reach.
 On 2026-12-11 all 2,162,802 root expressions and 1,426,057 root types of
@@ -1267,7 +1270,7 @@ R3048 landed the program round trip (`crates/mojito-dialect`:
   `None`, R3178), each `ref` argument its `!lit.ref<T, o>` type (a
   `ref` receiver's `!lit.ref<kgen.param<Self>, o>`, R3069), each `mut` one
   and each memory-only `read` one its `!lit.ref<T, *[0,k]>` over an implicit
-  origin of the signature (`OriginPayload::Implicit`), from which a call
+  origin of the signature (`ImplicitOriginRefAttr`), from which a call
   reads whether the argument passes by address, whether it writes, and its
   handle's mutability, each
   default its pog's, each collector's convention

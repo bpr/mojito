@@ -14,7 +14,7 @@ use mojito_dialect::lit::origin::{place_parts, places, same_step};
 /// not being movable.
 pub(in crate::checker) struct ResultSlot {
     call: SourceSpan,
-    places: Vec<OriginKey>,
+    places: Vec<ParamKey>,
 }
 
 impl Checker<'_> {
@@ -26,7 +26,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         expected: AstType,
-        places: impl FnOnce() -> Vec<OriginKey>,
+        places: impl FnOnce() -> Vec<ParamKey>,
     ) -> Result<AstType, TypeError> {
         self.with_result_slot(value, expected, places, || {
             self.infer_in_context(value, expected, true)
@@ -40,7 +40,7 @@ impl Checker<'_> {
         &self,
         value: &Expr,
         assigned: AstType,
-        places: impl FnOnce() -> Vec<OriginKey>,
+        places: impl FnOnce() -> Vec<ParamKey>,
         infer: impl FnOnce() -> Result<AstType, TypeError>,
     ) -> Result<AstType, TypeError> {
         let slot = (!self.is_movable(assigned)).then(|| ResultSlot {
@@ -55,7 +55,7 @@ impl Checker<'_> {
 
     /// The storage an assignment to the variable `name` writes: a `ref`
     /// binding's referents, else the variable's own.
-    pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<OriginKey> {
+    pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<ParamKey> {
         match self.ref_binding(name) {
             Some(reference) => places(self.ctx, reference.origin.uncast(self.ctx)),
             None => self
@@ -151,7 +151,7 @@ impl Checker<'_> {
     /// on an element place (`xs[1].rstrip()`) borrows the owned interior below
     /// that element; a loan-free value (`self.count`) carries none, whatever
     /// its place's binding carries.
-    pub(in crate::checker) fn carried_argument_origins(&self, expression: &Expr) -> Vec<OriginKey> {
+    pub(in crate::checker) fn carried_argument_origins(&self, expression: &Expr) -> Vec<ParamKey> {
         let checked = self.fact(&expression.source_span(), |facts| facts.ty.as_ref());
         if checked.is_some_and(|ty| {
             !ty.is_pointer(self.ctx)
@@ -166,7 +166,7 @@ impl Checker<'_> {
 
 /// Whether `origin` names storage overlapping `place` (either is a prefix of
 /// the other).
-fn origin_overlaps_place(ctx: &Context, origin: OriginKey, place: OriginKey) -> bool {
+fn origin_overlaps_place(ctx: &Context, origin: ParamKey, place: ParamKey) -> bool {
     let Some((owner, path)) = place_parts(ctx, place) else {
         return false;
     };

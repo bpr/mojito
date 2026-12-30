@@ -13,7 +13,6 @@ use mojito_dialect::kgen::types::{
     ParamType, ParamTypeBody, StructType as LiteralStructType, VariantType,
 };
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::type_facts::is_abstract_self;
@@ -251,7 +250,7 @@ pub(in crate::checker) struct Solutions {
     pub values: SolvedValues,
     /// The origin parameters', which only a use that names an instance's or a
     /// bracket's origins solves here ([`Checker::substitute_at`]).
-    pub origins: Vec<(ParamId, OriginKey)>,
+    pub origins: Vec<(ParamId, ParamKey)>,
 }
 
 impl Solutions {
@@ -396,14 +395,6 @@ where
             application(ctx, &applied.symbol, arguments)
         }))
     }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
-    }
 }
 
 /// Whether the parts of `ty` are where an instance of a struct is looked for
@@ -484,13 +475,5 @@ impl ParameterReplacer for AbstractSelf {
         ty: TypeHandle,
     ) -> Replaced<TypeHandle> {
         Ok(is_abstract_self(walk.context(), ty).then_some(self.0))
-    }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
     }
 }

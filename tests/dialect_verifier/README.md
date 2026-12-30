@@ -4,14 +4,14 @@
 in the shape of upstream's verifier tests (`kgen-errors.mlir`,
 `kgen-verify-errors.mlir`, `hlcf-errors.mlir`, which `kgen-opt
 -verify-diagnostics` runs with no pass). The directory names the dialect of
-the op whose rule the case pins. A case is a `builtin.module` in dialect
+the op or the attribute whose rule the case pins. A case is a `builtin.module` in dialect
 text, as `mojito opt` prints it.
 
 - A case with a `<case>.error` file is refused, and the report is compared
   with that file (`UPDATE_EXPECT=1` rewrites it).
 - A case without one verifies, and prints back as it reads.
 
-Each op's own verifier runs, then the module's symbol uses
+Each op's own verifier runs, its attributes' and types' among them, then the module's symbol uses
 (`kgen::call::verify_symbol_uses`), as after each pass of a debug build. A
 rule that needs only the op belongs to the op's `Verify`. One that needs a
 declaration, such as whether an argument is passed by address, belongs to the

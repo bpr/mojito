@@ -109,12 +109,12 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<StructExtractAttr>(ctx) => "StructExtract",
             () if key.isa::<TypeIsTrivialAttr>(ctx) => "TypeIsTrivial",
             () if key.isa::<UnqualifiedTypeNameAttr>(ctx) => "UnqualifiedTypeName",
+            () if key.is_origin(ctx) => "Origin",
             () => panic!("no sample names the class of {key:?}"),
         };
     };
     match node {
         PayloadNode::Constant(_) => "Constant",
-        PayloadNode::Origin(_) => "Origin",
     }
 }
 
@@ -277,11 +277,7 @@ fn parameters_have_one_order() {
         let value = PayloadValue::Type(sample.node);
         value::constant(ctx, TypeType::get(ctx).into(), value)
     }));
-    let ty = named_types::int(ctx);
-    keys.extend((origins.iter()).map(|sample| {
-        let node = PayloadNode::Origin(sample.node);
-        ParamNodeAttr::get(ctx, ty, node)
-    }));
+    keys.extend((origins.iter()).map(|sample| sample.node));
     for left in &keys {
         for right in &keys {
             let forward = order::compare(ctx, *left, *right);

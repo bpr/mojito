@@ -30,7 +30,7 @@ use crate::kgen::types::{
 };
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::attrs::PayloadField;
-use crate::lit::origin::{OriginKey, binder_origin, mut_cast, unbound_origin};
+use crate::lit::origin::{binder_origin, mut_cast, unbound_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::param::ParamNodeAttr;
@@ -70,7 +70,7 @@ pub fn params(ctx: &mut Context) -> Vec<Sample<ParamKey>> {
 }
 
 /// Origins of every form.
-pub fn origins(ctx: &mut Context) -> Vec<Sample<OriginKey>> {
+pub fn origins(ctx: &mut Context) -> Vec<Sample<ParamKey>> {
     parsed(ctx, include_str!("samples/origins.txt"))
 }
 
@@ -162,7 +162,7 @@ pub fn list_type(ctx: &Context, element: TypeHandle) -> TypeHandle {
 }
 
 /// The argument `origin` of an immutable `Origin` parameter.
-pub fn origin_argument(ctx: &Context, origin: OriginKey) -> PayloadTyArg {
+pub fn origin_argument(ctx: &Context, origin: ParamKey) -> PayloadTyArg {
     PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false))
 }
 
@@ -281,12 +281,12 @@ pub fn structure(
 }
 
 /// The origin parameter `binder` as an origin, whose `mut` nothing solves.
-pub fn origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
+pub fn origin(ctx: &Context, binder: &ParamRef) -> ParamKey {
     binder_origin(ctx, binder, unsolved_origin_type(ctx))
 }
 
 /// The origin of a slot nothing binds.
-pub fn unbound(ctx: &Context) -> OriginKey {
+pub fn unbound(ctx: &Context) -> ParamKey {
     unbound_origin(ctx, unsolved_origin_type(ctx))
 }
 
@@ -301,7 +301,7 @@ pub fn origin_binder(slot: usize) -> ParamRef {
 }
 
 /// [`origin_binder`]'s origin.
-pub fn own_origin(ctx: &Context, slot: usize) -> OriginKey {
+pub fn own_origin(ctx: &Context, slot: usize) -> ParamKey {
     origin(ctx, &origin_binder(slot))
 }
 
@@ -310,7 +310,7 @@ pub fn own_origin(ctx: &Context, slot: usize) -> OriginKey {
 pub fn reference(
     ctx: &Context,
     referent: TypeHandle,
-    origin: OriginKey,
+    origin: ParamKey,
     slot: OriginMutSlot,
     space: PayloadAddressSpace,
 ) -> TypeHandle {

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3832**.
+Next free ID: **R3836**.
 
 ## Ordered Work
 
@@ -1455,23 +1455,12 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   dunder since R3804 (2026-12-29). A type, a struct value, a field's read, a
   partial binding, a conformance, and each reflection query have theirs since
   R3789 (2026-12-30), and a type's member, which now names the trait that
-  declares it, since R3808 (2026-12-30). A constant and an origin are still
-  variants of `PayloadNode` in one class, `ParamNodeAttr`.
+  declares it, since R3808 (2026-12-30), and an origin since R3790 (2026-12-30).
+  A constant is still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3790 An origin is one payload, where upstream has a `lit` class for
-  each kind**
-
-  Slice W7.22f of `docs/pliron-backend-pivot-plan.md`.
-  - `OriginPayload` has 16 kinds, and `OriginKey` is a handle beside `ParamKey`.
-  - An origin parameter is `ParamDeclRefAttr` typed `!lit.origin<m>`, as any
-    other parameter is.
-  - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
-    each class has a verifier with refused cases, and no program's output
-    changes.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+- An origin is a class of its kind (R3790, 2026-12-30), the last entry of this
+  part.
 
 ### Every Compile-Time Value Is An Attribute Class
 
@@ -1495,7 +1484,7 @@ has an attribute class for each. The track takes the kinds a family at a time.
     `PayloadValue`s, where upstream's aggregates hold typed attributes.
   - Hold `ParamKey`s. No class changes.
   - Done when no `PayloadValue` holds another and no program's output changes.
-  - Depends on R3790 (W7.22f).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3792 A scalar constant is one variant of `PayloadValue`**
@@ -2410,10 +2399,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   the pin says "cannot return reference with incompatible origin:
   'origin_of(t[1])' vs 'origin_of(t[0])'".
   - Cause: `Checker::clause_place` (`checker/origins/clause.rs`) lowers a subscript
-    in a `ref` clause to `OriginPayload::AnyIndex`, whatever its index, and
+    in a `ref` clause to an `AnyIndexOriginAttr`, whatever its index, and
     `origin_is_declared` lets that stand for any element.
   - The lever: a tuple subscript in a clause is the element its accessor
-    returns, `OriginPayload::Element`, as in a body
+    returns, an `OriginElementAttr`, as in a body
     (`Checker::subscript_reference`). `ref[origin_of(t)._get_element[0]]`
     already lowers so.
   - Probe: `ref[t[j]]` over an index parameter `j`, returning `t[i]`.
@@ -2479,8 +2468,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   with "aliasing values passed mutably to 'a' argument and passed mutably to
   'b' argument in 'swap_add' call", since both places are at `o`.
   - Cause: `ArgumentAccess` (`origins/exclusivity.rs`) holds places of
-    owners alone. `Checker::record_origin_places` drops `OriginPayload::Binder`,
-    and `Checker::designated_places` gives a `ref[o]` parameter a root of its
+    owners alone. `Checker::record_origin_places` drops an origin
+    parameter, and `Checker::designated_places` gives a `ref[o]` parameter a root of its
     own.
   - Probe: `ref r = p[]` and `ref k = q[]` over two `Pointer[Int, o]`
     parameters, then `swap_add(r, k)`.
@@ -2821,7 +2810,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `var s = p[][0:1]`, `p[].append(2)`, `print(len(s))` inside the
     same function is rejected at the pin and runs here (found while landing
     R3486).
-  - Cause: `Checker::origin_places` gives an `OriginPayload::Binder` no place,
+  - Cause: `Checker::origin_places` gives an origin parameter no place,
     while `r` is rooted at the parameter `p`.
   - Found while landing R2969 (2026-12-26).
   - Depends on nothing.
@@ -3925,14 +3914,14 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `4`: the call's result is at `origin_of(s)`, not `s.x`.
   - `var p = s.ptr(); print(p[])` runs, since R2928 converts the body's
     `Pointer(to=self.x)` to the widened signature origin.
-  - Cause: a receiver pointer origin (`Origin::SelfParam`, projected by
-    `OriginPayload::Field`) carries interior tags but no field path, so the
+  - Cause: a receiver pointer origin (`SelfOriginAttr`, projected by
+    `OriginFieldAttr`) carries interior tags but no field path, so the
     signature widens `origin_of(self.x)` to the whole receiver
     (`explicit_origin_argument`, `origins/binders.rs`).
   - Probe: under a declared `ref[o] self` the same `poke(s.y, p)` is
     rejected the same way: the signature widens the field to `o`
     (`clause_bound_place`, `origins/ref_params.rs`), where the pin reads
-    `o.x`. An `OriginPayload::Binder` carries no field path either.
+    `o.x`. An origin parameter carries no field path either.
   - Found while landing R679 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4056,7 +4045,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `S[UntrackedOrigin[mut=m]]()` inside `def f[m: Bool]()` is rejected ("a
   raw origin attribute whose mutability is symbolic"), where the pin
   accepts it.
-  - Every origin (`OriginKey`, `mojito-dialect/src/lit/origin.rs`) holds an
+  - Every origin (`mojito-dialect/src/lit/origin_attrs.rs`) holds an
     `!lit.origin` type, whose `OriginMutSlot` can be an expression, but
     `Checker::named_origin_value` reads only a closed one.
   - The bundled `Pointer.as_unsafe_any_origin` needs it
@@ -9119,8 +9108,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `lib/MojoParser/IRValues.cpp`).
   - Mojito's iterator keeps the binding's origin, and `comptime_memory`
     (`mojito-emit/src/calls.rs`) types the `StoreToMem` handle
-    `OriginPayload::StaticRoot`.
-  - The fix is an `Origin::Comptime { mutable }` variant the checker gives a
+    `StaticOriginAttr`.
+  - The fix is upstream's `ComptimeOrigin`, which the checker gives a
     borrow of a compile-time value, and the pin's diagnostic for a type
     that holds one.
   - Probe: `comptime s = Span(L)` over `comptime L = [1, 2, 3]`, then a
@@ -9129,12 +9118,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     value"), and `comptime n = len(s)` prints `3`. Mojito prints `3` for
     both: the run-time read is this entry's crossing.
   - A `ref` parameter's compile-time argument (`StoreToMemAttr`)
-    is typed `OriginPayload::StaticRoot` too, and so is
+    is typed `StaticOriginAttr` too, and so is
     the origin binder it binds (`f[Span(l)]()` over a `List[Int]` binder):
     move it with `comptime_memory`.
   - A compile-time position's borrow of a compile-time binding
     (`compile_time_memory_reference`, `checker/origins/actuals.rs`) is
-    `OriginPayload::StaticRoot` too, and drops the path below it. Probe:
+    `StaticOriginAttr` too, and drops the path below it. Probe:
     `need[coefficients[:]]()` over `def need[c: Span[Float64,
     ImmStaticOrigin]]()` and a local `comptime coefficients =
     List([Float64(1.0), 2.0])` runs, where the pin rejects it ("value
@@ -9831,6 +9820,45 @@ Track: `divergences`.
   (`crates/mojito-dialect/src/kgen/param/attrs.rs`). Upstream types all three
   `index` (`KGENAttrs.td`), and the library converts.
   - Done when each is `index` and the bundled library's `length` converts it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3833 The name of an interior origin is a `StringLiteral`, where
+  upstream's is a `!kgen.string`**
+
+  `Origin._get_owned_interior[name]` reads its binder's own value into the origin,
+  where upstream's library passes the literal's string, and an origin holds a
+  known name or index apart from a parameter's.
+  - Upstream: `InteriorOriginAttr`'s `userName` and `OriginElementAttr`'s index
+    are typed attributes (`LITAttrs.td`).
+  - Typing the name `!kgen.string` alone stops the bundled library at "Undefined
+    variable 'base_origin'". Look first at the two matches over a projection's
+    parts in `crates/mojito-checker/src/checker/origins/binders.rs`.
+  - Done when `PayloadTag` and `PayloadIndex` (`lit/origin.rs`) are deleted and
+    `InteriorOriginAttr` and `OriginElementAttr` hold `ParamKey`s.
+  - Found while landing R3790 (2026-12-30).
+  - Depends on R3798 (an index is an `index`).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3835 A union of origins keeps members that upstream's absorbs**
+
+  Upstream's `OriginUnionAttr::get` answers the unsafe-any origin for a union that
+  holds one, drops a member that a subtree in the union covers, and types the
+  union of nothing immutable. Mojito's `origin::union`
+  (`crates/mojito-dialect/src/lit/origin.rs`) drops an element below another
+  member alone, and types the union of nothing mutable.
+  - Probe: `origin_of(x, UnsafeAnyOrigin[mut=False])` is `ImmUnsafeAnyOrigin` at
+    the pin. Mojito stops at "Undefined variable 'origin_of'", since it reads no
+    origin value beside a place there, so that is the first step.
+  - Probe: `print(origin_of().mut)` prints `False` at the pin and is the same
+    error here.
+  - Probe: a pointer over `origin_of(S, origin_of(xs)._get_owned_interior["element"])`,
+    with `comptime S = origin_of(xs)._subtree`, converts to one over `S` at the
+    pin.
+  - Pin the rule with cases of `origin::union` beside
+    `crates/mojito-dialect/src/lit/origin/tests.rs`, and refuse a union it would
+    not build in `OriginUnionAttr`'s verifier.
+  - Found while landing R3790 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11083,7 +11111,7 @@ Track: `divergences`.
   return other.view()`, over `def view(ref self) -> View[origin_of(self)]`,
   runs here, where the pin rejects it with "cannot implicitly convert
   'View[origin_of(other)]' value to 'View[origin_of(value)]'".
-  - The method call's result type keeps `Origin::SelfParam` in its tail:
+  - The method call's result type keeps `SelfOriginAttr` in its tail:
     `record_call_result_origins` (`checker/origins/actuals.rs`) records no
     view-return slot for the call, so `bind_call_result_tail` leaves it.
   - The same return through a free function (`mk(other)` over `def
@@ -12312,7 +12340,7 @@ Track: `divergences`.
   where the pin rejects it ("'AnyStruct[MutOrigin]' is not 'AnyType'"),
   since `_mlir_origin` is unbound.
   - A type annotation's unbound `_mlir_origin` slot is silently
-    `OriginPayload::Unbound`; rejecting it outside a binder annotation needs
+    unbound (`UnknownAttr`); rejecting it outside a binder annotation needs
     R2816's implicit binder, or every `v: ImmOrigin` argument would be
     rejected too.
   - Probe: the line above.
@@ -12330,7 +12358,7 @@ Track: `divergences`.
   - Cause: `auto_parameterize` (`Declared::bind`) declares an origin binder
     for a struct or a parametric alias, but a partial alias's hole reaches
     the checker as `_`, which `bind_alias_origin_placeholders`
-    (`checker/type_resolution.rs`) reads as `OriginPayload::Any` at
+    (`checker/type_resolution.rs`) reads as an `AnyOriginAttr` at
     the alias parameter's mutability.
   - `InstalledInterfaces::alias_application` respells the alias's binders
     as bare `_` holes, losing each hole's declared type (`origin:
@@ -12344,7 +12372,7 @@ Track: `divergences`.
     (`MutOrigin` as `Origin[mut=True]`), then retire the parameter-position
     arm of `bind_alias_origin_placeholders`.
   - `bind_alias_origin_placeholders` binds one `_` binder by two
-    substitutions, a struct slot to `OriginPayload::Unbound` and then a
+    substitutions, a struct slot to an `UnknownAttr` and then a
     pointer's origin to unsafe-any, where upstream's one parameter has
     one binding; a hole that is a binder needs neither.
   - Probe: `same(o, o)` over `def same(p: OpaquePointer[_], q:
@@ -12356,7 +12384,7 @@ Track: `divergences`.
     `checker/origins/binders.rs`); the pin runs it.
   - Probe: the same rejection meets an explicit `p: Pointer[Int,
     MutAnyOrigin]`, whose origin the pin reads as `MutAnyOrigin`: the
-    any-origin and the alias hole share `OriginPayload::Any`, so the
+    any-origin and the alias hole share `AnyOriginAttr`, so the
     rejection goes once the holes are binders.
   - Probe: `assets/type_error/pointer_placeholder_mutable_forward.mojo`
     reports "expected Pointer[Int, MutUnsafeAnyOrigin]", where the pin names
@@ -14195,11 +14223,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
       print(l[0].v)
   ```
 
-- [ ] **R3767 A bound receiver's origin is `Origin::SelfParam`, not the
+- [ ] **R3767 A bound receiver's origin is `mojito.self_origin`, not the
   method's receiver origin**
 
   Upstream names the receiver's origin as any argument's, an implicit origin
-  or `self_is_origin`. Mojito has a variant for it that no signature declares.
+  or `self_is_origin`. Mojito has a class for it (`SelfOriginAttr`,
+  `crates/mojito-dialect/src/mojito/origin.rs`) that no signature declares.
   - Probe: a clause's `self` in a function type (`def (ref[self.x] Int)`
     inside a method).
   - Probe: a bound receiver's pointer, and the type of a call through it.
@@ -14208,10 +14237,26 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     expected origin 'origin_of(self.k)'", where the pin runs it.
   - Lever: `Checker::clause_place` (`origins/clause.rs`) gives a function type
     inside a method the
-    receiver origin at its depth, `OriginPayload::Implicit { depth: 1, .. }`,
+    receiver origin at its depth, an `ImplicitOriginRefAttr` of depth 1,
     and `rebase_self_origin`'s callers substitute that one.
-  - Done when `Origin::SelfParam` is deleted.
+  - Done when `SelfOriginAttr` is deleted.
   - Found while landing R589 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3832 A local's origin is a number, where upstream names the origin
+  parameter its declaration declares**
+
+  Upstream refers to a variable's storage as to any origin parameter
+  (`#kgen.param.decl.ref<"x">`). Mojito's is `LocalOriginAttr`, the owner's
+  number in its function (`crates/mojito-dialect/src/mojito/origin.rs`), so two
+  classes name an origin a declaration gives, and a message looks the name up by
+  the number.
+  - Lever: a variable declares its origin as `DeclaredParams` does a parameter's,
+    and its places are over the `ParamDeclRefAttr` of that declaration.
+  - Done when `LocalOriginAttr` is deleted and `verify-parameters` finds the
+    declaration of each local's origin.
+  - Found while landing R3790 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -16046,18 +16091,36 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3830 The checker's origin resolvers return a mutability beside the
   origin that holds it**
 
-  A resolver answers `(OriginKey, OriginMutSlot)`, where an origin's own type
+  A resolver answers `(ParamKey, OriginMutSlot)`, where an origin's own type
   says how mutable it is and upstream's `emitOriginExpr` answers the origin alone.
-  - Sites: `rg 'OriginKey, (Option<)?OriginMutSlot' crates/mojito-checker` lists 26
+  - Sites: `rg 'ParamKey, (Option<)?OriginMutSlot' crates/mojito-checker` lists 26
     in `origins/binders.rs`, `origins/clause.rs`, `origins/construct.rs`,
     `type_resolution.rs`, `indexing.rs`, and `checker.rs`.
   - Lever: cast the origin where the pair is made (`origin::mut_cast`), and read
-    `OriginKey::mutability` where the second half is used.
+    `ParamKey::mutability` where the second half is used.
   - An `Option` half that is `None` is a mutability nothing has decided yet, whose
     origin is typed unsolved.
   - Done when the search finds nothing.
   - Found while landing R3825 (2026-12-30).
   - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3834 An argument of a struct type is one of three variants, where
+  upstream's is one typed attribute**
+
+  A type argument is a `PayloadTyArg::Ty`, a value a `Val`, and an origin an
+  `Origin` (`crates/mojito-dialect/src/types.rs`). An origin is a `ParamKey` as a
+  value is, so the last two differ in nothing but the reader's question, and R3795
+  makes a type constant one.
+  - The evaluator keeps a second map for the origins it binds
+    (`ParameterEvaluator::set_origin_binding`), where upstream's binds every
+    parameter in one.
+  - Lever: merge `Origin` into `Val` first, with `ParamKey::is_origin` where a
+    reader asks which it is, then the evaluator's maps, then `Ty`.
+  - Done when a struct type holds `ParamKey`s, and the enum and
+    `set_origin_binding` are deleted.
+  - Found while landing R3790 (2026-12-30).
+  - Depends on R3795 (a type constant is an attribute class).
   - Model: Opus, Planned.
 
 - [ ] **R3820 A `def` type spelled without argument names does not take a
@@ -17506,13 +17569,12 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3157 Two MIR origin forms have no upstream origin attribute**
+- [ ] **R3157 Two origin attributes have no upstream class**
 
-  The dialect's origin attribute carries `Origin::Of` (`origin_of(o)` over
-  an origin binder, compared apart from `o` only in an abstract associated
-  application) and `OriginPayload::AnyIndex` (an index outside the origin's
-  identity) as payloads no upstream class names
-  (`crates/mojito-dialect/src/lit/origin.rs`).
+  `mojito.origin_of` (`origin_of(o)` over an origin binder, compared apart from
+  `o` only in an abstract associated application) and `mojito.any_index_origin`
+  (an index outside the origin's identity) are classes of Mojito's own
+  (`crates/mojito-dialect/src/mojito/origin.rs`).
   - Probe: `docs/notes/hlcf-dialect.md` §Origin attributes marks both "no
     attribute".
   - Lever: find the pin's spelling of each (`--emit mlir` over a

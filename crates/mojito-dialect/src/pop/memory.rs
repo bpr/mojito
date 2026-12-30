@@ -48,13 +48,12 @@ use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
     Constant, ConstantAttr, ParamConstantOp, constant_of, replace_constant, set_constant,
 };
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::is_struct;
 use crate::kgen::param::order::same_type;
 use crate::kgen::types::PointerType;
 use crate::lit::application::address_space_slot;
-use crate::lit::origin::{
-    OriginKey, holds_loan, is_held_by_pointer, mut_cast, reference_mutability,
-};
+use crate::lit::origin::{holds_loan, is_held_by_pointer, mut_cast, reference_mutability};
 use crate::lit::types::{OriginMutSlot, RefType, StructType};
 use crate::mlir::AtomicOp;
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
@@ -662,7 +661,7 @@ pub fn pointer_layout(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 pub struct PointerStruct {
     pub mutability: PayloadTyArg,
     pub element: TypeHandle,
-    pub origin: OriginKey,
+    pub origin: ParamKey,
     pub address_space: PayloadTyArg,
 }
 

@@ -92,6 +92,6 @@ def viewed[
 # The application of one binds each to the caller's, at the mutability the
 # caller has.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "viewing"
-# CHECK: kgen.param_constant {{.*}}FuncSymbol<"$default$viewed$k" []>)>, mojito.param <{{.*}}Constant(Bool(false))>, mojito.param <lit.origin <Known(false)> | Origin({{.*}})>, mojito.param <lit.struct <"Origin" [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>), {{.*}} | Origin({{.*}})>]> :
+# CHECK: kgen.param_constant {{.*}}FuncSymbol<"$default$viewed$k" []>)>, mojito.param <{{.*}}Constant(Bool(false))>, {{.*}} : lit.origin <Known(false)>, mojito.param <lit.struct <"Origin" [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>), {{.*}} | Constant(Struct<"Origin" []>)>]> :
 def viewing(a: List[Int]):
     print(viewed(Span(a)))

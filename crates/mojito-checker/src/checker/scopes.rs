@@ -61,7 +61,7 @@ pub(super) struct SignatureArguments {
     /// its declared `mut`: upstream types the argument as `!lit.ref<T,
     /// o>`, so `origin_of(x)` is `o` in the signature as in the body
     /// ([`Checker::reference_parameter_clause_binder`]).
-    pub(super) binders: HashMap<String, OriginKey>,
+    pub(super) binders: HashMap<String, ParamKey>,
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
@@ -318,7 +318,7 @@ impl Checker<'_> {
 
     /// The binder the `ref[o]` argument `name` of the innermost open
     /// signature names as its origin ([`Self::declare_signature_arguments`]).
-    pub(super) fn signature_argument_binder(&self, name: &str) -> Option<OriginKey> {
+    pub(super) fn signature_argument_binder(&self, name: &str) -> Option<ParamKey> {
         self.signature_arguments
             .borrow()
             .last()
@@ -971,7 +971,7 @@ impl Checker<'_> {
     /// An owner no scope binds is a temporary's, upstream's anonymous
     /// `lit.var.decl`, whose storage is mutable: an immutable borrow of it is
     /// the borrow's own.
-    pub(super) fn owner_place(&self, owner: OwnerId) -> OriginKey {
+    pub(super) fn owner_place(&self, owner: OwnerId) -> ParamKey {
         let mutability = if self.binding_is_mutable(owner).is_none() {
             OriginMutSlot::Known(true)
         } else {
@@ -982,7 +982,7 @@ impl Checker<'_> {
 
     /// The enclosing method's receiver by its own origin, `origin_of(self)`, as
     /// mutable as its convention makes it ([`Self::argument_mutability`]).
-    pub(super) fn receiver_symbol(&self) -> OriginKey {
+    pub(super) fn receiver_symbol(&self) -> ParamKey {
         let mutability =
             (self.argument_mutability("self")).unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
         self_origin(self.ctx, mutability)
@@ -991,7 +991,7 @@ impl Checker<'_> {
     /// The place the enclosing method's receiver occupies, which its
     /// symbolic origin (`origin_of(self)`) names in the body; `None` outside
     /// a body with a bound `self`.
-    pub(super) fn receiver_origin(&self) -> Option<OriginKey> {
+    pub(super) fn receiver_origin(&self) -> Option<ParamKey> {
         self.lookup_owner("self").map(|root| self.owner_place(root))
     }
 

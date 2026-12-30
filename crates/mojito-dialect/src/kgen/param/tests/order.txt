@@ -13,6 +13,7 @@ Constant: #kgen.dtype.constant<ui1> : !kgen.dtype
 Constant: [0.5, True] : SIMD[DType.float32, 2]
 Constant: [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
 Constant: L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
+Constant: ImmStaticOrigin
 Constant: variant[0]
 Constant: variant[1](true)
 Constant: ptr(0, dangling)
@@ -96,6 +97,8 @@ Constant: twice[Int, n, {ImmStaticOrigin}]
 Constant: _REMOVED_ARG
 DeclRef: n
 DeclRef: m
+DeclRef: o
+DeclRef: p
 IndexRef: $0.1
 Operator: n + 1
 IntLiteralBin: l + l
@@ -150,8 +153,6 @@ ParamListConcat: param_list.concat(vs, vs)
 GetWitness: T.K
 BindParams: G[n, _]
 LITStruct: L(n, 0)
-Origin: o
-Origin: p
 Origin: origin_of(self)
 Origin: origin_of(#3)
 Origin: origin_of(#3.names[_].[2].<element>~)
@@ -160,8 +161,6 @@ Origin: ImmStaticOrigin
 Origin: ImmStaticOrigin
 Origin: o._get_owned_interior[name]._get_element[i]
 Origin: origin_of(self)._subtree
-Origin: origin_of(q).x
-Origin:
 Origin: o | origin_of(#4) | ImmStaticOrigin
 Origin: ImmUntrackedOrigin
 Origin: MutUntrackedOrigin
@@ -169,9 +168,9 @@ Origin: ImmUnsafeAnyOrigin
 Origin: MutUnsafeAnyOrigin
 Origin: ImmOrigin(o)
 Origin: ImmStaticOrigin.unsafe_mut_cast[m]()
-Origin: _
 Origin: *[0,2]
 Origin: *[1,0]
 ParamList: (n, 1)
+Unsolved: _
 Unsolved: ?
 Unsolved: ?

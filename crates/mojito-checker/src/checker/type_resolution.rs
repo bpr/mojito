@@ -12,6 +12,7 @@ use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract}
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::declared_params::holds_place;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
@@ -32,8 +33,8 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{address_space_slot, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, any_origin, cast_parts, cast_to, is_held_by_pointer, mut_cast,
-    root_and_path, unbound_origin,
+    SelfOriginAttr, any_origin, cast_parts, cast_to, is_held_by_pointer, mut_cast, root_and_path,
+    unbound_origin,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
@@ -422,7 +423,7 @@ pub(super) struct PointerBracket {
     pub(super) mutability: Option<bool>,
     pub(super) element: Option<AstType>,
     /// The `origin` argument with the `mut` it is held at.
-    pub(super) origin: Option<(OriginKey, OriginMutSlot)>,
+    pub(super) origin: Option<(ParamKey, OriginMutSlot)>,
     pub(super) address_space: Option<PayloadAddressSpace>,
     /// The attribute each source argument carries.
     pub(super) attributes: DeclaredAttributes,
@@ -434,8 +435,7 @@ pub(super) struct PointerBracket {
 pub(super) const T_PARAMS: &[BuiltinParam] = &[BuiltinParam::new("T")];
 
 /// One origin argument a bracket binds: its origin binder's declared slot
-/// and the [`OriginPayload::Binder`] id a
-/// signature names that binder by, the argument's source position and
+/// and the id a signature names that binder by, the argument's source position and
 /// attribute, and the origin it binds.
 #[derive(Clone)]
 pub(super) struct BoundOrigin {
@@ -443,7 +443,7 @@ pub(super) struct BoundOrigin {
     pub(super) id: ParamRef,
     pub(super) position: usize,
     pub(super) attribute: Option<PayloadTyArg>,
-    pub(super) origin: OriginKey,
+    pub(super) origin: ParamKey,
 }
 
 /// A struct application's bracket bound over the struct's whole declared
@@ -453,7 +453,7 @@ pub(super) struct StructBracket {
     pub(super) explicit: ExplicitTypes,
     /// One origin per origin binder, in declared order, the unbound one
     /// where the application leaves it to inference.
-    pub(super) origins: Vec<OriginKey>,
+    pub(super) origins: Vec<ParamKey>,
     /// The origin arguments that bind an origin, which a construction's
     /// arguments are checked against.
     pub(super) bound: Vec<BoundOrigin>,
@@ -467,7 +467,7 @@ impl StructBracket {
     /// binders its instantiation bound.
     pub(super) fn application<'a>(
         &'a self,
-        own: &'a [(ParamRef, OriginKey)],
+        own: &'a [(ParamRef, ParamKey)],
     ) -> super::origins::StructApplication<'a> {
         super::origins::StructApplication {
             origins: &self.bound,
@@ -1337,7 +1337,7 @@ impl Checker<'_> {
         // Carry the application arguments in the checked type. The base here is
         // still abstract (`Self` or a bounded parameter). An `origin_of(self)`
         // argument in a trait method's abstract signature has no bound `self`
-        // place; it lowers to the symbolic [`OriginPayload::SelfRef`], resolved to the
+        // place; it lowers to the symbolic [`SelfOriginAttr`], resolved to the
         // concrete receiver origin once the base is a conforming struct. Concrete
         // substitution and per-kind argument validation happen there.
         let origins: Vec<bool> = params
@@ -1570,7 +1570,7 @@ impl Checker<'_> {
     /// over its clause binder `o` ([`Self::origin_of_reference`]). `None`
     /// for any other expression, and in a body, where `origin_of(x)` reads
     /// the `!lit.ref<T, o>` `x` is typed as, `o` itself.
-    fn signature_argument_origin_of(&self, expression: &Expr) -> Option<OriginKey> {
+    fn signature_argument_origin_of(&self, expression: &Expr) -> Option<ParamKey> {
         let ExprKind::Call {
             name,
             args,
@@ -1982,7 +1982,7 @@ impl Checker<'_> {
     fn mlir_origin_operand(
         &self,
         origin: &mojito_ast::ast::ParamArg,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         super::raw_origin_argument(origin)
             .ok_or_else(unsupported_mlir_type)
             .and_then(|base| self.pointer_origin_arg(&base))
@@ -2293,7 +2293,7 @@ impl Checker<'_> {
     /// type's parameter list ([`Self::struct_bracket`]). The resolved
     /// arguments hold each origin argument at its binder's position:
     /// origin arguments are part of the struct's checked identity, and a
-    /// slot the application leaves to inference is [`OriginPayload::Unbound`].
+    /// slot the application leaves to inference is an [`UnknownAttr`].
     pub(super) fn resolve_struct_use_args(
         &self,
         name: &str,
@@ -2506,7 +2506,7 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
         strictness: super::StorageStrictness,
-    ) -> Result<(AstType, Vec<(String, OriginKey)>), TypeError> {
+    ) -> Result<(AstType, Vec<(String, ParamKey)>), TypeError> {
         let saved = self.storage_origin_demands.replace(Some(Vec::new()));
         let result = self.resolve_storage_annotation(annotation, strictness);
         let demands = self
@@ -2611,7 +2611,7 @@ impl Checker<'_> {
     pub(super) fn origin_set_argument(
         &self,
         value: &mojito_ast::ast::ParamArg,
-    ) -> Option<Result<OriginKey, TypeError>> {
+    ) -> Option<Result<ParamKey, TypeError>> {
         let binder = match value {
             mojito_ast::ast::ParamArg::Value(expr) => super::origin_binder_name(expr),
             mojito_ast::ast::ParamArg::Named { .. } => None,
@@ -4041,7 +4041,7 @@ impl Checker<'_> {
         name: &str,
         argument: &mojito_ast::ast::ParamArg,
         bracket: &PointerBracket,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         if !origin_placeholder(argument) {
             return self.pointer_origin_arg(argument);
         }
@@ -4098,14 +4098,14 @@ impl Checker<'_> {
     pub(super) fn pointer_origin_arg(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         let (origin, mutability) = self.resolve_origin_param_arg(argument)?;
         // The receiver's origin has the mutability the receiver's convention
         // gives, in the signature as in the body; a cast keeps its own, and
         // one of unknown mutability falls back to the receiver's.
         let roots_at_receiver = |origin| {
             let (root, _) = root_and_path(self.ctx, origin);
-            matches!(root.get(self.ctx), OriginPayload::SelfRef)
+            root.isa::<SelfOriginAttr>(self.ctx)
         };
         let storage = origin.uncast(self.ctx);
         let receiver = roots_at_receiver(storage)
@@ -4562,7 +4562,7 @@ impl Checker<'_> {
                         .0,
                 ),
                 (PayloadTyArg::Origin(origin), PayloadTyArg::Origin(_))
-                    if matches!(*origin.get(ctx), OriginPayload::Unbound) =>
+                    if origin.isa::<UnknownAttr>(ctx) =>
                 {
                     found.clone()
                 }
@@ -5021,10 +5021,10 @@ impl Checker<'_> {
     pub(super) fn is_symbolic_argument(&self, argument: &PayloadTyArg) -> bool {
         match argument {
             PayloadTyArg::Val(_) => argument.as_residual(self.ctx).is_some(),
-            PayloadTyArg::Origin(origin) => matches!(
-                root_and_path(self.ctx, *origin).0.get(self.ctx),
-                OriginPayload::Binder(_) | OriginPayload::SelfRef
-            ),
+            PayloadTyArg::Origin(origin) => {
+                let root = root_and_path(self.ctx, *origin).0;
+                root.decl_ref(self.ctx).is_some() || root.isa::<SelfOriginAttr>(self.ctx)
+            }
             PayloadTyArg::Ty(ty) => is_symbolic_type(self.ctx, AstType(*ty)),
         }
     }
@@ -5233,13 +5233,13 @@ fn origin_placeholder(argument: &mojito_ast::ast::ParamArg) -> bool {
 pub(super) fn immutable_slot_origin(
     ctx: &Context,
     param: &DeclaredParam<'_>,
-    (origin, mutability): (OriginKey, Option<OriginMutSlot>),
-) -> (OriginKey, Option<OriginMutSlot>) {
+    (origin, mutability): (ParamKey, Option<OriginMutSlot>),
+) -> (ParamKey, Option<OriginMutSlot>) {
     let immutable = OriginMutSlot::Known(false);
     let cast = cast_parts(ctx, origin).map(|(_, cast)| cast);
     if param.declared_mutability(ctx).as_ref() != Some(&immutable)
         || mutability.as_ref() == Some(&immutable)
-        || matches!(origin.get(ctx), OriginPayload::Unbound)
+        || origin.isa::<UnknownAttr>(ctx)
         || cast.as_ref() == Some(&immutable)
     {
         return (origin, mutability);
@@ -5393,14 +5393,6 @@ impl ParameterReplacer for SettledMembers<'_, '_> {
         let settled = AstType::associated(ctx, base, name, settled.unwrap_or(args));
         Ok(Some(settled.0))
     }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
-    }
 }
 
 /// The replacement of the member reads on concrete subjects by what each
@@ -5440,13 +5432,5 @@ impl ParameterReplacer for ClosedMembers<'_, '_> {
             _ if held.is_simd(ctx) => Ok(Some(checker.answer_concrete_members(held).0)),
             _ => Ok(None),
         }
-    }
-
-    fn try_replace_origin(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
     }
 }

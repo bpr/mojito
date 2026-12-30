@@ -27,7 +27,7 @@ use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
-use crate::lit::origin::{OriginKey, untracked};
+use crate::lit::origin::untracked;
 use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -48,7 +48,7 @@ pub fn element_lit_ref_type(ctx: &Context, element: TypeHandle, owned: bool) -> 
 /// The origin of a list's or pack's element references, and so of the
 /// collector over them: untracked, mutable for an owned list or a `mut`
 /// pack.
-pub fn element_origin(ctx: &Context, mutable: bool) -> OriginKey {
+pub fn element_origin(ctx: &Context, mutable: bool) -> ParamKey {
     untracked(ctx, mutable)
 }
 
@@ -117,7 +117,7 @@ pub fn variadic_list_type(
     list: &DeclaredParams<'_>,
     element: TypeHandle,
     (mutable, is_owned): (bool, bool),
-    origin: OriginKey,
+    origin: ParamKey,
 ) -> TypeHandle {
     let arguments = list_arguments(ctx, element, (mutable, is_owned), origin);
     let arguments = list.apply_named(ctx, &arguments);
@@ -137,7 +137,7 @@ pub fn variadic_collector_type(
     declared: impl FnOnce(LangItem) -> Option<GeneratorType>,
     element: TypeHandle,
     convention: Option<ArgConvention>,
-    origin: OriginKey,
+    origin: ParamKey,
 ) -> TypeHandle {
     let owned = matches!(convention, Some(ArgConvention::Var));
     let mutable = matches!(convention, Some(ArgConvention::Var | ArgConvention::Mut));
@@ -297,7 +297,7 @@ fn pack_over(
     pack: &DeclaredParams<'_>,
     (element, list): (TypeHandle, PayloadTyArg),
     (mutable, is_owned): (bool, bool),
-    pack_origin: OriginKey,
+    pack_origin: ParamKey,
 ) -> TypeHandle {
     let flag = |value| PayloadTyArg::Val(flag(ctx, value));
     let visible = PayloadValue::Struct {
@@ -327,7 +327,7 @@ fn list_arguments(
     ctx: &Context,
     element: TypeHandle,
     (mutable, is_owned): (bool, bool),
-    list_origin: OriginKey,
+    list_origin: ParamKey,
 ) -> [(&'static str, PayloadTyArg); 4] {
     let flag = |value| PayloadTyArg::Val(flag(ctx, value));
     [

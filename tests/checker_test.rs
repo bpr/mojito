@@ -8,7 +8,7 @@ use mojito::dialect::kgen::param::value::PayloadValue;
 use mojito::dialect::kgen::pog::{DeclExtra, OptionalBinder, PassingKind};
 use mojito::dialect::kgen::types::GeneratorType;
 use mojito::dialect::lit::origin::{
-    OriginPayload, PayloadSeg, PayloadTag, place_parts, places, root_and_path,
+    PayloadSeg, PayloadTag, SelfOriginAttr, place_parts, places, root_and_path,
 };
 use mojito::dialect::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType, StructType};
 use mojito::dialect::pliron::context::Context;
@@ -7267,10 +7267,10 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         assert!(
             !iterator.args.iter().any(|argument| matches!(
                 argument,
-                PayloadTyArg::Origin(origin) if matches!(
-                    root_and_path(ctx, origin.uncast(ctx)).0.get(ctx),
-                    OriginPayload::Binder(_) | OriginPayload::SelfRef
-                )
+                PayloadTyArg::Origin(origin) if {
+                    let root = root_and_path(ctx, origin.uncast(ctx)).0;
+                    root.decl_ref(ctx).is_some() || root.isa::<SelfOriginAttr>(ctx)
+                }
             )),
             "{owner}: iterator {}",
             spelled(ctx, protocol.iterator_ty)
@@ -7302,10 +7302,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         .as_ref()
         .expect("reference-yielding __next__");
     assert!(
-        matches!(
-            reference.origin.uncast(ctx).get(ctx),
-            OriginPayload::Binder(_)
-        ),
+        reference.origin.uncast(ctx).decl_ref(ctx).is_some(),
         "generic element origin {:?}",
         reference.origin
     );
@@ -12316,7 +12313,7 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     assert!(
         contracts.iter().all(|reference| {
             reference.as_ref().is_some_and(|reference| {
-                matches!(reference.origin.get(ctx), OriginPayload::Binder(o) if o.slot == 2)
+                (reference.origin.decl_ref(ctx)).is_some_and(|o| o.slot == 2)
             })
         }),
         "'pick' has type {}",
@@ -12325,7 +12322,7 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     let both = declared("both");
     let lent = both.dyn_cast::<RefType>(ctx).expect("a reference");
     assert!(
-        matches!(lent.origin.get(ctx), OriginPayload::Union(members) if members.len() == 2),
+        (lent.origin.union_members(ctx)).is_some_and(|members| members.len() == 2),
         "'both' has type {}",
         spelled(ctx, both)
     );

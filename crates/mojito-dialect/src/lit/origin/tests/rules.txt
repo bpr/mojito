@@ -15,8 +15,6 @@ the subtree of origin_of(#3.names[_].[2].<element>)
 projected origin_of(#3.names[_].[2].<element>~)
 # o | origin_of(#4) | ImmStaticOrigin
 projected o | origin_of(#4) | ImmStaticOrigin
-# origin_of()
-projected origin_of()
 # ImmStaticOrigin
 projected ImmStaticOrigin
 # MutUntrackedOrigin

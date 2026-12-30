@@ -5,9 +5,10 @@
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::lit::origin::{
-    OriginKey, mut_cast, origin_of, place_owner, replace_origins, reprojected, root_and_path,
-    storage_of,
+    OriginOfAttr, SelfOriginAttr, mut_cast, origin_of, place_owner, replace_origins, reprojected,
+    root_and_path, storage_of,
 };
 
 impl Checker<'_> {
@@ -34,7 +35,8 @@ impl Checker<'_> {
         let self_place_path = |ty: AstType| {
             let pointer = ty.pointer_lit_ref(self.ctx)?;
             let (root, path) = root_and_path(self.ctx, pointer.origin.uncast(self.ctx));
-            matches!(root.get(self.ctx), OriginPayload::SelfRef).then_some((pointer, path))
+            root.isa::<SelfOriginAttr>(self.ctx)
+                .then_some((pointer, path))
         };
         if declared.is_some_and(|declared| self_place_path(declared).is_none()) {
             return ty;
@@ -42,7 +44,7 @@ impl Checker<'_> {
         let Some((pointer, path)) = self_place_path(ty) else {
             return ty;
         };
-        let rebased = |origin: OriginKey, actual: OriginMutSlot| {
+        let rebased = |origin: ParamKey, actual: OriginMutSlot| {
             let declared = self.reference_mutability(&pointer);
             let mutability = if declared.reads_binder(self.ctx) {
                 actual
@@ -74,8 +76,7 @@ impl Checker<'_> {
         // A place below a `ref` argument keeps its binder's mutability, as the
         // argument's own origin does.
         let origin = reference.origin.uncast(self.ctx);
-        let named = place_owner(self.ctx, origin).is_some()
-            || matches!(origin.get(self.ctx), OriginPayload::Binder(_));
+        let named = place_owner(self.ctx, origin).is_some() || origin.decl_ref(self.ctx).is_some();
         match reference.origin.mutability(self.ctx).filter(|_| named) {
             Some(mutability) => rebased(origin, mutability),
             None => ty,
@@ -115,7 +116,7 @@ impl Checker<'_> {
     /// ([`Self::lent_receiver`]), and otherwise the receiver's reference
     /// origin. `None` for a temporary receiver, which keeps the abstract
     /// origin.
-    pub(in crate::checker) fn receiver_self_origin(&self, receiver: &Expr) -> Option<OriginKey> {
+    pub(in crate::checker) fn receiver_self_origin(&self, receiver: &Expr) -> Option<ParamKey> {
         match &receiver.kind {
             ExprKind::Identifier(name)
                 if let Some(binder) = self.lookup_reference_parameter_binder(name) =>
@@ -134,10 +135,13 @@ impl Checker<'_> {
     /// ([`origin_of`]): `origin_of(o)` over a declared origin binder `o`,
     /// and a bare `ref` argument's implicit binder itself, which already is
     /// its argument's `origin_of(x)`.
-    pub(in crate::checker) fn origin_of_reference(&self, origin: OriginKey) -> OriginKey {
-        match origin.get(self.ctx) {
-            OriginPayload::Binder(id) if self.is_implicit_ref_binder(&ParamRef::from(id)) => origin,
-            _ => origin_of(self.ctx, origin),
+    pub(in crate::checker) fn origin_of_reference(&self, origin: ParamKey) -> ParamKey {
+        let is_implicit = (origin.decl_ref(self.ctx))
+            .is_some_and(|id| self.is_implicit_ref_binder(&ParamRef::from(id)));
+        if is_implicit {
+            origin
+        } else {
+            origin_of(self.ctx, origin)
         }
     }
 
@@ -151,11 +155,10 @@ impl Checker<'_> {
             return ty;
         }
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
-            let settled = replace_origins(self.ctx, origin, &|part| match part.get(self.ctx) {
-                OriginPayload::OriginOf(id) if self.is_implicit_ref_binder(&ParamRef::from(id)) => {
-                    Some(storage_of(self.ctx, part))
-                }
-                _ => None,
+            let settled = replace_origins(self.ctx, origin, &|part| {
+                (part.dyn_cast::<OriginOfAttr>(self.ctx))
+                    .filter(|of| self.is_implicit_ref_binder(&ParamRef::from(&of.binder)))
+                    .map(|_| storage_of(self.ctx, part))
             });
             Some(settled)
         })
@@ -187,7 +190,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn rebase_self_origins(
         &self,
         ty: AstType,
-        receiver: OriginKey,
+        receiver: ParamKey,
         rebase_origins: bool,
     ) -> AstType {
         let rule = StructArguments(|name: &str, mut arguments: Vec<PayloadTyArg>| {
@@ -204,7 +207,7 @@ impl Checker<'_> {
                     continue;
                 };
                 let base = root_and_path(self.ctx, origin.uncast(self.ctx)).0;
-                if !matches!(base.get(self.ctx), OriginPayload::SelfRef) {
+                if !base.isa::<SelfOriginAttr>(self.ctx) {
                     continue;
                 }
                 let bound = crate::checker::origins::rebase_self_origin(self.ctx, origin, receiver);

@@ -6,7 +6,6 @@ What to run next, in order. A track that has landed is skipped. Entries are in
 ## Now
 
 ```sh
-scripts/claude_loop.py --model opus --track waist-w7c -n 0  # origins become attribute classes
 scripts/claude_loop.py --model opus --track waist-w8 -n 0   # a body is checked once, then final
 scripts/claude_loop.py --model opus --track waist-w7d -n 0  # constants become attribute classes
 scripts/claude_loop.py --model opus --track waist-w9a -n 0  # the check emits statements

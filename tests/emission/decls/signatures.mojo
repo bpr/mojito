@@ -19,7 +19,7 @@ struct P:
 # CHECK-SAME: kgen.func <builtin.function <(lit.ref <lit.struct <"Held" [Ty(kgen.param <Binder<<"Held.touch", 0, "U">
 # CHECK-SAME: <[<"self", PosOrKw, NotVararg, Absent>] {}>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Held.stay"
-# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>)
+# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(false)>, Known(0)>)
 struct Held[T: AnyType]:
     @__allow_legacy_custom_self_type
     def touch[U: AnyType](self: Held[U]):
@@ -157,7 +157,7 @@ def pack[*Ts: Movable](var *args: *Ts):
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Relay.collect"
-# CHECK-SAME: <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>, kgen.param <Binder<<"Relay.collect", 0, "T"> [[BOUNDS:\["Copyable", "Movable", "Deinitable"\]]]; ; >>) -> (kgen.none )>, <[Unspelled, OwnedInMem]
+# CHECK-SAME: <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(false)>, Known(0)>, kgen.param <Binder<<"Relay.collect", 0, "T"> [[BOUNDS:\["Copyable", "Movable", "Deinitable"\]]]; ; >>) -> (kgen.none )>, <[Unspelled, OwnedInMem]
 # CHECK-SAME: <[<"self", PosOrKw, NotVararg, Absent>, <"", PosOrKw, KwVararg, Absent>] {}>
 # CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"Relay" []>{{.*}}, lit.ref <lit.struct <"StringDict" [Ty(kgen.param <Binder<<"Relay.collect", 0, "T"> [[BOUNDS]]; ; >>)]>
 struct Relay:
@@ -188,7 +188,7 @@ def raises_an_error() raises:
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Lender.get"
-# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Binder(<"Lender.get", 1, "$self_is_origin">) : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>, Field<Binder(<"Lender.get", 1, "$self_is_origin">) : {{.*}}, "value"> : {{.*}})>, <[Ref], <false, true>,
+# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>, lit.origin_field <kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}, "value"> : {{.*}})>, <[Ref], <false, true>,
 struct Lender:
     var value: Int
 

@@ -24,6 +24,7 @@ use crate::call_contract::value_types;
 use crate::conformance::{TYPE_OF_ALL_TYPES, trivial_predicate_spelling};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::boolean::{construction_spelling, negated, read_binder, truth};
 use crate::kgen::param::builtin_cast::BuiltinCast;
 use crate::kgen::param::comparison::lane_comparison;
@@ -55,8 +56,10 @@ use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::lit::application::address_space_slot;
 use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, cast_parts, is_held_by_pointer,
-    is_static, root_and_path, static_mutability, storage_of, union_operands,
+    AnyOriginAttr, ImplicitOriginRefAttr, LocalOriginAttr, OriginMutCastAttr, OriginOfAttr,
+    OriginSetAttr, OwnerId, PayloadIndex, PayloadSeg, PayloadTag, SelfOriginAttr, cast_parts,
+    is_held_by_pointer, is_static, named_parameter, root_and_path, static_mutability, storage_of,
+    union_operands,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types as lit;
@@ -133,14 +136,17 @@ pub(crate) fn print_node(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
     node: &PayloadNode,
+    key: ParamKey,
 ) -> fmt::Result {
+    if let Some(origin) = key.origin(printer.ctx) {
+        return print_origin(f, printer, origin);
+    }
     match node {
         PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
             write_list(f, referent.iter().map(|value| printer.source(value)))
         }
         PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
-        PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
     }
 }
 
@@ -582,16 +588,14 @@ impl<'c> PrinterContext<'c> {
     /// The origin a diagnostic shows for `origin`: what a cast casts, when the
     /// context names origins and that one has a name. A cast of an unnamed
     /// origin stays, so the two never read alike.
-    fn shown_origin(self, origin: OriginKey) -> OriginKey {
+    fn shown_origin(self, origin: ParamKey) -> ParamKey {
         if !self.names_origins {
             return origin;
         }
         let bare = origin.uncast(self.ctx);
         let (root, _) = root_and_path(self.ctx, bare);
-        let has_name = matches!(
-            root.get(self.ctx),
-            OriginPayload::Local(_) | OriginPayload::OriginOf(_) | OriginPayload::Binder(_)
-        );
+        let has_name =
+            root.isa::<LocalOriginAttr>(self.ctx) || named_parameter(self.ctx, root).is_some();
         if has_name { bare } else { origin }
     }
 
@@ -962,87 +966,87 @@ impl Display for Source<'_, ParamKey> {
     }
 }
 
-impl Display for Source<'_, OriginKey> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let printer = self.printer;
-        let ctx = printer.ctx;
-        let named = printer.names_origins;
-        let shown = printer.shown_origin(self.part);
-        let (root, path) = root_and_path(ctx, shown);
-        if let OriginPayload::Local(owner) = root.get(ctx) {
-            match printer.place_name(*owner) {
-                Some(name) => write!(f, "origin_of({name}")?,
-                None => write!(f, "origin_of(#{owner}")?,
-            }
-            for segment in &path {
-                match segment {
-                    PayloadSeg::Interior(PayloadTag::Known(tag)) if named => {
-                        write!(f, "._get_owned_interior[\"{tag}\"]")?;
-                    }
-                    PayloadSeg::Subtree if named => {}
-                    segment if named => write_projection(f, printer, segment)?,
-                    PayloadSeg::Field(name) => write!(f, ".{name}")?,
-                    PayloadSeg::AnyIndex => f.write_str("[_]")?,
-                    PayloadSeg::Interior(tag) => write!(f, ".<{}>", printer.source(tag))?,
-                    PayloadSeg::Element(index) => write!(f, ".[{}]", printer.source(index))?,
-                    PayloadSeg::Subtree => f.write_str("~")?,
-                }
-            }
-            return f.write_str(")");
+/// The origin `origin` as source spells it.
+pub(crate) fn print_origin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    origin: ParamKey,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    let named = printer.names_origins;
+    let shown = printer.shown_origin(origin);
+    let (root, path) = root_and_path(ctx, shown);
+    if let Some(OwnerId(owner)) = root.local_owner(ctx) {
+        match printer.place_name(owner) {
+            Some(name) => write!(f, "origin_of({name}")?,
+            None => write!(f, "origin_of(#{owner}")?,
         }
-        if !path.is_empty() {
-            write!(f, "{}", printer.source(root))?;
-            for segment in &path {
-                match segment {
-                    PayloadSeg::Interior(PayloadTag::Known(tag)) => {
-                        write!(f, "._get_owned_interior[\"{tag}\"]")?;
-                    }
-                    segment => write_projection(f, printer, segment)?,
+        for segment in &path {
+            match segment {
+                PayloadSeg::Interior(PayloadTag::Known(tag)) if named => {
+                    write!(f, "._get_owned_interior[\"{tag}\"]")?;
                 }
+                PayloadSeg::Subtree if named => {}
+                segment if named => write_projection(f, printer, segment)?,
+                PayloadSeg::Field(name) => write!(f, ".{name}")?,
+                PayloadSeg::AnyIndex => f.write_str("[_]")?,
+                PayloadSeg::Interior(tag) => write!(f, ".<{}>", printer.source(tag))?,
+                PayloadSeg::Element(index) => write!(f, ".[{}]", printer.source(index))?,
+                PayloadSeg::Subtree => f.write_str("~")?,
             }
-            return Ok(());
         }
-        let access = || match root.mutability(ctx) {
-            Some(OriginMutSlot::Known(true)) => "Mut",
-            _ => "Imm",
+        return f.write_str(")");
+    }
+    if !path.is_empty() {
+        write!(f, "{}", printer.source(root))?;
+        for segment in &path {
+            match segment {
+                PayloadSeg::Interior(PayloadTag::Known(tag)) => {
+                    write!(f, "._get_owned_interior[\"{tag}\"]")?;
+                }
+                segment => write_projection(f, printer, segment)?,
+            }
+        }
+        return Ok(());
+    }
+    let access = || match root.mutability(ctx) {
+        Some(OriginMutSlot::Known(true)) => "Mut",
+        _ => "Imm",
+    };
+    if let Some(binder) = root.decl_ref(ctx) {
+        // A cast of a declared origin is another origin than the declared one.
+        return if shown != origin && ref_binder_owner(&binder.name).is_none() {
+            write!(f, "origin_of({})", origin_name(binder))
+        } else {
+            f.write_str(&origin_name(binder))
         };
-        match root.get(ctx) {
-            // A cast of a declared origin is another origin than the declared one.
-            OriginPayload::Binder(binder)
-                if shown != self.part && ref_binder_owner(&binder.name).is_none() =>
-            {
-                write!(f, "origin_of({})", origin_name(binder))
-            }
-            OriginPayload::Binder(binder) => f.write_str(&origin_name(binder)),
-            OriginPayload::OriginOf(binder) => write!(f, "origin_of({})", origin_name(binder)),
-            OriginPayload::SelfRef => f.write_str("origin_of(self)"),
-            OriginPayload::Unbound => f.write_str("_"),
-            OriginPayload::Implicit { depth, index } => write!(f, "*[{depth},{index}]"),
-            OriginPayload::Union(_) if let Some((operand, cast)) = cast_parts(ctx, root) => {
-                write_cast_origin(f, printer, operand, &cast)
-            }
-            OriginPayload::Union(members) => {
-                let members = union_operands(ctx, root, members).into_iter();
-                write_separated(f, " | ", members.map(|member| printer.source(member)))
-            }
-            OriginPayload::Set(members) => {
-                f.write_str("{")?;
-                write_separated(
-                    f,
-                    ", ",
-                    members.iter().map(|member| printer.source(*member)),
-                )?;
-                f.write_str("}")
-            }
-            OriginPayload::Untracked => write!(f, "{}UntrackedOrigin", access()),
-            OriginPayload::Any => write!(f, "{}UnsafeAnyOrigin", access()),
-            OriginPayload::MutCast(operand) => match root.mutability(ctx) {
-                Some(cast) => write_cast_origin(f, printer, *operand, &cast),
-                None => write!(f, "{}", printer.source(*operand)),
-            },
-            _ if is_static(ctx, root) => f.write_str(LangItem::ImmStaticOrigin.name()),
-            _ => f.write_str("#lit.static.origin"),
-        }
+    }
+    if let Some(named) = root.dyn_cast::<OriginOfAttr>(ctx) {
+        write!(f, "origin_of({})", origin_name(&named.binder))
+    } else if root.isa::<SelfOriginAttr>(ctx) {
+        f.write_str("origin_of(self)")
+    } else if root.isa::<UnknownAttr>(ctx) {
+        f.write_str("_")
+    } else if let Some(ImplicitOriginRefAttr { depth, index, .. }) = root.dyn_cast(ctx) {
+        write!(f, "*[{depth},{index}]")
+    } else if let Some((operand, cast)) = cast_parts(ctx, root) {
+        write_cast_origin(f, printer, operand, &cast)
+    } else if let Some(members) = root.union_members(ctx) {
+        let members = union_operands(ctx, root, members).into_iter();
+        write_separated(f, " | ", members.map(|member| printer.source(member)))
+    } else if let Some(set) = root.dyn_cast::<OriginSetAttr>(ctx) {
+        f.write_str("{")?;
+        let members = set.operands.iter();
+        write_separated(f, ", ", members.map(|member| printer.source(*member)))?;
+        f.write_str("}")
+    } else if root.is_empty_union(ctx) {
+        write!(f, "{}UntrackedOrigin", access())
+    } else if root.isa::<AnyOriginAttr>(ctx) {
+        write!(f, "{}UnsafeAnyOrigin", access())
+    } else if is_static(ctx, root) {
+        f.write_str(LangItem::ImmStaticOrigin.name())
+    } else {
+        f.write_str("#lit.static.origin")
     }
 }
 
@@ -1425,7 +1429,7 @@ fn write_callable(
 fn write_captured_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    origin: OriginKey,
+    origin: ParamKey,
 ) -> fmt::Result {
     let ctx = printer.ctx;
     let (root, path) = root_and_path(ctx, origin);
@@ -1436,19 +1440,26 @@ fn write_captured_origin(
     } else {
         "immut"
     };
-    match root.get(ctx) {
-        OriginPayload::Local(owner) => write!(f, "origin@{owner}"),
-        _ if !path.is_empty() => f.write_str("origin-projected"),
-        OriginPayload::Untracked => write!(f, "{access}-untracked"),
-        OriginPayload::Any => write!(f, "{access}-unsafe-any"),
-        OriginPayload::Union(_) => f.write_str("origin-union"),
-        OriginPayload::MutCast(_) => f.write_str(if mutable == Some(false) {
+    if let Some(OwnerId(owner)) = root.local_owner(ctx) {
+        write!(f, "origin@{owner}")
+    } else if !path.is_empty() {
+        f.write_str("origin-projected")
+    } else if root.is_empty_union(ctx) {
+        write!(f, "{access}-untracked")
+    } else if root.isa::<AnyOriginAttr>(ctx) {
+        write!(f, "{access}-unsafe-any")
+    } else if root.union_members(ctx).is_some() {
+        f.write_str("origin-union")
+    } else if root.isa::<OriginMutCastAttr>(ctx) {
+        f.write_str(if mutable == Some(false) {
             "imm-cast"
         } else {
             "mut-cast"
-        }),
-        _ if is_static(ctx, root) => f.write_str("static"),
-        _ => write!(f, "{}", printer.source(root)),
+        })
+    } else if is_static(ctx, root) {
+        f.write_str("static")
+    } else {
+        write!(f, "{}", printer.source(root))
     }
 }
 
@@ -1548,7 +1559,7 @@ fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
 fn write_cast_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    operand: OriginKey,
+    operand: ParamKey,
     cast: &OriginMutSlot,
 ) -> fmt::Result {
     let operand = printer.source(operand);
@@ -1569,7 +1580,7 @@ fn write_cast_origin(
 fn write_held_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    held: OriginKey,
+    held: ParamKey,
 ) -> fmt::Result {
     let ctx = printer.ctx;
     if printer.names_origins {
@@ -1581,7 +1592,7 @@ fn write_held_origin(
     if is_static(ctx, origin) && static_mutability(ctx, held).is_some() {
         return write!(f, "{}", printer.source(held));
     }
-    if !is_held_by_pointer(ctx, held) || matches!(origin.get(ctx), OriginPayload::Union(_)) {
+    if !is_held_by_pointer(ctx, held) || origin.union_members(ctx).is_some() {
         let origin = printer.source(origin);
         return if immutable {
             write!(f, "{imm}({origin})")
@@ -1590,18 +1601,15 @@ fn write_held_origin(
         };
     }
     let (root, path) = root_and_path(ctx, origin);
-    let tracked = matches!(
-        root.get(ctx),
-        OriginPayload::Local(_)
-            | OriginPayload::Binder(_)
-            | OriginPayload::SelfRef
-            | OriginPayload::Implicit { .. }
-    );
+    let tracked = root.isa::<LocalOriginAttr>(ctx)
+        || root.decl_ref(ctx).is_some()
+        || root.isa::<SelfOriginAttr>(ctx)
+        || root.isa::<ImplicitOriginRefAttr>(ctx);
     let cast = tracked && immutable;
     if cast {
         write!(f, "{imm}(")?;
     }
-    if let OriginPayload::Local(owner) = root.get(ctx) {
+    if let Some(OwnerId(owner)) = root.local_owner(ctx) {
         write!(f, "origin@{owner}")?;
     } else {
         write!(f, "{}", printer.source(root))?;

@@ -19,8 +19,8 @@ impl Checker<'_> {
         if self.has_fact(&site, |facts| {
             facts.interior_reference.is_some_and(|origin| {
                 matches!(
-                    origin.get(self.ctx),
-                    OriginPayload::Interior { tag: PayloadTag::Known(tag), .. } if tag == name
+                    origin.projection(self.ctx),
+                    Some((_, PayloadSeg::Interior(PayloadTag::Known(tag)))) if tag == name
                 )
             })
         }) {
@@ -77,7 +77,7 @@ impl Checker<'_> {
         {
             let origin = reference.origin.uncast(self.ctx);
             let named = places(self.ctx, origin);
-            if !named.is_empty() || matches!(origin.get(self.ctx), OriginPayload::Union(_)) {
+            if !named.is_empty() || origin.union_members(self.ctx).is_some() {
                 for origin in named {
                     self.record_origin_invalidation(site.clone(), origin, None);
                 }
@@ -101,7 +101,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_aggregate_origin_invalidation(
         &self,
         site: &SourceSpan,
-        origin: OriginKey,
+        origin: ParamKey,
     ) {
         self.record_aggregate_origin_invalidation_except(site, origin, None);
     }
@@ -109,7 +109,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_aggregate_origin_invalidation_except(
         &self,
         site: &SourceSpan,
-        origin: OriginKey,
+        origin: ParamKey,
         except: Option<OwnerId>,
     ) {
         for place in places(self.ctx, origin) {
@@ -120,7 +120,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_origin_invalidation(
         &self,
         site: SourceSpan,
-        base: OriginKey,
+        base: ParamKey,
         except: Option<OwnerId>,
     ) {
         let fact = mojito_checked::checked::InteriorInvalidation {
@@ -145,7 +145,7 @@ impl Checker<'_> {
         self.record_origin_invalidation(site, base, None);
     }
 
-    pub(in crate::checker) fn lookup_aggregate_origins(&self, name: &str) -> Vec<OriginKey> {
+    pub(in crate::checker) fn lookup_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {
         let mut origins = self.lookup_scoped_aggregate_origins(name);
         // Merge origins a callee's store transferred into this binding.
         if let Some(owner) = self.lookup_owner(name)
@@ -156,7 +156,7 @@ impl Checker<'_> {
         origins
     }
 
-    pub(super) fn lookup_scoped_aggregate_origins(&self, name: &str) -> Vec<OriginKey> {
+    pub(super) fn lookup_scoped_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {
         self.aggregate_origin_scopes
             .iter()
             .rev()
@@ -164,11 +164,7 @@ impl Checker<'_> {
             .unwrap_or_default()
     }
 
-    pub(in crate::checker) fn set_aggregate_origins(
-        &mut self,
-        name: &str,
-        origins: Vec<OriginKey>,
-    ) {
+    pub(in crate::checker) fn set_aggregate_origins(&mut self, name: &str, origins: Vec<ParamKey>) {
         let Some(scope) = self.binding_scope(name) else {
             return;
         };
@@ -188,7 +184,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn call_result_field_origins(
         &self,
         expression: &Expr,
-    ) -> HashMap<String, Vec<OriginKey>> {
+    ) -> HashMap<String, Vec<ParamKey>> {
         let recorded = self
             .call_result_origins
             .borrow()
@@ -206,7 +202,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return HashMap::new();
         };
-        let mut result: HashMap<String, Vec<OriginKey>> = HashMap::new();
+        let mut result: HashMap<String, Vec<ParamKey>> = HashMap::new();
         for (field, ty) in &info.fields {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
@@ -261,7 +257,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_storage_origin_demands(
         &self,
         name: &str,
-    ) -> Vec<(String, OriginKey)> {
+    ) -> Vec<(String, ParamKey)> {
         self.storage_origin_demand_scopes
             .iter()
             .rev()
@@ -272,7 +268,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn set_storage_origin_demands(
         &mut self,
         name: &str,
-        demands: Vec<(String, OriginKey)>,
+        demands: Vec<(String, ParamKey)>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -287,7 +283,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lookup_aggregate_field_origins(
         &self,
         name: &str,
-    ) -> HashMap<String, Vec<OriginKey>> {
+    ) -> HashMap<String, Vec<ParamKey>> {
         self.aggregate_field_origin_scopes
             .iter()
             .rev()
@@ -298,7 +294,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn set_aggregate_field_origins(
         &mut self,
         name: &str,
-        fields: HashMap<String, Vec<OriginKey>>,
+        fields: HashMap<String, Vec<ParamKey>>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -317,7 +313,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn aggregate_field_origins(
         &self,
         expression: &Expr,
-    ) -> HashMap<String, Vec<OriginKey>> {
+    ) -> HashMap<String, Vec<ParamKey>> {
         match &expression.kind {
             ExprKind::Identifier(name) => self.lookup_aggregate_field_origins(name),
             ExprKind::Transfer(inner) | ExprKind::Named { value: inner, .. } => {

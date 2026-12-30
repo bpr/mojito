@@ -67,9 +67,7 @@ use mojito_dialect::kgen::types::{
     TypeType,
 };
 use mojito_dialect::lit::application::{application, declared_application};
-use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, cast_parts, coerces_to, unbound_origin,
-};
+use mojito_dialect::lit::origin::{OwnerId, cast_parts, coerces_to, unbound_origin};
 use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::mangling::{contract_target, inflated_function_name};
@@ -432,15 +430,15 @@ pub struct Checker<'c> {
     /// Origins retained inside reference-bearing aggregate bindings, parallel
     /// to the lexical value scopes.  Unlike a struct's type, this preserves the
     /// use-site owner identity needed for escape checking.
-    aggregate_origin_scopes: Vec<HashMap<String, Vec<OriginKey>>>,
+    aggregate_origin_scopes: Vec<HashMap<String, Vec<ParamKey>>>,
     /// Field-specific projection of `aggregate_origin_scopes`. Keeping direct
     /// reference fields separate prevents a write through one stored handle
     /// from invalidating interiors reached through an unrelated field.
     /// The explicit origin demands of an annotated local (`var v: Span[Int,
     /// origin_of(xs)]`), parallel to the lexical value scopes, so a later
     /// reassignment is judged against the same demand as the declaration.
-    storage_origin_demand_scopes: Vec<HashMap<String, Vec<(String, OriginKey)>>>,
-    aggregate_field_origin_scopes: Vec<HashMap<String, HashMap<String, Vec<OriginKey>>>>,
+    storage_origin_demand_scopes: Vec<HashMap<String, Vec<(String, ParamKey)>>>,
+    aggregate_field_origin_scopes: Vec<HashMap<String, HashMap<String, Vec<ParamKey>>>>,
     /// Reference-parameter handle types. Parameter expression typing still
     /// reads through to the declared referent, while storage contexts can ask
     /// for the handle explicitly.
@@ -449,7 +447,7 @@ pub struct Checker<'c> {
     /// names, by the parameter's owner: `Pointer(to=param)` mints that binder
     /// (upstream's iterator-storage shape `self.src = Pointer(to=xs)` into a
     /// `Pointer[T, Self.o]` field) instead of the parameter slot's place.
-    reference_parameter_binders: HashMap<OwnerId, OriginKey>,
+    reference_parameter_binders: HashMap<OwnerId, ParamKey>,
     /// Origin-parameter declarations for callable values, parallel to the
     /// lexical value scopes. The outer vector stored per name has one entry per
     /// overload declaration. Each entry also retains the original compile-time
@@ -771,7 +769,7 @@ pub struct Checker<'c> {
     /// (`xs[1] += xs[0]`), the temporary standing for the element and the
     /// storage the element is, which exclusivity judges the call against
     /// ([`Self::designated_places`]).
-    inplace_element: RefCell<Option<(OwnerId, Vec<OriginKey>)>>,
+    inplace_element: RefCell<Option<(OwnerId, Vec<ParamKey>)>>,
     /// The storage the assigned call being inferred constructs its result
     /// in, which its exclusivity is judged against.
     result_slot: RefCell<Option<origins::ResultSlot>>,
@@ -899,7 +897,7 @@ pub struct Checker<'c> {
     /// Origins transferred into a binding by a callee's store (keyed by the
     /// binding's owner) — an interior-mutability overlay over the
     /// aggregate-origin scopes, merged on lookup.
-    transferred_origins: RefCell<FactMap<OwnerId, Vec<OriginKey>>>,
+    transferred_origins: RefCell<FactMap<OwnerId, Vec<ParamKey>>>,
     /// Innermost-last observation frames recording whether a raising
     /// operation that escapes the bracketed region was checked inside it.
     /// Owned iteration over linear elements pushes one around its body —
@@ -940,7 +938,7 @@ pub struct Checker<'c> {
     /// arguments its outermost struct application supplied (`(slot name,
     /// origin)`), so the binding site can judge the initializer against them
     /// after they are erased from the type. `None` = not collecting.
-    storage_origin_demands: RefCell<Option<Vec<(String, OriginKey)>>>,
+    storage_origin_demands: RefCell<Option<Vec<(String, ParamKey)>>>,
     /// Per view-returning call, the concrete origin each origin slot of the
     /// returned struct binds (`make(xs)` over `-> P[origin_of(xs)]` binds
     /// `P`'s slot to `xs`), from the callee's [`ViewReturnOrigin`] contract
@@ -1118,7 +1116,7 @@ impl<'c> Checker<'c> {
     }
 
     /// `origin` as a diagnostic shows it, by the names in scope.
-    fn printed_origin_key(&self, origin: OriginKey) -> String {
+    fn printed_origin_key(&self, origin: ParamKey) -> String {
         self.printer().naming_origins().source(origin).to_string()
     }
 
@@ -1128,14 +1126,14 @@ impl<'c> Checker<'c> {
     }
 
     /// The origin of a slot nothing binds, whose mutability nothing solves.
-    fn unbound_origin(&self) -> OriginKey {
+    fn unbound_origin(&self) -> ParamKey {
         let unsolved = OriginMutSlot::unsolved(self.ctx);
         unbound_origin(self.ctx, OriginType::get(self.ctx, unsolved).into())
     }
 
     /// Whether `origin` is that of a slot nothing binds.
-    fn is_unbound(&self, origin: OriginKey) -> bool {
-        matches!(origin.get(self.ctx), OriginPayload::Unbound)
+    fn is_unbound(&self, origin: ParamKey) -> bool {
+        origin.isa::<UnknownAttr>(self.ctx)
     }
 
     /// How mutable `reference` is.
@@ -1209,8 +1207,8 @@ impl<'c> Checker<'c> {
     fn instance_origins_or(
         &self,
         instance: Option<AstType>,
-        fallback: &[OriginKey],
-    ) -> Vec<OriginKey> {
+        fallback: &[ParamKey],
+    ) -> Vec<ParamKey> {
         let applied = instance.and_then(|instance| instance.non_pointer_struct(self.ctx));
         applied.map_or_else(
             || fallback.to_vec(),
@@ -2525,7 +2523,7 @@ impl<'c> Checker<'c> {
         &self,
         params: &TableParams,
         instance: AstType,
-        (id, origin): (&ParamRef, OriginKey),
+        (id, origin): (&ParamRef, ParamKey),
         lent: Option<&OriginMutSlot>,
     ) -> AstType {
         let ctx = self.ctx;
@@ -2542,7 +2540,7 @@ impl<'c> Checker<'c> {
         let mut arguments = (params.params().iter().zip(&applied.args))
             .map(|(param, argument)| match argument {
                 PayloadTyArg::Origin(held)
-                    if param.has_id(&id.id) && *held.get(ctx) == OriginPayload::Unbound =>
+                    if param.has_id(&id.id) && held.isa::<UnknownAttr>(ctx) =>
                 {
                     PayloadTyArg::Origin(origin)
                 }
@@ -2626,9 +2624,9 @@ impl<'c> Checker<'c> {
     /// constructed value's tail names there.
     fn solved_origin(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         origins: &crate::checker::origins::ConstructorOriginBindings,
-    ) -> OriginKey {
+    ) -> ParamKey {
         origins::substitute_origin_params(self.ctx, origin, &|id| origins.tail(self.ctx, &id))
     }
 
@@ -3765,10 +3763,7 @@ impl MethodSig {
         index: usize,
     ) -> Option<(ParamRef, OriginMutSlot)> {
         let reference = self.ref_argument(ctx, index)?;
-        let OriginPayload::Binder(id) = reference.origin.uncast(ctx).get(ctx) else {
-            return None;
-        };
-        let id = ParamRef::from(id);
+        let id = ParamRef::from(reference.origin.uncast(ctx).decl_ref(ctx)?);
         (!origins::declared_origin_binders(ctx, &self.declared).any(|own| own == id))
             .then(|| Some((id, reference.origin.mutability(ctx)?)))
             .flatten()
@@ -4211,7 +4206,7 @@ impl StructInfo {
         &self,
         ctx: &Context,
         arguments: &[PayloadTyArg],
-    ) -> HashMap<ParamRef, OriginKey> {
+    ) -> HashMap<ParamRef, ParamKey> {
         let params = self.params.generator(ctx);
         (DeclaredParams::new(ctx, &params).origin_references())
             .zip(arguments.iter().filter_map(PayloadTyArg::as_origin))
@@ -4506,7 +4501,7 @@ fn origin_decided_mutabilities(
 /// Whether `argument` leaves its origin to each use.
 fn is_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
     matches!(argument, PayloadTyArg::Origin(origin)
-        if matches!(origin.get(ctx), OriginPayload::Unbound))
+        if origin.isa::<UnknownAttr>(ctx))
 }
 
 /// How a body's `return` meets its result.
@@ -4599,7 +4594,7 @@ struct SelectedConversion {
     own_mutabilities: Vec<(ParamId, ParamKey)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
-    own_origins: HashMap<ParamRef, OriginKey>,
+    own_origins: HashMap<ParamRef, ParamKey>,
     /// The instance the constructor builds
     /// ([`Checker::conversion_constructed`]).
     constructed: AstType,
@@ -4843,7 +4838,7 @@ impl TransferFrame {
     /// storage the caller lends: a borrowed (`mut`/`ref`) parameter's or the
     /// receiver's. An owned parameter only forwards loans its moved value
     /// carries.
-    fn lends_place(&self, ctx: &Context, src: OriginKey) -> bool {
+    fn lends_place(&self, ctx: &Context, src: ParamKey) -> bool {
         match slot_argument(ctx, src) {
             Some(CalleeArgument::Regular(at)) => {
                 self.param_borrowed.get(at).copied().unwrap_or(false)
@@ -4960,7 +4955,7 @@ impl MethodCallResolution {
 struct ViewReturnOrigin {
     slot: ViewReturnSlot,
     #[serde(with = "mojito_dialect::bytecode::recorded")]
-    origin: OriginKey,
+    origin: ParamKey,
 }
 
 impl ViewReturnOrigin {
@@ -5006,7 +5001,7 @@ struct ResultOriginSlot {
 /// concrete origin it binds at this call, and the callee's capability over
 /// that place when its contract fixes one (`None` stays the caller's place
 /// judgment).
-type CallResultOrigin = (ResultOriginSlot, OriginKey, Option<OriginMutSlot>);
+type CallResultOrigin = (ResultOriginSlot, ParamKey, Option<OriginMutSlot>);
 
 /// How strictly a storage annotation must bind explicit origin slots.
 ///
@@ -5183,7 +5178,7 @@ impl CallableOriginSignature {
     fn bound_accesses(
         &self,
         ctx: &Context,
-        bracket: &HashMap<ParamRef, OriginKey>,
+        bracket: &HashMap<ParamRef, ParamKey>,
         solved: Option<&origins::ConstructorOriginBindings>,
     ) -> AccessContract {
         origins::bind_access_contract(ctx, &self.accesses, &|id| {
@@ -5258,7 +5253,7 @@ struct MethodInstantiation {
     /// The method's own origin binders, bound from the arguments' types.
     origin_bindings: Option<origins::ConstructorOriginBindings>,
     /// The method's own origin binders its bracket bound, by binder.
-    bracket_origins: HashMap<ParamRef, OriginKey>,
+    bracket_origins: HashMap<ParamRef, ParamKey>,
     /// The method's own bare-`ref` binders, its receiver's `self_is_origin`
     /// among them ([`origins::implicit_ref_origins`]).
     implicit_origins: Vec<ParamRef>,
@@ -5426,6 +5421,7 @@ mod operators;
 mod iteration;
 
 mod type_resolution;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
     ExplicitTypes, T_PARAMS, bracket_attribute,

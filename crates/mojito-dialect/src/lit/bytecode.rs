@@ -3,7 +3,11 @@
 //! fields, in the order they are written.
 
 use super::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use super::origin::{OriginNode, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag};
+use super::origin::{
+    AnyOriginAttr, ImplicitOriginRefAttr, InteriorOriginAttr, OriginElementAttr, OriginFieldAttr,
+    OriginMutCastAttr, OriginSetAttr, OriginSubtreeAttr, OriginUnionAttr, PayloadIndex, PayloadSeg,
+    PayloadTag, StaticOriginAttr,
+};
 use super::signature::{
     AccessContract, FnOriginMetadata, NestedOriginAccess, OriginAccessSet, PayloadCapture,
     PayloadEnvironment,
@@ -13,7 +17,7 @@ use super::traits::{RequirementForm, TraitForm};
 use super::types::{
     MetaType, OriginMutSlot, OriginSetType, OriginType, RefPackType, RefType, StructType, TraitType,
 };
-use crate::bytecode::{attributes, bytecode, expressions, types};
+use crate::bytecode::{bytecode, expressions, types};
 use crate::declaration::Witness;
 
 types! {
@@ -26,37 +30,23 @@ types! {
     6 RefPackType { elements: elements, origin: origin },
 }
 
-attributes! {
-    crate::LIT;
-    0x80 OriginNode,
-}
-
 expressions! {
     0x81 LITStructAttr { fields, spelling, ty },
     0x82 StructExtractAttr { struct_value, field, ty },
+    0x83 AnyOriginAttr { ty },
+    0x84 StaticOriginAttr { ty },
+    0x85 OriginUnionAttr { operands, ty },
+    0x86 OriginSetAttr { operands, ty },
+    0x87 OriginMutCastAttr { operand, ty },
+    0x88 OriginFieldAttr { base, field, ty },
+    0x89 OriginElementAttr { base, index, ty },
+    0x8a InteriorOriginAttr { base, user_name, ty },
+    0x8b OriginSubtreeAttr { base, ty },
+    0x8c ImplicitOriginRefAttr { depth, index, ty },
 }
 
 bytecode! {
     enum OriginMutSlot { 0 Known(mutable), 1 Expr(mutable) }
-    enum OriginPayload {
-        0 Binder(binder),
-        1 SelfRef,
-        2 Local(id),
-        3 OriginOf(binder),
-        4 StaticRoot,
-        5 Field { base, name },
-        6 Element { base, index },
-        7 Interior { base, tag },
-        8 Subtree(base),
-        9 AnyIndex(base),
-        10 Union(origins),
-        11 Untracked,
-        12 Any,
-        13 MutCast(operand),
-        14 Unbound,
-        15 Implicit { depth, index },
-        16 Set(origins),
-    }
     enum PayloadIndex { 0 Known(index), 1 Expr(index) }
     enum PayloadTag { 0 Known(name), 1 Expr(tag) }
     enum PayloadSeg { 0 Field(name), 1 AnyIndex, 2 Element(index), 3 Interior(tag), 4 Subtree }
@@ -66,7 +56,6 @@ bytecode! {
 
 bytecode! {
     struct PayloadField { name, value }
-    struct OriginNode { node, ty }
     struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }
     struct PayloadCapture { origin, write }

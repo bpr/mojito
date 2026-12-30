@@ -1,9 +1,10 @@
 //! A struct's associated type at the arguments of an instance.
 
 use super::*;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::value::PayloadValue;
-use crate::lit::origin::{OriginKey, static_at};
+use crate::lit::origin::static_at;
 use crate::lit::types::OriginMutSlot;
 use crate::registered_context;
 use crate::samples;
@@ -25,15 +26,15 @@ fn assert_associated_type(
 }
 
 /// The static constants' origin.
-fn storage(ctx: &Context) -> OriginKey {
+fn storage(ctx: &Context) -> ParamKey {
     static_at(ctx, false)
 }
 
-fn unbound(ctx: &Context) -> OriginKey {
+fn unbound(ctx: &Context) -> ParamKey {
     samples::unbound(ctx)
 }
 
-fn over(ctx: &Context, name: &str, origin: OriginKey) -> TypeHandle {
+fn over(ctx: &Context, name: &str, origin: ParamKey) -> TypeHandle {
     applied(ctx, name, vec![origin_argument(ctx, origin)])
 }
 
@@ -71,7 +72,7 @@ fn member_origin() -> ParamRef {
 }
 
 /// The origin of [`bag`].
-fn own(ctx: &Context) -> OriginKey {
+fn own(ctx: &Context) -> ParamKey {
     origin(ctx, &binder("Bag", 1, "o1"))
 }
 
@@ -81,7 +82,7 @@ fn mutable(ctx: &Context, mutable: bool) -> PayloadTyArg {
 
 /// The whole application `IteratorType[mutable, origin]` of [`iterable`]'s
 /// member.
-fn member(ctx: &Context, mutability: bool, origin: OriginKey) -> [PayloadTyArg; 2] {
+fn member(ctx: &Context, mutability: bool, origin: ParamKey) -> [PayloadTyArg; 2] {
     [mutable(ctx, mutability), origin_argument(ctx, origin)]
 }
 

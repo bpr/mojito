@@ -276,7 +276,7 @@ def static_arguments():
 # operand's region and is last used there. Nothing after the `or` names its
 # slot, which is defined on one path only.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "short_circuit_argument"
-# CHECK: [[VIEW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"StringSpan"{{.*}}Interior<
+# CHECK: [[VIEW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"StringSpan"{{.*}}lit.interior_origin <
 # CHECK-NOT: [[VIEW]]
 # CHECK: = hlcf.if (
 # CHECK-NOT: [[VIEW]]

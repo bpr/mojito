@@ -155,7 +155,6 @@ bytecode! {
     enum OptionalNumber { 0 Absent, 1 Some(number) }
     enum PayloadNode {
         0 Constant(value),
-        6 Origin(origin),
     }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }

@@ -57,6 +57,7 @@ use crate::kgen::declared_params::{DeclaredParams, bind_own_read};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::Callee;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, signature_func};
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::domain::{declared_struct, spelled_type};
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
@@ -67,7 +68,6 @@ use crate::kgen::pog::{
 };
 use crate::kgen::types::{FuncType, GeneratorType, PointerType, StructType};
 use crate::kgen::utils::function;
-use crate::lit::origin::OriginPayload;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::{self as lit, RefType};
@@ -410,7 +410,7 @@ impl<'a> Call<'a> {
         let ctx = self.ctx;
         for (pog, argument) in callee.params.pogs.iter().zip(arguments) {
             if matches!(argument, PayloadTyArg::Origin(origin)
-                if *origin.get(ctx) == OriginPayload::Unbound)
+                if origin.isa::<UnknownAttr>(ctx))
             {
                 return self.refuse(&format!(
                     "leaves its compile-time argument `{}` a placeholder (origin_unbound)",

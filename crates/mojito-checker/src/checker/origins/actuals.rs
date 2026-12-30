@@ -4,42 +4,40 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::{AddressOp, DecidedOp};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadSeg, append_origins, binder_projection, is_static_storage,
-    is_untracked, loan_origin, mut_cast, names_no_binder, origin_parameter, place_owner,
-    projected_binder, reprojected, root_and_path, static_at, static_mutability, step, union,
-    untracked,
+    OwnerId, PayloadSeg, SelfOriginAttr, append_origins, binder_projection, is_static_storage,
+    is_untracked, loan_origin, mut_cast, named_parameter, names_no_binder, origin_parameter,
+    place_owner, projected_binder, reprojected, root_and_path, static_at, static_mutability, step,
+    stepped, union, untracked,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
 /// Whether a substituted origin still names a signature origin parameter.
-pub(in crate::checker) fn mentions_origin_param(ctx: &Context, origin: OriginKey) -> bool {
+pub(in crate::checker) fn mentions_origin_param(ctx: &Context, origin: ParamKey) -> bool {
     mentions_origin_param_but(ctx, origin, &[])
 }
 
 /// [`mentions_origin_param`] for a binder other than those of `lent`.
 pub(in crate::checker) fn mentions_origin_param_but(
     ctx: &Context,
-    origin: OriginKey,
+    origin: ParamKey,
     lent: &[ParamRef],
 ) -> bool {
-    match root_and_path(ctx, origin).0.get(ctx) {
-        OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-            !lent.contains(&ParamRef::from(id))
-        }
-        OriginPayload::Union(members) => members
-            .iter()
-            .any(|member| mentions_origin_param_but(ctx, *member, lent)),
-        OriginPayload::MutCast(operand) => mentions_origin_param_but(ctx, *operand, lent),
-        _ => false,
-    }
+    let root = root_and_path(ctx, origin).0;
+    named_parameter(ctx, root).is_some_and(|id| !lent.contains(&ParamRef::from(id)))
+        || (root.union_members(ctx).into_iter().flatten())
+            .any(|member| mentions_origin_param_but(ctx, *member, lent))
+        || (root.cast_operand(ctx))
+            .is_some_and(|operand| mentions_origin_param_but(ctx, operand, lent))
 }
 
 impl Checker<'_> {
     /// Convert a source place into the stable, projection-sensitive identity
     /// used by checked origins. Index values are intentionally abstracted: the
     /// loan checker must conservatively treat arbitrary indices as overlapping.
-    pub(in crate::checker) fn origin_place(&self, expr: &Expr) -> Result<OriginKey, TypeError> {
+    pub(in crate::checker) fn origin_place(&self, expr: &Expr) -> Result<ParamKey, TypeError> {
         if let Some(construction) = self.spelled_construction(expr) {
             return self.origin_place(&construction);
         }
@@ -131,7 +129,7 @@ impl Checker<'_> {
     /// no single place, and for a field below one, that origin. A union
     /// names each of its places, and an untracked or static origin none the
     /// caller tracks.
-    pub(in crate::checker) fn place_origin(&self, expr: &Expr) -> Result<OriginKey, TypeError> {
+    pub(in crate::checker) fn place_origin(&self, expr: &Expr) -> Result<ParamKey, TypeError> {
         let (base, fields) = field_chain(expr);
         if let Some(origin) =
             (self.returned_reference(base)).map(|held| held.origin.uncast(self.ctx))
@@ -150,7 +148,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn place_mutability(
         &self,
         expr: &Expr,
-        origin: OriginKey,
+        origin: ParamKey,
     ) -> OriginMutSlot {
         if let Some(reference) = self.returned_reference(field_chain(expr).0) {
             return or_immutable(reference.origin.mutability(self.ctx));
@@ -199,7 +197,7 @@ impl Checker<'_> {
     /// `origin` as the enclosing body's places name it, below its mutability
     /// casts: `origin_of(self)` at the receiver's place, and the clause
     /// binder of a `ref[o]` parameter at the parameter's.
-    fn origin_in_body(&self, origin: OriginKey) -> OriginKey {
+    fn origin_in_body(&self, origin: ParamKey) -> ParamKey {
         let origin = self.receiver_origin().map_or(origin, |receiver| {
             rebase_self_origin(self.ctx, origin, receiver)
         });
@@ -207,7 +205,7 @@ impl Checker<'_> {
     }
 
     /// `reference` over `origin`, as mutable as it is.
-    fn reference_at(&self, reference: RefType, origin: OriginKey) -> RefType {
+    fn reference_at(&self, reference: RefType, origin: ParamKey) -> RefType {
         let mutability = or_immutable(reference.origin.mutability(self.ctx));
         self.reference_lent(reference, origin, mutability)
     }
@@ -216,7 +214,7 @@ impl Checker<'_> {
     fn reference_lent(
         &self,
         reference: RefType,
-        origin: OriginKey,
+        origin: ParamKey,
         mutability: OriginMutSlot,
     ) -> RefType {
         RefType {
@@ -230,7 +228,7 @@ impl Checker<'_> {
     fn generic_reference(
         &self,
         referent: AstType,
-        origin: OriginKey,
+        origin: ParamKey,
         mutability: OriginMutSlot,
     ) -> RefType {
         RefType {
@@ -391,7 +389,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         mutable: bool,
-    ) -> Result<OriginKey, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         let (root, path) = (self.temporary_field_chain(expr)).unwrap_or((expr, Vec::new()));
         let root = self.owner_place(self.materialize_borrow_owner(root, mutable)?);
         Ok(reprojected(self.ctx, root, &path))
@@ -540,7 +538,7 @@ impl Checker<'_> {
         slots: &[ArgSlot],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Vec<Option<OriginKey>> {
+    ) -> Vec<Option<ParamKey>> {
         slots
             .iter()
             .map(|slot| {
@@ -602,7 +600,7 @@ impl Checker<'_> {
             ViewReturnSlot::Struct(slot) => Some((slot, &view.origin)),
             ViewReturnSlot::Member(_) => None,
         }) {
-            let origin =
+            let lent_places =
                 super::at_arguments(
                     self.ctx,
                     view.uncast(self.ctx),
@@ -611,12 +609,12 @@ impl Checker<'_> {
                         CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
                     },
                 );
+            let Some(origin) = lent_places else {
+                continue;
+            };
             let origin = receiver.map_or(origin, |receiver| {
                 self.resolve_receiver_origin_arguments(origin, receiver)
             });
-            if matches!(origin.get(self.ctx), OriginPayload::Union(members) if members.is_empty()) {
-                continue;
-            }
             // An origin parameter bound only through a struct argument's
             // origin tail (`id_view[o](v: StringSpan[o]) -> StringSpan[o]`)
             // has no slot actual to substitute: the result carries what its
@@ -767,28 +765,26 @@ impl Checker<'_> {
     pub(in crate::checker) fn returned_reference_parameter_origin(
         &self,
         expr: &Expr,
-    ) -> Option<OriginKey> {
-        fn names_no_place(ctx: &Context, origin: OriginKey) -> bool {
-            match origin.get(ctx) {
-                OriginPayload::Union(members) => {
-                    !members.is_empty() && members.iter().all(|member| names_no_place(ctx, *member))
-                }
-                OriginPayload::MutCast(operand) => names_no_place(ctx, *operand),
-                _ => place_owner(ctx, origin).is_none(),
+    ) -> Option<ParamKey> {
+        fn names_no_place(ctx: &Context, origin: ParamKey) -> bool {
+            if let Some(members) = origin.union_members(ctx) {
+                return members.iter().all(|member| names_no_place(ctx, *member));
             }
+            origin.cast_operand(ctx).map_or_else(
+                || place_owner(ctx, origin).is_none(),
+                |operand| names_no_place(ctx, operand),
+            )
         }
         // Whether `origin` names storage of an origin binder: the binder, a
         // projection below it, or a mutability cast of either. The
         // receiver's own origin is read at its place instead.
-        fn names_binder(ctx: &Context, origin: OriginKey) -> bool {
-            match root_and_path(ctx, origin).0.get(ctx) {
-                OriginPayload::Binder(_) | OriginPayload::OriginOf(_) => true,
-                OriginPayload::MutCast(operand) => names_binder(ctx, *operand),
-                _ => false,
-            }
+        fn names_binder(ctx: &Context, origin: ParamKey) -> bool {
+            let root = root_and_path(ctx, origin).0;
+            named_parameter(ctx, root).is_some()
+                || (root.cast_operand(ctx)).is_some_and(|operand| names_binder(ctx, operand))
         }
-        let is_abstract = |origin: &OriginKey| names_no_place(self.ctx, *origin);
-        let binder_rooted = |origin: &OriginKey| names_binder(self.ctx, *origin);
+        let is_abstract = |origin: &ParamKey| names_no_place(self.ctx, *origin);
+        let binder_rooted = |origin: &ParamKey| names_binder(self.ctx, *origin);
         if let Some(spelled) = self.spelled_construction(expr) {
             return self.returned_reference_parameter_origin(&spelled);
         }
@@ -948,19 +944,15 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         receiver: Option<OwnerId>,
-    ) -> Option<OriginKey> {
-        fn designates_storage(ctx: &Context, origin: OriginKey) -> bool {
-            match origin.get(ctx) {
-                OriginPayload::Untracked => true,
-                OriginPayload::Union(members) => {
-                    !members.is_empty()
-                        && members
-                            .iter()
-                            .all(|member| designates_storage(ctx, *member))
-                }
-                OriginPayload::MutCast(operand) => designates_storage(ctx, *operand),
-                _ => place_owner(ctx, origin).is_some(),
+    ) -> Option<ParamKey> {
+        fn designates_storage(ctx: &Context, origin: ParamKey) -> bool {
+            if let Some(members) = origin.union_members(ctx) {
+                return (members.iter()).all(|member| designates_storage(ctx, *member));
             }
+            origin.cast_operand(ctx).map_or_else(
+                || origin.is_empty_union(ctx) || place_owner(ctx, origin).is_some(),
+                |operand| designates_storage(ctx, operand),
+            )
         }
         if let Some(spelled) = self.spelled_construction(expr) {
             return self.returned_pointer_subscript_origin(&spelled, receiver);
@@ -1020,9 +1012,9 @@ impl Checker<'_> {
     /// receiver binds `Pointer`'s own `origin` to its origin argument.
     pub(in crate::checker) fn resolve_receiver_origin_arguments(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         object: &Expr,
-    ) -> OriginKey {
+    ) -> ParamKey {
         let Ok(inferred) = self.infer(object) else {
             return origin;
         };
@@ -1046,10 +1038,8 @@ impl Checker<'_> {
         // back to the flat receiver origins for a single-origin-param struct).
         let concrete = |id: ParamRef| {
             if let Some(bound) = tail.get(&id)
-                && !matches!(
-                    bound.get(self.ctx),
-                    OriginPayload::Unbound | OriginPayload::SelfRef
-                )
+                && !bound.isa::<UnknownAttr>(self.ctx)
+                && !bound.isa::<SelfOriginAttr>(self.ctx)
             {
                 return Some(*bound);
             }
@@ -1221,7 +1211,7 @@ impl Checker<'_> {
     /// contract with `self` read as the origin `object` itself returns
     /// under ([`Self::returned_reference_parameter_origin`]). `None` for a
     /// contract naming anything else, or a receiver with no such origin.
-    fn self_rooted_result_origin(&self, object: &Expr, target: &str) -> Option<OriginKey> {
+    fn self_rooted_result_origin(&self, object: &Expr, target: &str) -> Option<ParamKey> {
         let inferred = self.infer(object).ok()?;
         let applied = inferred.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
@@ -1249,7 +1239,7 @@ impl Checker<'_> {
         ty: AstType,
         path: &[usize],
         slot: &ParamRef,
-        origin: OriginKey,
+        origin: ParamKey,
         mutability: Option<&OriginMutSlot>,
     ) -> AstType {
         let Some(applied) = ty.non_pointer_struct(self.ctx) else {
@@ -1348,16 +1338,16 @@ fn field_chain(expr: &Expr) -> (&Expr, Vec<PayloadSeg>) {
 /// receiver one with no receiver place.
 fn origin_at_receiver(
     ctx: &Context,
-    origin: OriginKey,
-    self_place: Option<OriginKey>,
-) -> Option<OriginKey> {
+    origin: ParamKey,
+    self_place: Option<ParamKey>,
+) -> Option<ParamKey> {
     let (root, path) = root_and_path(ctx, origin.uncast(ctx));
-    match root.get(ctx) {
-        OriginPayload::SelfRef => {
-            Some((path.into_iter()).fold(self_place?, |base, segment| step(ctx, base, segment)))
-        }
-        OriginPayload::Binder(_) => None,
-        _ => loan_origin(ctx, origin),
+    if root.isa::<SelfOriginAttr>(ctx) {
+        Some(stepped(ctx, self_place?, path))
+    } else if root.decl_ref(ctx).is_some() {
+        None
+    } else {
+        loan_origin(ctx, origin)
     }
 }
 

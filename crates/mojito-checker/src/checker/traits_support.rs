@@ -6,13 +6,14 @@ use super::overload_support::explicit_parameter_names;
 use super::*;
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_dialect::kgen::constraint::map_operands;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
 use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, binder_origin, cast_to, mut_cast, replace_origins, root_and_path,
+    PayloadSeg, binder_origin, cast_to, mut_cast, replace_origins, root_and_path,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::types::PayloadAddressSpace;
@@ -544,10 +545,7 @@ fn canonical_references(ctx: &Context, method: &MethodSig) -> Result<CallReferen
     let references = CallReferences::of_method(ctx, method, &|_| false, &|_| None);
     let canonical = |reference: RefType| {
         let origin = replace_origins(ctx, reference.origin.uncast(ctx), &|part| {
-            let OriginPayload::Implicit { depth: 0, index } = part.get(ctx) else {
-                return None;
-            };
-            let argument = references.owner(*index)?;
+            let argument = references.owner(part.implicit_index(ctx)?)?;
             Some(part.renumbered(ctx, super::origins::slot_index(argument)))
         });
         let mutability = (reference.origin.mutability(ctx))
@@ -583,7 +581,7 @@ pub(super) fn same_reference(ctx: &Context, a: Option<&RefType>, b: Option<&RefT
 /// position ([`OwnBinders`]).
 fn canonical_view_return(ctx: &Context, method: &MethodSig) -> Vec<ViewReturnOrigin> {
     let binders = OwnBinders::of(ctx, method);
-    let canonical = |origin: OriginKey| {
+    let canonical = |origin: ParamKey| {
         let named = binders.key(ctx, origin.uncast(ctx));
         origin.mutability(ctx).map_or(named, |slot| {
             mut_cast(ctx, named, binders.mutability(ctx, &slot))
@@ -602,7 +600,7 @@ fn canonical_view_return(ctx: &Context, method: &MethodSig) -> Vec<ViewReturnOri
 /// [`canonical_binder_refs`].
 struct OwnBinders<'m> {
     method: &'m MethodSig,
-    origins: HashMap<ParamId, OriginKey>,
+    origins: HashMap<ParamId, ParamKey>,
     values: SolvedValues,
 }
 
@@ -624,13 +622,13 @@ impl<'m> OwnBinders<'m> {
     }
 
     /// `origin` over the method's own binders, each root typed by them too.
-    fn key(&self, ctx: &Context, origin: OriginKey) -> OriginKey {
+    fn key(&self, ctx: &Context, origin: ParamKey) -> ParamKey {
         let named = super::origins::substitute_origin_params(ctx, origin, &|id| {
             self.origins.get(&id.id).copied()
         });
         let named = super::origins::bind_origin_operands(ctx, named, &self.values);
         replace_origins(ctx, named, &|part| {
-            let slot = (part.mutability(ctx)).filter(|_| part.get(ctx).is_root())?;
+            let slot = (part.mutability(ctx)).filter(|_| part.is_origin_root(ctx))?;
             let ty = OriginType::get(ctx, self.mutability(ctx, &slot));
             Some(part.retyped(ctx, ty.into()))
         })

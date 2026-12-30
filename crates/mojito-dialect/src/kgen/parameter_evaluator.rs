@@ -39,7 +39,7 @@ use crate::kgen::param::binder::{ParamId, signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::lit::attrs::{LITStructAttr, PayloadField};
-use crate::lit::origin::{OriginKey, OriginPayload, origin_of, renamed_binder};
+use crate::lit::origin::{OriginOfAttr, named_parameter, naming, origin_of};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -49,7 +49,9 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 #[derive(Default)]
 pub struct ParameterEvaluator<'c> {
     decls: HMap<(String, u64), ParamKey>,
-    origins: HMap<ParamId, OriginKey>,
+    /// The origin each origin parameter is bound to, apart from the `Origin`
+    /// value `decls` binds a reference typed `Origin[...]` to.
+    origins: HMap<ParamId, ParamKey>,
     /// One frame per signature, the outermost first.
     frames: Vec<Vec<Option<ParamKey>>>,
     context: Evaluation<'c>,
@@ -76,7 +78,7 @@ impl<'c> ParameterEvaluator<'c> {
     }
 
     /// Bind the origin parameter `id` to `origin`.
-    pub fn set_origin_binding(&mut self, id: &ParamId, origin: OriginKey) {
+    pub fn set_origin_binding(&mut self, id: &ParamId, origin: ParamKey) {
         self.origins.insert(id.clone(), origin);
     }
 
@@ -93,15 +95,6 @@ impl<'c> ParameterEvaluator<'c> {
     /// The parameter `key` at the bound values.
     pub fn rebound_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
         Replacing::new(ctx, self).param(key)
-    }
-
-    /// The origin `origin` at the bound values.
-    pub fn rebound_origin(
-        &self,
-        ctx: &Context,
-        origin: OriginKey,
-    ) -> Result<OriginKey, ParamError> {
-        Replacing::new(ctx, self).origin(origin)
     }
 
     /// The parameter `key` at the bound values where its value is needed: each
@@ -172,6 +165,24 @@ impl<'c> ParameterEvaluator<'c> {
         value.map(|value| bound(walk, key, value)).transpose()
     }
 
+    /// The origin bound to the origin parameter `key` names; `None` for any
+    /// other origin.
+    fn bound_origin(&self, walk: &Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        named_parameter(ctx, key)
+            .and_then(|binder| walk.outside(binder))
+            .and_then(|binder| self.origins.get(&binder.param_id()))
+            .map(|bound| {
+                let bound = raised_into(walk, *bound)?;
+                Ok(if key.isa::<OriginOfAttr>(ctx) {
+                    origin_of(ctx, bound)
+                } else {
+                    bound
+                })
+            })
+            .transpose()
+    }
+
     /// The type bound to the binder `ty` reads. A type binder's reference is
     /// the type it is bound to, and a pack's the types of its list, held
     /// together until the spread naming them.
@@ -207,6 +218,9 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
+        if key.is_origin(walk.context()) {
+            return self.bound_origin(walk, key);
+        }
         let bound = self.bound_param(walk, key)?;
         let Some(context) = self.context else {
             return Ok(bound);
@@ -238,26 +252,6 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         let replaced = bound.map_or_else(|| walk.type_parts(ty), Ok)?;
         let answer = context.evaluate_type(walk.context(), replaced);
         Ok(Some(answer.unwrap_or(replaced)))
-    }
-
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        let ctx = walk.context();
-        let (binder, place) = match origin.get(ctx) {
-            OriginPayload::Binder(binder) => (binder, false),
-            OriginPayload::OriginOf(binder) => (binder, true),
-            _ => return Ok(None),
-        };
-        walk.outside(binder)
-            .and_then(|binder| self.origins.get(&binder.param_id()))
-            .map(|bound| {
-                let bound = origin_raised_into(walk, *bound)?;
-                Ok(if place { origin_of(ctx, bound) } else { bound })
-            })
-            .transpose()
     }
 
     fn try_replace_binder(
@@ -355,16 +349,6 @@ pub fn raised_into<R: ParameterReplacer + ?Sized>(
     })
 }
 
-/// [`raised_into`] for an origin.
-pub fn origin_raised_into<R: ParameterReplacer + ?Sized>(
-    walk: &Replacing<'_, R>,
-    origin: OriginKey,
-) -> Result<OriginKey, ParamError> {
-    adjuster_into(walk).map_or(Ok(origin), |adjuster| {
-        Replacing::new(walk.context(), &adjuster).origin(origin)
-    })
-}
-
 /// The list of the pack `pack` spreads (`*Us`), typed by the pack's bound: what a parameter pack the spread is passed
 /// to is bound to. `None` for any other type.
 pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
@@ -431,7 +415,11 @@ impl ParameterReplacer for References {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        if let Some(binder) = key.decl_ref(walk.context()) {
+        let ctx = walk.context();
+        if self.skips_origins && key.is_origin(ctx) {
+            return Ok(key.is_origin_root(ctx).then_some(key));
+        }
+        if let Some(binder) = named_parameter(ctx, key) {
             self.note(walk, binder);
         }
         Ok(None)
@@ -456,21 +444,6 @@ impl ParameterReplacer for References {
         binder: &PayloadBinder,
     ) -> Replaced<ParamKey> {
         self.note(walk, binder);
-        Ok(None)
-    }
-
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        let node = origin.get(walk.context());
-        if self.skips_origins {
-            return Ok(node.is_root().then_some(origin));
-        }
-        if let OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) = node {
-            self.note(walk, binder);
-        }
         Ok(None)
     }
 
@@ -518,12 +491,12 @@ impl ParameterReplacer for IndexDepthAdjuster {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        if let Some(binder) = key.decl_ref(ctx) {
+        if let Some(binder) = named_parameter(ctx, key) {
             let Some(slot) = self.slot(walk, binder) else {
                 return Ok(None);
             };
             let ty = walk.declared(key.ty(ctx))?;
-            return Ok(Some(ParamDeclRefAttr::get(ctx, slot, ty)));
+            return Ok(Some(naming(ctx, key, slot, ty)));
         }
         let Some(read) = key.dyn_cast::<ParamIndexRefAttr>(ctx) else {
             return Ok(None);
@@ -574,17 +547,6 @@ impl ParameterReplacer for IndexDepthAdjuster {
             let ty = TypeType::get(ctx).into();
             ParamDeclRefAttr::get(ctx, slot, ty)
         }))
-    }
-
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        let ctx = walk.context();
-        renamed_binder(ctx, origin, |binder| self.slot(walk, binder))
-            .map(|renamed| walk.root_type(renamed))
-            .transpose()
     }
 }
 

@@ -24,6 +24,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 
 use crate::display::source;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_string, known};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
@@ -32,7 +33,7 @@ use crate::kgen::param::value::{
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
-use crate::lit::origin::OriginPayload;
+use crate::lit::origin::is_untracked;
 use crate::lit::types::{self as lit, RefPackType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::memory::{address_element, address_parts};
@@ -542,10 +543,9 @@ fn fit_lane(lane: &CtLane, dtype: Dtype) -> Option<CtLane> {
 /// a `Span`'s does. A container's own storage pointer is untracked.
 fn borrows(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<lit::StructType>(ctx, ty).is_some_and(|applied| match applied.args.as_slice() {
-        [_, _, PayloadTyArg::Origin(origin), ..] => !matches!(
-            origin.get(ctx),
-            OriginPayload::Untracked | OriginPayload::Any | OriginPayload::Unbound
-        ),
+        [_, _, PayloadTyArg::Origin(origin), ..] => {
+            !is_untracked(ctx, *origin) && !origin.isa::<UnknownAttr>(ctx)
+        }
         _ => false,
     })
 }

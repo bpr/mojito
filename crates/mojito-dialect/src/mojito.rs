@@ -8,7 +8,7 @@
 //! tables carry beyond theirs ([`crate::lit::structs`]), and [`TraitFnAttr`]
 //! what a trait requirement's `lit.fn` carries beyond its own
 //! ([`crate::lit::traits`]). The calls' gaps are in [`call`], and the
-//! constants' in [`constant`], the memory ops' in [`memory`], the aggregate
+//! constants' in [`constant`], the origins' in [`origin`], the memory ops' in [`memory`], the aggregate
 //! ops' in [`aggregate`], the scalar ops' in [`scalar`], the lifecycle ops' in
 //! [`lifecycle`], the variant reads' in [`variant`], the variable slots' and
 //! places' in [`slot`], the loan markers' in [`loan`], the atomic,
@@ -38,6 +38,7 @@ pub mod foreign;
 pub mod lifecycle;
 pub mod loan;
 pub mod memory;
+pub mod origin;
 pub mod param;
 pub mod scalar;
 pub mod slot;

@@ -27,7 +27,6 @@ use mojito_ast::ast::Dtype;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::types as kgen;
-use crate::lit::origin::OriginKey;
 use crate::spelled::spelled_leaf;
 use crate::{lit::types as lit, mojito, pop::types as pop};
 
@@ -51,7 +50,7 @@ pub enum PayloadTyArg {
     /// A `lit` origin attribute of the type its parameter has:
     /// `!lit.origin<m>`, whose `m` is the one the arguments beside it give the
     /// parameter's, or `!lit.origin.set`.
-    Origin(OriginKey),
+    Origin(ParamKey),
 }
 
 impl Printable for PayloadTyArg {
@@ -80,7 +79,7 @@ impl Parsable for PayloadTyArg {
                 .map(Self::Val)
                 .parse_stream(state_stream)
                 .into_result(),
-            "Origin" => between(token('<'), token('>'), spaced(OriginKey::parser(())))
+            "Origin" => between(token('<'), token('>'), spaced(ParamKey::parser(())))
                 .map(Self::Origin)
                 .parse_stream(state_stream)
                 .into_result(),

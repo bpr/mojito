@@ -1112,7 +1112,7 @@ fn binder_uses(
     }
     for &expr in &exprs {
         param::visit(ctx, expr, &mut |key| {
-            if let Some(binder) = key.decl_ref(ctx) {
+            if let Some(binder) = key.decl_ref(ctx).filter(|_| !key.is_origin(ctx)) {
                 names.insert(binder.name.clone());
                 ids.extend(binder.reference().ok().map(|reference| reference.id));
             }
@@ -1186,7 +1186,8 @@ impl ParameterReplacer for ValueNames {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        let Some(binder) = key.decl_ref(walk.context()) else {
+        let ctx = walk.context();
+        let Some(binder) = key.decl_ref(ctx).filter(|_| !key.is_origin(ctx)) else {
             return Ok(None);
         };
         let named = walk.outside(binder).map(|binder| binder.name);

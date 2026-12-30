@@ -92,8 +92,7 @@ impl ParameterAttr for ParamNodeAttr {
         key: ParamKey,
         walk: &mut dyn SubElementReplacer,
     ) -> Result<ParamKey, ParamError> {
-        let ParamPayload { ty, node } = self.0.get(ctx);
-        replace_node(ctx, key, (*ty, node), walk)
+        replace_node(ctx, key, self.node(ctx), walk)
     }
 
     fn rank(&self, ctx: &Context) -> u8 {
@@ -108,10 +107,10 @@ impl ParameterAttr for ParamNodeAttr {
         &self,
         f: &mut fmt::Formatter<'_>,
         printer: PrinterContext<'_>,
-        _: ParamKey,
+        key: ParamKey,
         _: u8,
     ) -> fmt::Result {
-        print_node(f, printer, self.node(printer.ctx))
+        print_node(f, printer, self.node(printer.ctx), key)
     }
 }
 
@@ -624,15 +623,11 @@ fn verify_lists_types(ctx: &Context, list: ParamKey) -> pliron::result::Result<(
 fn replace_node(
     ctx: &Context,
     key: ParamKey,
-    (ty, node): (TypeHandle, &PayloadNode),
+    node: &PayloadNode,
     walk: &mut dyn SubElementReplacer,
 ) -> Result<ParamKey, ParamError> {
     Ok(match node {
         PayloadNode::Constant(value) => replace_constant(ctx, key, value, walk)?,
-        PayloadNode::Origin(origin) => {
-            let node = PayloadNode::Origin(walk.origin(*origin)?);
-            ParamNodeAttr::get(ctx, walk.declared(ty)?, node)
-        }
     })
 }
 

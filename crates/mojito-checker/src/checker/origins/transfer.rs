@@ -134,7 +134,7 @@ impl Checker<'_> {
         self_owner: Option<OwnerId>,
     ) -> CallThroughArg {
         let named =
-            |origin: OriginKey| !is_static(self.ctx, origin) && !is_untracked(self.ctx, origin);
+            |origin: ParamKey| !is_static(self.ctx, origin) && !is_untracked(self.ctx, origin);
         let mut out = CallThroughArg::default();
         if let Ok(origin) = self.place_origin(arg)
             && named(origin)
@@ -302,7 +302,7 @@ impl Checker<'_> {
                 None => (Vec::new(), None),
             }
         };
-        let actual_for = |sig: OriginKey| call_actual(self.ctx, sig, receiver, args);
+        let actual_for = |sig: ParamKey| call_actual(self.ctx, sig, receiver, args);
         let mut out = CallThroughArg {
             local: arg.local,
             ..CallThroughArg::default()
@@ -599,7 +599,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn record_transfer_effect(
         &self,
         place: &Expr,
-        origins: &[OriginKey],
+        origins: &[ParamKey],
         reference: Option<&RefType>,
         latent: Option<AstType>,
     ) {
@@ -734,7 +734,7 @@ pub(super) fn frame_argument(
 /// slot of. `None` for a captured owner's place, a projection, and a union.
 fn call_actual<'a>(
     ctx: &Context,
-    origin: OriginKey,
+    origin: ParamKey,
     receiver: Option<&'a Expr>,
     args: &'a [Expr],
 ) -> Option<&'a Expr> {
@@ -746,7 +746,7 @@ fn call_actual<'a>(
 
 /// The slot an effect's origin is rooted at. A captured owner's place is
 /// itself: each place below one owner is an origin of its own.
-fn summary_root(ctx: &Context, origin: OriginKey) -> OriginKey {
+fn summary_root(ctx: &Context, origin: ParamKey) -> ParamKey {
     if place_owner(ctx, origin).is_some() {
         origin
     } else {
@@ -756,7 +756,7 @@ fn summary_root(ctx: &Context, origin: OriginKey) -> OriginKey {
 
 /// The places the origins spelled in `ty` name: a reference's or a pointer's
 /// origin, and a struct's origin arguments.
-fn named_place_origins(ctx: &Context, ty: AstType) -> Vec<OriginKey> {
+fn named_place_origins(ctx: &Context, ty: AstType) -> Vec<ParamKey> {
     let found = std::cell::RefCell::new(Vec::new());
     let _ = ty.mentions(ctx, &|ty| {
         let name = |origin| append_origins(ctx, &mut found.borrow_mut(), places(ctx, origin));

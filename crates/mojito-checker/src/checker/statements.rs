@@ -2626,7 +2626,7 @@ impl Checker<'_> {
                     // A reference to untracked storage returns at any origin
                     // no more mutable than it is.
                     let storage = actual.uncast(self.ctx);
-                    let untracked = matches!(storage.get(self.ctx), OriginPayload::Untracked) && {
+                    let untracked = storage.is_empty_union(self.ctx) && {
                         let demanded = result.origin.mutability(self.ctx);
                         static_mutability(self.ctx, storage) == Some(true)
                             || demanded.and_then(|slot| slot.known()) == Some(false)

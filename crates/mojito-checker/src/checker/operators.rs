@@ -7,11 +7,12 @@ use super::*;
 use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
 };
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::LiteralKind;
 use mojito_dialect::kgen::param::{list, operator};
 use mojito_dialect::kgen::types::{SimdDtypeSlot, SimdWidthSlot, StringType};
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, mut_cast, place_owner, place_parts, root_and_path, same_step, step,
+    PayloadSeg, SelfOriginAttr, mut_cast, place_owner, place_parts, root_and_path, same_step, step,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::pop::attrs::StringConcatAttr;
@@ -1261,7 +1262,7 @@ impl Checker<'_> {
     /// `!lit.ref` under the place's `origin` and `mut`.
     fn infer_place_address(&self, span: SourceSpan, value: &Expr) -> Result<RefType, TypeError> {
         let ctx = self.ctx;
-        let address = |referent: AstType, origin: OriginKey, mutability: OriginMutSlot| {
+        let address = |referent: AstType, origin: ParamKey, mutability: OriginMutSlot| {
             self.record_place_address(span.clone(), mutability.known() == Some(true));
             Ok(RefType {
                 referent: referent.0,
@@ -1307,21 +1308,23 @@ impl Checker<'_> {
             let reference = self.reference_actual(value)?;
             let mutability = super::origins::or_immutable(reference.origin.mutability(ctx));
             let origin = reference.origin.uncast(ctx);
-            let base = match origin.get(ctx) {
-                OriginPayload::Binder(_) | OriginPayload::SelfRef => origin,
-                _ if place_owner(ctx, origin).is_some() => origin,
+            let is_whole = origin.decl_ref(ctx).is_some()
+                || origin.isa::<SelfOriginAttr>(ctx)
+                || place_owner(ctx, origin).is_some();
+            let base = if is_whole {
+                origin
+            } else if let Some(base) =
+                (origin.union_members(ctx)).and_then(|members| common_place(ctx, members))
+            {
                 // A union of places under one owner (`ref[self.a, self.b]`)
                 // designates some descendant of their deepest common base.
-                OriginPayload::Union(members) if let Some(base) = common_place(ctx, members) => {
-                    base
-                }
-                _ => {
-                    let other = self.printed_origin_key(origin);
-                    return Err(TypeError::Unsupported(format!(
-                        "__get_mvalue_as_litref through a 'ref' binding requires a place or \
-                         origin-parameter referent; a {other} origin is not supported"
-                    )));
-                }
+                base
+            } else {
+                let other = self.printed_origin_key(origin);
+                return Err(TypeError::Unsupported(format!(
+                    "__get_mvalue_as_litref through a 'ref' binding requires a place or \
+                     origin-parameter referent; a {other} origin is not supported"
+                )));
             };
             let subtree = step(ctx, base, PayloadSeg::Subtree);
             return address(AstType(reference.referent), subtree, mutability);
@@ -1532,7 +1535,7 @@ fn left_convention(call: &CheckedCallContract, reflected: bool) -> Option<ArgCon
 
 /// The deepest common base of a union of places that share one owner, or
 /// `None` when a member is not a place or the owners differ.
-fn common_place(ctx: &Context, members: &[OriginKey]) -> Option<OriginKey> {
+fn common_place(ctx: &Context, members: &[ParamKey]) -> Option<ParamKey> {
     let places = (members.iter())
         .map(|member| {
             let place = member.uncast(ctx);

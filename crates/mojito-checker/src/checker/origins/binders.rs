@@ -3,11 +3,13 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute, cast_parts,
-    ends_in_subtree, mut_cast, of_attribute, projected, reprojected, root_and_path,
-    static_mutability, union, union_operands,
+    AnyOriginAttr, LocalOriginAttr, PayloadIndex, PayloadSeg, PayloadTag, SelfOriginAttr,
+    attribute, cast_parts, ends_in_subtree, mut_cast, of_attribute, projected, reprojected,
+    root_and_path, static_mutability, union, union_operands,
 };
 use mojito_dialect::lit::types::OriginSetType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -22,7 +24,7 @@ impl Checker<'_> {
     pub(super) fn delegated_receiver_binder_map(
         &self,
         object: &Expr,
-    ) -> Option<Vec<(ParamRef, OriginKey)>> {
+    ) -> Option<Vec<(ParamRef, ParamKey)>> {
         let mut fields = Vec::new();
         let mut root = object;
         while let ExprKind::Member { object, field } = &root.kind {
@@ -78,7 +80,7 @@ impl Checker<'_> {
         &self,
         operand: &Expr,
         scope: &ClauseScope<'_>,
-    ) -> Result<Option<(OriginKey, OriginMutSlot)>, TypeError> {
+    ) -> Result<Option<(ParamKey, OriginMutSlot)>, TypeError> {
         // Strip trailing field projections down to the delegated call.
         let mut expr = operand;
         while let ExprKind::Member { object, .. } = &expr.kind {
@@ -217,7 +219,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn lit_origin_attribute(
         &self,
         expr: &Expr,
-    ) -> Option<Result<(OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(ParamKey, OriginMutSlot), TypeError>> {
         self.lit_origin_attribute_in(expr, &[])
     }
 
@@ -229,7 +231,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn origin_method_cast(
         &self,
         expr: &Expr,
-    ) -> Option<Result<(OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(ParamKey, OriginMutSlot), TypeError>> {
         self.origin_method_cast_in(expr, &[])
     }
 
@@ -289,7 +291,10 @@ impl Checker<'_> {
         }
         let origin = applied.args.iter().find_map(PayloadTyArg::as_origin)?;
         let (root, path) = root_and_path(self.ctx, origin);
-        if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if own.id == id.param_id()) {
+        if root
+            .decl_ref(self.ctx)
+            .is_none_or(|id| own.id != id.param_id())
+        {
             return None;
         }
         let reads = |read: ParamKey, binder: &str| matches!(read.decl_ref(self.ctx), Some(read) if read.name == binder);
@@ -342,10 +347,7 @@ impl Checker<'_> {
         let applied = applied.non_pointer_struct(self.ctx)?;
         let (binder, path) = applied.args.iter().find_map(|argument| {
             let (root, path) = root_and_path(self.ctx, argument.as_origin()?);
-            match root.get(self.ctx) {
-                OriginPayload::Binder(id) => Some((ParamRef::from(id), path)),
-                _ => None,
-            }
+            Some((ParamRef::from(root.decl_ref(self.ctx)?), path))
         })?;
         // A raw `_mlir_origin` binder holds its sibling's origin.
         let binder = params.declaring(&binder.id)?;
@@ -413,7 +415,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn applied_origin_value(
         &self,
         expr: &Expr,
-    ) -> Option<Result<OriginKey, TypeError>> {
+    ) -> Option<Result<ParamKey, TypeError>> {
         let value = match self.parametric_value_application(expr)? {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
@@ -432,9 +434,7 @@ impl Checker<'_> {
             context: "explicit origin argument".to_string(),
         };
         Some(match origin {
-            Some(origin) if matches!(origin.get(self.ctx), OriginPayload::Unbound) => {
-                Err(unbound())
-            }
+            Some(origin) if origin.isa::<UnknownAttr>(self.ctx) => Err(unbound()),
             Some(origin) => Ok(origin),
             None => Err(unbound()),
         })
@@ -450,7 +450,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn origin_conversion(
         &self,
         expr: &Expr,
-    ) -> Option<Result<(OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(ParamKey, OriginMutSlot), TypeError>> {
         use mojito_ast::ast::ParamArg;
         let operand = super::conversion_operand(expr)?;
         let ExprKind::Call {
@@ -525,7 +525,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn named_origin_value(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Option<Result<(OriginKey, bool), TypeError>> {
+    ) -> Option<Result<(ParamKey, bool), TypeError>> {
         self.origin_value_in(argument, &[], 0)
     }
 
@@ -535,7 +535,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(OriginKey, bool), TypeError> {
+    ) -> Result<(ParamKey, bool), TypeError> {
         let span = mojito_common::token::DUMMY_SPAN;
         let applied = if args.is_empty() {
             Some(Expr::new(ExprKind::Identifier(name.to_string()), span))
@@ -601,7 +601,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn explicit_origin_argument(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<OriginKey, TypeError> {
+    ) -> Result<ParamKey, TypeError> {
         use mojito_ast::ast::ParamArg;
 
         if let Some(base) = super::raw_origin_argument(argument) {
@@ -729,11 +729,11 @@ impl Checker<'_> {
                 // A pointer alias's `_` origin (`MutPointer[T, _]`) reads as
                 // the unsafe-any origin, where upstream binds the argument's
                 // own origin per call.
-                if matches!(origin.get(self.ctx), OriginPayload::Any)
+                if origin.isa::<AnyOriginAttr>(self.ctx)
                     && self.member_subject(object).is_some_and(|subject| {
                         subject.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
                             let origin = pointer.origin.uncast(self.ctx);
-                            matches!(origin.get(self.ctx), OriginPayload::Any)
+                            origin.isa::<AnyOriginAttr>(self.ctx)
                         })
                     })
                 {
@@ -760,7 +760,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn origin_typed_value(
         &self,
         name: &str,
-    ) -> Option<(OriginKey, Option<OriginMutSlot>)> {
+    ) -> Option<(ParamKey, Option<OriginMutSlot>)> {
         let ty = self.lookup(name)?;
         let applied = ty.non_pointer_struct(self.ctx)?;
         let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
@@ -777,7 +777,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn resolve_origin_param_arg(
         &self,
         argument: &mojito_ast::ast::ParamArg,
-    ) -> Result<(OriginKey, Option<OriginMutSlot>), TypeError> {
+    ) -> Result<(ParamKey, Option<OriginMutSlot>), TypeError> {
         use mojito_ast::ast::ParamArg;
 
         if let Some(base) = super::raw_origin_argument(argument) {
@@ -1020,7 +1020,7 @@ impl Checker<'_> {
 
     /// The in-scope `OriginSet` binder `name`, which
     /// [`Self::enclosing_origin_type_param`] leaves out.
-    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> Option<OriginKey> {
+    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> Option<ParamKey> {
         self.origin_parameter_named(name)
             .filter(|origin| self.is_origin_set(origin))
             .and_then(|origin| origin.declared().own_origin(self.ctx))
@@ -1032,7 +1032,7 @@ impl Checker<'_> {
     /// origin value is, located at the use's argument `at`.
     pub(in crate::checker) fn origin_construction(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         mutable: bool,
         at: Option<&Expr>,
     ) -> Result<Expr, TypeError> {
@@ -1082,7 +1082,7 @@ pub(in crate::checker) fn origin_method_receiver(value: &Expr) -> Option<&Expr> 
 }
 
 impl super::OriginDecls for Checker<'_> {
-    fn value(&self, expr: &Expr) -> Option<(OriginKey, bool)> {
+    fn value(&self, expr: &Expr) -> Option<(ParamKey, bool)> {
         let argument = mojito_ast::ast::ParamArg::Value(expr.clone());
         self.named_origin_value(&argument)?.ok()
     }
@@ -1157,7 +1157,7 @@ impl Checker<'_> {
         argument: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
         depth: usize,
-    ) -> Option<Result<(OriginKey, bool), TypeError>> {
+    ) -> Option<Result<(ParamKey, bool), TypeError>> {
         use mojito_ast::ast::ParamArg;
         /// Alias chains deeper than this are cyclic.
         const MAX_DEPTH: usize = 32;
@@ -1216,7 +1216,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
-    ) -> Option<Result<(OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(ParamKey, OriginMutSlot), TypeError>> {
         use mojito_ast::ast::ParamArg;
         let ExprKind::Invoke {
             callee,
@@ -1314,7 +1314,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
-    ) -> Option<Result<(OriginKey, OriginMutSlot), TypeError>> {
+    ) -> Option<Result<(ParamKey, OriginMutSlot), TypeError>> {
         let (name, args) = expr.bracket_application()?;
         if name != "__mlir_attr" || self.binds(name) {
             return None;
@@ -1391,7 +1391,7 @@ impl Checker<'_> {
         base: &mojito_ast::ast::ParamArg,
         mutability: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         let not_raw = || raw_origin_operand_mismatch("#lit.origin.mutcast");
         let base = self.raw_origin_base(base, bindings).ok_or_else(not_raw)??.0;
         let mutability = self.lit_origin_mutability(mutability, bindings)?;
@@ -1414,7 +1414,7 @@ impl Checker<'_> {
         projection: AttributeProjection<'_>,
         ty: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
-    ) -> Result<(OriginKey, OriginMutSlot), TypeError> {
+    ) -> Result<(ParamKey, OriginMutSlot), TypeError> {
         use mojito_ast::ast::ParamArg;
         let context = match projection {
             AttributeProjection::Interior(_) => "#lit.interior.origin",
@@ -1552,7 +1552,7 @@ impl Checker<'_> {
         &self,
         base: &mojito_ast::ast::ParamArg,
         bindings: &[(String, mojito_ast::ast::ParamArg)],
-    ) -> Option<Result<(OriginKey, bool), TypeError>> {
+    ) -> Option<Result<(ParamKey, bool), TypeError>> {
         use mojito_ast::ast::ParamArg;
         let raw = super::raw_origin_argument(base)?;
         let reads_own_binder = matches!(&raw, ParamArg::Value(Expr {
@@ -1614,11 +1614,11 @@ impl Checker<'_> {
 /// naming another binder.
 fn instantiate_origin_method(
     ctx: &Context,
-    template: OriginKey,
+    template: ParamKey,
     own: &[ParamRef],
-    base: OriginKey,
+    base: ParamKey,
     bound: &[(String, OriginMutSlot)],
-) -> Option<OriginKey> {
+) -> Option<ParamKey> {
     if let Some((operand, mutability)) = cast_parts(ctx, template) {
         let mutability = match mutability {
             OriginMutSlot::Expr(read) => {
@@ -1631,21 +1631,22 @@ fn instantiate_origin_method(
         let operand = instantiate_origin_method(ctx, operand, own, base, bound)?;
         return Some(mut_cast(ctx, operand, mutability));
     }
-    if let OriginPayload::Union(members) = template.get(ctx) {
+    if let Some(members) = template.union_members(ctx) {
         return (union_operands(ctx, template, members).into_iter())
             .map(|member| instantiate_origin_method(ctx, member, own, base, bound))
             .collect::<Option<Vec<_>>>()
             .map(|members| union(ctx, members));
     }
     let (root, path) = root_and_path(ctx, template);
-    match root.get(ctx) {
-        OriginPayload::Binder(id) if path.is_empty() => {
-            own.contains(&ParamRef::from(id)).then_some(base)
-        }
-        OriginPayload::SelfRef | OriginPayload::Unbound => None,
-        OriginPayload::Local(_) => Some(template),
-        _ => path.is_empty().then_some(template),
+    if root.isa::<LocalOriginAttr>(ctx) {
+        return Some(template);
     }
+    if !path.is_empty() || root.isa::<SelfOriginAttr>(ctx) || root.isa::<UnknownAttr>(ctx) {
+        return None;
+    }
+    root.decl_ref(ctx).map_or(Some(template), |id| {
+        own.contains(&ParamRef::from(id)).then_some(base)
+    })
 }
 
 /// The shape of upstream's `#lit.origin.mutcast<base> : !lit.origin<m>`
@@ -1688,8 +1689,8 @@ pub(in crate::checker) const MLIR_ORIGIN_BINDER: &str = "_mlir_origin";
 /// A declared origin value's origin and closed mutability: a named origin
 /// is a closed value, which a symbolic cast mutability cannot give.
 fn closed_origin_value(
-    (origin, mutability): (OriginKey, OriginMutSlot),
-) -> Result<(OriginKey, bool), TypeError> {
+    (origin, mutability): (ParamKey, OriginMutSlot),
+) -> Result<(ParamKey, bool), TypeError> {
     match mutability {
         OriginMutSlot::Known(mutable) => Ok((origin, mutable)),
         OriginMutSlot::Expr(_) => Err(TypeError::Unsupported(

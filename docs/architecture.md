@@ -1811,7 +1811,7 @@ initializer's declared parameters with the own binders still open
 (`bind_constructor_pointer_params`), never against the solved ones, whose
 caller may be a member of the same struct; a `ref
 [o]` argument over the callable's own binder is typed over the binder itself,
-`OriginPayload::Binder(o)`, as upstream's is, so the bracket's substitution
+its `ParamDeclRefAttr`, as upstream's is, so the bracket's substitution
 rebinds it and the call's origin solve binds a binder left open to the union of
 the `ref` arguments typed over it, the receiver among them when its `ref[o]
 self` clause names it (`CallReferences`, below)); the receiver is argument 0 of
@@ -2977,7 +2977,7 @@ read (`Self.mut`). An unsolved slot (`UnknownAttr`) is reported
 anywhere, as a hole is. An argument whose view conversion the solve's type
 binders decide (`List[Int]` at `elems: Span[T, _]`) and a compile-time argument
 a conversion builds (a list display at `Span[Scalar[dtype], _]`, over
-compile-time memory's origin, `OriginPayload::StaticRoot`, upstream's
+compile-time memory's origin, `StaticOriginAttr`, upstream's
 `ComptimeOrigin`, R899) solve the origin binders their parameter's type names
 from the converted value's type, as upstream unifies the parameter with the
 converted value: `Checker::resolve_call_params` solves again over it, each
@@ -4365,7 +4365,7 @@ The argument is one typed attribute, the origin cast to the type its parameter
 has beside the other arguments (`DeclaredParams::convert_origins`, which
 `verify-parameters` asks again of a struct type, a call, and a function's
 constant). An `OriginSet` binder's is upstream's `#lit.origin.set`
-(`OriginPayload::Set`), which holds each origin without its cast, sorted by
+(`OriginSetAttr`), which holds each origin without its cast, sorted by
 mutability and then by value, and whose type is `!lit.origin.set`
 (`OriginSetType`). It converts to any other set where two
 `Origin` arguments must agree (`AstType::arguments_coerce`), binds an
@@ -4380,7 +4380,7 @@ value), and the read of the enclosing `mut=` binder that decides it (`Span[m,
 Int, o]` in `def f[m: Bool, //, o: Origin[mut=m]](s: Span[Int, o])`, whose
 signature scope holds `m`), `Self`'s own binder's read in a struct body, and
 the unsolved node (`DeclaredParam::unsolved`, upstream's `?`) where nothing
-decides it yet, which is to the `mut=` value what `OriginPayload::Unbound` is to
+decides it yet, which is to the `mut=` value what an `UnknownAttr` is to
 the origin: an unbound origin's, and one a binder out of scope decides. A call
 binds its callee's `mut=` binders over the whole declared list
 (`Checker::call_values`, from `declared_call_arguments`) in every type it
@@ -4457,9 +4457,9 @@ the checker's `StructInfo::self_instance`), so no bare spelling stands for
 the owner. A call of a member is checked against its declared types at the
 owner instance its `Self`-typed operand carries (`kgen/call/verify.rs`), so
 `Counter[length]`'s method building a `Counter[length + 1]` passes it to
-`__moveinit__`. `OriginPayload::Unbound` marks a slot the use site infers (a
+`__moveinit__`. An `UnknownAttr` marks a slot the use site infers (a
 bare or `_` parameter or initialized-local annotation, an alias body);
-`OriginPayload::Binder` in an instance is the struct's own binder, rigid inside
+A `ParamDeclRefAttr` in an instance is the struct's own binder, rigid inside
 its methods. `origin::coerces_to` is the instance rule: unbound accepts
 anything, everything else demands identity, a field or element projection of the
 slot's origin (`origin::is_specialized_within`, upstream's
@@ -4489,8 +4489,8 @@ origins. The post-elaboration inliner gives a value an inlined instance returns
 the call's own type where the two agree once erased, so a caller's dereference
 of `id(Pointer(to=x))` keeps `x`'s origin. The instance's own origin binders
 and its body's own places stay symbolic, as upstream keeps an instance's origin
-parameters unspecialized (`$0`, `$1`), so concrete ops admits
-`OriginPayload::Binder`. A method instance's `Self` is likewise its receiver's
+parameters unspecialized (`$0`, `$1`), so concrete ops admit an origin's
+`ParamDeclRefAttr`. A method instance's `Self` is likewise its receiver's
 type, whose owner origin binders stay symbolic, as upstream spells it
 `::Span[$0, $1, $2, $3]`, the same type an explicit `Span[T, origin]` names.
 
@@ -4499,7 +4499,7 @@ A replacement returns a type that names no parameter as it came
 replaced in the same scope from its memo (`parameter_replacer::Replacing`).
 
 An `origin_of(self)` argument on a trait method's *abstract* signature has no
-bound `self` place, so it lowers to the symbolic `OriginPayload::SelfRef` — the
+bound `self` place, so it lowers to the symbolic `SelfOriginAttr` — the
 origin a view result names as its receiver's slot `*[0,0]` — which
 carries the receiver origin through the associated-type application and, like
 every non-`Place` origin, erases from the runtime ABI (collapsing to the single
@@ -4974,13 +4974,22 @@ spelling. `unsafe_origin_cast` rebinds provenance without a runtime operation
 modulo origin) and never upgrades a statically immutable capability.
 
 A pointer's provenance is the struct origin argument upstream's `Pointer[mut,
-T, origin]` holds plus its `mut` argument, an `OriginKey` beside an
-`OriginMutSlot`, with no second vocabulary. An origin holds its own type,
+T, origin]` holds plus its `mut` argument, a `ParamKey` beside an
+`OriginMutSlot`, with no second vocabulary. An origin is a parameter like any
+other, a `ParamKey` over the attribute class of its kind, as upstream's is a typed
+attribute: a declared one is the `ParamDeclRefAttr` every parameter's use is, an
+unbound one an `UnknownAttr`, and each other kind a class of its own in
+`lit/origin_attrs.rs`, or in `mojito/origin.rs` where upstream has none, with a
+verifier (`tests/dialect_verifier/lit/origins.mlir`). So a substitution reaches
+origins through the one hook that rewrites every parameter
+(`ParameterReplacer::try_replace_param`), and a rule for values alone asks
+`ParamKey::is_origin` first. An origin argument of a function is the origin in an
+`Origin` struct value (`value::origin_value`). An origin holds its own type,
 `!lit.origin<m>`, as upstream's typed attribute does: a root's is given where it
 is named (a parameter's from its declaration, a place's from its owner), a
 projection has its base's, and a cast the one it casts to, so a rule that asks an
-origin's mutability reads it (`OriginKey::mutability`, and
-`OriginKey::solved_mutability` for one that is solved) and never looks its root's
+origin's mutability reads it (`ParamKey::mutability`, and
+`ParamKey::solved_mutability` for one that is solved) and never looks its root's
 declaration up. An unbound origin's type is unsolved until a call or an
 instance binds it. A reference, a pack of references, and an access set hold an
 origin and no type beside it, so a reference is as mutable as its origin. One
@@ -4990,18 +4999,18 @@ itself where the two agree, and which a union takes on each member. A union is a
 mutable as the `and` of its members and casts each to it (`origin::union`,
 upstream's `OriginUnionAttr::get`). So one place at two mutabilities is two
 origins, and a rule that means the place reads below the cast
-(`OriginKey::uncast`, upstream's `stripMutCastAndRebind`), or a union's members
+(`ParamKey::uncast`, upstream's `stripMutCastAndRebind`), or a union's members
 below the casts the union gave them (`origin::union_operands`). An origin argument
 of a struct type or a call is such an origin too, a `Pointer`'s cast to its `mut`
 argument. A `ref` argument lends its place at a mutability that can be less than the place's
 own, a temporary's being immutable, so the lent origin is the cast
 (`Checker::argument_reference_actual`). A struct's
 origin argument holds the same interior and subtree projections over a binder or
-the receiver and the unsafe-any origin (`OriginPayload::Any`), and both project
+the receiver and the unsafe-any origin (`AnyOriginAttr`), and both project
 through one rule (`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
 the origin a signature's `origin_of(x)` over a `ref[o] x` argument names and a
 call binding a callee's `origin_of(self)` to such a place gives, is
-`OriginPayload::OriginOf`: it is the storage `o` names wherever origins convert
+`OriginOfAttr`: it is the storage `o` names wherever origins convert
 (`origin::reduced` and `origin::storage_of`, which coercion and a pointer's
 construction apply), so a
 pointer or concrete struct never spells it, but an abstract associated
@@ -5021,7 +5030,7 @@ which storage a loan keeps, `single_place` and `ends_in_subtree`
 permission. The checker asks each of these of the dialects' own attribute, by the
 rule of the same name in `lit/origin.rs`, wherever it types a place, an
 argument, a construction, or a bracket. A union origin argument (`origin_of(x, y)`)
-is read as the `OriginPayload::Union` value: its loans are each place member's
+is read as the `OriginUnionAttr` value: its loans are each place member's
 (`Emitter::construction_loans` for a construction,
 `mojito_emit::origin_loans::pointer_origin_loans` for a method's pointer
 result), its coercion is `origin::provenance_coerces`'s, which accepts a field
@@ -5029,21 +5038,22 @@ or element projection of the expected storage (`Pointer(to=b.items)` is a
 `Pointer[List[Int], origin_of(b)]`), a union binds a struct's origin binder as
 a place does, mutable only when every member is, and an argument carrying it
 carries every member place. A `!lit.ref` is `RefType`, upstream's one
-reference type, which holds an `OriginKey`, as `RefPackType` does. A producer
+reference type, which holds a `ParamKey` that is an origin, as `RefPackType` does. A producer
 builds that origin too: a
 `ref[o]` binding's origin in its body, the receiver's included, is the binder
 its clause names and its declared `mut` (`Checker::clause_bound_place`), a lent
 receiver's (`self`, `mut self`, or a bare `ref self`) is
-`OriginPayload::SelfRef`, upstream's `self_is_origin`, at the convention's `mut`
+`SelfOriginAttr`, upstream's `self_is_origin`, at the convention's `mut`
 (`Checker::lent_receiver`), a place's address is the `RefType` under the place's
 origin cast to its `mut` (`Checker::infer_place_address`), and a fixed provenance is
 its origin (`origin::static_at` for static storage). An artifact spells a
-reference's origin as `MutCast(<place>) : lit.origin <m>` where it is a cast.
+reference's origin as `lit.origin_mutcast <<place>> : lit.origin <m>` where it is a
+cast.
 
 The bundled library declares upstream's `struct Pointer`, and the compiler's
 pointer type is that struct's application `Pointer[mut, T, origin,
 address_space]` in one canonical form (`lit::application::pointer_over`, over an
-`OriginKey` and an `OriginMutSlot`): the `mut` argument is a `Bool` or the read
+`ParamKey` and an `OriginMutSlot`): the `mut` argument is a `Bool` or the read
 of the `Bool` binder that decides it, `m` in `o: Origin[mut=m]`
 (`OriginMutSlot::Expr` holds the read of that binder), as upstream's
 `!lit.origin<m>` holds `#kgen.param.decl.ref<"m">`; a place below a `ref[o]`
@@ -5162,7 +5172,7 @@ demand for every later assignment, not only its initializer.
 
 The **conservative subtree form** (`origin._subtree`, current Mojo's
 experimental `Origin._subtree`) is a third origin shape beside precise places
-and named interior generations: a terminal `OriginPayload::Subtree` on a place
+and named interior generations: a terminal `OriginSubtreeAttr` on a place
 path (or a terminal `._subtree` in a binder's or the receiver's projected path,
 appended to the solved place after the interior tags). It deliberately
 forgets which descendant of its base the pointer designates, which drives every
@@ -7543,7 +7553,7 @@ it as the argument's type (`FunctionTypes::parameters`, a receiver's as
 (`call_contract::value_types`). A `mut` argument, and a `read` one of a type
 not proven register-passable, a receiver included, is typed
 `!lit.ref<T, *[0,k]>` over an implicit origin of the signature
-(`OriginPayload::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it,
+(`ImplicitOriginRefAttr`), as upstream's `makeImplicitRefTypeForArg` types it,
 and so is a memory-only `var` or `deinit` one, over a mutable origin.
 `Checker::implicit_origins` numbers them in the signature's order, a collector
 counted and a `ref` argument not. So whether a `mut` or `read` argument passes

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a mutability cast holds `ImmOrigin(origin_of(#3))`, which takes the mutability itself

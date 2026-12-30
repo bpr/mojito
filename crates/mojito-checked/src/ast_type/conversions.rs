@@ -19,7 +19,7 @@ use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody, PointerType,
     SimdDtypeSlot, SimdType, SimdWidthSlot, StructType as LiteralStructType, VariantType,
 };
-use mojito_dialect::lit::origin::{self, OriginKey, OriginPayload};
+use mojito_dialect::lit::origin::{self, is_untracked};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginSetType, RefPackType, RefType, StructType};
 use mojito_dialect::mangling;
@@ -123,12 +123,7 @@ impl AstType {
     ///   downward funarg keeps that coercion.
     #[must_use]
     pub fn storage_coerces(self, ctx: &Context, to: Self) -> bool {
-        let untracked = |origin: OriginKey| {
-            matches!(
-                origin.get(ctx),
-                OriginPayload::Untracked | OriginPayload::Any
-            )
-        };
+        let untracked = |origin: ParamKey| is_untracked(ctx, origin);
         if let Some((from, to)) = self.pair::<RefType>(ctx, to) {
             return Self(from.referent).coerces(ctx, Self(to.referent))
                 && (!to.is_mutable(ctx) || from.is_mutable(ctx))
@@ -440,7 +435,7 @@ fn arguments_coerce(
     ctx: &Context,
     from: &[PayloadTyArg],
     to: &[PayloadTyArg],
-    origins: fn(&Context, OriginKey, OriginKey) -> bool,
+    origins: fn(&Context, ParamKey, ParamKey) -> bool,
 ) -> bool {
     // An unsolved `mut=` slot agrees with any: the origin beside it decides.
     let unsolved = |key: &ParamKey| key.isa::<UnknownAttr>(ctx);

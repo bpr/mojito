@@ -17,7 +17,7 @@ use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::types::StringType;
-use crate::lit::origin::{OriginKey, cast_to, mut_cast};
+use crate::lit::origin::{cast_to, mut_cast};
 use crate::lit::types::{MetaType, OriginMutSlot, TraitType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -104,14 +104,14 @@ impl PayloadTyArg {
     }
 
     /// The argument of an `Origin[mut=mutability]` parameter, `origin`.
-    pub fn origin(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> Self {
+    pub fn origin(ctx: &Context, origin: ParamKey, mutability: OriginMutSlot) -> Self {
         Self::Origin(mut_cast(ctx, origin, mutability))
     }
 
     /// `origin` in place of this argument, cast to the type of the origin this
     /// one holds, if it holds one.
     #[must_use]
-    pub fn with_origin(&self, ctx: &Context, origin: OriginKey) -> Self {
+    pub fn with_origin(&self, ctx: &Context, origin: ParamKey) -> Self {
         match self {
             Self::Origin(held) => Self::Origin(cast_to(ctx, origin, held.ty(ctx))),
             _ => Self::Origin(origin),
@@ -130,7 +130,7 @@ impl PayloadTyArg {
     }
 
     /// The origin of an origin argument, a set's included.
-    pub const fn as_origin(&self) -> Option<OriginKey> {
+    pub const fn as_origin(&self) -> Option<ParamKey> {
         match self {
             Self::Origin(origin) => Some(*origin),
             _ => None,

@@ -12,6 +12,7 @@ use super::*;
 use std::cell::Cell;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{as_bool, bool_constant, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::bool_at;
@@ -20,9 +21,10 @@ use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, binder_projection, cast_parts, cast_to, coerces_to, is_held_by_pointer,
-    is_static, is_untracked, loan_origin, mut_cast, origin_parameter, place_owner,
-    projected_binder, static_mutability, symbolic_cast, union, without_projection, without_subtree,
+    PayloadSeg, SelfOriginAttr, binder_projection, cast_parts, cast_to, coerces_to,
+    is_held_by_pointer, is_static, is_untracked, loan_origin, mut_cast, origin_parameter,
+    place_owner, projected_binder, static_mutability, symbolic_cast, union, without_projection,
+    without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType};
 use mojito_dialect::variadic_list;
@@ -77,7 +79,7 @@ impl CalleeBinders {
 pub(in crate::checker) struct StructApplication<'a> {
     pub(in crate::checker) origins: &'a [super::super::BoundOrigin],
     pub(in crate::checker) mutabilities: &'a [(ParamId, ParamKey)],
-    pub(in crate::checker) own: &'a [(ParamRef, OriginKey)],
+    pub(in crate::checker) own: &'a [(ParamRef, ParamKey)],
 }
 
 /// The origins a construction's application supplies, checked against its
@@ -88,7 +90,7 @@ pub(in crate::checker) struct StructApplication<'a> {
 #[derive(Clone, Copy)]
 pub(in crate::checker) struct SuppliedOrigins<'a> {
     origins: &'a [super::super::BoundOrigin],
-    receiver: Option<OriginKey>,
+    receiver: Option<ParamKey>,
     checker: &'a Checker<'a>,
 }
 
@@ -104,9 +106,9 @@ impl SuppliedOrigins<'_> {
     /// argument to its parameter's type through `OriginType::covers`, so a
     /// field's origin is its holder's but an owner's interior storage is
     /// not its owner's ([`origin_converts_to`]).
-    fn admits(&self, actual: OriginKey, allowed: OriginKey) -> bool {
+    fn admits(&self, actual: ParamKey, allowed: ParamKey) -> bool {
         let ctx = self.checker.ctx;
-        let here = |origin: OriginKey| {
+        let here = |origin: ParamKey| {
             self.checker
                 .clause_binders_in_body(self.receiver.map_or(origin, |receiver| {
                     super::rebase_self_origin(ctx, origin, receiver)
@@ -120,8 +122,8 @@ impl SuppliedOrigins<'_> {
 /// slot takes `origin` as.
 pub(in crate::checker) fn is_immutable_cast_of(
     ctx: &Context,
-    target: OriginKey,
-    origin: OriginKey,
+    target: ParamKey,
+    origin: ParamKey,
 ) -> bool {
     matches!(
         cast_parts(ctx, target),
@@ -143,7 +145,7 @@ pub(in crate::checker) fn declared_origin_binders(
 }
 
 /// Those of [`declared_origin_binders`] that take one origin.
-pub(in crate::checker) fn single_origins(ctx: &Context, params: &TableParams) -> Vec<OriginKey> {
+pub(in crate::checker) fn single_origins(ctx: &Context, params: &TableParams) -> Vec<ParamKey> {
     let params = params.generator(ctx);
     (DeclaredParams::new(ctx, &params).params().iter())
         .filter(|param| !param.is_origin_set(ctx))
@@ -278,7 +280,7 @@ impl ConstructorOriginBindings {
         &self,
         ctx: &Context,
         ty: AstType,
-        own: &[(ParamRef, OriginKey)],
+        own: &[(ParamRef, ParamKey)],
     ) -> AstType {
         let mut bound = self.bound.clone();
         for (id, origin) in own {
@@ -315,7 +317,7 @@ impl ConstructorOriginBindings {
 
     /// What the call puts in the origin binder `id` where a `ref` type names
     /// it: the origin bound to it.
-    pub(in crate::checker) fn operand(&self, id: &ParamRef) -> Option<OriginKey> {
+    pub(in crate::checker) fn operand(&self, id: &ParamRef) -> Option<ParamKey> {
         self.bound.origins.get(id).copied()
     }
 
@@ -327,13 +329,14 @@ impl ConstructorOriginBindings {
         &self,
         ctx: &Context,
         params: &DeclaredParams<'_>,
-        tail: &[OriginKey],
-    ) -> Vec<OriginKey> {
+        tail: &[ParamKey],
+    ) -> Vec<ParamKey> {
         let slots: Vec<_> = params.origin_references().collect();
         let mut bound: Vec<_> = (slots.iter().zip(tail))
-            .map(|(id, explicit)| match explicit.get(ctx) {
-                OriginPayload::Unbound => self.tail(ctx, id).unwrap_or(*explicit),
-                _ => *explicit,
+            .map(|(id, explicit)| {
+                (explicit.isa::<UnknownAttr>(ctx).then(|| self.tail(ctx, id)))
+                    .flatten()
+                    .unwrap_or(*explicit)
             })
             .collect();
         let origin_params = params.params().iter().filter(|param| param.is_origin());
@@ -349,7 +352,7 @@ impl ConstructorOriginBindings {
 
     /// The origin binder `id` names in a constructed value's tail: its
     /// bound origin, a pointer argument's `_subtree` dropped.
-    pub(in crate::checker) fn tail(&self, ctx: &Context, id: &ParamRef) -> Option<OriginKey> {
+    pub(in crate::checker) fn tail(&self, ctx: &Context, id: &ParamRef) -> Option<ParamKey> {
         (self.bound.origins.get(id)).map(|origin| tail_origin(ctx, *origin))
     }
 
@@ -379,13 +382,13 @@ impl ConstructorOriginBindings {
         &mut self,
         ctx: &Context,
         id: &ParamRef,
-        origin: OriginKey,
+        origin: ParamKey,
         conflict: impl Fn() -> TypeError,
     ) -> Result<(), TypeError> {
         if !self.binders.binds(id) {
             return Ok(());
         }
-        let solved = |origin: &&OriginKey| origin.solved_mutability(ctx).is_some();
+        let solved = |origin: &&ParamKey| origin.solved_mutability(ctx).is_some();
         match self.bound.origins.get(id).filter(solved) {
             None => {
                 self.bound.origins.insert(id.clone(), origin);
@@ -402,10 +405,10 @@ impl ConstructorOriginBindings {
         &mut self,
         ctx: &Context,
         id: &ParamRef,
-        origin: OriginKey,
+        origin: ParamKey,
         conflict: impl Fn() -> TypeError,
     ) -> Result<(), TypeError> {
-        if matches!(origin.get(ctx), OriginPayload::Unbound) || !self.binders.binds(id) {
+        if origin.isa::<UnknownAttr>(ctx) || !self.binders.binds(id) {
             return Ok(());
         }
         let origin = tail_origin(ctx, origin);
@@ -425,7 +428,7 @@ impl ConstructorOriginBindings {
         &mut self,
         ctx: &Context,
         id: &ParamRef,
-        origin: OriginKey,
+        origin: ParamKey,
         conflict: impl Fn() -> TypeError,
     ) -> Result<(), TypeError> {
         if isa::<OriginSetType>(ctx, origin.ty(ctx)) && self.bound.origins.contains_key(id) {
@@ -458,7 +461,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         arguments: &[PayloadTyArg],
-        bracket: &HashMap<ParamRef, OriginKey>,
+        bracket: &HashMap<ParamRef, ParamKey>,
         bindings: Option<&ConstructorOriginBindings>,
     ) -> Vec<PayloadTyArg> {
         let params = params.generator(self.ctx);
@@ -554,7 +557,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn origin_mutability_slot(
         &self,
         ty: TypeHandle,
-        origin: OriginKey,
+        origin: ParamKey,
         bound: Option<&OriginMutSlot>,
     ) -> ParamKey {
         self.slot_mutability(origin, bound)
@@ -566,7 +569,7 @@ impl Checker<'_> {
     /// or a binder in scope decides it: `None` where nothing does yet.
     pub(in crate::checker) fn slot_mutability(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         bound: Option<&OriginMutSlot>,
     ) -> Option<ParamKey> {
         let decided = self.decided_slot_mutability(origin, bound);
@@ -758,7 +761,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         view: impl IntoIterator<Item = PayloadTyArg>,
-        origins: impl IntoIterator<Item = OriginKey>,
+        origins: impl IntoIterator<Item = ParamKey>,
         explicit: &[(ParamId, ParamKey)],
     ) -> Vec<PayloadTyArg> {
         self.place_origins(params, view, origins, &|param, origin| {
@@ -1022,10 +1025,10 @@ impl Checker<'_> {
             let origin = *origin;
             let names_own = |id: &PayloadBinder| own.contains(&ParamRef::from(id));
             // A struct binder or `Self` leaves the slot unrefined.
-            match origin.get(self.ctx) {
-                OriginPayload::SelfRef => continue,
-                OriginPayload::Binder(param) if !names_own(param) => continue,
-                _ => {}
+            if origin.isa::<SelfOriginAttr>(self.ctx)
+                || (origin.decl_ref(self.ctx)).is_some_and(|param| !names_own(param))
+            {
+                continue;
             }
             // A `ref` argument lends the slot over its binder what it lends
             // the binder (`list: List[T]` over a temporary, immutable).
@@ -1043,7 +1046,7 @@ impl Checker<'_> {
                         .map(|(_, origin)| *origin)
                 })
             });
-            if matches!(origin.get(self.ctx), OriginPayload::Binder(param) if names_own(param)) {
+            if origin.decl_ref(self.ctx).is_some_and(names_own) {
                 continue;
             }
             if let Some(governing) = declared.governing_mutability(self.ctx, param)
@@ -1184,9 +1187,9 @@ impl Checker<'_> {
         params: &[AstType],
         bound: &[(usize, AstType)],
         binders: &CalleeBinders,
-    ) -> Result<HashMap<ParamRef, OriginKey>, TypeError> {
+    ) -> Result<HashMap<ParamRef, ParamKey>, TypeError> {
         let ctx = self.ctx;
-        let mut bindings: HashMap<ParamRef, OriginKey> = HashMap::new();
+        let mut bindings: HashMap<ParamRef, ParamKey> = HashMap::new();
         let origin_of =
             |ty: AstType| (ty.pointer_or_lit_ref(ctx)).map(|reference| reference.origin);
         for (index, actual) in bound {
@@ -1240,7 +1243,7 @@ impl Checker<'_> {
     /// the `ImmOrigin(o)` cast of an `o` not already immutable, as
     /// upstream's implicit conversion of the inferred origin to the slot's
     /// type makes it, and as the slot's explicit annotation resolves.
-    fn slot_converted_origin(&self, param: &DeclaredParam<'_>, origin: OriginKey) -> OriginKey {
+    fn slot_converted_origin(&self, param: &DeclaredParam<'_>, origin: ParamKey) -> ParamKey {
         match param.declared_mutability(self.ctx) {
             Some(immutable @ OriginMutSlot::Known(false)) => {
                 self.fold_origin_mut_cast(mut_cast(self.ctx, origin, immutable))
@@ -1320,7 +1323,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn reference_argument(
         &self,
         expression: &Expr,
-    ) -> Option<(OriginKey, Option<OriginMutSlot>)> {
+    ) -> Option<(ParamKey, Option<OriginMutSlot>)> {
         // A `ref [o]` parameter of the enclosing signature lends its binder.
         if let Some(binder) = self.clause_bound_place(expression) {
             return Some((binder, None));
@@ -1347,7 +1350,7 @@ impl Checker<'_> {
     /// through its owner or enclosing binder.
     fn decided_slot_mutability(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         bound: Option<&OriginMutSlot>,
     ) -> Option<OriginMutSlot> {
         static_mutability(self.ctx, origin)
@@ -1366,7 +1369,7 @@ impl Checker<'_> {
     fn call_mutability_slot(
         &self,
         param: &DeclaredParam<'_>,
-        origin: OriginKey,
+        origin: ParamKey,
         bound: Option<&OriginMutSlot>,
     ) -> ParamKey {
         let ty = param.value_type(self.ctx);
@@ -1383,7 +1386,7 @@ impl Checker<'_> {
     /// those that decide a union's.
     fn decided_binder_read(
         &self,
-        origin: OriginKey,
+        origin: ParamKey,
         bound: Option<&OriginMutSlot>,
     ) -> Option<ParamKey> {
         self.decided_slot_mutability(origin, bound)
@@ -1401,8 +1404,8 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         view: impl IntoIterator<Item = PayloadTyArg>,
-        origins: impl IntoIterator<Item = OriginKey>,
-        mutability: &dyn Fn(&DeclaredParam<'_>, OriginKey) -> ParamKey,
+        origins: impl IntoIterator<Item = ParamKey>,
+        mutability: &dyn Fn(&DeclaredParam<'_>, ParamKey) -> ParamKey,
     ) -> Vec<PayloadTyArg> {
         let params = params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
@@ -1511,7 +1514,7 @@ impl Checker<'_> {
             pattern.dyn_cast::<RefType>(ctx),
             actual.dyn_cast::<RefType>(ctx),
         ) {
-            let OriginPayload::Binder(id) = declared.origin.uncast(ctx).get(ctx) else {
+            let Some(id) = declared.origin.uncast(ctx).decl_ref(ctx) else {
                 return Ok(());
             };
             let id = ParamRef::from(id);
@@ -1553,7 +1556,7 @@ impl Checker<'_> {
                         )?;
                     }
                     (PayloadTyArg::Origin(origin), PayloadTyArg::Origin(actual))
-                        if let OriginPayload::Binder(id) = origin.get(ctx) =>
+                        if let Some(id) = origin.decl_ref(ctx) =>
                     {
                         let id = ParamRef::from(id);
                         // A binder past the struct's is the
@@ -1702,7 +1705,7 @@ fn bind_callable_tail_pattern(
                     )?;
                 }
                 (PayloadTyArg::Origin(origin), PayloadTyArg::Origin(actual))
-                    if let OriginPayload::Binder(id) = origin.get(ctx) =>
+                    if let Some(id) = origin.decl_ref(ctx) =>
                 {
                     bindings.bind_origin_argument(ctx, &ParamRef::from(id), *actual, conflict)?;
                 }
@@ -1714,7 +1717,7 @@ fn bind_callable_tail_pattern(
     if let (Some(declared), Some(reference)) = (
         pattern.dyn_cast::<RefType>(ctx),
         actual.dyn_cast::<RefType>(ctx),
-    ) && let OriginPayload::Binder(id) = declared.origin.uncast(ctx).get(ctx)
+    ) && let Some(id) = declared.origin.uncast(ctx).decl_ref(ctx)
     {
         let id = ParamRef::from(id);
         bindings.bind_origin(ctx, &id, reference.origin.uncast(ctx), conflict)?;
@@ -1740,7 +1743,7 @@ fn bind_callable_tail_pattern(
 
 /// The origin that, projected by `projection`, a pointer's `origin` is, at the
 /// pointer's mutability ([`without_projection`]).
-fn lent_below(ctx: &Context, origin: OriginKey, projection: &[PayloadSeg]) -> Option<OriginKey> {
+fn lent_below(ctx: &Context, origin: ParamKey, projection: &[PayloadSeg]) -> Option<ParamKey> {
     without_projection(ctx, origin.uncast(ctx), projection)
         .map(|base| cast_to(ctx, base, origin.ty(ctx)))
 }
@@ -1774,16 +1777,14 @@ fn matching_storage(
 
 /// The origin a struct tail records for a bound slot: the storage identity,
 /// without the subtree projection a pointer's loan domain may carry.
-fn tail_origin(ctx: &Context, origin: OriginKey) -> OriginKey {
+fn tail_origin(ctx: &Context, origin: ParamKey) -> ParamKey {
     if let Some((operand, cast)) = cast_parts(ctx, origin) {
         return mut_cast(ctx, tail_origin(ctx, operand), cast);
     }
-    match origin.get(ctx) {
-        OriginPayload::Union(members) => {
-            union(ctx, members.iter().map(|member| tail_origin(ctx, *member)))
-        }
-        _ => without_subtree(ctx, origin),
-    }
+    origin.union_members(ctx).map_or_else(
+        || without_subtree(ctx, origin),
+        |members| union(ctx, members.iter().map(|member| tail_origin(ctx, *member))),
+    )
 }
 
 fn conflicting_binding(struct_name: &str, slot: &str) -> TypeError {
@@ -1812,7 +1813,7 @@ fn reads_one_of(ctx: &Context, argument: &PayloadTyArg, open: &[ParamId]) -> boo
 /// binder whose mutability is itself a parameter, which upstream converts to
 /// `MutOrigin` no more than an immutable one. The receiver's symbolic
 /// `origin_of(self)` still passes (R1215).
-fn not_statically_mutable(ctx: &Context, origin: OriginKey) -> Option<String> {
+fn not_statically_mutable(ctx: &Context, origin: ParamKey) -> Option<String> {
     match origin.mutability(ctx)?.known() {
         Some(false) => Some("an immutable-origin pointer".to_string()),
         None if binder_projection(ctx, origin.uncast(ctx)).is_some() => {

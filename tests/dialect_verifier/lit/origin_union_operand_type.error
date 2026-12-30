@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a union of type `LITMutOrigin` holds the origin `origin_of(#4)` of type `LITImmOrigin`

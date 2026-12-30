@@ -20,6 +20,7 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::declared_params::computed_spread;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::conversion::bool_at;
@@ -41,7 +42,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::kgen::utils::{function, is_elaborated_parametric, positional_elements};
 use mojito_dialect::library_names::binds_pack_elementwise;
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, static_mutability};
+use mojito_dialect::lit::origin::static_mutability;
 use mojito_dialect::lit::types::{
     MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType,
 };
@@ -669,15 +670,15 @@ impl<'b> InstanceTypes<'b> {
     /// `origin` with each mutability a cast in it reads
     /// (`#lit.origin.mutcast<o> : !lit.origin<dest_mut>`), and each interior
     /// tag and element index, at the instance.
-    fn cast_origin(&self, ctx: &Context, origin: OriginKey) -> Result<OriginKey, ParamError> {
-        Replacing::new(ctx, &OriginSlots(self)).origin(origin)
+    fn cast_origin(&self, ctx: &Context, origin: ParamKey) -> Result<ParamKey, ParamError> {
+        Replacing::new(ctx, &OriginSlots(self)).param(origin)
     }
 
     /// The root `origin` of the type it has at the instance, whose mutability
     /// nothing solves where the instance removed the parameter it reads;
     /// `None` for an origin made of others.
-    fn root(&self, ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
-        if !origin.get(ctx).is_root() {
+    fn root(&self, ctx: &Context, origin: ParamKey) -> Option<ParamKey> {
+        if !origin.is_origin_root(ctx) {
             return None;
         }
         let Some(OriginMutSlot::Expr(read)) = origin.mutability(ctx) else {
@@ -752,6 +753,12 @@ impl ParameterReplacer for InstanceTypes<'_> {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
+        // A template's origin is its own binder or a place its body owns,
+        // which the bindings carry none of ([`Bindings::erase_origins`]): its
+        // type alone closes.
+        if key.is_origin(ctx) {
+            return Ok(self.root(ctx, key));
+        }
         let slot = self.slot(ctx, key);
         Ok(Some(match known_types(ctx, slot, None) {
             Some(types) => {
@@ -763,17 +770,6 @@ impl ParameterReplacer for InstanceTypes<'_> {
             }
             None => slot,
         }))
-    }
-
-    /// A template's origin is its own binder or a place its body owns, which
-    /// the bindings carry none of ([`Bindings::erase_origins`]): its type
-    /// alone closes.
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(self.root(walk.context(), origin))
     }
 }
 
@@ -788,17 +784,12 @@ impl ParameterReplacer for OriginSlots<'_, '_> {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
+        if key.is_origin(ctx) {
+            return Ok(self.0.root(ctx, key));
+        }
         let value =
             evaluator::evaluate(ctx, key, self.0.bindings).map_err(|error| self.0.fail(error))?;
         constant_of(ctx, value).map(Some)
-    }
-
-    fn try_replace_origin(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        origin: OriginKey,
-    ) -> Replaced<OriginKey> {
-        Ok(self.0.root(walk.context(), origin))
     }
 }
 
