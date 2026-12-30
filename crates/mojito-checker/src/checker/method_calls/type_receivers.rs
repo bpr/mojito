@@ -427,8 +427,8 @@ impl Checker<'_> {
         // bracket receiver above); the dedicated path owns that. The
         // bare name then denotes the instance it was solved at (`T` in
         // `T.answer()` is `T[3]`), which lowering hands the elaborator.
-        // Non-parametric statics keep the established path below.
-        if info.params.takes_arguments(self.ctx) && signatures.iter().any(|sig| !sig.has_self) {
+        // A static of a struct declaring no parameter keeps the path below.
+        if !info.params.is_empty(self.ctx) && signatures.iter().any(|sig| !sig.has_self) {
             let (ty, receiver) =
                 self.infer_struct_static_call(span.clone(), sname, (&[], None), method, call)?;
             self.record_static_receiver(object, sname, &receiver);

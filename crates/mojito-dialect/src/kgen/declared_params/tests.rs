@@ -28,14 +28,17 @@ fn thin_function(ctx: &Context) -> TypeHandle {
 
 /// `S[m: Bool, T: AnyType, o: Origin[mut=m], n: Int]`.
 fn origin_list(ctx: &Context) -> Vec<Parameter> {
-    let mutability = PayloadBinder::from_ref(&binder("S", 0, "m"));
-    let mutability = OriginMutSlot::of_binder(ctx, &mutability);
     vec![
         value_param(0, "m", named_types::bool(ctx)),
         type_param(ctx, &binder("S", 1, "T"), &[]),
-        origin_param(ctx, &binder("S", 2, "o"), 7, mutability),
+        origin_param(ctx, &binder("S", 2, "o"), 7, own_mutability(ctx)),
         value_param(3, "n", named_types::int(ctx)),
     ]
+}
+
+/// `m` of [`origin_list`], the mutability of its `o`.
+fn own_mutability(ctx: &Context) -> OriginMutSlot {
+    OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&binder("S", 0, "m")))
 }
 
 /// `[*Ts: AnyType]`.
@@ -137,7 +140,7 @@ fn an_application_is_aligned() {
     let whole = [
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(named_types::int(ctx)),
-        origin_argument(static_at(ctx, false).origin),
+        origin_argument(ctx, static_at(ctx, false).origin),
         PayloadTyArg::Val(int(ctx, 3)),
     ];
     for kept in [vec![0, 1, 2, 3], vec![0, 1, 3], vec![1, 2, 3], vec![1, 3]] {
@@ -173,13 +176,13 @@ fn an_instance_binds_its_parameters() {
             .chain(arguments.iter().cloned())
             .collect();
         let evaluator = declared.instance(ctx, &arguments)?;
-        let named = vec![own.clone(), origin_argument(origin(ctx, 7)), n.clone()];
+        let named = vec![own.clone(), origin_argument(ctx, origin(ctx, 7)), n.clone()];
         let read = applied(ctx, "R", named);
         Some(evaluator.rebound_type(ctx, read).expect("replaces"))
     };
     let three = PayloadTyArg::Val(int(ctx, 3));
     let ty = PayloadTyArg::Ty(int_type);
-    let storage = origin_argument(static_at(ctx, false).origin);
+    let storage = origin_argument(ctx, static_at(ctx, false).origin);
     let known = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true)));
     let arguments = [ty.clone(), storage.clone(), three.clone()];
     for mutability in [known.clone(), own.clone()] {
@@ -281,7 +284,7 @@ fn a_list_answers_its_views() {
             vec![
                 value_own(0, "m", named_types::bool(ctx)),
                 type_own(1, "T"),
-                origin_argument(origin(ctx, 7)),
+                PayloadTyArg::origin(ctx, origin(ctx, 7), own_mutability(ctx)),
                 value_own(3, "n", int_type),
             ],
             None,

@@ -250,11 +250,8 @@ pub(super) fn first_unbound(
 }
 
 /// The number a signature names the origin parameter `param` by.
-pub(super) const fn origin_number(param: &DeclaredParam<'_>) -> Option<OriginParamId> {
-    match param.decl {
-        DeclExtra::Origin { origin, .. } => Some(OriginParamId(*origin)),
-        _ => None,
-    }
+pub(super) fn origin_number(param: &DeclaredParam<'_>) -> Option<OriginParamId> {
+    param.origin_number().map(OriginParamId)
 }
 
 /// The name `param` is read by, a pack's without its `*`.

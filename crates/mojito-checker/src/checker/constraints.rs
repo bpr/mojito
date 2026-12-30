@@ -7091,7 +7091,7 @@ impl Checker<'_> {
         let origin = binder_origin(self.ctx, OriginParamId(index));
         let arguments = (arguments.into_iter())
             .map(|argument| match argument {
-                PayloadTyArg::Origin { kind, .. } => PayloadTyArg::Origin { origin, kind },
+                PayloadTyArg::Origin { ty, .. } => PayloadTyArg::Origin { origin, ty },
                 other => other,
             })
             .collect();

@@ -380,9 +380,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     replaced
                 })
             }
-            PayloadTyArg::Origin { origin, kind } => PayloadTyArg::Origin {
+            PayloadTyArg::Origin { origin, ty } => PayloadTyArg::Origin {
                 origin: self.origin(*origin)?,
-                kind: *kind,
+                ty: self.ty(*ty)?,
             },
         })
     }

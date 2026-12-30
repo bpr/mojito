@@ -25,9 +25,10 @@ use crate::kgen::parameter_evaluator::{
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
-use crate::lit::types::TraitType;
+use crate::lit::origin::OriginKey;
+use crate::lit::types::{OriginSetType, OriginType, StructType, TraitType};
 use crate::type_facts::{erase_origins, literal_materializes_to};
-use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// `generator` with `args` bound to its parameters in declaration order.
 ///
@@ -469,13 +470,26 @@ fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
     retaining(signature, &open)
 }
 
+/// The argument of an origin parameter the origin value `origin`, of the type
+/// `ty`, is: a raw `!lit.origin<m>`, or an `Origin` value's own one.
+fn origin_argument(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> PayloadTyArg {
+    if isa::<OriginType>(ctx, ty) || isa::<OriginSetType>(ctx, ty) {
+        return PayloadTyArg::Origin { origin, ty };
+    }
+    let held = dyn_cast::<StructType>(ctx, ty);
+    let own = (held.iter())
+        .flat_map(|held| &held.args)
+        .find(|argument| matches!(argument, PayloadTyArg::Origin { .. }));
+    own.map_or_else(
+        || PayloadTyArg::undeclared_origin(ctx, origin),
+        |own| own.with_origin(ctx, origin),
+    )
+}
+
 /// The parameter argument `value` is in a function symbol's bracket.
 fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
     match value.node(ctx) {
-        Some(PayloadNode::Origin(origin)) => PayloadTyArg::Origin {
-            origin: *origin,
-            kind: PayloadOriginKind::Origin,
-        },
+        Some(PayloadNode::Origin(origin)) => origin_argument(ctx, *origin, value.ty(ctx)),
         _ if is_type(ctx, value.ty(ctx)) => PayloadTyArg::Ty(resolve(ctx, value)),
         _ => PayloadTyArg::Val(value),
     }

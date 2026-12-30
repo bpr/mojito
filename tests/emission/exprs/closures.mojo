@@ -142,12 +142,12 @@ def stored(k: Int) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "storage_origins"
 # CHECK: [[K:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"k"
 # CHECK: [[M:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"m"
-# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"g", false>]: <() -> (lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<Local({{[0-9]+}}), Origin>]>, Untracked
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"g", false>]: <() -> (lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<Local({{[0-9]+}}) : lit.origin <Known(false)>>]>, Untracked
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[K]])
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[M]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[REFERENCE]], [[VALUE]]) [] [callee: kgen.func_symbol <"storage_origins$f$__storage.__init__"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "storage_origins$f$__storage.__init__"
-# CHECK: ^{{.*}}([[K:[a-z0-9_]+]]: lit.ref <{{.*}}, [[M:[a-z0-9_]+]]: lit.ref <{{.*}}, [[SELF:[a-z0-9_]+]]: lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<Binder(0), Origin>]>
+# CHECK: ^{{.*}}([[K:[a-z0-9_]+]]: lit.ref <{{.*}}, [[M:[a-z0-9_]+]]: lit.ref <{{.*}}, [[SELF:[a-z0-9_]+]]: lit.ref <lit.struct <"storage_origins$f$__storage" [Origin<Binder(0) : lit.origin <Known(false)>>]>
 # CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[K]])
 # CHECK-NEXT: [[FIELD:[a-z0-9_]+]] = lit.ref_struct_ger ([[SELF]]) [] [field: builtin.string "k"]: {{.*}} -> (lit.ref <lit.ref <lit.struct <"SIMD" {{.*}}, Binder(0) : lit.origin <Known(false)>, Known(0)>, Untracked
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[FIELD]])

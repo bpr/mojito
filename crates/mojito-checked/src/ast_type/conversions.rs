@@ -20,12 +20,12 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::origin::{self, OriginKey, OriginPayload};
 use mojito_dialect::lit::signature::PayloadEnvironment;
-use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
+use mojito_dialect::lit::types::{OriginSetType, RefPackType, RefType, StructType};
 use mojito_dialect::mangling;
 use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::mojito::param::HoleAttr;
 use mojito_dialect::type_facts::{environment_coerces, same_space};
-use mojito_dialect::types::{PayloadDtype, PayloadOriginKind, PayloadTyArg};
+use mojito_dialect::types::{PayloadDtype, PayloadTyArg, isa};
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};
 
@@ -439,17 +439,15 @@ fn arguments_coerce(
                 same(ctx, *from, *to) || unsolved(from) || unsolved(to)
             }
             (
-                PayloadTyArg::Origin { origin, kind },
+                PayloadTyArg::Origin { origin, ty },
                 PayloadTyArg::Origin {
                     origin: expected,
-                    kind: expected_kind,
+                    ty: expected_ty,
                 },
-            ) => match (kind, expected_kind) {
+            ) => match [ty, expected_ty].map(|ty| isa::<OriginSetType>(ctx, *ty)) {
                 // The pin converts `C[s]` to `C[t]` whichever sets they hold.
-                (PayloadOriginKind::Set, PayloadOriginKind::Set) => true,
-                (PayloadOriginKind::Origin, PayloadOriginKind::Origin) => {
-                    origins(ctx, *origin, *expected)
-                }
+                [true, true] => true,
+                [false, false] => origins(ctx, *origin, *expected),
                 _ => false,
             },
             _ => false,

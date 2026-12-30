@@ -3415,7 +3415,7 @@ impl Checker<'_> {
         let instance = self.self_instance_ty(name).map(|instance| {
             let applied = instance.non_pointer_struct(self.ctx);
             applied.map_or(instance, |applied| {
-                AstType(declared_application(self.ctx, name, applied.args.clone()))
+                self.struct_instance_type(name, applied.args.clone())
             })
         });
         let (mut solve_patterns, mut solve_actuals) = (Vec::new(), Vec::new());
@@ -5597,7 +5597,7 @@ impl Checker<'_> {
                 // A raw origin binder holds the origin its sibling binds.
                 DeclExtra::Origin { origin: id, .. } => bound_origin(*id)
                     .or_else(|| bound_origin(params.raw_origin_source(param)?))
-                    .map(|origin| param.origin_argument(self.ctx, origin)),
+                    .map(|origin| param.origin_argument(origin)),
                 _ if param.is_mutability => {
                     let governed = params.governed_origin_position(self.ctx, param)?;
                     let origin = bound_origin(origin_number(&params.params()[governed])?.0)?;

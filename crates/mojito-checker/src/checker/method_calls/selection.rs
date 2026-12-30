@@ -221,9 +221,10 @@ impl Checker<'_> {
                     arguments[slot] = PayloadTyArg::value(self.ctx, value);
                 }
                 if rebase_origins {
-                    arguments[index] = arguments[index].with_origin(bound);
+                    arguments[index] = arguments[index].with_origin(self.ctx, bound);
                 }
             }
+            declared.type_origins(self.ctx, &mut arguments);
             Ok(arguments)
         });
         let rebased = replaced(self.ctx, ty, &rule);

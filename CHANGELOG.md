@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An origin argument of a struct type or a call holds its `!lit.origin<m>` or
+  `!lit.origin.set` type (R3068), as upstream's does, where it held its kind alone.
+  `verify-parameters` checks that type against the parameter's, and that each origin
+  parameter a body or a declaration names is declared around it. The bodies that
+  named an undeclared one now name the right origin, so two verdicts change to the
+  pin's: a static call on a struct's bare name (`View.make(z)`) and a call that
+  returns a parameterized member of its argument (`iter(it)`) give a type over the
+  argument's own origin, and an assignment over another origin is refused.
+  The artifact format is 17.0 and the package format 397, so an older artifact must
+  be written again.
+
 - A type's member (`T.K`) names the trait that declares it (R3808), as upstream's
   `#kgen.get_witness` does, and is a class of its own where it was a kind of
   `mojito.param`. Of the bound's traits and their bases that declare the member, it is

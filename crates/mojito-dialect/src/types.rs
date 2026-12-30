@@ -42,21 +42,14 @@ pub fn isa<T: Type>(ctx: &Context, handle: TypeHandle) -> bool {
 pub enum PayloadTyArg {
     Ty(TypeHandle),
     Val(ParamKey),
-    /// A `lit` origin attribute, with the kind of its type.
-    #[format("`<` $origin `, ` $kind `>`")]
+    /// A `lit` origin attribute, with the type of the parameter it is for:
+    /// `!lit.origin<m>`, whose `m` is the one the arguments beside it give the
+    /// parameter's, or `!lit.origin.set`.
+    #[format("`<` $origin ` : ` $ty `>`")]
     Origin {
         origin: OriginKey,
-        kind: PayloadOriginKind,
+        ty: TypeHandle,
     },
-}
-
-/// The type of an origin argument: `!lit.origin` or `!lit.origin.set`. An
-/// `!lit.origin`'s mutability is not kept here (R3068).
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
-pub enum PayloadOriginKind {
-    Origin,
-    Set,
 }
 
 /// A [`Dtype`], spelled by its `DType.<name>`.

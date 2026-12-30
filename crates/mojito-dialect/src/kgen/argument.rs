@@ -18,9 +18,9 @@ use crate::kgen::declared_params::holds_place;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::types::StringType;
 use crate::lit::origin::OriginKey;
-use crate::lit::types::{MetaType, TraitType};
+use crate::lit::types::{MetaType, OriginMutSlot, OriginType, TraitType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The attribute a value argument holds for `key` ([`PayloadTyArg::value`]).
 pub fn argument_key(ctx: &Context, key: ParamKey) -> ParamKey {
@@ -103,22 +103,26 @@ impl PayloadTyArg {
         list::value_list(ctx, keys).map(Self::Val)
     }
 
-    /// The argument of an `Origin` parameter, `origin`.
-    pub const fn origin(origin: OriginKey) -> Self {
-        let kind = PayloadOriginKind::Origin;
-        Self::Origin { origin, kind }
+    /// The argument of an `Origin[mut=mutability]` parameter, `origin`.
+    pub fn origin(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> Self {
+        let ty = OriginType::get(ctx, mutability).into();
+        Self::Origin { origin, ty }
+    }
+
+    /// The argument `origin` of an `Origin` parameter not yet known, whose
+    /// declaration gives its type once it is
+    /// ([`DeclaredParams::type_origins`](super::declared_params::DeclaredParams::type_origins)).
+    pub fn undeclared_origin(ctx: &Context, origin: OriginKey) -> Self {
+        Self::origin(ctx, origin, OriginMutSlot::unsolved(ctx))
     }
 
     /// This origin argument with `origin` in place of its own, and an `Origin`
     /// parameter's for any other argument.
     #[must_use]
-    pub const fn with_origin(&self, origin: OriginKey) -> Self {
+    pub fn with_origin(&self, ctx: &Context, origin: OriginKey) -> Self {
         match self {
-            Self::Origin { kind, .. } => Self::Origin {
-                origin,
-                kind: *kind,
-            },
-            _ => Self::origin(origin),
+            Self::Origin { ty, .. } => Self::Origin { origin, ty: *ty },
+            _ => Self::undeclared_origin(ctx, origin),
         }
     }
 }

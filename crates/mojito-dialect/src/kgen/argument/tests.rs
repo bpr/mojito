@@ -109,7 +109,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         .chain([
             PayloadTyArg::Ty(int),
             PayloadTyArg::Ty(parameter(ctx)),
-            origin_argument(origin(ctx, 3)),
+            origin_argument(ctx, origin(ctx, 3)),
         ])
         .collect()
 }

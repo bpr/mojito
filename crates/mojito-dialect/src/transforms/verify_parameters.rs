@@ -19,7 +19,8 @@
 //!   an unsolved parameter, or an application whose result is no value.
 //! - **A struct type** names a declared struct and holds one argument per
 //!   parameter at the parameter's own position, upstream's
-//!   `LIT::StructType::verifySymbolUses`.
+//!   `LIT::StructType::verifySymbolUses`. An origin argument has the
+//!   `!lit.origin<m>` its parameter does at the arguments beside it.
 //! - **A type's member** names a declared trait.
 //! - **A parameter or an argument `remove-unused-params` removed** is one
 //!   nothing in the body reads. Upstream rewrites the body and its callers
@@ -27,9 +28,14 @@
 //!   the census runs again on the removals recorded there
 //!   ([`identify_unused_arguments`], [`ReducedBody::unread_parameters`]).
 //!
-//! An origin's binders are not looked at, and neither is an inflated
-//! function's declaration ([`is_inflated_function_name`]): both name
-//! binders nothing declares. A `kgen.extern_generator` holds no region, so
+//! An origin parameter is named by its number, and a positional collector's
+//! origin by the collector ([`OriginParamId::pack_binder`]), which the storage
+//! of a closure that captures the collector and the clone that no longer takes
+//! it name with no collector of their own (R3817). A function lifted from a
+//! compile-time expression declares neither (R3816), so an origin it names is
+//! not looked up. Neither is an inflated function's declaration
+//! ([`is_inflated_function_name`]) looked at, which names binders nothing
+//! declares. A `kgen.extern_generator` holds no region, so
 //! upstream's walk of each `DeclInterface`'s regions passes it by too.
 //!
 //! The pass changes nothing. Upstream's `simplifyParameters`, which
@@ -50,9 +56,13 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
-use mojito_symbol::symbol::{is_inflated_function_name, struct_template};
+use mojito_symbol::symbol::{
+    is_closure_storage_name, is_inflated_function_name, lifted_owner, removed_argument_generator,
+    struct_template,
+};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
+use crate::display::source;
 use crate::export::{body_removals, param_id};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
@@ -72,7 +82,9 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadBinder, canonical_operation, spelled_param};
+use crate::kgen::param::{
+    ParamKey, PayloadBinder, PayloadNode, canonical_operation, spelled_param,
+};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalNumber, OptionalType,
@@ -85,6 +97,10 @@ use crate::kgen::types::{
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
+use crate::lit::origin::{
+    OriginKey, OriginParamId, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin,
+};
+use crate::lit::signature::PayloadEnvironment;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType};
@@ -152,7 +168,8 @@ pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
     };
     for (name, structure) in struct_decls(ctx, module)? {
         if !is_inflated_function_name(&name) {
-            declaration(&name, verify_struct(ctx, structure, types))?;
+            let collected = is_closure_storage_name(&name);
+            declaration(&name, verify_struct(ctx, structure, types, collected))?;
         }
     }
     for (name, declared) in trait_decls(ctx, module)? {
@@ -185,18 +202,54 @@ type Held = std::result::Result<(), String>;
 
 /// The parameters declared around a body or a declaration, each with the
 /// type it is declared with.
-type Scope = HashMap<ParamId, TypeHandle>;
+#[derive(Clone, Default)]
+struct Scope {
+    params: HashMap<ParamId, TypeHandle>,
+    /// The number a signature names each origin parameter by.
+    origins: HashSet<u32>,
+    /// Whether the function is lifted from a compile-time expression, which
+    /// declares no origin its expression names (R3816).
+    lifted: bool,
+}
+
+impl Scope {
+    /// Declare the parameters of `generator` too.
+    fn declare(&mut self, ctx: &Context, generator: &GeneratorType) {
+        for param in DeclaredParams::new(ctx, generator).params() {
+            self.params.insert(param.param_id(), param.value_type(ctx));
+            self.origins.extend(param.origin_number());
+        }
+    }
+
+    /// Declare the origin a positional collector's elements have.
+    fn declare_collector(&mut self) {
+        self.origins.insert(OriginParamId::pack_binder().0);
+    }
+
+    /// The parameters `generator` declares.
+    fn of(ctx: &Context, generator: &GeneratorType) -> Self {
+        let mut scope = Self::default();
+        scope.declare(ctx, generator);
+        scope
+    }
+}
 
 /// The parameters each use in the function `name` may name: its own and
 /// its regions', each declaration's it is nested in, and those of the
 /// struct whose method the outermost one is.
 fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Scope> {
-    let mut scope = Scope::new();
+    let mut scope = Scope {
+        lifted: lifted_owner(name).is_some(),
+        ..Scope::default()
+    };
     let mut link = types.module().callee(ctx, name)?;
     while let Some(callee) = link {
         for declared in [callee.signature, callee.region_binders] {
             if let Some(generator) = dyn_cast::<GeneratorType>(ctx, declared) {
-                scope.extend(binders(ctx, &generator));
+                scope.declare(ctx, &generator);
+            }
+            if function(ctx, declared).is_some_and(|function| function.collects_positionals()) {
+                scope.declare_collector();
             }
         }
         link = callee
@@ -206,30 +259,35 @@ fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Sco
             .transpose()?
             .flatten();
     }
-    if let Some((_, params)) = method_struct(ctx, name, types.module())? {
-        scope.extend(binders(ctx, &params));
+    if let Some((owner, params)) = method_struct(ctx, name, types.module())? {
+        scope.declare(ctx, &params);
+        if is_closure_storage_name(&owner) {
+            scope.declare_collector();
+        }
+    }
+    if removed_argument_generator(name) != name {
+        scope.declare_collector();
     }
     Ok(scope)
 }
 
-/// Each parameter `generator` declares by its identity, with the type it is
-/// declared with.
-fn binders(ctx: &Context, generator: &GeneratorType) -> Vec<(ParamId, TypeHandle)> {
-    DeclaredParams::new(ctx, generator)
-        .params()
-        .iter()
-        .map(|param| (param.param_id(), param.value_type(ctx)))
-        .collect()
-}
-
 /// The uses in `structure`'s declaration: in its parameters, its fields, its
 /// conformances' conditions, and its compile-time members, each of which
-/// declares parameters of its own.
-fn verify_struct(ctx: &Context, structure: StructDeclOp, types: &TrivialTypes) -> Held {
+/// declares parameters of its own. `collected` is whether a field may have a
+/// collector's origin.
+fn verify_struct(
+    ctx: &Context,
+    structure: StructDeclOp,
+    types: &TrivialTypes,
+    collected: bool,
+) -> Held {
     let Some(generator) = structure.generator(ctx) else {
         return Err("its parameters are a `!kgen.generator`".to_string());
     };
-    let scope: Scope = binders(ctx, &generator).into_iter().collect();
+    let mut scope = Scope::of(ctx, &generator);
+    if collected {
+        scope.declare_collector();
+    }
     let uses = &mut ParameterCollector::new(ctx, &scope, types);
     uses.param_decls(&generator, |_| Ok(()))
         .map_err(within("its parameters"))?;
@@ -278,7 +336,7 @@ fn verify_trait(ctx: &Context, declared: TraitDeclOp, types: &TrivialTypes) -> H
     let Some(generator) = declared.generator(ctx) else {
         return Err("its parameters are a `!kgen.generator`".to_string());
     };
-    let scope: Scope = binders(ctx, &generator).into_iter().collect();
+    let scope = Scope::of(ctx, &generator);
     let uses = &mut ParameterCollector::new(ctx, &scope, types);
     uses.param_decls(&generator, |_| Ok(()))
         .map_err(within("its parameters"))?;
@@ -334,6 +392,32 @@ fn misplaced_argument(
                 params[position].pog.name
             )
         })
+}
+
+/// Whether the origin at `position` of `args`, one argument for each parameter
+/// `generator` declares, is of the type `held` its parameter has at them.
+fn origin_argument(
+    ctx: &Context,
+    generator: &GeneratorType,
+    args: &[PayloadTyArg],
+    (position, held): (usize, TypeHandle),
+) -> Held {
+    let declared = DeclaredParams::new(ctx, generator);
+    let Some(param) =
+        (declared.params().get(position)).filter(|_| declared.params().len() == args.len())
+    else {
+        return Ok(());
+    };
+    let expected = declared.origin_type(ctx, param, args);
+    if same_type(ctx, held, expected) {
+        return Ok(());
+    }
+    Err(format!(
+        "origin argument `{}` has type `{}`, not `{}`",
+        param.pog.name,
+        spelled(ctx, held),
+        spelled(ctx, expected)
+    ))
 }
 
 /// An origin parameter of `generator` whose `_mlir_origin=` names a raw
@@ -396,7 +480,7 @@ struct GeneratorVerifier<'a> {
     callees: &'a Callees,
     /// The binder of each `hlcf.comptime_for` of the body, by which a slot's
     /// type may name one ([`is_slot`]).
-    loops: Scope,
+    loops: HashMap<ParamId, TypeHandle>,
 }
 
 impl GeneratorVerifier<'_> {
@@ -449,8 +533,10 @@ impl GeneratorVerifier<'_> {
         for result in op.deref(ctx).results() {
             let ty = result.get_type(ctx);
             if is_slot(ctx, op) && !self.loops.is_empty() {
-                let mut slots = self.loops.clone();
-                slots.extend(scope.clone());
+                let mut slots = scope.clone();
+                for (binder, ty) in &self.loops {
+                    slots.params.entry(binder.clone()).or_insert(*ty);
+                }
                 self.value_ty(op, ty, &slots, &mut HashSet::new())?;
             } else {
                 self.value_ty(op, ty, scope, seen)?;
@@ -465,7 +551,7 @@ impl GeneratorVerifier<'_> {
         let start = looped.sequence(ctx)?.initial;
         self.held(op, self.uses(scope).expression(start))?;
         let mut inner = scope.clone();
-        inner.extend([loop_binder(ctx, looped)?]);
+        inner.params.extend([loop_binder(ctx, looped)?]);
         for part in held_parts(ctx, op)? {
             self.attribute(op, &part, &inner)?;
         }
@@ -620,6 +706,8 @@ struct Slot {
     id: Option<ParamId>,
     /// The type it is declared with, when its declaration records one.
     ty: Option<TypeHandle>,
+    /// The number a use names it by, when it is an origin's.
+    origin: Option<u32>,
 }
 
 impl Slot {
@@ -628,6 +716,7 @@ impl Slot {
         Self {
             id: Some(param.param_id()),
             ty: Some(param.value_type(ctx)),
+            origin: param.origin_number(),
         }
     }
 
@@ -639,7 +728,15 @@ impl Slot {
             | PayloadAssociatedParameter::Value(binder) => Some(binder_id(binder)),
             PayloadAssociatedParameter::Origin(_) => None,
         };
-        Self { id, ty: None }
+        let origin = match parameter {
+            PayloadAssociatedParameter::Origin(origin) => Some(*origin),
+            _ => None,
+        };
+        Self {
+            id,
+            ty: None,
+            origin,
+        }
     }
 }
 
@@ -653,6 +750,9 @@ struct ParameterCollector<'a> {
     /// The parameters of each signature the walk is inside, the innermost
     /// last.
     signatures: Vec<Vec<Slot>>,
+    /// The function types the walk is inside that collect positional
+    /// arguments, each of which names its collector's origin.
+    collectors: usize,
 }
 
 impl<'a> ParameterCollector<'a> {
@@ -662,6 +762,7 @@ impl<'a> ParameterCollector<'a> {
             scope,
             types,
             signatures: Vec::new(),
+            collectors: 0,
         }
     }
 
@@ -836,6 +937,7 @@ impl<'a> ParameterCollector<'a> {
         if let Some(pointer) = pointer_struct(ctx, ty)
             && let Some(reference) = pointer.reference(ctx)
         {
+            self.typed_origin(&reference.origin)?;
             return self.pointee(reference.referent, &reference.address_space);
         }
         if let Some(applied) = dyn_cast::<StructType>(ctx, ty) {
@@ -863,6 +965,7 @@ impl<'a> ParameterCollector<'a> {
             return self.pointee(pointer.element, &pointer.address_space);
         }
         if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
+            self.typed_origin(&reference.origin)?;
             return self.pointee(reference.referent, &reference.address_space);
         }
         if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
@@ -877,7 +980,11 @@ impl<'a> ParameterCollector<'a> {
         if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
             return self.ty(list.0);
         }
-        let pack = dyn_cast::<RefPackType>(ctx, ty).map(|pack| pack.elements.clone());
+        let pack = dyn_cast::<RefPackType>(ctx, ty);
+        if let Some(pack) = &pack {
+            self.typed_origin(&pack.origin)?;
+        }
+        let pack = pack.map(|pack| pack.elements.clone());
         // A literal struct or a reference pack spreads a list computed from
         // packs still open, as `VariadicPack._kgen_pack_with_pointer_type`
         // does.
@@ -892,6 +999,19 @@ impl<'a> ParameterCollector<'a> {
     }
 
     fn function_ty(&mut self, function: &FuncType) -> Held {
+        let collector = usize::from(function.collects_positionals());
+        self.collectors += collector;
+        let held = self.function_parts(function);
+        self.collectors -= collector;
+        held
+    }
+
+    fn function_parts(&mut self, function: &FuncType) -> Held {
+        if let PayloadEnvironment::Capturing(captures) = &function.metadata.origins.environment {
+            for capture in captures {
+                self.origin(capture.origin)?;
+            }
+        }
         for pog in &function.args.pogs {
             if let PogDefault::Declared { arguments, .. } = &pog.default {
                 self.arguments(None, arguments)?;
@@ -900,6 +1020,63 @@ impl<'a> ParameterCollector<'a> {
         signature_types(self.ctx, function)
             .into_iter()
             .try_for_each(|ty| self.ty(ty))
+    }
+
+    /// The uses in `origin` and in the `!lit.origin` type it has.
+    fn typed_origin(&mut self, origin: &TypedOrigin) -> Held {
+        self.ty(origin.ty)?;
+        self.origin(origin.origin)
+    }
+
+    /// The uses in `origin`: each origin parameter it names, declared around
+    /// it, and each expression a projection or a cast holds.
+    fn origin(&mut self, origin: OriginKey) -> Held {
+        let ctx = self.ctx;
+        match origin.get(ctx) {
+            OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
+                let named = |slot: &Slot| slot.origin == Some(*id);
+                let collector = self.collectors > 0 && OriginParamId(*id).is_pack_binder();
+                if collector
+                    || self.scope.lifted
+                    || self.scope.origins.contains(id)
+                    || self.signatures.iter().flatten().any(named)
+                {
+                    return Ok(());
+                }
+                Err(format!(
+                    "invalid use of parameter with no declaration `{}`",
+                    source(ctx, origin)
+                ))
+            }
+            OriginPayload::Union(members) => {
+                members.iter().try_for_each(|member| self.origin(*member))
+            }
+            OriginPayload::MutCast { operand, ty } => {
+                self.ty(*ty)?;
+                self.origin(*operand)
+            }
+            OriginPayload::Element { base, index } => {
+                if let PayloadIndex::Expr(index) = index {
+                    self.expression(*index)?;
+                }
+                self.origin(*base)
+            }
+            OriginPayload::Interior { base, tag } => {
+                if let PayloadTag::Expr(tag) = tag {
+                    self.expression(*tag)?;
+                }
+                self.origin(*base)
+            }
+            OriginPayload::Field { base, .. }
+            | OriginPayload::Subtree(base)
+            | OriginPayload::AnyIndex(base) => self.origin(*base),
+            OriginPayload::Untracked(ty) | OriginPayload::Any(ty) => self.ty(*ty),
+            OriginPayload::SelfRef
+            | OriginPayload::Local(_)
+            | OriginPayload::StaticRoot
+            | OriginPayload::Unbound
+            | OriginPayload::Implicit { .. } => Ok(()),
+        }
     }
 
     /// A pointer's or a reference's address space, and the `element` it
@@ -947,7 +1124,13 @@ impl<'a> ParameterCollector<'a> {
             }
             match argument {
                 PayloadTyArg::Ty(ty) => self.ty(*ty)?,
-                PayloadTyArg::Origin { .. } => {}
+                PayloadTyArg::Origin { origin, ty } => {
+                    self.origin(*origin)?;
+                    self.ty(*ty)?;
+                    if let Some(declared) = declared {
+                        origin_argument(ctx, declared, args, (position, *ty))?;
+                    }
+                }
                 PayloadTyArg::Val(value) => {
                     let expected = types.as_ref().and_then(|types| types.at(ctx, position));
                     self.value_argument(*value, expected)?;
@@ -1026,6 +1209,7 @@ impl<'a> ParameterCollector<'a> {
                 let index = Slot {
                     id: None,
                     ty: Some(named_types::int(ctx)),
+                    origin: None,
                 };
                 return self.signature(vec![index], |uses| uses.expression(held.element));
             }
@@ -1054,6 +1238,7 @@ impl<'a> ParameterCollector<'a> {
                     spelled(ctx, ty)
                 ));
             }
+            Some(PayloadNode::Origin(origin)) => self.origin(*origin)?,
             _ if let Some(ty) = as_type(ctx, value) => self.ty(ty)?,
             None if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) => {
                 self.struct_value(held)?;
@@ -1173,7 +1358,7 @@ impl<'a> ParameterCollector<'a> {
             .find(|slot| slot.id.as_ref() == Some(&id));
         let declared = match inner {
             Some(slot) => slot.ty,
-            None => Some(self.scope.get(&id).copied().ok_or_else(|| {
+            None => Some(self.scope.params.get(&id).copied().ok_or_else(|| {
                 format!(
                     "invalid use of parameter with no declaration `{}` of `{}`",
                     binder.name, binder.owner

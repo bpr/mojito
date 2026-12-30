@@ -545,7 +545,7 @@ impl<'a> Emitter<'a> {
             .closure
             .as_ref()
             .and_then(|info| info.storage.as_ref())
-            .map(|storage| &storage.ty);
+            .map(|storage| &storage.instance_ty);
         let receiver_ty = call
             .receiver
             .as_ref()

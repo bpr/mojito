@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kgen::param::ParamKey;
 use crate::package_declarations::LibraryRoot;
-use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use entry_table::EntryTable;
 
 /// The first code of a dialect's attributes; the codes below it are its
@@ -690,8 +690,7 @@ macro_rules! attributes {
 pub(crate) use attributes;
 
 bytecode! {
-    enum PayloadTyArg { 0 Ty(ty), 1 Val(value), 2 Origin { origin, kind } }
-    enum PayloadOriginKind { 0 Origin, 1 Set }
+    enum PayloadTyArg { 0 Ty(ty), 1 Val(value), 2 Origin { origin, ty } }
     enum PayloadAddressSpace { 0 Known(space), 1 Expr(space) }
 }
 

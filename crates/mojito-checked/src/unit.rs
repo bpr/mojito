@@ -941,7 +941,8 @@ mod tests {
     use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
     use mojito_dialect::lit::application::application;
     use mojito_dialect::lit::origin::static_at;
-    use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
+    use mojito_dialect::lit::types::OriginMutSlot;
+    use mojito_dialect::types::PayloadTyArg;
     use pliron::printable::Printable;
 
     #[test]
@@ -997,10 +998,11 @@ mod tests {
         let arguments = [
             PayloadTyArg::Ty(application(ctx, LangItem::List.linked(), vec![int])),
             PayloadTyArg::Val(constant_of(ctx, PayloadValue::Bool(true)).expect("a constant")),
-            PayloadTyArg::Origin {
-                origin: static_at(ctx, false).origin,
-                kind: PayloadOriginKind::Origin,
-            },
+            PayloadTyArg::origin(
+                ctx,
+                static_at(ctx, false).origin,
+                OriginMutSlot::Known(false),
+            ),
         ];
         let callee = CheckedCallee {
             instantiated_args: Some(arguments.to_vec()),

@@ -128,7 +128,7 @@
 # interior origin (R3641) cleared its 34 `ledgered` rows:
 # `span_of_list_survives_clear` moved to `assets/ownership_error`, and the
 # rest name the interior.
-# swept-count	2236
+# swept-count	2237
 fixture	family	first-error
 assets/ok/alias_partial_construction_infers_type.mojo	ledgered	error: no matching function in initialization
 assets/ok/allocation_tracked_unsafe_ptr.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?

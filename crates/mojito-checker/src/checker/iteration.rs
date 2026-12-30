@@ -974,13 +974,13 @@ impl Checker<'_> {
             return;
         };
         let resolve = |argument| match argument {
-            PayloadTyArg::Origin { origin, kind } => {
+            PayloadTyArg::Origin { origin, ty } => {
                 let (root, path) = root_and_path(ctx, origin);
                 let origin = match root.get(ctx) {
                     OriginPayload::Binder(_) => reprojected(ctx, source, &path),
                     _ => origin,
                 };
-                PayloadTyArg::Origin { origin, kind }
+                PayloadTyArg::Origin { origin, ty }
             }
             other => other,
         };

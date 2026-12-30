@@ -490,7 +490,7 @@ MIR form.
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | Edge types alike once origins erase, reference mutability and `!lit.ref` against `!kgen.pointer` still apart | identity after `LowerLIT` | every region edge (`alike_along_edge`) | R3096 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
-| Untyped origin nodes | `!lit.origin<m>` on each | most origin nodes | R3068 |
+| Untyped origin nodes | `!lit.origin<m>` on each | each node but a struct type's argument, a reference's root, a cast, an untracked, and an unsafe-any origin | R3819 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
 | Function and generator type metadata (unspelled conventions, `DeclExtra`, `ConstraintPayload`) | resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3174, R3176, R3177, R3071, R3072 |
 
@@ -1217,9 +1217,9 @@ Notes:
 - **Only some nodes are typed.** Upstream types every origin attribute;
   MIR holds a mutability only for a cast, an untracked origin, and an
   unsafe-any origin, which hold their `!lit.origin<m>`, and for a
-  reference's root. An origin argument of a struct type keeps only its
-  kind (`!lit.origin` or `!lit.origin.set`), and a union member or a
-  projection's base no type (R3068). A `ParamKind::Origin` node is typed by
+  reference's root. An origin argument of a struct type holds the
+  `!lit.origin<m>` or `!lit.origin.set` its parameter has at the arguments
+  beside it, and a union member or a projection's base no type (R3819). A `ParamKind::Origin` node is typed by
   its expression's meta-type.
 - **Import refuses what export would not give back.** A projection with no
   step, or over a place, a projection, or the static origin, would come

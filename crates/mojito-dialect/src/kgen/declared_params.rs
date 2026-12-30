@@ -36,10 +36,12 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::library_names::binds_pack_elementwise;
-use crate::lit::origin::{OriginKey, OriginPayload, static_mutability};
+use crate::lit::origin::{
+    OriginKey, OriginParamId, OriginPayload, binder_origin, static_mutability,
+};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
-use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The parameters one generator declares, in order.
 #[derive(Clone, Default)]
@@ -310,6 +312,7 @@ impl<'g> DeclaredParams<'g> {
             })
             .collect();
         self.place_raw_origins(&mut arguments);
+        self.type_origins(ctx, &mut arguments);
         arguments
     }
 
@@ -333,6 +336,49 @@ impl<'g> DeclaredParams<'g> {
                 arguments[index] = origin.clone();
             }
         }
+    }
+
+    /// Give each origin among `arguments`, one argument for each parameter, the
+    /// type its parameter has at them, as upstream's struct type and call hold
+    /// it: `!lit.origin<m>`, `m` the argument of the `mut=` parameter that
+    /// governs it.
+    pub fn type_origins(&self, ctx: &Context, arguments: &mut [PayloadTyArg]) {
+        if arguments.len() != self.0.len() {
+            return;
+        }
+        for (index, param) in self.0.iter().enumerate() {
+            if is_origin(&arguments[index]) {
+                let expected = self.origin_type(ctx, param, arguments);
+                if let PayloadTyArg::Origin { ty, .. } = &mut arguments[index] {
+                    *ty = expected;
+                }
+            }
+        }
+    }
+
+    /// The type of the origin parameter `param` at `arguments`, one for each
+    /// parameter ([`Self::type_origins`]): its declared one where the
+    /// parameter that governs it is not of this list, a method's
+    /// `o: Origin[mut=Self.mut]`.
+    pub fn origin_type(
+        &self,
+        ctx: &Context,
+        param: &DeclaredParam<'_>,
+        arguments: &[PayloadTyArg],
+    ) -> TypeHandle {
+        let Some(OriginMutSlot::Expr(declared)) =
+            dyn_cast::<OriginType>(ctx, param.input).map(|ty| ty.0.clone())
+        else {
+            return param.input;
+        };
+        let governing = read_binder(ctx, declared)
+            .and_then(|binder| self.0.iter().position(|param| param.is(binder)));
+        governing.map_or(param.input, |position| {
+            let slot = (arguments[position].as_key())
+                .and_then(|argument| OriginMutSlot::of_argument(ctx, argument))
+                .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+            OriginType::get(ctx, slot).into()
+        })
     }
 
     /// The list of the parameters a call binds by position
@@ -411,10 +457,7 @@ impl<'g> DeclaredParams<'g> {
     /// The number of each origin parameter, a set of origins included, in
     /// declared order.
     pub fn origin_numbers(&self) -> impl Iterator<Item = u32> {
-        self.0.iter().filter_map(|param| match param.decl {
-            DeclExtra::Origin { origin, .. } => Some(*origin),
-            _ => None,
-        })
+        self.0.iter().filter_map(DeclaredParam::origin_number)
     }
 
     /// The first parameter a bare reference to the declaration leaves unbound.
@@ -482,6 +525,7 @@ impl<'g> DeclaredParams<'g> {
         let mut arguments: Vec<PayloadTyArg> =
             self.0.iter().map(|param| param.own_argument(ctx)).collect();
         self.place_raw_origins(&mut arguments);
+        self.type_origins(ctx, &mut arguments);
         arguments
     }
 
@@ -652,10 +696,7 @@ impl DeclaredParam<'_> {
             DeclExtra::Origin { origin, .. } => {
                 dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
                     let mutability = ty.0.argument(ctx);
-                    let own = PayloadTyArg::Origin {
-                        origin: Uniqued::new(ctx, OriginPayload::Binder(*origin)),
-                        kind: PayloadOriginKind::Origin,
-                    };
+                    let own = self.origin_argument(binder_origin(ctx, OriginParamId(*origin)));
                     let name = LangItem::Origin.linked().to_string();
                     StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
                 })
@@ -900,7 +941,7 @@ impl DeclaredParam<'_> {
                 PayloadTyArg::Ty(ParamType::get(ctx, own).into())
             }
             DeclExtra::Origin { origin, .. } => {
-                self.origin_argument(ctx, Uniqued::new(ctx, OriginPayload::Binder(*origin)))
+                self.origin_argument(Uniqued::new(ctx, OriginPayload::Binder(*origin)))
             }
             DeclExtra::Value { .. } => {
                 (self.pack_argument(ctx)).unwrap_or_else(|| PayloadTyArg::Val(self.own_read(ctx)))
@@ -919,6 +960,15 @@ impl DeclaredParam<'_> {
             name: self.read_name().to_string(),
         };
         ParamDeclRefAttr::get(ctx, binder, self.value_type(ctx))
+    }
+
+    /// The number a signature names the origin parameter by. `None` for any
+    /// other parameter.
+    pub const fn origin_number(&self) -> Option<u32> {
+        match self.decl {
+            DeclExtra::Origin { origin, .. } => Some(*origin),
+            _ => None,
+        }
     }
 
     /// How mutable the origin parameter's type says it is: `m` of `o:
@@ -958,7 +1008,7 @@ impl DeclaredParam<'_> {
         if !self.is_origin() {
             return PayloadTyArg::Val(self.own_read(ctx));
         }
-        self.origin_argument(ctx, Uniqued::new(ctx, OriginPayload::Unbound))
+        self.origin_argument(Uniqued::new(ctx, OriginPayload::Unbound))
     }
 
     /// The argument that leaves the parameter for a later argument to decide
@@ -982,19 +1032,14 @@ impl DeclaredParam<'_> {
         matches!(self.decl, DeclExtra::Origin { lit: true, .. })
     }
 
-    /// The kind of origin the parameter takes.
-    pub fn origin_kind(&self, ctx: &Context) -> PayloadOriginKind {
-        if self.is_origin_set(ctx) {
-            PayloadOriginKind::Set
-        } else {
-            PayloadOriginKind::Origin
+    /// `origin` as the origin parameter's argument, of the type it is declared
+    /// with, which [`DeclaredParams::type_origins`] gives the application's
+    /// `mut=` argument.
+    pub const fn origin_argument(&self, origin: OriginKey) -> PayloadTyArg {
+        PayloadTyArg::Origin {
+            origin,
+            ty: self.input,
         }
-    }
-
-    /// `origin` as the origin parameter's argument, of the kind it takes.
-    pub fn origin_argument(&self, ctx: &Context, origin: OriginKey) -> PayloadTyArg {
-        let kind = self.origin_kind(ctx);
-        PayloadTyArg::Origin { origin, kind }
     }
 
     /// Bind the parameter to `argument`, one that is not closed included, and

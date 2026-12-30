@@ -1273,9 +1273,25 @@ impl<'c> Checker<'c> {
         error.isa::<NeverType>(self.ctx)
     }
 
-    /// The struct `name` applied to `arguments`.
-    fn applied(&self, name: &str, arguments: Vec<PayloadTyArg>) -> AstType {
+    /// The struct `name` applied to `arguments`, each origin among them of the
+    /// type its parameter has there ([`DeclaredParams::type_origins`]).
+    fn applied(&self, name: &str, mut arguments: Vec<PayloadTyArg>) -> AstType {
+        self.type_origin_arguments(name, &mut arguments);
         AstType(application(self.ctx, name, arguments))
+    }
+
+    /// Give each origin among `arguments`, those of the struct `name`, the type
+    /// its parameter has there. A `Pointer`'s has its own rule
+    /// ([`application`]).
+    fn type_origin_arguments(&self, name: &str, arguments: &mut [PayloadTyArg]) {
+        if arguments
+            .iter()
+            .any(|argument| argument.as_origin().is_some())
+            && let Some(info) = self.structs.get(name)
+        {
+            let params = info.params.generator(self.ctx);
+            DeclaredParams::new(self.ctx, &params).type_origins(self.ctx, arguments);
+        }
     }
 
     /// Whether a value of `ty` is memory-only, which upstream passes to and
@@ -2011,8 +2027,8 @@ impl<'c> Checker<'c> {
             to_out.push(b);
         }
         (
-            AstType(application(ctx, &held.symbol, from_out)),
-            AstType(application(ctx, &held.symbol, to_out)),
+            self.applied(&held.symbol, from_out),
+            self.applied(&held.symbol, to_out),
         )
     }
 
@@ -2526,7 +2542,7 @@ impl<'c> Checker<'c> {
                     if param_lists::origin_number(param) == Some(id)
                         && *held.get(ctx) == OriginPayload::Unbound =>
                 {
-                    param.origin_argument(ctx, origin)
+                    param.origin_argument(origin)
                 }
                 argument if is_open(ctx, argument) && governing == Some(param.id()) => {
                     let slot = self.origin_mutability_slot(param.value_type(ctx), origin, lent);
@@ -2537,7 +2553,7 @@ impl<'c> Checker<'c> {
             .collect::<Vec<_>>();
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         params.place_raw_origins(&mut arguments);
-        AstType(application(ctx, &applied.symbol, arguments))
+        self.applied(&applied.symbol, arguments)
     }
 
     /// The instance the converting constructor `sig` of `name` builds
@@ -2575,7 +2591,7 @@ impl<'c> Checker<'c> {
             .map(|((defined, binder), argument)| match defined {
                 _ if same_argument(ctx, defined, binder) => argument.clone(),
                 PayloadTyArg::Origin { origin, .. } => {
-                    defined.with_origin(self.solved_origin(*origin, origins))
+                    defined.with_origin(ctx, self.solved_origin(*origin, origins))
                 }
                 PayloadTyArg::Val(_) if defined.as_bool(ctx).is_some() => defined.clone(),
                 _ => argument.clone(),
@@ -4724,14 +4740,7 @@ impl ParameterizedMember {
     /// keyed exactly as `resolve_parameterized_member` binds an
     /// application's whole list, as upstream's application carries it.
     /// `None` for a value member, which is [`Self::checked_value_fact`].
-    /// `is_origin` tells whether a parameter of a list is an origin binder
-    /// ([`Checker::origin_binder_at`]).
-    fn checked_fact(
-        &self,
-        ctx: &Context,
-        name: &str,
-        is_origin: impl Fn(&[mojito_ast::ast::TypeParam], usize) -> bool,
-    ) -> Option<PayloadAssociatedType> {
+    fn checked_fact(&self, ctx: &Context, name: &str) -> Option<PayloadAssociatedType> {
         let MemberTemplate::Type {
             declared, template, ..
         } = &self.template
@@ -4757,8 +4766,11 @@ impl ParameterizedMember {
                     let binder = member_binder(&self.binder_owner, index, &param.name);
                     PayloadBinder::from_ref(&binder)
                 };
-                if is_origin(&self.params, index) {
-                    PayloadAssociatedParameter::Origin((self.param_base + index) as u32)
+                let origin = (list.params().iter())
+                    .find(|declared| declared.pog.name == param.name)
+                    .and_then(DeclaredParam::origin_number);
+                if let Some(origin) = origin {
+                    PayloadAssociatedParameter::Origin(origin)
                 } else if is_value(param) {
                     PayloadAssociatedParameter::Value(binder())
                 } else {

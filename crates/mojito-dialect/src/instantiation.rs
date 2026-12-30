@@ -28,6 +28,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
 
 use crate::attr_type_replacer::Replacement;
+use crate::call_bindings::entry_value;
 use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
@@ -50,8 +51,8 @@ use crate::kgen::types::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, is_binder_projection, pointer_parts, reference_mutability,
-    static_mutability,
+    OriginKey, OriginParamId, OriginPayload, is_binder_projection, pointer_parts,
+    reference_mutability, static_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::param::ParamListIndexOfAttr;
@@ -87,10 +88,9 @@ pub struct Arguments<'a> {
 
 impl Arguments<'_> {
     /// The arguments that bind a parameter of `declared`, the callee's, each
-    /// with its function: the call holds one for every
-    /// declared parameter, and its origin binders bind nothing an inlined
-    /// body reads, their origins erased; their `mut=` binders bind apart
-    /// ([`Self::mutabilities`]).
+    /// with its function: the call holds one for every declared parameter,
+    /// whose origins and their `mut=` binders bind apart ([`Self::origins`],
+    /// [`Self::mutabilities`]).
     pub fn binding(&self, declared: &DeclaredParams<'_>) -> Vec<&PayloadTyArg> {
         if self.is_whole(declared) {
             let paired = declared.params().iter().zip(self.compile_time);
@@ -123,6 +123,16 @@ impl Arguments<'_> {
             .collect()
     }
 
+    /// The origin each origin parameter of `declared`, the callee's, takes, by
+    /// the number the body's types name it by.
+    pub fn origins(&self, declared: &DeclaredParams<'_>) -> Vec<(u32, OriginKey)> {
+        if self.is_whole(declared) {
+            declared.origins(self.compile_time).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Whether the call holds an argument for every parameter of `declared`.
     fn is_whole(&self, declared: &DeclaredParams<'_>) -> bool {
         self.compile_time.len() == declared.params().len()
@@ -146,8 +156,8 @@ pub enum Binding {
 /// whose owner it applies at `owner`.
 ///
 /// [`Binding::Nothing`] when there is no applied owner, the callee
-/// declares no argument binder, and the call decides no `mut=` binder and
-/// passes no argument binding one.
+/// declares no argument binder, and the call binds no origin, decides no
+/// `mut=` binder, and passes no argument binding one.
 pub fn binding_of(
     ctx: &Context,
     declared: &DeclaredParams<'_>,
@@ -157,6 +167,7 @@ pub fn binding_of(
     if owner.is_some()
         || declared.arguments_params().next().is_some()
         || !arguments.mutabilities(ctx, declared).is_empty()
+        || !arguments.origins(declared).is_empty()
     {
         Binding::Parameters
     } else if arguments.binding(declared).is_empty() {
@@ -225,9 +236,7 @@ pub fn owner_instance(
     };
     let generator = module.lookup_struct(&template)?.generator(ctx)?;
     let declared = DeclaredParams::new(ctx, &generator);
-    // An origin's `mut=` binder is no argument binder, but `Self` holds
-    // it, so a body's types may read it.
-    if declared.params().iter().all(DeclaredParam::is_origin) {
+    if declared.params().is_empty() {
         return Some(Owner::Unbound);
     }
     let applied = dyn_cast::<StructType>(ctx, ty).filter(|applied| applied.symbol == template)?;
@@ -309,7 +318,7 @@ pub struct Instantiation<'d> {
     /// The structs the call's program declares.
     module: &'d KgenModule,
     /// The callee's parameters, its owner's among them, and the origin each of
-    /// the owner's origin binders takes from the call's type (a member's
+    /// their origin binders takes from the call or its type (a member's
     /// `Self.o`). Evaluated in the module's context, which closes an associated
     /// projection the substitution makes concrete.
     evaluator: ParameterEvaluator<'d>,
@@ -389,6 +398,9 @@ impl<'d> Instantiation<'d> {
         for (param, argument) in arguments.mutabilities(ctx, &declared) {
             instantiation.bind(ctx, param, argument);
         }
+        for (id, origin) in arguments.origins(&declared) {
+            instantiation.evaluator.set_origin_binding(id, origin);
+        }
         Some(instantiation)
     }
 
@@ -457,6 +469,18 @@ impl<'d> Instantiation<'d> {
                 Some(Bound::Callable)
             }
             _ => None,
+        }
+    }
+
+    /// Bind the origin the callee's positional collector declares to the one
+    /// the call's collector has, `parameters` holding each entry type of the
+    /// callee's body beside the type of the operand the call passes there.
+    pub fn bind_collector(&mut self, ctx: &Context, parameters: &[(TypeHandle, TypeHandle)]) {
+        let origin = (parameters.iter())
+            .find_map(|(entry, operand)| collector_origin(ctx, *entry, *operand));
+        if let Some(origin) = origin {
+            let id = OriginParamId::pack_binder().0;
+            self.evaluator.set_origin_binding(id, origin);
         }
     }
 
@@ -548,8 +572,8 @@ impl Replacement for Instantiation<'_> {
         self.ty(ctx, Replacing::new(ctx, &SettledCasts).ty(ty)?)
     }
 
-    /// `ty` with every bound binder replaced by its argument, the owner's
-    /// origin binders by the call type's origins; an error when a bound
+    /// `ty` with every bound binder replaced by its argument, each
+    /// origin binder by its origin; an error when a bound
     /// binder survives the substitution (a pack queried under a loop
     /// binder, which only the elaborator's unrolling closes).
     fn ty(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
@@ -664,7 +688,7 @@ impl ParameterReplacer for SettledCasts {
         let [
             PayloadTyArg::Val(_),
             PayloadTyArg::Ty(element),
-            PayloadTyArg::Origin { origin, kind },
+            PayloadTyArg::Origin { origin, .. },
             space @ PayloadTyArg::Val(_),
         ] = held.args.as_slice()
         else {
@@ -676,10 +700,7 @@ impl ParameterReplacer for SettledCasts {
         let args = vec![
             PayloadTyArg::Val(mutability),
             PayloadTyArg::Ty(walk.ty(*element)?),
-            PayloadTyArg::Origin {
-                origin,
-                kind: *kind,
-            },
+            PayloadTyArg::undeclared_origin(ctx, origin),
             space.clone(),
         ];
         Ok(Some(application(ctx, &held.symbol, args)))
@@ -747,6 +768,7 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
                     *argument = unsolved;
                 }
             }
+            declared.type_origins(ctx, &mut args);
         }
         Ok(Some(if args == held.args {
             ty
@@ -841,6 +863,27 @@ fn owner_arguments(
         }
     }
     Some(declared)
+}
+
+/// The origin `operand`, the type a call passes a parameter of type `entry`,
+/// holds where `entry` holds its collector's own; `None` for a parameter that
+/// is no positional collector.
+fn collector_origin(ctx: &Context, entry: TypeHandle, operand: TypeHandle) -> Option<OriginKey> {
+    let applied = |ty| dyn_cast::<StructType>(ctx, peeled(ctx, entry_value(ctx, ty)));
+    let (entry, operand) = (applied(entry)?, applied(operand)?);
+    let own = OriginPayload::Binder(OriginParamId::pack_binder().0);
+    entry
+        .args
+        .iter()
+        .zip(&operand.args)
+        .find_map(|pair| match pair {
+            (PayloadTyArg::Origin { origin: held, .. }, PayloadTyArg::Origin { origin, .. })
+                if *held.get(ctx) == own =>
+            {
+                Some(*origin)
+            }
+            _ => None,
+        })
 }
 
 /// The origin argument `arguments` gives the origin parameter among

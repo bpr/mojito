@@ -28,7 +28,7 @@ use mojito_dialect::lit::types::{OriginType, TraitType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{erase_captures, same_space};
-use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
+use mojito_dialect::types::PayloadTyArg;
 use replace::spread_bounded_by;
 pub(super) use replace::{
     Solutions, SolvedTypes, SolvedValues, StructArguments, bind_packs, holds_instances, replaced,
@@ -413,7 +413,7 @@ impl Checker<'_> {
 
     /// Whether `params[index]` is an origin binder whose `mut=` names the
     /// binder `binder` (`o: Origin[mut=m]`).
-    fn names_mutability(
+    pub(super) fn names_mutability(
         &self,
         params: &[mojito_ast::ast::TypeParam],
         index: usize,
@@ -680,10 +680,7 @@ impl Checker<'_> {
             let args = vec![
                 PayloadTyArg::Val(mutability.argument(ctx)),
                 PayloadTyArg::Ty(pointer.element),
-                PayloadTyArg::Origin {
-                    origin,
-                    kind: PayloadOriginKind::Origin,
-                },
+                PayloadTyArg::undeclared_origin(ctx, origin),
                 pointer.address_space.clone(),
             ];
             AstType(application(ctx, LangItem::Pointer.linked(), args))
@@ -1378,7 +1375,7 @@ impl Checker<'_> {
                 argument => argument.clone(),
             })
             .collect();
-        let holed = AstType(application(self.ctx, &applied.symbol, holed));
+        let holed = self.applied(&applied.symbol, holed);
         if holed.is_equal_canon(self.ctx, pattern) {
             return self.infer(expression);
         }
@@ -2118,7 +2115,7 @@ impl Checker<'_> {
                 // is no attribute of the annotation's application.
                 let attribute = (strictness == super::StorageStrictness::Off
                     || !matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                .then(|| PayloadTyArg::origin(origin));
+                .then(|| param.origin_argument(origin));
                 (origin, mutability, attribute)
             }
             BracketUse::Call => {
@@ -2142,7 +2139,7 @@ impl Checker<'_> {
                     origin
                 };
                 let attribute =
-                    bracket_attribute(self.ctx, argument, &PayloadTyArg::origin(origin));
+                    bracket_attribute(self.ctx, argument, &param.origin_argument(origin));
                 (origin, own, attribute)
             }
         };
@@ -2173,7 +2170,7 @@ impl Checker<'_> {
         let origin = self
             .origin_set_argument(value)
             .ok_or_else(|| self.origin_set_argument_error(name, param, value, use_))??;
-        let set = param.origin_argument(self.ctx, origin);
+        let set = param.origin_argument(origin);
         let attribute = match use_ {
             BracketUse::Type(_) => Some(set),
             BracketUse::Call => bracket_attribute(self.ctx, argument, &set),
@@ -2258,7 +2255,7 @@ impl Checker<'_> {
                     bound.origin = mut_cast(self.ctx, bound.origin, OriginMutSlot::Known(false));
                     bound.mutability = Some(OriginMutSlot::Known(false));
                     if let Some(attribute) = &mut bound.attribute {
-                        *attribute = PayloadTyArg::origin(bound.origin);
+                        *attribute = attribute.with_origin(self.ctx, bound.origin);
                     }
                 }
             }

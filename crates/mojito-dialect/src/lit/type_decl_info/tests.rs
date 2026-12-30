@@ -244,7 +244,7 @@ fn a_type_is_translated_as_its_one_register_field() {
         applied(
             ctx,
             "View",
-            vec![mutable, origin_argument(static_storage(ctx))],
+            vec![mutable, origin_argument(ctx, static_storage(ctx))],
         )
     });
     assert_ne!(mutable, immutable);
@@ -324,7 +324,7 @@ fn an_origin_and_its_mutability_are_the_application_s() {
     let arguments = vec![
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(int),
-        origin_argument(origin(ctx, 9)),
+        origin_argument(ctx, origin(ctx, 9)),
     ];
     let expected = data(ctx, int, 9, OriginMutSlot::Known(true));
     assert_eq!(

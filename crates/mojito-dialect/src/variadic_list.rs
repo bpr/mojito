@@ -30,7 +30,7 @@ use crate::lit::origin::{OriginKey, OriginParamId, OriginPayload};
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
-use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast};
+use crate::types::{PayloadTyArg, dyn_cast};
 
 /// The type of one element reference of a list or pack of `element`s.
 ///
@@ -96,7 +96,10 @@ pub fn list_constructor_args(
     let size = constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(length));
     let named = [
         ("size", PayloadTyArg::Val(size)),
-        ("container_origin", origin(element_origin(ctx, false))),
+        (
+            "container_origin",
+            PayloadTyArg::undeclared_origin(ctx, element_origin(ctx, false)),
+        ),
     ];
     let list = list_arguments(ctx, element, (owned, owned), element_origin(ctx, owned));
     constructor.apply_named(ctx, &[&list[..], &named].concat())
@@ -270,7 +273,7 @@ fn pack_over(
         ctx,
         &[
             ("elt_is_mutable", flag(mutable)),
-            ("origin", origin(pack_origin)),
+            ("origin", PayloadTyArg::undeclared_origin(ctx, pack_origin)),
             ("element_trait", pack_trait(ctx, element)),
             ("Ts.values", list),
             ("is_owned", flag(is_owned)),
@@ -293,7 +296,7 @@ fn list_arguments(
     let flag = |value| PayloadTyArg::Val(flag(ctx, value));
     [
         ("elt_is_mutable", flag(mutable)),
-        ("origin", origin(list_origin)),
+        ("origin", PayloadTyArg::undeclared_origin(ctx, list_origin)),
         ("T", PayloadTyArg::Ty(element)),
         ("is_owned", flag(is_owned)),
     ]
@@ -301,13 +304,6 @@ fn list_arguments(
 
 fn flag(ctx: &Context, value: bool) -> ParamKey {
     bool_constant(ctx, BoolDomain::Bool, value)
-}
-
-const fn origin(origin: OriginKey) -> PayloadTyArg {
-    PayloadTyArg::Origin {
-        origin,
-        kind: PayloadOriginKind::Origin,
-    }
 }
 
 #[cfg(test)]

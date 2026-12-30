@@ -15,7 +15,6 @@ use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, compu
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
-use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
     OriginPayload, TypedOrigin, binder_origin, has_parametric_interior, mut_cast, static_at,
 };
@@ -277,7 +276,7 @@ impl Checker<'_> {
                     (argument, _) => argument.clone(),
                 })
                 .collect();
-            return Ok(AstType(application(ctx, &applied.symbol, arguments)));
+            return Ok(self.applied(&applied.symbol, arguments));
         }
         // A pointer's construction is its declared initializers'; its bracket
         // is the instance's.
@@ -3161,12 +3160,9 @@ impl Checker<'_> {
             return None;
         }
         let unbound = |argument: &PayloadTyArg| match argument {
-            PayloadTyArg::Origin { origin, kind } => match origin.get(self.ctx) {
+            PayloadTyArg::Origin { origin, .. } => match origin.get(self.ctx) {
                 OriginPayload::Binder(id) if own(OriginParamId(*id)) => {
-                    Some(PayloadTyArg::Origin {
-                        origin: self.unbound_origin(),
-                        kind: *kind,
-                    })
+                    Some(argument.with_origin(self.ctx, self.unbound_origin()))
                 }
                 _ => None,
             },
@@ -3189,7 +3185,7 @@ impl Checker<'_> {
                 })
             })
             .collect();
-        Some(AstType(application(self.ctx, &view.symbol, target)))
+        Some(self.applied(&view.symbol, target))
     }
 
     /// The instance the implicit conversion of `argument`, of type
@@ -3604,8 +3600,7 @@ fn bind_unbound_origin_attributes(
         if let Some(id) = super::param_lists::origin_number(param)
             && let Some(origin) = origins.and_then(|origins| origins.tail(ctx, id))
         {
-            let kind = param.origin_kind(ctx);
-            attributes.bind(slot, position, Some(PayloadTyArg::Origin { origin, kind }));
+            attributes.bind(slot, position, Some(param.origin_argument(origin)));
         }
     }
 }

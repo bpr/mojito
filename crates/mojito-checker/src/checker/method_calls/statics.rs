@@ -321,6 +321,7 @@ impl Checker<'_> {
         // binders) and its binding of the struct application.
         let mut candidate_sigs: Vec<&MethodSig> = Vec::new();
         let mut candidate_struct_args: Vec<BoundParameters> = Vec::new();
+        let mut candidate_instances: Vec<Vec<PayloadTyArg>> = Vec::new();
         let mut availability_failure = None;
         let single_candidate = signatures.iter().filter(|sig| !sig.has_self).count() == 1;
         for sig in signatures.iter().filter(|sig| !sig.has_self) {
@@ -403,9 +404,26 @@ impl Checker<'_> {
                 Err(_) => continue,
             };
             let references = instantiated.references(self, sig, Some((&info.params, &instance)));
+            let solved = self
+                .solved_static_origins(
+                    (sname, method, sig),
+                    (info, &bracket, receiver),
+                    &instantiated.params,
+                    args,
+                    kwargs,
+                )
+                .map(|origins| {
+                    let arguments = tyargs.iter().cloned();
+                    let mutabilities = &bracket.mutabilities;
+                    self.place_struct_origins(&info.params, arguments, origins, mutabilities)
+                });
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.result_ty(self.ctx), info, &instance),
+                self.substitute_at_instance(
+                    sig.result_ty(self.ctx),
+                    info,
+                    solved.as_ref().unwrap_or(&instance),
+                ),
             );
             let enclosing = info.instance_substitution(self.ctx, &instance);
             let accesses = instantiated.bound_accesses(self.ctx, &sig.accesses, &enclosing);
@@ -500,6 +518,10 @@ impl Checker<'_> {
                     bracket_attributes,
                     refined_bound: None,
                 });
+                candidate_instances.push(solved.unwrap_or_else(|| {
+                    let arguments = bound.arguments.iter().cloned();
+                    self.place_struct_bracket(info, arguments, receiver, &bracket)
+                }));
                 candidate_struct_args.push(bound);
             }
         }
@@ -524,7 +546,7 @@ impl Checker<'_> {
         // receiver's one binding, which every record below reads.
         let bound = candidate_struct_args.swap_remove(selected);
         let receiver_binding = StaticReceiver {
-            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket),
+            arguments: candidate_instances.swap_remove(selected),
             attributes: bound.attributes,
         };
         self.finish_static_call(
@@ -774,24 +796,8 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<BoundParameters, TypeError> {
-        let keyword_names: Vec<_> = kwargs
-            .iter()
-            .filter(|argument| !argument.is_forwarded())
-            .map(|arg| arg.name.as_str())
-            .collect();
-        let matched = match_call_slots(
-            &sig.names,
-            &sig.required,
-            sig.positional_only,
-            sig.keyword_only,
-            args.len(),
-            &keyword_names,
-            CallVariadics {
-                positional: sig.variadic.is_some(),
-                keyword: sig.kw_variadic.is_some(),
-            },
-        )
-        .map_err(|error| error.into_type_error(&format!("{sname}.{method}")))?;
+        let matched = static_slots(sig, args, kwargs)
+            .map_err(|error| error.into_type_error(&format!("{sname}.{method}")))?;
         let mut patterns = Vec::new();
         let mut actuals = Vec::new();
         for (index, slot) in matched.slots.iter().enumerate() {
@@ -837,6 +843,60 @@ impl Checker<'_> {
             &patterns,
             &actuals,
         )
+    }
+
+    /// The origin each origin parameter of the struct `info` takes at a call
+    /// of its static `sig` through an application (`bracket`) leaving one to
+    /// inference, solved from the arguments as a construction solves them
+    /// (`View.make(z)` over `ref[Self.o] x`).
+    ///
+    /// `param_types` are the call's parameter types. `None` when the
+    /// application binds every one, when `receiver` does, or when the
+    /// arguments do not solve them, which [`Self::finish_static_call`]
+    /// reports for the selected static.
+    fn solved_static_origins(
+        &self,
+        (sname, method, sig): (&str, &str, &MethodSig),
+        (info, bracket, receiver): (
+            &crate::checker::StructInfo,
+            &crate::checker::type_resolution::StructBracket,
+            Option<AstType>,
+        ),
+        param_types: &[AstType],
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Option<Vec<OriginKey>> {
+        let open = |origin: &OriginKey| matches!(origin.get(self.ctx), OriginPayload::Unbound);
+        if receiver.is_some() || !bracket.origins.iter().any(open) {
+            return None;
+        }
+        let slots = static_slots(sig, args, kwargs).ok()?.slots;
+        let (bound, actuals): (Vec<_>, Vec<_>) = (slots.iter().enumerate())
+            .filter_map(|(index, slot)| {
+                let expression = match slot {
+                    ArgSlot::Positional(position) => &args[*position],
+                    ArgSlot::Keyword(position) => &kwargs[*position].value,
+                    ArgSlot::Default => return None,
+                };
+                let actual = self.infer(expression).ok()?;
+                Some(((index, expression, *param_types.get(index)?), actual))
+            })
+            .unzip();
+        let application = bracket.application(&[]);
+        let bindings = self
+            .bind_constructor_origins(
+                sname,
+                method,
+                &info.params,
+                sig,
+                &bound,
+                &actuals,
+                application,
+            )
+            .ok()?;
+        let params = info.params.generator(self.ctx);
+        let params = DeclaredParams::new(self.ctx, &params);
+        Some(bindings.applied_origins(self.ctx, &params, &bracket.origins))
     }
 
     /// Reject a static call through `sname` whose application (`bracket`)
@@ -915,4 +975,29 @@ fn uninferred_parent_parameter(method: &str, mutability: Option<bool>) -> TypeEr
         func: method.to_string(),
         reason: format!("failed to infer parameter '{parameter}' of parent struct 'Pointer'"),
     }
+}
+
+/// How a call passing `args` and `kwargs` fills the slots of the static `sig`.
+fn static_slots(
+    sig: &MethodSig,
+    args: &[Expr],
+    kwargs: &[mojito_ast::ast::KwArg],
+) -> Result<mojito_ast::call::CallSlots, mojito_ast::call::MatchError> {
+    let keyword_names: Vec<_> = kwargs
+        .iter()
+        .filter(|argument| !argument.is_forwarded())
+        .map(|arg| arg.name.as_str())
+        .collect();
+    match_call_slots(
+        &sig.names,
+        &sig.required,
+        sig.positional_only,
+        sig.keyword_only,
+        args.len(),
+        &keyword_names,
+        CallVariadics {
+            positional: sig.variadic.is_some(),
+            keyword: sig.kw_variadic.is_some(),
+        },
+    )
 }

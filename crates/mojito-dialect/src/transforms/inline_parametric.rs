@@ -88,7 +88,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use crate::declaration::InlineLevel;
@@ -108,6 +108,7 @@ use crate::kgen::module::Callee;
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
+use crate::kgen::utils::function;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::pop::memory::address_element;
 use crate::rewriter::{
@@ -616,7 +617,7 @@ impl<'a> Walk<'a> {
         else {
             return Ok(None);
         };
-        let Some(instantiation) = Instantiation::new(
+        let Some(mut instantiation) = Instantiation::new(
             ctx,
             module,
             &signature,
@@ -628,6 +629,7 @@ impl<'a> Walk<'a> {
         ) else {
             return Ok(None);
         };
+        instantiation.bind_collector(ctx, &passed_types(ctx, callee, call));
         let (op, results, mapping, callee_registers) = match instance(
             ctx,
             (callee, template_registers),
@@ -761,10 +763,13 @@ impl<'a> Walk<'a> {
         let arguments = Arguments {
             compile_time: &applied.arguments,
         };
+        // A collector's origin is bound by the operand passed for it.
+        let collects = function(ctx, declared.signature)
+            .is_some_and(|function| function.collects_positionals());
         match binding_of(ctx, &params, owner.as_ref(), &arguments) {
-            Binding::Nothing => CallBinding::Nothing,
+            Binding::Nothing if !collects => CallBinding::Nothing,
             Binding::Kept => CallBinding::Kept,
-            Binding::Parameters => CallBinding::Parameters {
+            Binding::Nothing | Binding::Parameters => CallBinding::Parameters {
                 arguments: applied.arguments,
                 owner,
             },
@@ -907,3 +912,17 @@ pub(crate) const fn follows(callee: &Callee) -> bool {
 
 /// [`follows`], as a call graph asks it.
 const FOLLOWS: FollowsCallee = |_, callee, _| Ok(follows(callee));
+
+/// The type of each entry argument of `callee`'s body beside that of the
+/// operand `call` passes there.
+fn passed_types(
+    ctx: &Context,
+    callee: Ptr<Operation>,
+    call: CallOp,
+) -> Vec<(TypeHandle, TypeHandle)> {
+    let entries = arguments(ctx, region_block(ctx, callee, 0));
+    let operands = (call.call_operands(ctx)).map_or_default(|operands| operands.arguments);
+    (entries.iter().zip(&operands))
+        .map(|(entry, operand)| (entry.get_type(ctx), operand.get_type(ctx)))
+        .collect()
+}

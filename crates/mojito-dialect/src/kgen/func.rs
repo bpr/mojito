@@ -122,6 +122,18 @@ impl PayloadConvention {
 }
 
 impl FuncType {
+    /// Whether it collects positional arguments (`*xs: T`, `*xs: *Ts`): the
+    /// collector declares its own origin, which its type and its elements'
+    /// references name ([`OriginParamId::pack_binder`](crate::lit::origin::OriginParamId::pack_binder)).
+    pub fn collects_positionals(&self) -> bool {
+        (self.args.pogs.iter()).any(|pog| {
+            matches!(
+                pog.variadic,
+                VariadicKind::PosVararg | VariadicKind::PackVararg
+            )
+        })
+    }
+
     /// The function type with each type of its signature rewritten by `f`: the
     /// arguments, collectors and a typed `raises` among them, then the result,
     /// then the types a declared default's function is applied to.

@@ -49,9 +49,7 @@ use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
 use mojito_dialect::type_facts::{erases_an_argument, pointer_or_lit_ref};
-use mojito_dialect::types::{
-    PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast, isa,
-};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
 use std::path::Path;
 
 /// A module of function ops and what it declares: a program's generators,
@@ -808,10 +806,7 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
         OriginKey::new(ctx, OriginPayload::Unbound),
     );
     let pop_array = |size: u64, origin: OriginKey, element: TypeHandle| {
-        let origin = PayloadTyArg::Origin {
-            origin,
-            kind: PayloadOriginKind::Origin,
-        };
+        let origin = PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false));
         let element = application(ctx, "Storage", vec![PayloadTyArg::Ty(element), origin]);
         let array = ArrayType::get(ctx, ArraySizeSlot::Known(size), element);
         ("_array", array.into())
@@ -2311,10 +2306,7 @@ fn a_type_s_fields_have_its_own_origins() {
     let [first, second] = [(3, 7), (7, 3)].map(|(inner, outer)| {
         let argument = pointer(inner, int(&ctx));
         // `o`, and the MLIR origin declared beside it.
-        let own = PayloadTyArg::Origin {
-            origin: origin(outer),
-            kind: PayloadOriginKind::Origin,
-        };
+        let own = PayloadTyArg::origin(&ctx, origin(outer), OriginMutSlot::Known(false));
         let arguments = vec![
             constant(&ctx, PayloadValue::Bool(false)),
             own.clone(),

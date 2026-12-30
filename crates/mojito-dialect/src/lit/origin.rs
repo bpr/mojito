@@ -7,9 +7,9 @@
 //! payload. Upstream types every origin attribute by `!lit.origin<m>`.
 //! Here only a cast and an untracked or unsafe-any origin hold their
 //! `!lit.origin<m>`, and a site that knows the rest gives the root its type: a
-//! reference's mutability is its origin's (`!lit.ref`), and an origin set's
-//! arguments are `!lit.origin.set`. Mojito keeps no mutability for any other
-//! node, nor for an origin argument of a struct type (R3068).
+//! reference's mutability is its origin's (`!lit.ref`), and a struct type's
+//! origin argument holds its parameter's `!lit.origin<m>` or `!lit.origin.set`.
+//! Mojito keeps no type for any other node (R3819).
 
 use std::cmp::Ordering;
 

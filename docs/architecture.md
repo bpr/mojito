@@ -6233,9 +6233,12 @@ parameter in place, and that nothing reads a parameter or an argument
 `mojito.body` records as removed, then each symbol use. Debug builds run it
 where upstream's pipeline does: after `lower-semantic-cf`, after `lower-lit`,
 after each `inline-parametric`, and after the last pass. Every build runs it on
-an artifact it reads. Upstream's `simplifyParameters` is not ported (R3530),
-and it does not look at an origin's binder (R3068) or at an inflated
-function's declaration (R3531).
+an artifact it reads. An origin parameter is looked up by its number, and
+an origin argument of a struct type is held to the `!lit.origin<m>` its
+parameter has at the arguments beside it. Upstream's `simplifyParameters` is not
+ported (R3530), and the pass does not look at an origin a function lifted from a
+compile-time expression names (R3816) or at an inflated function's declaration
+(R3531).
 
 `dialect::transforms::check_lifetimes::check_and_elaborate` is upstream's `CheckLifetimes` over the `kgen.generator` ops the emitter built. It
 owns

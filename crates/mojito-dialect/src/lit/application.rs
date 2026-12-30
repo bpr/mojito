@@ -34,18 +34,20 @@ use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
 use crate::mojito::param::{HoleAttr, PayloadHole};
 use crate::named_types;
 use crate::pop::memory::PointerStruct;
-use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast};
 
 /// The struct `symbol` applied to `args`.
 ///
 /// A `SIMD`'s known dtype and width, a literal's known value, and a
 /// `Pointer`'s mutability, origin, and address space are the ones its values
 /// alone spell. Any other application, one with a slot of another shape among
-/// them, holds its arguments as they are.
-pub fn application(ctx: &Context, symbol: &str, args: Vec<PayloadTyArg>) -> TypeHandle {
+/// them, holds its arguments as they are, a `Pointer`'s origin typed by its
+/// mutability.
+pub fn application(ctx: &Context, symbol: &str, mut args: Vec<PayloadTyArg>) -> TypeHandle {
     let canonical = if symbol == LangItem::Simd.linked() {
         vector_arguments(ctx, &args)
     } else if symbol == LangItem::Pointer.linked() {
+        type_pointer_origin(ctx, &mut args);
         pointer_arguments(ctx, &args)
     } else {
         literal_argument(ctx, symbol, &args)
@@ -261,6 +263,21 @@ fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<Payload
     reference_arguments(ctx, &held)
 }
 
+/// Type the origin among `args`, a `Pointer`'s, by the mutability they give it.
+fn type_pointer_origin(ctx: &Context, args: &mut [PayloadTyArg]) {
+    if let [
+        PayloadTyArg::Val(mutability),
+        _,
+        PayloadTyArg::Origin { ty, .. },
+        _,
+    ] = args
+    {
+        let slot = OriginMutSlot::of_argument(ctx, *mutability);
+        let slot = slot.unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+        *ty = OriginType::get(ctx, slot).into();
+    }
+}
+
 /// The arguments of the `Pointer` over the reference `held`.
 fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg>> {
     let space = address_space_key(ctx, &held.address_space);
@@ -273,7 +290,7 @@ fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg
         PayloadTyArg::Ty(held.referent),
         PayloadTyArg::Origin {
             origin: held.origin.origin,
-            kind: PayloadOriginKind::Origin,
+            ty: held.origin.ty,
         },
         PayloadTyArg::Val(space),
     ])
@@ -317,10 +334,7 @@ fn pointer_at(
     let args = vec![
         PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
         PayloadTyArg::Ty(element),
-        PayloadTyArg::Origin {
-            origin,
-            kind: PayloadOriginKind::Origin,
-        },
+        PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(mutable)),
         PayloadTyArg::Val(address_space_key(ctx, address_space)),
     ];
     application(ctx, LangItem::Pointer.linked(), args)

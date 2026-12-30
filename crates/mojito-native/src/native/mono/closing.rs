@@ -509,6 +509,7 @@ impl<'b> InstanceTypes<'b> {
                 *ty = default_literal(ctx, *ty);
             }
         }
+        self.bindings.structs.type_origins(ctx, name, &mut args);
         let instantiates =
             nominal_template(name) == name && self.bindings.structs.is_generic(ctx, name);
         let keys = instantiates
@@ -621,13 +622,10 @@ impl<'b> InstanceTypes<'b> {
         let ctx = walk.context();
         let key = match argument {
             PayloadTyArg::Ty(ty) => return walk.ty(*ty).map(PayloadTyArg::Ty),
-            PayloadTyArg::Origin { origin, kind } => {
-                return self
-                    .cast_origin(ctx, *origin)
-                    .map(|origin| PayloadTyArg::Origin {
-                        origin,
-                        kind: *kind,
-                    });
+            PayloadTyArg::Origin { origin, ty } => {
+                let origin = self.cast_origin(ctx, *origin)?;
+                let ty = walk.ty(*ty)?;
+                return Ok(PayloadTyArg::Origin { origin, ty });
             }
             PayloadTyArg::Val(key) => *key,
         };

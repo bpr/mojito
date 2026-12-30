@@ -35,7 +35,7 @@ use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
-use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 
 /// A node and the source that spells it.
 #[derive(Clone, Debug)]
@@ -161,12 +161,9 @@ pub fn list_type(ctx: &Context, element: TypeHandle) -> TypeHandle {
     ParamListType::get(ctx, element).into()
 }
 
-/// An `Origin` argument.
-pub const fn origin_argument(origin: OriginKey) -> PayloadTyArg {
-    PayloadTyArg::Origin {
-        origin,
-        kind: PayloadOriginKind::Origin,
-    }
+/// The argument `origin` of an immutable `Origin` parameter.
+pub fn origin_argument(ctx: &Context, origin: OriginKey) -> PayloadTyArg {
+    PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false))
 }
 
 /// `def(x0: P0, …) thin -> result`.

@@ -271,7 +271,7 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
         *lit = true;
     }
     let of_view = list(ctx, [type_param(ctx, &t, &["Copyable"]), o]);
-    let arguments = vec![PayloadTyArg::Ty(own), origin_argument(origin(ctx, 1))];
+    let arguments = vec![PayloadTyArg::Ty(own), origin_argument(ctx, origin(ctx, 1))];
     let view = shape(ctx, applied(ctx, "View", arguments));
     let view = generator::generator_constant(ctx, of_view.generator(), view);
 
@@ -476,7 +476,7 @@ fn only_a_taken_arm_is_replaced() {
 #[test]
 fn bound_origins_are_replaced() {
     let ctx = &registered_context();
-    let view = |origin| applied(ctx, "View", vec![origin_argument(origin)]);
+    let view = |origin| applied(ctx, "View", vec![origin_argument(ctx, origin)]);
     let made = |origin| {
         let ty = view(origin);
         let origin = value::origin_value(ctx, origin, ty);

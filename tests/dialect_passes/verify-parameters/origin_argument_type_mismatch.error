@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`view`: `kgen.generator`: origin argument `$_mlir_origin_origin` has type `LITMutOrigin`, not `LITOrigin[m]`

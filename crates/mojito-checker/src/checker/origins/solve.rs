@@ -1138,13 +1138,15 @@ fn reconcile_origin_arguments(
                 }
                 (
                     PayloadTyArg::Origin { origin: actual, .. },
-                    PayloadTyArg::Origin { .. },
+                    PayloadTyArg::Origin {
+                        origin: declared, ..
+                    },
                     PayloadTyArg::Origin { origin: bound, .. },
                 ) => {
                     if matches!(actual.get(ctx), OriginPayload::Unbound) {
                         Ok(found.clone())
                     } else if fits(*actual, *bound) {
-                        Ok(declared.clone())
+                        Ok(found.with_origin(ctx, *declared))
                     } else {
                         *mismatch |= body_place_origin(ctx, *actual);
                         Ok(found.clone())

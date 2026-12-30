@@ -6,6 +6,7 @@ use mojito_dialect::display::source;
 use mojito_dialect::kgen::func::FuncSignature;
 use mojito_dialect::lit::origin::untracked;
 use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::types::{OriginSetType, OriginType};
 
 use super::samples::Sample;
 
@@ -38,16 +39,19 @@ fn held_origins(ctx: &mut Context) -> Vec<Sample> {
     let int = AstType::int(ctx);
     let applications = origins.iter().flat_map(|origin| {
         let kinds = [
-            ("Holder", PayloadOriginKind::Origin),
-            ("Setter", PayloadOriginKind::Set),
+            (
+                "Holder",
+                OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
+            ),
+            ("Setter", OriginSetType::get(ctx).into()),
         ];
-        kinds.map(|(name, kind)| Sample {
+        kinds.map(|(name, ty)| Sample {
             ty: applied(
                 ctx,
                 name,
                 vec![PayloadTyArg::Origin {
                     origin: *origin,
-                    kind,
+                    ty,
                 }],
             ),
             spelling: format!("{name} {}", source(ctx, *origin)),

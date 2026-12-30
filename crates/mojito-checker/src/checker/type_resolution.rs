@@ -30,9 +30,7 @@ use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
 use mojito_dialect::kgen::types::{
     FuncType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
 };
-use mojito_dialect::lit::application::{
-    address_space_slot, application, declared_application, width_slot,
-};
+use mojito_dialect::lit::application::{address_space_slot, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, binder_origin, cast_parts, mut_cast, pointer_parts,
     root_and_path, uncast,
@@ -1221,7 +1219,37 @@ impl Checker<'_> {
                 *slot = Some(value);
             }
         }
+        self.type_member_origins(params, &mut slots);
         Ok(slots.into_iter().flatten().collect())
+    }
+
+    /// Give each origin among `slots`, one per parameter of `params`, the type
+    /// its parameter has at them, as [`DeclaredParams::type_origins`] does for
+    /// a declared list.
+    fn type_member_origins(
+        &self,
+        params: &[mojito_ast::ast::TypeParam],
+        slots: &mut [Option<PayloadTyArg>],
+    ) {
+        for index in 0..params.len() {
+            if !matches!(slots.get(index), Some(Some(PayloadTyArg::Origin { .. }))) {
+                continue;
+            }
+            let Some(declared) = self.origin_binder_at(params, index) else {
+                continue;
+            };
+            let governing = (0..params.len())
+                .find(|peer| self.names_mutability(params, index, &params[*peer].name));
+            let held = governing
+                .and_then(|peer| slots[peer].as_ref()?.as_key())
+                .and_then(|value| OriginMutSlot::of_argument(self.ctx, value))
+                .map_or(declared.input, |slot| {
+                    OriginType::get(self.ctx, slot).into()
+                });
+            if let Some(PayloadTyArg::Origin { ty, .. }) = &mut slots[index] {
+                *ty = held;
+            }
+        }
     }
 
     /// The type an indexed projection `base[index]` denotes: an unbound
@@ -1343,7 +1371,7 @@ impl Checker<'_> {
                         && !concrete
                         && let Some(argument) = self.signature_argument_origin_of(value) =>
                 {
-                    Ok(PayloadTyArg::origin(argument))
+                    Ok(PayloadTyArg::undeclared_origin(self.ctx, argument))
                 }
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
@@ -1586,11 +1614,11 @@ impl Checker<'_> {
                 .origin_method_cast(expression)
                 .or_else(|| self.origin_conversion(expression))
         {
-            return read.map(|(origin, _)| PayloadTyArg::origin(origin));
+            return read.map(|(origin, _)| PayloadTyArg::undeclared_origin(self.ctx, origin));
         }
         if origin {
             return match self.explicit_origin_argument(argument) {
-                Ok(origin) => Ok(PayloadTyArg::origin(origin)),
+                Ok(origin) => Ok(PayloadTyArg::undeclared_origin(self.ctx, origin)),
                 // A signature may name a parameter's place only the body can
                 // resolve (`C.IteratorType[origin_of(items)]`), as a struct
                 // application's origin tail may: it is left to the call.
@@ -1598,7 +1626,10 @@ impl Checker<'_> {
                     if self.signature_origin_leniency.get()
                         && syntactic_origin_argument(argument) =>
                 {
-                    Ok(PayloadTyArg::origin(self.unbound_origin()))
+                    Ok(PayloadTyArg::undeclared_origin(
+                        self.ctx,
+                        self.unbound_origin(),
+                    ))
                 }
                 Err(error) => Err(error),
             };
@@ -2812,10 +2843,7 @@ impl Checker<'_> {
         // A parameterized associated member instantiated by a conforming
         // struct: substitute the application's arguments into its template.
         if let Some(member) = info.parameterized_associated.get(name) {
-            let member = member.clone();
-            let params = self.argument_params(&info.params);
-            let targs = info.view_arguments(self.ctx, targs).into_owned();
-            return self.resolve_parameterized_member(base, name, &member, &params, &targs, args);
+            return self.resolve_parameterized_member(base, name, member, (info, targs), args);
         }
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
@@ -2979,10 +3007,11 @@ impl Checker<'_> {
         base: AstType,
         name: &str,
         member: &ParameterizedMember,
-        struct_params: &TableParams,
-        struct_targs: &[PayloadTyArg],
+        (info, instance): (&StructInfo, &[PayloadTyArg]),
         args: &[PayloadTyArg],
     ) -> Result<AstType, TypeError> {
+        let struct_params = &self.argument_params(&info.params);
+        let struct_targs = &*info.view_arguments(self.ctx, instance);
         let spelled = || format!("{}.{name}", self.spelled_type(base));
         let (decls, declared, template) = match &member.template {
             MemberTemplate::Type {
@@ -3032,7 +3061,7 @@ impl Checker<'_> {
         // lowered (their position in `enclosing_type_params`).
         let declared = declared.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
-        let mut origins = HashMap::new();
+        let mut origins = info.instance_origin_bindings(self.ctx, instance);
         let mut supplied = HashSet::new();
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
             let id = member_binder(&member.binder_owner, index, &param.name).id;
@@ -3104,21 +3133,19 @@ impl Checker<'_> {
         }
         let template = self.defer_mutability_reads(template, &open);
         let solved = Solutions { types, values };
-        // The origin arguments bind the member's origin binders as an
-        // alias's bind its own: a pointer's provenance included, at the
-        // mutability each bound origin gives a parametric binder. A
-        // mutability no `Mutability` spells (a cast to a value binder,
-        // `o.unsafe_mut_cast[m]()`) keeps the binder's own.
-        let substituted = super::generics::bind_struct_origins(
-            self.ctx,
-            solved.rebound_type(self.ctx, template),
-            &origins,
-            &|id, origin| {
+        // The origin arguments bind the member's origin binders, and the
+        // instance's the struct's own, as an alias's bind its own: a pointer's
+        // provenance included, at the mutability each bound origin gives a
+        // parametric binder. A mutability no `Mutability` spells (a cast to a
+        // value binder, `o.unsafe_mut_cast[m]()`) keeps the binder's own.
+        // They bind before the type arguments go in, whose own binders share
+        // the struct's numbers.
+        let template =
+            super::generics::bind_struct_origins(self.ctx, template, &origins, &|id, origin| {
                 self.bound_origin_mutability(origin)
                     .or_else(|| declared.origin(id.0)?.declared_mutability(self.ctx))
-            },
-        );
-        Ok(self.resolve_assoc_ty(substituted))
+            });
+        Ok(self.resolve_assoc_ty(solved.rebound_type(self.ctx, template)))
     }
 
     /// `value` bound at the member parameter `param`: at a `SIMDLength`
@@ -3979,19 +4006,20 @@ impl Checker<'_> {
                 _ => (origin, mutability),
             });
         }
-        let attributes =
-            args.iter()
-                .zip(&slots)
-                .map(|(argument, &slot)| {
-                    let bound = match POINTER_PARAMS[slot].name {
-                        "T" => (bracket.element).map(|element| PayloadTyArg::Ty(element.0)),
-                        "origin" => (bracket.origin.as_ref())
-                            .map(|(origin, _)| PayloadTyArg::origin(*origin)),
-                        _ => None,
-                    };
-                    bound.and_then(|bound| bracket_attribute(self.ctx, argument, &bound))
-                })
-                .collect();
+        let attributes = args
+            .iter()
+            .zip(&slots)
+            .map(|(argument, &slot)| {
+                let bound = match POINTER_PARAMS[slot].name {
+                    "T" => (bracket.element).map(|element| PayloadTyArg::Ty(element.0)),
+                    "origin" => (bracket.origin.as_ref()).map(|(origin, slot)| {
+                        PayloadTyArg::origin(self.ctx, *origin, slot.clone())
+                    }),
+                    _ => None,
+                };
+                bound.and_then(|bound| bracket_attribute(self.ctx, argument, &bound))
+            })
+            .collect();
         bracket.attributes =
             DeclaredAttributes::of_builtin(name, POINTER_PARAMS, args, attributes)?;
         Ok(bracket)
@@ -4566,7 +4594,7 @@ impl Checker<'_> {
                 _ => declared.clone(),
             })
             .collect();
-        AstType(application(ctx, &spelled.symbol, arguments))
+        self.applied(&spelled.symbol, arguments)
     }
 
     /// The upstream-worded rejection of a struct value flowing into a
@@ -4624,7 +4652,12 @@ impl Checker<'_> {
     }
 
     /// Construct the checked identity of a struct application.
-    pub(super) fn struct_instance_type(&self, name: &str, arguments: Vec<PayloadTyArg>) -> AstType {
+    pub(super) fn struct_instance_type(
+        &self,
+        name: &str,
+        mut arguments: Vec<PayloadTyArg>,
+    ) -> AstType {
+        self.type_origin_arguments(name, &mut arguments);
         AstType(declared_application(self.ctx, name, arguments))
     }
 

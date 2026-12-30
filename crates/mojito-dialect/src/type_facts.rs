@@ -60,7 +60,7 @@ use crate::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
 use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
@@ -1089,24 +1089,20 @@ impl ParameterReplacer for ErasedOrigins {
             let args = vec![
                 PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
                 PayloadTyArg::Ty(walk.ty(pointer.element)?),
-                PayloadTyArg::Origin {
-                    origin: static_at(ctx, mutable).origin,
-                    kind: PayloadOriginKind::Origin,
-                },
+                PayloadTyArg::undeclared_origin(ctx, static_at(ctx, mutable).origin),
                 pointer.address_space,
             ];
             return Ok(Some(application(ctx, LangItem::Pointer.linked(), args)));
         }
         if let Some(held) = dyn_cast::<lit::StructType>(ctx, ty) {
-            let unbound = |kind| PayloadTyArg::Origin {
-                origin: Uniqued::new(ctx, OriginPayload::Unbound),
-                kind,
-            };
             let args = held
                 .args
                 .iter()
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { kind, .. } => Ok(unbound(*kind)),
+                    PayloadTyArg::Origin { ty, .. } => Ok(PayloadTyArg::Origin {
+                        origin: Uniqued::new(ctx, OriginPayload::Unbound),
+                        ty: walk.ty(*ty)?,
+                    }),
                     argument => walk.ty_arg(argument),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1166,9 +1162,9 @@ impl ParameterReplacer for UnboundOriginArguments {
             let addresses = pointer_struct(ctx, ty).is_some();
             let args = (held.args.iter())
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { kind, .. } if !addresses => Ok(PayloadTyArg::Origin {
+                    PayloadTyArg::Origin { ty, .. } if !addresses => Ok(PayloadTyArg::Origin {
                         origin: Uniqued::new(ctx, OriginPayload::Unbound),
-                        kind: *kind,
+                        ty: *ty,
                     }),
                     PayloadTyArg::Ty(held) => walk.ty(*held).map(PayloadTyArg::Ty),
                     argument => Ok(argument.clone()),
@@ -1562,7 +1558,7 @@ mod tests {
         applied(
             ctx,
             "Span",
-            vec![mutability, element, origin_argument(origin)],
+            vec![mutability, element, origin_argument(ctx, origin)],
         )
     }
 
@@ -1652,6 +1648,6 @@ mod tests {
     /// The argument's own top level is the caller's to judge.
     #[test]
     fn an_argument_that_is_unbound_nests_nothing() {
-        assert!(!nests(|ctx| origin_argument(unbound(ctx))));
+        assert!(!nests(|ctx| origin_argument(ctx, unbound(ctx))));
     }
 }

@@ -15,7 +15,7 @@ use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, OriginParamId, TypedOrigin, binder_origin};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
-use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
@@ -703,15 +703,14 @@ fn closure_storage<S: BuildHasher>(
     let applied = |arguments| AstType(application(ctx, &declared.name, arguments));
     let mut arguments = own(&declared_list);
     arguments.extend(
-        (declared.origin_arguments.iter()).map(|origin| PayloadTyArg::Origin {
-            origin: *origin,
-            kind: PayloadOriginKind::Origin,
-        }),
+        (declared.origin_arguments.iter())
+            .map(|origin| PayloadTyArg::undeclared_origin(ctx, *origin)),
     );
     let mut position = 0..;
     let own_origins =
         (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
     declared_list.extend(own_origins.generator());
+    (declared_list.params(ctx)).type_origins(ctx, &mut arguments);
     let ty = applied(own(&declared_list));
     Some(ClosureStorage {
         ty,

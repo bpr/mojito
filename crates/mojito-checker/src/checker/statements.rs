@@ -4625,7 +4625,7 @@ impl Checker<'_> {
         let arguments = storage
             .origin_arguments
             .iter()
-            .map(|origin| PayloadTyArg::origin(*origin))
+            .map(|origin| PayloadTyArg::undeclared_origin(self.ctx, *origin))
             .collect();
         let mut methods = MethodTable::default();
         let declared = match storage.contract.generic_func(self.ctx) {

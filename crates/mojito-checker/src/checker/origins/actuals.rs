@@ -1288,7 +1288,7 @@ impl Checker<'_> {
             .filter(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
             .nth(position)
         {
-            *argument = argument.with_origin(origin);
+            *argument = argument.with_origin(self.ctx, origin);
         }
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         params.place_raw_origins(&mut arguments);

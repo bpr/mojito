@@ -101,7 +101,7 @@ fn every_sample_shows_as_its_source() {
         assert_eq!(text(ctx, sample.node), sample.spelling);
     }
     for sample in origins {
-        let argument = origin_argument(sample.node);
+        let argument = origin_argument(ctx, sample.node);
         assert_eq!(source(ctx, &argument).to_string(), sample.spelling);
     }
 }
@@ -593,7 +593,7 @@ fn held_by(ctx: &Context, symbol: &str, origin: OriginKey) -> TypeHandle {
     let arguments = vec![
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(named_types::bool(ctx)),
-        origin_argument(origin),
+        origin_argument(ctx, origin),
     ];
     applied(ctx, symbol, arguments)
 }

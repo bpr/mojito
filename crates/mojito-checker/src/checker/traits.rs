@@ -2403,7 +2403,10 @@ impl Checker<'_> {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(PayloadTyArg::origin(untracked(self.ctx, false)))
+                                Some(PayloadTyArg::undeclared_origin(
+                                    self.ctx,
+                                    untracked(self.ctx, false),
+                                ))
                             }
                             constraints::AssocParamKind::Type => {
                                 Some(self.placeholder_argument(param))
@@ -3146,11 +3149,7 @@ impl Checker<'_> {
                 let mut members = info
                     .parameterized_associated
                     .iter()
-                    .filter_map(|(member, declared)| {
-                        declared.checked_fact(self.ctx, member, |params, index| {
-                            self.origin_binder_at(params, index).is_some()
-                        })
-                    })
+                    .filter_map(|(member, declared)| declared.checked_fact(self.ctx, member))
                     .collect::<Vec<_>>();
                 members.sort_by(|left, right| left.name.cmp(&right.name));
                 (name.clone(), members)

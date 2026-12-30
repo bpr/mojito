@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3816**.
+Next free ID: **R3821**.
 
 ## Ordered Work
 
@@ -1470,7 +1470,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
     each class has a verifier with refused cases, and no program's output
     changes.
-  - Depends on R3068 (every origin is typed first).
+  - Depends on R3819 (every origin is typed first).
   - Model: Opus, Planned.
 
 ### Every Compile-Time Value Is An Attribute Class
@@ -16042,26 +16042,89 @@ follow-ups the landed producer stages filed come last.
     `Copyable.copy` default first).
   - Model: Opus, Not Planned.
 
-- [ ] **R3068 MIR origins carry no `!lit.origin<m>` type**
+- [ ] **R3816 A function lifted from a compile-time expression declares no origin
+  its expression names**
 
-  Upstream types every origin attribute by `!lit.origin<m>`, but MIR's
-  `Origin` holds a mutability only for a cast, an untracked origin, and an
-  unsafe-any origin, so the other `lit` origin nodes cross untyped
-  (`crates/mojito-dialect/src/lit/origin.rs`).
-  - Probe: `PayloadTyArg::Origin` keeps no mutability for
-    its slot, where upstream's struct argument is `:origin<m> #lit…`, so
-    `PayloadTyArg::Origin` holds only its kind.
-  - Probe: a union member and a projection's base have no type of their
-    own, where upstream's `#lit.origin.union` and projections type each
-    operand.
-  - Probe: `OriginPayload::Binder` names its binder by number, where upstream's
-    `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
-    whose `Origin[mut=m]` gives the type.
-  - Probe: `verify-parameters` looks at no origin's binder, since a number
-    names no declaration. Bodies name some that nothing declares. Verify
-    them as it does every other parameter.
-  - Then type every `OriginPayload` node and register the origin
-    attribute as a typed Pliron attribute.
+  The check lifts a compile-time expression, and an evaluated default, into a
+  function of its own, which declares the types and values the expression names
+  but not its origins, where upstream's names are the enclosing declaration's.
+  - `verify-parameters` looks up no origin such a function names
+    (`Scope::lifted` in `transforms/verify_parameters.rs`), and does every
+    other function's.
+  - Probe: `range(len(coefficients))` over a `Span[Int, o]` (`_horner_evaluate`
+    and `VariadicPack._write_to` in the library).
+  - Lever: `EnclosingBinders::with` drops the origins, as do the lists
+    `Checker::named_application` and `arguments_declared` build.
+  - Done when `Scope::lifted` is gone.
+  - Found while landing R3068 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3817 A positional collector's origin is no parameter of its function**
+
+  `*args: *Ts` types its elements by an origin that upstream declares as an
+  implicit parameter of the function, and that Mojito names by one number every
+  function shares (`OriginParamId::pack_binder`), which no list declares.
+  - `verify-parameters` therefore admits the number wherever a signature
+    collects, and in two more places that have no collector of their own.
+  - Probe: the storage of a closure that captures `args`
+    (`assets/ok/pack_spread_captured.mojo`) should declare the origin as it does
+    each other one its fields name.
+  - Probe: a `$REMOVED$ARG` clone that no longer takes the collector
+    (`assets/ok/infer_only_omitted_parameter_implicit.mojo`).
+  - Probe: `bind_collector` in `instantiation.rs` binds it apart from the
+    callee's other parameters when a call is inlined.
+  - Done when `pack_binder` is gone.
+  - Found while landing R3068 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3818 An origin parameter is named by a number, where upstream names its
+  declaration**
+
+  `OriginPayload::Binder` and `OriginOf` hold the position a signature gives the
+  origin, where upstream's `#kgen.param.decl.ref<"o"> : !lit.origin<m>` holds
+  the parameter, as every other parameter's use does here.
+  - Two declarations in scope at once share their numbers, so a substitution
+    must bind a struct's origins before its type arguments go in
+    (`Checker::substitute_at_with`, `resolve_parameterized_member`).
+  - `DeclExtra::Origin` keeps the number beside the parameter's own `ParamId`,
+    and `Scope::origins` in `transforms/verify_parameters.rs` looks it up apart
+    from the other parameters.
+  - Done when both hold a `ParamId`, and the number is gone from `DeclExtra`.
+  - Found while landing R3068 (2026-12-30).
+  - Depends on R3816 and R3817 (each such name has a declaration first).
+  - Model: Opus, Planned.
+
+- [ ] **R3819 An origin holds no `!lit.origin<m>` of its own**
+
+  Upstream types every origin attribute. Here a struct type's argument, a
+  reference's root, a cast, an untracked origin, and an unsafe-any one hold a
+  type, and the other `OriginPayload` nodes hold none.
+  - Probe: `Binder`, `Local`, `SelfRef`, `OriginOf`, `Implicit`, `Unbound`, and
+    `StaticRoot` are the roots. A type each one holds gives a projection its
+    base's, as upstream's does.
+  - Probe: a union's members have no type, where upstream's
+    `#lit.origin.union` casts each to the `and` of their mutabilities.
+  - Probe: `pointer_parts` drops a cast to a known mutability, so a pointer's
+    origin and its `mut` can differ once each origin is typed.
+  - Two keys of one place with two types are two origins, so each comparison of
+    keys that means the place must say so.
+  - Done when `TypedOrigin` and the type of `PayloadTyArg::Origin` are read off
+    the origin, which is a typed Pliron attribute.
+  - Found while landing R3068 (2026-12-30).
+  - Depends on R3818 (a parameter's declaration gives its use's type).
+  - Model: Opus, Planned.
+
+- [ ] **R3820 A `def` type spelled without argument names does not take a
+  generator over one that has them**
+
+  `take[Always]()` in `assets/ok/generator_type_over_function.mojo`, over
+  `G: __generator_type[k: Int] def(Int) thin -> Int` and `comptime Always[k: Int]
+  = inc`, is refused with one spelling on both sides ("parameter 'G' has … type,
+  but value has type …"), where the pin takes it.
+  - R2144 added the fixture (2026-12-28). It is refused at the commit R3068
+    started from too (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -16,8 +16,8 @@ use mojito_dialect::lit::origin::{
     root_and_path, same_step, static_mutability, step, stepped, symbolic_cast, try_replace_origins,
     uncast, union, without_subtree,
 };
-use mojito_dialect::lit::types::{OriginMutSlot, RefPackType, RefType, StructType};
-use mojito_dialect::types::PayloadTyArg;
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType, StructType};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
@@ -222,6 +222,18 @@ impl OriginBindings {
     ) -> Option<ParamKey> {
         let governed = self.governed(read_binder(ctx, value)?, root)?;
         self.mutabilities.get(&governed).copied()
+    }
+
+    /// The type `ty` of an origin argument with what this binds substituted,
+    /// as [`Self::bound_mut`] binds the `mut` argument beside it.
+    fn bound_origin_type(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        let slot = dyn_cast::<OriginType>(ctx, ty).map(|ty| ty.0.clone());
+        let Some(OriginMutSlot::Expr(read)) = slot else {
+            return ty;
+        };
+        (self.bound_mut(ctx, read, None))
+            .and_then(|bound| OriginMutSlot::of_argument(ctx, bound))
+            .map_or(ty, |slot| OriginType::get(ctx, slot).into())
     }
 
     /// The binder whose `mut` a pointer's `mut` argument `value` reads, its
@@ -879,9 +891,9 @@ impl BoundOrigins<'_> {
                 .map(|(index, argument)| {
                     Ok(match argument {
                         PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(walk.ty(*ty)?),
-                        PayloadTyArg::Origin { origin, kind } if bind => PayloadTyArg::Origin {
+                        PayloadTyArg::Origin { origin, ty } if bind => PayloadTyArg::Origin {
                             origin: self.0.bind_origin(ctx, *origin, undecided),
-                            kind: *kind,
+                            ty: self.0.bound_origin_type(ctx, *ty),
                         },
                         PayloadTyArg::Val(key) if bind => {
                             let root = root.filter(|_| index == 0);
@@ -932,9 +944,9 @@ impl ParameterReplacer for BoundOrigins<'_> {
         associated(walk, held, |walk, argument| {
             Ok(match argument {
                 PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(walk.ty(*ty)?),
-                PayloadTyArg::Origin { origin, kind } => PayloadTyArg::Origin {
+                PayloadTyArg::Origin { origin, ty } => PayloadTyArg::Origin {
                     origin: self.0.bind_member_origin(ctx, *origin),
-                    kind: *kind,
+                    ty: self.0.bound_origin_type(ctx, *ty),
                 },
                 PayloadTyArg::Val(key) => {
                     PayloadTyArg::Val(self.0.bound_mut(ctx, *key, None).unwrap_or(*key))
@@ -999,9 +1011,9 @@ impl ParameterReplacer for MemberOrigins<'_> {
             });
         }
         associated(walk, held, |walk, argument| match argument {
-            PayloadTyArg::Origin { origin, kind } => Ok(PayloadTyArg::Origin {
+            PayloadTyArg::Origin { origin, ty } => Ok(PayloadTyArg::Origin {
                 origin: (self.0)(*origin).unwrap_or(*origin),
-                kind: *kind,
+                ty: *ty,
             }),
             other => type_argument(walk, other),
         })
@@ -1033,10 +1045,10 @@ impl SelfOrigins {
         receiver: OriginKey,
     ) -> Result<PayloadTyArg, ParamError> {
         match argument {
-            PayloadTyArg::Origin { origin, kind } => Ok(PayloadTyArg::Origin {
-                origin: Self::rebased(walk.context(), *origin, receiver),
-                kind: *kind,
-            }),
+            PayloadTyArg::Origin { origin, .. } => {
+                let ctx = walk.context();
+                Ok(argument.with_origin(ctx, Self::rebased(ctx, *origin, receiver)))
+            }
             other => type_argument(walk, other),
         }
     }

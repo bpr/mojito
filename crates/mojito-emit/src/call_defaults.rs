@@ -59,6 +59,8 @@ pub struct DefaultBindings {
 pub struct BoundParam {
     pub owner: String,
     pub slot: u64,
+    /// The number a type names it by, when it is an origin.
+    pub origin: Option<u32>,
     pub argument: PayloadTyArg,
     /// Whether `argument` is the parameter itself.
     pub own: bool,
@@ -71,6 +73,7 @@ impl BoundParam {
         Self {
             owner: owner.to_string(),
             slot,
+            origin: param.origin_number(),
             own: param.is_own(ctx, &argument),
             argument,
         }
@@ -87,16 +90,35 @@ impl DefaultBindings {
     /// ([`Self::close_type`]), a requirement's abstract `Self` the receiver's
     /// type.
     pub fn close_parameter_type(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-        let ty = self
-            .self_type
-            .map_or(ty, |receiver| replace_abstract_self(ctx, ty, receiver));
-        self.close_type(ctx, ty)
+        let Some(receiver) = self.self_type else {
+            return self.close_type(ctx, ty);
+        };
+        // An origin the receiver's type holds is the caller's, and may have
+        // the number of one of the callee's.
+        let mut origins = ParameterEvaluator::new();
+        self.bind_origins(&mut origins);
+        let ty = origins.rebound_type(ctx, ty).ok()?;
+        self.close(
+            ctx,
+            &self.values(ctx),
+            replace_abstract_self(ctx, ty, receiver),
+        )
     }
 
     /// `ty` under the call's bound arguments; `None` when it still names a
     /// binder they bind to anything but itself.
     pub fn close_type(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-        let closed = self.evaluator(ctx).rebound_type(ctx, ty).ok()?;
+        self.close(ctx, &self.evaluator(ctx), ty)
+    }
+
+    /// [`Self::close_type`] by `evaluator`.
+    fn close(
+        &self,
+        ctx: &Context,
+        evaluator: &ParameterEvaluator<'_>,
+        ty: TypeHandle,
+    ) -> Option<TypeHandle> {
+        let closed = evaluator.rebound_type(ctx, ty).ok()?;
         let named = parameter_references(ctx, &PayloadTyArg::Ty(closed)).ok()?;
         (!self.bound.iter().any(|bound| {
             !bound.own
@@ -119,9 +141,25 @@ impl DefaultBindings {
             .map_err(|error| format!("a default's argument does not close: {error}"))
     }
 
-    /// The call's bindings as an evaluator's: a type and a value each to its
-    /// argument, and an origin, which no default reads, to nothing.
+    /// The call's bindings as an evaluator's: each parameter to its argument.
     fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
+        let mut evaluator = self.values(ctx);
+        self.bind_origins(&mut evaluator);
+        evaluator
+    }
+
+    /// Bind each origin parameter to its argument in `evaluator`.
+    fn bind_origins(&self, evaluator: &mut ParameterEvaluator<'_>) {
+        for bound in &self.bound {
+            if let (Some(id), PayloadTyArg::Origin { origin, .. }) = (bound.origin, &bound.argument)
+            {
+                evaluator.set_origin_binding(id, *origin);
+            }
+        }
+    }
+
+    /// The call's bindings of the types and the values alone.
+    fn values(&self, ctx: &Context) -> ParameterEvaluator<'static> {
         let mut evaluator = ParameterEvaluator::new();
         for bound in &self.bound {
             let id = (bound.owner.as_str(), bound.slot);

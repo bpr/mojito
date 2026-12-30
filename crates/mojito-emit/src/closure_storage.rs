@@ -207,11 +207,11 @@ impl Emitter<'_> {
         if !self.owner_slots.contains_key(&info.binding) {
             return self.refuse("closure.storage_unheld");
         }
-        let place = self.capture_place(ctx, &closure_capture(info, storage.ty))?;
+        let place = self.capture_place(ctx, &closure_capture(info, storage.instance_ty))?;
         let origin = (location, place.root);
         if storage.declared.register_passable() {
-            let value = self.load_place(ctx, &place, storage.ty.0, origin)?;
-            self.value_tys.insert(value, storage.ty.0);
+            let value = self.load_place(ctx, &place, storage.instance_ty.0, origin)?;
+            self.value_tys.insert(value, storage.instance_ty.0);
             return Ok(Some(value));
         }
         let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;

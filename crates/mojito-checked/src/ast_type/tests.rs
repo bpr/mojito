@@ -21,7 +21,6 @@ use mojito_dialect::lit::origin::{OriginParamId, OriginPayload, binder_origin, s
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::registered_context;
-use mojito_dialect::types::PayloadOriginKind;
 use pliron::printable::Printable;
 
 use samples::{
@@ -313,7 +312,7 @@ fn each_type_shows_as_its_source() {
         _ => None,
     };
     let printer = PrinterContext::with_declarations(ctx, &declared);
-    let origin = || origin_argument(static_at(ctx, false).origin);
+    let origin = || origin_argument(ctx, static_at(ctx, false).origin);
     let storages = [
         (applied(ctx, "$closure$1$__storage", vec![]), plain),
         (applied(ctx, "$closure$1$__storage", vec![origin()]), plain),
@@ -449,7 +448,7 @@ fn a_pointer_that_holds_no_reference_is_a_leaf() {
         vec![
             PayloadTyArg::Val(target_mut),
             PayloadTyArg::Ty(AstType::int(ctx).0),
-            origin_argument(unbound),
+            origin_argument(ctx, unbound),
             PayloadTyArg::Val(space),
         ],
     );

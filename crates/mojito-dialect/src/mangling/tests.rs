@@ -201,7 +201,7 @@ fn a_parameter_of_the_enclosing_type_is_self() {
         applied(
             ctx,
             "View",
-            vec![mutable, origin_argument(origin(ctx, number))],
+            vec![mutable, origin_argument(ctx, origin(ctx, number))],
         )
     };
     let deciding = |slot| {

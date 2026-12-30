@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1639
+# swept-count	1641
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -933,6 +933,7 @@ assets/type_error/is_run_in_comptime_interpreter_comptime_initializer.mojo	compi
 assets/type_error/is_run_in_comptime_interpreter_default_argument.mojo	compile-reject	agree	error: cannot use a dynamic value in default argument
 assets/type_error/is_same_type_removed.mojo	compile-reject	agree	error: use of unknown declaration 'is_same_type'
 assets/type_error/iter_result_not_iterator.mojo	compile-reject	agree	error: 'Mid' does not conform to 'Iterable'; add conformance to use in a 'for' loop
+assets/type_error/iterator_member_struct_origin_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'Twice[origin_of(z)]' value to 'Twice[origin_of(x)]': no implicit constructor found
 assets/type_error/keyword_forward_beside_keywords.mojo	compile-reject	agree	error: invalid call to 'inner': combining a '**' unpack with other keyword arguments for '**kwargs' is not supported
 assets/type_error/keyword_only_by_position.mojo	compile-reject	agree	error: invalid call to 'kw_only': missing required argument: 'b'
 assets/type_error/keyword_parameter_already_bound.mojo	compile-reject	agree	error: unexpected keyword parameter 'a'
@@ -1435,6 +1436,7 @@ assets/type_error/span_implicit_return_escape.mojo	compile-reject	agree	error: i
 assets/type_error/span_parameter_display_element_mismatch.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'mut'
 assets/type_error/span_ref_binding_register_passable.mojo	compile-reject	agree	error: value of type 'Span[Int, origin_of(values["element"])]' doesn't have a memory origin in 'ref' binding
 assets/type_error/span_strided_slice_rejected.mojo	compile-reject	agree	error: no matching method in call to '__getitem__'
+assets/type_error/static_call_struct_origin_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'View[origin_of(y)]' value to 'View[origin_of(z)]': no implicit constructor found
 assets/type_error/static_method_dynamic_parameter.mojo	compile-reject	agree	error: invalid call to 'f': cannot use a dynamic value in a parameter list
 assets/type_error/staticmethod_instance_call_self.mojo	compile-reject	agree	error: invalid call to 'total': missing required argument: 'self'
 assets/type_error/static_origin_local.mojo	compile-reject	agree	error: invalid call to 'observe_static': value passed to 'value' cannot be converted from 'Int' to ref 'Int'

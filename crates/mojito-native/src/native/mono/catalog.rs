@@ -108,6 +108,18 @@ impl StructCatalog {
             .collect()
     }
 
+    /// Give each origin among `arguments`, an instance of the struct `name`,
+    /// the type its parameter has there ([`DeclaredParams::type_origins`]).
+    pub(super) fn type_origins(&self, ctx: &Context, name: &str, arguments: &mut [PayloadTyArg]) {
+        if arguments
+            .iter()
+            .any(|argument| argument.as_origin().is_some())
+            && let Some(generator) = self.params(ctx, name)
+        {
+            DeclaredParams::new(ctx, &generator).type_origins(ctx, arguments);
+        }
+    }
+
     /// Whether the struct `name` is a generic template, which substitution
     /// renames a concrete application of to its instance symbol.
     pub(super) fn is_generic(&self, ctx: &Context, name: &str) -> bool {

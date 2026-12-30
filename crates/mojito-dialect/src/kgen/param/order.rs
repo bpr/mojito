@@ -34,7 +34,7 @@ use crate::mojito::{
 };
 use crate::pop::memory::pointer_struct;
 use crate::pop::types as pop;
-use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
 
 /// The canonical order of two parameters of one context.
 pub fn compare(ctx: &Context, left: ParamKey, right: ParamKey) -> Ordering {
@@ -496,16 +496,7 @@ fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Term {
     match argument {
         PayloadTyArg::Ty(handle) => form(0, [ty(*handle)]),
         PayloadTyArg::Val(key) => form(1, [param(*key)]),
-        PayloadTyArg::Origin { origin, kind } => form(
-            2,
-            [
-                origin_term(ctx, *origin),
-                number(match kind {
-                    PayloadOriginKind::Origin => 0_u8,
-                    PayloadOriginKind::Set => 1,
-                }),
-            ],
-        ),
+        PayloadTyArg::Origin { origin, ty: of } => form(2, [origin_term(ctx, *origin), ty(*of)]),
     }
 }
 

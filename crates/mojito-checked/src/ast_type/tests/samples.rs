@@ -17,7 +17,7 @@ use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
-use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 use pliron::context::Context;
 use pliron::parsable::{Parsable, parse_from_str};
 
@@ -115,12 +115,9 @@ pub fn over(ctx: &Context, name: &str, arguments: &[AstType]) -> AstType {
     applied(ctx, name, arguments.collect())
 }
 
-/// An `Origin` argument.
-pub const fn origin_argument(origin: OriginKey) -> PayloadTyArg {
-    PayloadTyArg::Origin {
-        origin,
-        kind: PayloadOriginKind::Origin,
-    }
+/// The argument `origin` of an immutable `Origin` parameter.
+pub fn origin_argument(ctx: &Context, origin: OriginKey) -> PayloadTyArg {
+    PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false))
 }
 
 /// The reference to an `Int` over `origin`, as mutable as `mutability`.
