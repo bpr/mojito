@@ -27,9 +27,10 @@ re-exports every crate at its historical module path (`mojito::checker`,
 `mojito::mir`, ...), so consumers and tests are unaffected by the split.
 
 Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
-(token/literal/errors/slot names) → `mojito-ast` (+ structural call binding and
-the lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
-{`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-native-core`} →
+(token/literal/errors/slot names, `OwnerId`) → `mojito-ast` (+ structural call
+binding and the lang-item table) → `mojito-symbol` (callable identity, the
+`SymbolRef` a type or an op names a declaration by) → {`mojito-lexer` →
+`mojito-parser` → `mojito-module`, `mojito-native-core`} →
 `mojito-dialect` → `mojito-checked` → `mojito-hir` → `mojito-emit` →
 `mojito-checker` → `mojito-vm` → {`mojito-native` →
 `mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade.
@@ -43,10 +44,12 @@ writes is the elaboration's output, `Elaborated::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the checker because it elaborates the
 program the check consumes. `mojito-dialect` may depend on `mojito-common`,
-`mojito-ast`, `mojito-types`, `mojito-symbol`, and `mojito-native-core` (the
-target a layout is for) alone: it holds the Pliron dialects shaped like
-upstream's `hlcf`, `kgen`, `lit`, and `pop`, and needs `pliron` but never LLVM,
-so the default build holds it
+`mojito-ast`, `mojito-symbol`, and `mojito-native-core` (the target a layout is
+for) alone: it holds the Pliron dialects shaped like upstream's `hlcf`, `kgen`,
+`lit`, and `pop`, the one form of a type, a parameter, a compile-time value, and
+an origin with them, and the tables of the `__mlir_op` operations, LLVM
+intrinsics, and libc functions the library calls (`mlir`, `llvm_intrinsic`,
+`ffi`). It needs `pliron` but never LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
 HIR region tree: a slot's number and the tag of a shadowing slot's name
 (`mojito_common::slot`) are below both. A program's declarations
@@ -128,7 +131,7 @@ and the callees and lifecycle members a body runs from
 `mojito-native`, `mojito-vm`, and `mojito-pliron`, each edge required.
 `mojito-emit` sits directly above `mojito-dialect` and depends on `mojito-ast`,
 `mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
-`mojito-types`, `mojito-dialect`, and `pliron`: it is the emitter, upstream's
+`mojito-dialect`, and `pliron`: it is the emitter, upstream's
 `IREmitter`, which builds a body's `kgen.generator` straight from the checked
 program's HIR region tree through the dialects' builders (stage W4 of
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
@@ -340,8 +343,8 @@ The compile-time call of a callable is a key as well
 (`Checker::callable_application`), and so are a reflection and an op's
 attributes. A closed value is the constant such a key holds, a `PayloadValue`
 (`Checker::constant` reads one, `Checker::ct_param` makes the key), so a module
-constant, a default, and an `__mlir_attr` are never a `CtValue` in the check. A
-fact holds the same key.
+constant, a default, and an `__mlir_attr` are never a `PayloadValue` in the
+check. A fact holds the same key.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and
@@ -793,8 +796,8 @@ The elaborator's instances are lowered, their generators having been through
 `lower-lit`, so every pass after the elaborator reads lowered bodies, as
 upstream's passes after `LowerLIT` do, and so do the symbol passes after them.
 The lowered passes compare types as `LowerLIT` makes them
-(`types::lit_lowered_type`), so `lower-lit` bitcasts no address between two
-types that differ only in origins or in reading a `!lit.ref.pack` as its
+(`kgen::param::order::same_lowered`), so `lower-lit` bitcasts no address between
+two types that differ only in origins or in reading a `!lit.ref.pack` as its
 pointers, and the use census reads a `mojito.pointer_convert` as an address
 cast, as `LowerLIT` makes a reference cast its operand. `Compiler::execute`
 runs the elaborator's finished `kgen.func` ops through `Backend::run_module`,
@@ -1108,11 +1111,10 @@ rule; LLVM emission rejects any residual illegal operation. Missing Pliron
 facilities are upstreamed as narrowly scoped patches rather than accumulating
 an untracked local fork.
 
-The front end's parameter-expression layer (`mojito_types::param_expr`, Stage 2
-*Parameter Expressions*) is independent Rust data shaped like a dialect's
-uniqued typed attributes, so moving it into a parametric dialect is a re-homing
-of storage and not a redesign. It needs no Pliron dependency, and it does not
-move `CheckedProgram`, the waist, or the VM's authority.
+The front end's parameter-expression layer (`mojito_dialect::kgen::param`,
+Stage 2 *Parameter Expressions*) is the dialects' own uniqued typed attributes:
+the check builds, compares, and folds the nodes the ops hold, so nothing
+converts one between the check and the emitter.
 
 Every backend stage is tested through four complementary layers:
 
@@ -1241,7 +1243,7 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   binder); a storage with no uses recorded is a broken invariant the emitter
   reports. `emitClosureInstance` applies the struct to them and `liftClosure`
   declares them, reusing their spellings, which the check does too
-  (`CheckedClosureUses::parameters`, over `reown_as_own_parameters`, followed
+  (`CheckedClosureUses::parameters`, followed
   by the origin binder each reference field refers through,
   `CheckedClosureStorage::origin_parameters`). The declaration pass declares
   the storage, its members, its method, and everything nested in it over the
@@ -1346,11 +1348,12 @@ its cases before linking (`mojito_parser::enums`), so the generated case names,
 storage field, case constructors, and `SumType` members link, check, and lower
 as written members do; the `StmtKind::Struct` keeps its `enum_cases` for
 diagnostics. The storage is the case-indexed `__EnumStorage` intrinsic (a
-`TyKind::Variant` its operations select by index: the `CheckedOp::Variant` ops
+`VariantType` its operations select by index: the `CheckedOp::Variant` ops
 `VariantOp::Make` with an `index=` literal, the `storage[id]` projection
 `VariantOp::Project`, and `get_discriminant()`'s `VariantOp::Tag`,
 `mojito.variant_tag`), and a case without a payload is a frozen
-`CtValue::Variant` inside the enum's frozen struct. See `docs/notes/enums.md`.
+`PayloadValue::Variant` inside the enum's frozen struct. See
+`docs/notes/enums.md`.
 
 Module:
 
@@ -1566,7 +1569,7 @@ and a leaf that converts through `Bool(x)` is `x != 0` for an integer, else the
 application of the function lifted for its conversion, which returns the leaf's
 truthiness (`Checker::evaluated_condition`). The value is composed leaf by leaf
 in `Checker::check_ct_bool`: `not` is the exclusive-or with `True`, and
-`and`/`or` are `POC::Cond` on the left operand (`ParamContext::short_circuit`),
+`and`/`or` are `POC::Cond` on the left operand (`boolean::short_circuit`),
 which keeps their order, so a leaf the constraint compiler closes is the one
 builder's reading of it, and an evaluated leaf is the expression its truthiness
 test reads. A leaf the one builder does not read is an explicit checker error.
@@ -1682,7 +1685,7 @@ function stores each value it borrows — a local `comptime` binding, a
 materialized receiver or argument temporary — in the VM's compile-time memory
 (`mojito.store_to_mem`, upstream's `mojito.store_to_mem`), which is never
 destroyed, so a result that borrows it (a `d.keys()` iterator) freezes its
-reference as `CtValue::StoreToMem` rather than dangling. A local `comptime`
+reference as `PayloadValue::StoreToMem` rather than dangling. A local `comptime`
 binding of such a display is a compile-time value with no runtime form,
 whatever reads it: the check types the name, records the display's sequence as
 the alias op's attribute (`CheckedStmtOp::Comptime`'s `display`, as upstream's
@@ -1804,14 +1807,15 @@ struct's binders against its initializer's declared parameters with the own
 binders still open (`bind_constructor_pointer_params`), never against the
 solved ones, whose caller's origins may carry a struct binder's number; a `ref
 [o]` argument over the callable's own binder is typed over the binder itself,
-`Origin::Param(o)`, as upstream's is, so the bracket's substitution rebinds it
-and the call's origin solve binds a binder left open to the union of the `ref`
-arguments typed over it, the receiver among them when its `ref[o] self` clause
-names it (`CallReferences`, below)); the receiver is argument 0 of every method's one solve
-(`instantiate_method_generics`), whatever its clause, so the call deduces the
-clause's binders (`ref[o] self`, `ref[_, a] self`) from the reference the
-receiver lends beside the arguments', and `Checker::check_receiver_ref` checks
-the receiver against it (`receiver_reference_actual`: a temporary receiver's
+`OriginPayload::Binder(o)`, as upstream's is, so the bracket's substitution
+rebinds it and the call's origin solve binds a binder left open to the union of
+the `ref` arguments typed over it, the receiver among them when its `ref[o]
+self` clause names it (`CallReferences`, below)); the receiver is argument 0 of
+every method's one solve (`instantiate_method_generics`), whatever its clause,
+so the call deduces the clause's binders (`ref[o] self`, `ref[_, a] self`) from
+the reference the receiver lends beside the arguments', and
+`Checker::check_receiver_ref` checks the receiver against it
+(`receiver_reference_actual`: a temporary receiver's
 hidden slot is lent mutably only under a mutable clause, and the rvalue itself
 is lent immutably either way, so a read clause's `o` binds an immutable origin
 and a mutable clause rejects it, as at the pin); a compiler builtin's binder
@@ -1850,7 +1854,7 @@ contract's `checked_parameter_arguments`, which lists them per declared
 parameter of the callee's whole declared list as the checked call does, an
 origin argument an erased argument of its binder's slot, and names a run-time
 operand by its source occurrence) read the call's attributes, never a fact at
-the argument; a type in value position records its `Ty`
+the argument; a type in value position records its type
 (`NodeFacts::type_operand`, `Checker::type_value`); the op holds them, and the
 emitter reads them instead of the spelling. A closed one in a plain `def`
 (`g[h(3)]()`) is lifted the same way, over no binder. A call of a module `def`
@@ -1937,11 +1941,11 @@ copy. A type pack crosses the waist the same way: every pack-keyed `def` keeps
 its body, as upstream's does (`is_specializable_declaration` never names one,
 so no type-pack `def` is cloned); the checker types a heterogeneous collector
 (`*args: *Ts`) as the bundled `VariadicPack`
-(`mojito_types::types::variadic_pack_type`, over its `!lit.ref.pack` field
-`TyKind::LitRefPack`), owned for a `var *args: *Ts` (`is_owned=True`), whose
+(`mojito_dialect::variadic_list::variadic_pack_type`, over its `!lit.ref.pack`
+field `RefPackType`), owned for a `var *args: *Ts` (`is_owned=True`), whose
 call moves each argument into a slot the pack takes over and whose `__deinit__`
 destroys the elements last to first, each `args[i]` the dependent `Ts[i]`
-(`ParamKind::ListGet`; the nominal pack's `__getitem_param__`), and the pack's
+(`PayloadNode::ListGet`; the nominal pack's `__getitem_param__`), and the pack's
 length — `args.__len__()`, `Ts.length`, `len(Ts)`, as the pin reads them at
 compile time — a `PackQuery::Length` the loop header carries as its bound. A
 `VariadicPack`'s `__len__()` is that query wherever it is spelled, as the pin
@@ -1951,7 +1955,7 @@ register-passable struct is not modeled. A type pack is the bundled `TypeList`
 the pin's pack is: `Ts.length` and `Ts[i]` are its `length` and
 `__getitem_param__` members applied at the pack, which the check folds to that
 query and element; the emitter records the elements the checker solved for the
-call (`TyArg::Val(CtValue::Tuple)` among `instantiated_args`); and
+call (`PayloadTyArg::Val(PayloadValue::Tuple)` among `instantiated_args`); and
 `native::mono` binds the pack whole (`bind_pack`: the `RuntimePack` every
 spelling of the pack substitutes to, and the element tuple its parameter
 expressions fold under), so the loop's trip count and each copy's element type
@@ -2053,7 +2057,7 @@ bracket argument over the binders (`f[n + 1]()`), which the check compiles
 without inferring its names, rides the call's instantiated arguments as that
 expression, with no register (below). A call of a callable binder by name calls
 through its parameter constant (`EnclosingBinders::callable`), which the
-elaborator closes to the bound function's symbol (`CtValue::Str` at the
+elaborator closes to the bound function's symbol (`PayloadValue::Str` at the
 function type, read as `Const::Function`); the constant owns nothing, so no
 drop ends it. A pack of callables is a value pack: its list binder binds each
 bound function's symbol, typed at the element by `constant_as`, a
@@ -2107,7 +2111,7 @@ method's own `*Ts`, or any method of a variadic struct — is validated like any
 other, whether or not it holds a `comptime` construct. The element at a
 compile-time index (`args[i]`, `self.storage[i]`, `Self.Ts[i]`, a constant
 index included) has the dependent type `param_list.get(Ts, i)`
-(`ParamKind::ListGet` behind `DependentType::Parameter`; a `comptime for`
+(`PayloadNode::ListGet` behind a `ParamType`; a `comptime for`
 variable is the index's binder). That type is the element's identity: it
 substitutes when `Tuple.__getitem_param__[index]` is applied at `i`, renames
 when one struct's pack is forwarded as another's (`Tuple[*Self.Ts]`), and
@@ -2119,7 +2123,7 @@ every trait a conjunctive `conforms_to(Ts.values, Trait)` or
 nothing else — a struct-header conditional conformance, a disjunction, and a
 `comptime if` guard license nothing, as at the pin. An element of a bound's
 raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`, a `ListGet` over a
-`ParamKind::TypeMember`) is viewed the same way, its bounds the trait the
+`PayloadNode::TypeMember`) is viewed the same way, its bounds the trait the
 member's declared list holds (`_MLIR.KGENParamListType[Copyable]`); at a call,
 `Checker::resolve_assoc_ty` answers the substituted member read on the
 concrete conformer (`Checker::answer_concrete_members`), so the element
@@ -2130,29 +2134,28 @@ dependent element, which spells no bound. A type selected from a list whose
 `Trait` is closed (`TypeList[Trait=AnyType, L]()[i]`, `TypeList.of[...]`,
 `#kgen.param_list.get<…> : +AnyType`, an `enum` payload projection) is a
 value of that trait, as upstream types the attribute `+Self.Trait`: its node's
-meta-type is `MetaTy::Trait` (`ParamContext::select_as` / `list_get_as`), kept
+meta-type is a `TraitType` (`list::select`, `list::list_get`), kept
 through the constant-index and homogeneous folds and through substitution.
 The view reads that trait as its bounds, and an explicit type argument so
 typed is judged by the trait alone (`Checker::check_trait_typed_argument`),
 whatever type it folds to; a value's type is the folded type itself. Every
 list of types is typed as upstream types it, `KGENParamList[Trait]`: a type
 pack's list binder (`Ts.values`) has meta-type `ParamList(Trait(bound))`,
-or of its trait-valued binder for `*Ts: Tr` (`MetaTy::type_pack_of`, which
-`ParamDecl::binder_meta` and every use's `TyKind::Param`, carrying its
-`trait_param`, build alike), and a raw-list binder keeps its element trait
-(`MetaTy::value`). A `param_list.get` takes its trait from its list, which
+or of its trait-valued binder for `*Ts: Tr` (the type its declaration and every
+use of it hold alike), and a raw-list binder keeps its element trait. A
+`param_list.get` takes its trait from its list, which
 beats the read's declared `Trait` (`TypeList[Trait=AnyType, Ts.values]()[i]`
 over `*Ts: Copyable` binds a `Copyable` binder at the pin), so after
 substitution an element takes the substituted list's trait: a pack forwarded
 to `Tuple[*Self.Ts]` keeps the forwarding pack's. An open list of plain types
 bound where a trait's list is declared is typed by that slot
-(`ParamContext::list_at`), at substitution (`bound_value`), at a checked
-argument, and where a type argument's list is rebuilt
-(`TyArg::type_list_as`); a raw-list argument whose closed slot trait it does
-not meet is upstream's "parameter 'p' has 'KGENParamList[A]' type". Storage over an unbound
-pack is a list that spreads it (`TyKind::Tuple`, `TyKind::Variant`, or a `Tuple[...]`
-application whose one argument is the starred `TyKind::Param`,
-`types::pack_spread`); a spread beside other arguments is rejected. A
+(`list::list_at`), at substitution (`bound_value`), at a checked
+argument, and where a type argument's list is rebuilt; a raw-list argument whose
+closed slot trait it does not meet is upstream's "parameter 'p' has
+'KGENParamList[A]' type". Storage over an unbound
+pack is a list that spreads it (`MetaTupleType`, `VariantType`, or a
+`Tuple[...]` application whose one argument is the starred `ParamType`,
+`variadic_list::pack_spread`); a spread beside other arguments is rejected. A
 `TypeList` proposition over the pack is a `Bool` no instantiation has fixed,
 so both arms of `comptime if Self.Ts.contains[T]()` check, and
 `__VariantStorage` operations type from `T` without deciding membership. A
@@ -2185,21 +2188,21 @@ there is no per-instantiation check to leave it to (R519). `docs/notes/param-exp
 vector width naming its own parameter (`def total[dt: DType, width: Int](v:
 SIMD[dt, width])`, a struct field `SIMD[Self.dt, Self.width]`), is validated
 like any other. A `SIMD` application is the declared struct's
-`TyKind::Struct("SIMD", [dtype, length])`, which `TyKind::as_simd` reads as
-typed slots (`SimdDtype`, `SimdWidth`): a slot is a known dtype or width, or
-the parameter expression the template names (`dtype_from_arg`, `simd_width` in
-the checker). A symbolic width is the `SIMDLength` upstream's slot holds, an
-`Int` width the struct value of its implicit `SIMDLength(n)` conversion: its
-fields are its identity and its spelling what an `Int` binder is solved from.
-The one constructor of a symbolic vector type (`types::simd_ty_from_slots`)
+`StructType("SIMD", [dtype, length])`, which `domain::vector` reads as
+typed slots (`SimdDtypeSlot`, `SimdWidthSlot`): a slot is a known dtype or
+width, or the parameter expression the template names (`dtype_from_arg`,
+`simd_width` in the checker). A symbolic width is the `SIMDLength` upstream's
+slot holds, an `Int` width the struct value of its implicit `SIMDLength(n)`
+conversion: its fields are its identity and its spelling what an `Int` binder is
+solved from. The one constructor of a vector type (`lit::application::vector`)
 folds a closed slot to its constant and two known slots to the canonical type,
 so slot equality is type identity in the pin's normal form (`SIMD[dt, n + 1]`
 is `SIMD[dt, 1 + n]`; `v.join(v)` is `SIMD[dt, SIMDLength(2 * width)]`; a guard
 narrows nothing). A symbolic lane's capabilities are the SIMD surface itself,
-not a trait bound: every dtype-gated operator and method is licensed through
-`SimdDtype::licenses` (the constraint is the instantiation's to check, as
+not a trait bound: every dtype-gated operator and method is licensed over it
+(the constraint is the instantiation's to check, as
 upstream defers `constrained[...]`), an integer or float literal splats into it
-where a concrete scalar does not (`types::splats_to`), and a lane fact the
+where a concrete scalar does not (`AstType::splats_to`), and a lane fact the
 checker records for lowering (a construction's dimensions,
 `MlirOpKind::SimdLength`, `MlirOpKind::DtypeConstant`, a cast adjustment)
 carries the slots themselves, known or symbolic; a slice's mask is known where
@@ -2211,20 +2214,21 @@ waist as a register type and in `pop.simd_splat`, `pop.cast`, and
 `pop.bitcast`: the parametric verifier checks its binders and kind,
 `ensure-no-parameters` rejects it in an instance, and the elaborator closes it
 per instance as it closes a register type. A `!pop.array`'s size slot
-(`types::ArraySize`, `Known` or an `index`-valued `Expr` such as
+(`ArraySizeSlot`, `Known` or an `index`-valued `Expr` such as
 `Self.size.__mlir_index__()`) follows the same rule, and so does the `index`
 attribute of `pop.array_get` and `pop.array_replace`, a `Const` the elaborator
 closes (`Specializer::close_index`) and checks against the instance's size
 (`Specializer::check_array_index`, over `mono/gather.rs`), as the pin's pass
-manager verifies an instance. A `#pop.array` attribute is `CtValue::PopArray`,
-a compile-time value carrying its element type, so it keeps its own meta-type
-in every table a constant passes through. A `pop.simd.shuffle` mask is judged
-by its attribute's type, as the pin's verifier is: a closed type must be
-`!pop.array<n, index>`, and an open one (`StaticTuple[SIMDLength, n]`'s
-storage) is emitted as a `LaneMask::Attribute`, which each instance closes,
-lowers to its lanes, and verifies in `mono/gather.rs`; the elaborator over the
-dialects runs the same checks through the seam once an instance's rebinds are
-discharged (`Specializer::check_shuffle`, `check_array_index`). `SIMD`'s
+manager verifies an instance. A `#pop.array` attribute is
+`PayloadValue::PopArray`, a compile-time value carrying its element type, so it
+keeps its own meta-type in every table a constant passes through. A
+`pop.simd.shuffle` mask is judged by its attribute's type, as the pin's verifier
+is: a closed type must be `!pop.array<n, index>`, and an open one
+(`StaticTuple[SIMDLength, n]`'s storage) is emitted as the attribute itself,
+which each instance closes, lowers to its lanes, and verifies in
+`mono/gather.rs`; the elaborator over the dialects runs the same checks through
+the seam once an instance's rebinds are discharged
+(`Specializer::check_shuffle`, `check_array_index`). `SIMD`'s
 `shuffle` and `join` are declared methods that reach `pop.simd.shuffle` through
 `_shuffle_list`, its mask such a `StaticTuple` parameter, and its `slice`,
 `insert`, `split`, `interleave`, and `deinterleave` are declared methods over
@@ -2239,30 +2243,29 @@ vector value, or a struct-typed value is an ordinary generic struct, a
 generator: the executable check types its members with the binder symbolic, its
 template is emitted, and `native::mono` mints each instance, folding a read of
 a closed vector, struct, or tuple binder to a `Const::Value` and a field of a
-struct-typed one (`ParamKind::Field`) to its constant. A `Const::Value` tuple
+struct-typed one (`PayloadNode::Field`) to its constant. A `Const::Value` tuple
 is the nominal `Tuple` its register's checked type names, over the private pack
 storage (the shared materializer, `mojito_dialect::materialize`, which both
 backends store); a tuple-typed value parameter (`g[p: Tuple[Int, Int]]`) reads
-the same way. A tuple or struct value whose leaves include a `String`
-(`CtValue::is_constructed_parameter_value`) is the same typed constant
-(`CtValue::is_materialized_constant`): each read materializes a fresh value its
+the same way. A tuple or struct value whose leaves include a `String` is the
+same typed constant: each read materializes a fresh value its
 consumer owns. A computed struct-typed argument (`Extent.square(4)`) is the
 application `Checker::called_application` binds, which `native::mono` evaluates
 (`VmBackend::evaluate`), so `Tagged[Extent.square(4)]` is not `Tagged[Extent(4,
 4)]`. Every variadic struct is a generator too, `native::mono` binding its pack
 per instance. The public `Tuple`, `TString`, and `Variant` are spelled element
-by element (`types::binds_pack_elementwise`,
-`types::canonical_pack_arguments`): `t[k]` is the template's
+by element (`library_names::binds_pack_elementwise`,
+`declared_params::declared_pack_arguments`): `t[k]` is the template's
 `__getitem_param__[k]`, and `Tuple`'s consuming members move elements out
 through pointers and end the storage with `lit.ownership_mark_destroyed`.
 `Variant`'s storage operations select upstream's `_get_type_index[T, *Ts]()`
-(`PackQuery::IndexOf`): the checker records it as a `types::VariantIndex` in
+(`PackQuery::IndexOf`): the checker records it as a `kgen::memory::GepIndex` in
 the operation's adjustment, HIR and the emitter carry it (`kgen.variant_create`
 through `mojito.variant_take`, `Proj::Variant`), and `native::mono` closes it
 per instance (`close_variant_index`), failing the instance at a `T` the pack
 lacks, as upstream's `Variant._check[T]()` does. Ownership keys a symbolic
 alternative as one that may be any (`Key::Variant(None)`,
-`VariantIndex::may_equal`), and concrete ops hold only known ones. A method
+`GepIndex::may_equal`), and concrete ops hold only known ones. A method
 with a lane binder of its own is a generator too, instantiated per call.
 
 **A reflected field is symbolic too.** A body reading `reflect[T]` over a
@@ -2270,7 +2273,7 @@ parameter — a `def`'s type parameter, or `Self` in a generic struct's method �
 is validated like any other (`checker/reflection.rs`). A query over a
 registered struct, at concrete or symbolic arguments, is answered from the
 struct table as the elaborator answers it; a query over a subject that is still
-a parameter is a `ParamKind::Reflect` node: `field_count()`,
+a parameter is a `PayloadNode::Reflect` node: `field_count()`,
 `field_index[name]()`, and `len(field_names())` are compile-time `Int`s,
 `is_struct()` a `Bool`, `field_names()[i]` a string literal, and a field type —
 `types[i]`, `r.field_at[i].T`, `r.field["x"].T` — the dependent element
@@ -2313,9 +2316,9 @@ written. A vector annotation converts a scalar initializer by splatting it
 at its annotation (`Checker::splat_at_annotation`), and a local binding is its
 slot materialized at the annotation, as a `var`'s is. An `Int` annotation
 converts an integer initializer to the `Int` it names, so the module constant's
-folded value is that `CtValue::Int`, which every compile-time read folds with
-`Int`'s operators, while `ProgramConstants` still holds its number for symbol
-spelling. The check builds every module constant with the one
+folded value is that `PayloadValue::Int`, which every compile-time read folds
+with `Int`'s operators, while `ProgramConstants` still holds its number for
+symbol spelling. The check builds every module constant with the one
 parameter-expression builder — ahead of every declaration
 (`Checker::fold_module_constant`), or in its declaration pass when the
 initializer reads a declaration — and records a body's read as a
@@ -2344,107 +2347,81 @@ constructor call, and a local binding of either is kept for the check the same
 way, and so is a call of a builtin function the check types itself (`abs(-3)`).
 Any other closed constant — a scalar, a string, a `DType`, a vector, a closed
 tuple or struct — is a folded attribute (`Checker.module_values`, or the
-integer tables symbol spelling reads), its read a `ParamKind::Constant` at the
+integer tables symbol spelling reads), its read a `PayloadNode::Constant` at the
 declared type, and a read of one applies nothing. The toplevel lowers no
 `comptime` declaration, and the elaborator spells no module constant into a
 body.
 
-Compile-time values are represented by:
+A closed compile-time value is a `PayloadValue`
+(`mojito_dialect::kgen::param::value`), the value of a constant's typed
+attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
+function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
+part of the identity of a type that holds it), among others.
 
-```rust
-CtValue::Int
-CtValue::Bool
-CtValue::Str
-CtValue::Tuple
-CtValue::List
-CtValue::Type
-CtValue::FuncSymbol // a thin function's symbol, `#kgen.func.symbol`; part of identity
-```
-
-A binder's own declaration reference (`ParamKind::DeclRef`, `TyArg::deferred`)
-is its read inside its declaration, the node the declaration's own `Self` holds
-at the slot, or a callee binder an application leaves open, as upstream binds
-it to its `#kgen.param.decl.ref`; `TyArg::defers` asks whether an argument is
-its slot's own reference, as `TyArg::leaves_open` (`ParamExpr::leaves_open`)
-does. A struct type's slot that inference has not solved yet (an annotation's
-unbound `mut=`, a callee's `mut=` binder before its call decides it) is a
-different node, `ParamKind::Unsolved` (`TyArg::unsolved`,
-`ParamContext::unsolved`), upstream's `?`: it names no binder, so it is never a
-declaration's own read, and two of one meta-type are one node, as two
-`Origin::Unbound` are. Every reader asks `TyArg::is_unsolved` for it; no
-emitted type holds one, and the ops' verifiers's scope rule and call check
+A binder's own declaration reference (`PayloadNode::DeclRef`,
+`DeclaredParam::deferred`) is its read inside its declaration, the node the
+declaration's own `Self` holds at the slot, or a callee binder an application
+leaves open, as upstream binds it to its `#kgen.param.decl.ref`;
+`DeclaredParam::leaves_open` asks whether an argument is its slot's own
+reference. A struct type's slot that inference has not solved yet (an
+annotation's unbound `mut=`, a callee's `mut=` binder before its call decides
+it) is a different node, `PayloadNode::Unsolved` (`DeclaredParam::unsolved`,
+`value::unsolved`), upstream's `?`: it names no binder, so it is never a
+declaration's own read, and two of one meta-type are one node, as two unbound
+origins are. Every reader asks `PayloadNode::Unsolved` for it; no
+emitted type holds one, and the ops' verifiers' scope rule and call check
 reject one as they reject a hole.
 
-A residual parameter expression is never a `CtValue`: a type's value
-argument (`TyArg::Val`) holds a `ParamExpr`, a closed value as its constant
-node, as upstream's type parameter is one typed attribute.
+A residual parameter expression is never a `PayloadValue`: a type's value
+argument (`PayloadTyArg::Val`) holds a `ParamKey`, a closed value as its
+constant node, as upstream's type parameter is one typed attribute.
 
 ### Types
 
-A type is a handle to shared, immutable storage, as MLIR's `Type` is a
-pointer to storage its context uniques (`mojito_types::types`):
+A type is a Pliron type of the dialects, held by its handle (`TypeHandle`), as
+upstream's is an `mlir::Type`. A process has one form of a type, a parameter
+expression, a compile-time value, and an origin, so no phase converts one:
 
-- `Ty` is one pointer to a node, which holds the variant (`TyKind`) and
-  the facts cached when the node is built: the variant's hash, whether the
-  type is closed (`Ty::is_closed`), and its canonical node. A node's
-  children are handles too, so a clone copies a pointer and a nested type
-  holds each level once.
-- Every constructor, and the decoder of a package's types, gives back the
-  one node that holds the variant (`mojito_types::uniquer`), whichever
-  phase calls it. So `==` compares two addresses and never reads a variant,
-  and hashing writes the digest. A second table holds a `ParamExpr`'s
-  nodes, as MLIR's context uniques types beside attributes.
-- A process has one such context, as `mojo` makes one `MLIRContext` for
-  the packages it loads and the program it compiles: the bundled package's
-  types are decoded once and read by every program the process compiles. A
-  table's entries are weak, so a process that compiles many programs keeps
-  only the nodes something still holds.
-- `Int`, `UInt`, and `Float64` are no variants of their own: as upstream's
+- The context uniques every type and attribute, whichever phase builds it. So
+  `==` compares two handles, a clone copies one, and a nested type holds each
+  level once.
+- `mojito_checked::ast_type::AstType` is the check's view of a handle,
+  upstream's `ASTType`: the queries that ask of the type alone, each over the
+  dialects' own rule. It holds nothing beside the handle.
+- An application of a declared struct is built by `lit::application`, which
+  folds a spelling into its one canonical form (a pointer's `mut` and origin, a
+  vector's closed slots, a literal's value).
+- `Int`, `UInt`, and `Float64` are no types of their own: as upstream's
   `Scalar[DType.int]`, `Scalar[DType.uint]`, and `Scalar[DType.float64]`
   aliases are, each is the width-one `SIMD` struct application of its dtype
-  (`Ty::int()`, `uint()`, and `float64()` build them, and code outside
-  `mojito-types` tests them by `TyKind::{is_int, is_uint, is_float64}` rather
-  than matching a pattern), displayed by its alias name (`Dtype::repr_alias`).
-  `types::canonical_simd_ty` builds every known vector, a scalar one included,
-  with no special case. Below the waist a width-one `int`, `uint`, or `float64`
-  value keeps its host scalar form (`CtValue::Int`, `UInt`, and `Float` and
-  `Float`, Pliron's `ScalarTy`); that is a value encoding, not a type: both
+  (`named_types::{int, uint, float64}` build them), displayed by its alias name
+  (`Dtype::repr_alias`). Below the waist a width-one `int`, `uint`, or `float64`
+  value keeps its host scalar form (`PayloadValue::Int`, `UInt`, and `Float`,
+  Pliron's `ScalarTy`); that is a value encoding, not a type: both
   backends serve a lane method or lane subscript on it as on any one-lane
   vector (the VM's `Shape`, `machine/lanes.rs`). Above the waist the three keep
-  a scalar operator path behind one predicate (`types::has_host_scalar_value`)
+  a scalar operator path behind one predicate (`AstType::has_host_scalar_value`)
   for their `**` and literal materialization; below it, their `pop.cmp` defines
   a `Bool` directly, so `canonicalize` folds away the `Bool` creation that ends
   their inlined `__bool__`, where any other vector's comparison keeps it.
-- A write is explicit: `Ty::update` gives one handle the node of the
-  written variant, and a rewriting walk rebuilds through `Ty::reusing`,
-  which keeps the handle it read when the rebuilt variant is equal.
-- `==` leaves out two parts of a node, both of which only show the reader
-  source: the call a folded struct value was built by
-  (`param_expr::Spelling`) and a binder reference's name (`ParamRef::name`,
-  whose identity is its declaration's slot). Each spelling is a node of its
-  own (`uniquer::is_one_node`), so sharing never shows one by the other's,
-  nor one program's binder by another's name.
-- Each node keeps the canonical node of its class, as upstream's
-  `!lit.struct` caches its canonical type beside its sugared parameters, and
-  `==` compares those, as upstream's `isEqualCanon` does. Here the canonical
-  node is the first of its class, not one with the sugar taken out.
-- `--timings` counts the nodes made and the requests a live node answered
-  (`types.interned` and `types.intern_hits`, `param_expr.interned` and
-  `param_expr.intern_hits`).
+- A rule that must look past sugar compares by structure instead
+  (`kgen::param::order::{same_type, same_lowered}`): `same_type` leaves out what
+  only shows the reader the source, and `same_lowered` also what `LowerLIT`
+  erases.
 
 ### Parameter Expressions
 
 A value argument such as the `n + 1` of `Buf[n + 1]` is a typed, immutable,
-canonical node: `mojito_types::param_expr::ParamExpr`, built only by the
-canonicalizing constructors of a `ParamContext`. Two
+canonical node: a `mojito_dialect::kgen::param::ParamAttr`, or its uniqued key
+`ParamKey`, built only by the canonicalizing constructors of `kgen::param`. Two
 expressions the front end can prove equal are the same node, so type equality
 over value arguments is decided before any value is supplied. A value
 parameter's default, a conditional callable default's condition, and a
-dependent type (`DependentType::Parameter`) are the same nodes; there is no
-second expression tree.
+dependent type (`ParamType`) are the same nodes; there is no second expression
+tree.
 
-- Every handle of the context builds the same node (§Types), so no phase is
-  lent one and equality never compares two nodes' structure.
+- The context uniques a node (§Types), so equality never compares two nodes'
+  structure.
 - The normal form is no stronger than the pinned Mojo's: integer `+`, binary
   `-`, and `*` are a sum of products, a left shift by a constant is a
   multiplication, and unary `-`, `//`, `%`, and `**` are opaque atoms.
@@ -2477,7 +2454,7 @@ second expression tree.
   not carry. The lowered symbol spells the method's own binders with their
   bounds (`First.pick$ov$T$Copyable$Int`), a callable bound
   (`F$Callable$def…`), and a `Some[Trait]` parameter's declared binder
-  (`Some$u5B$Writer$u5D$$Writer`) exactly as the checker's `TyKind::Param`
+  (`Some$u5B$Writer$u5D$$Writer`) exactly as the checker's `ParamType`
   spells a call's selected overload, so the symbol a call names is the one the
   emitter declares. The checker and the elaborator (`comptime/params.rs`,
   `elaborated_binder`, which classifies with no method owner) both number a
@@ -2495,9 +2472,8 @@ second expression tree.
   owned declaration-relatively (`symbol::applicable_owner`), and an overloaded
   entry is named when its signature classifies, from that signature, and
   recorded for its registration to read. A type binder is the same identity:
-  `ParamDecl` carries its `id`, `TyKind::Param { binder: ParamRef }` compares
-  by it, and what a use binds types to (`SolvedTypes`, and the `TySubst` of
-  `mojito-types`' own rules) is keyed by it; an anonymous
+  a declaration carries its `id`, a `ParamType` compares by it, and what a use
+  binds types to (`SolvedTypes`) is keyed by it; an anonymous
   callable contract owns its binders by position, as upstream's signature holds
   its `#kgen.param.index.ref<depth, index>`: a binder is the slot
   `ParamId::signature_slot(0, index)`, and a type nested in the contract names
@@ -2533,26 +2509,23 @@ second expression tree.
   (`Checker::member_clauses`), and a conformance check restates the
   requirement's clause over the witness's binders slot by slot
   (`rebind_slots`). A deferred slot (the binder's own declaration reference,
-  `TyArg::deferred`) carries the `ParamRef` of the binder whose slot it fills,
-  taken from the declaration at each site the checker builds one, so the Tuple
-  closedness check (`ClosingBinders`) counts it as bound only by that binder. A
-  pack query (`ParamKind::PackQuery`) takes its pack as an operand, as
-  upstream's `pop.variadic.size` and `TypeList` queries do: the pack binder's
+  `DeclaredParam::deferred`) carries the `ParamRef` of the binder whose slot it
+  fills, taken from the declaration at each site the checker builds one, so the
+  Tuple closedness check (`ClosingBinders`) counts it as bound only by that
+  binder. A pack query (`PayloadNode::PackQuery`) takes its pack as an operand,
+  as upstream's `pop.variadic.size` and `TypeList` queries do: the pack binder's
   `DeclRef` in a template, the list a substitution bound it to after one
-  (`ParamContext::replace_at` substitutes it like any operand). So
+  (`ParameterEvaluator::rebound_param` substitutes it like any operand). So
   `ClosingBinders` is keyed by binder identity alone, and `inline-parametric`
   keeps a test's `Bool` value over a callee pack it binds; the elaborator
   decides the query over the closed list (`Specializer::decides`).
-- `param_expr::fold` holds the scalar and lane arithmetic of the compile-time
-  operators. The checker folds through the attribute's own operators over it
-  (`kgen::param::scalar`), as the elaborator does.
+- `kgen::param::arithmetic` holds the scalar and lane arithmetic of the
+  compile-time operators, and `kgen::param::scalar` the operators over it, which
+  the check and the elaborator both fold through. The arithmetic of a machine
+  integer is over an `IntDomain` and of a truth over a `BoolDomain`
+  (`kgen::param::domain`), so one rule serves each width and each encoding.
 - Two operands of a commutative operator are ordered by their structure
-  (`param_expr::order`), never by their printed text. The parameter attribute
-  orders by the same walk (`mojito_dialect::kgen::param::order`). It builds and
-  folds every node itself, in the constructor of its kind (`kgen::param`), over
-  the same scalar and lane arithmetic, but for a tabulation, a partial binding,
-  and a replacement, which `ParamContext` alone builds. A change to one of the
-  two forms' folds goes in both.
+  (`kgen::param::order`), never by their printed text.
 
 `docs/notes/param-expr-attributes.md` is the design record, with the pin
 evidence behind each rule.
@@ -2620,9 +2593,9 @@ overload of `rebind` spells, is judged by their referents, the pointees of the
 `!kgen.pointer`s `LowerLIT` lowers both to, and where `LowerLIT` types the
 referents apart it becomes the `pop.pointer.bitcast` of the reference's
 address, converted back to the result reference. A `Proj::FieldAt` step is a
-`kgen.struct.gep` whose `types::FieldIndex` is the step's parameter, which
+`kgen.struct.gep` whose `GepIndex` is the step's parameter, which
 substitution closes to a known index; a `Variant` step at a parameter
-alternative is likewise a `pop.variant.bitcast` at its `types::VariantIndex`.
+alternative is likewise a `pop.variant.bitcast` at its `GepIndex`.
 Every generic `def` is a template, whatever its binders — type parameters,
 scalar or aggregate value parameters, type packs, and value packs alike: a
 `comptime if`, a `comptime for`, and a `rebind` stay in the template whatever
@@ -2768,7 +2741,7 @@ body's own instance is.
 
 An *ordinary* generic struct (`struct Optional[T: AnyType]`, every parameter a
 plain type parameter) keeps its template in the program — checked once with `T`
-as `TyKind::Param` (Mojo's generic pre-check). A method with no compile-time
+as `ParamType` (Mojo's generic pre-check). A method with no compile-time
 construct in its body is a generator: its template's ops serves every instance,
 and the elaborator closes its parameter uses for both backends, so nothing is
 cloned, checked, or derived per instance. What the elaborator resolves there is
@@ -2882,10 +2855,10 @@ value: every `comptime` declaration reaches the check as written, and
 every compile-time fact crosses the check as a parameter expression, as
 upstream's sema hands its elaborator parameter expressions alone.
 
-`ParamDecl::Value` retains its declared checked type and optional compile-time
-default, a `ParamExpr`. `ParamDecl::Origin` is an origin parameter (`o:
+`DeclExtra::Value` retains its declared checked type and optional compile-time
+default, a `ParamKey`. `DeclExtra::Origin` is an origin parameter (`o:
 Origin[mut=m]`, `o: OriginSet`) declared in place, as upstream's list declares
-it, its `OriginMutability` naming the sibling `Bool` binder its `mut=` binds, a
+it, its `OriginMutSlot` naming the sibling `Bool` binder its `mut=` binds, a
 fixed value, or a set. Every binder's `ParamId` slot is its declared position,
 origin parameters counted. A struct's list in the check (`StructInfo::params`,
 the struct's `GenericSite`), a function's or callable type's
@@ -2898,7 +2871,7 @@ origins alone (a reference, or a partial binding leaving them `_`) is a runtime
 value of the generator over them (`DeclaredParams::first_unbound`), so a
 runtime parameter may declare one and each call through it binds them in the
 one solve. Elaboration erases those origins, as it erases every origin: an
-instance holds the generator's signature as a `Func` (`mono::close_type`),
+instance holds the generator's signature as a `FuncType` (`mono::close_type`),
 and an indirect call through it keeps no compile-time metadata. Every parameter
 list the emitter lowers holds the whole list too: a function's and method's
 (`CheckedSignature::parameters`), a struct row, an initializer's struct prefix,
@@ -2939,7 +2912,7 @@ application its conversion recorded
 (`ArgDefaultPayload::Construct`'s `arguments`), which each call substitutes its
 bindings into, a mutability the caller's binders decide as a read of that
 binder, an implicit one (its receiver's or a bare `ref` parameter's `x_is_mut`)
-included (`Mutability::mut_argument`), as upstream's call reads the caller's
+included (`boolean::mutability_read`), as upstream's call reads the caller's
 implicit `self_is_mut` (the instance type keeps the callee's own deferred
 binder), and a call the emitter synthesizes from an instance type takes that
 instance's arguments, one per struct parameter, before its constructor's own
@@ -2962,35 +2935,36 @@ names no binder of the caller's, so `verify-parameters`
 does a struct's or associated member's own `mut=` binder anywhere outside its
 declaration: every type the check emits decides each of its parameters, as
 upstream's does, so inside the declaration that reference is the binder's own
-read (`Self.mut`). An unsolved slot (`ParamKind::Unsolved`) is reported
+read (`Self.mut`). An unsolved slot (`PayloadNode::Unsolved`) is reported
 anywhere, as a hole is. An argument whose view conversion the solve's type
 binders decide (`List[Int]` at `elems: Span[T, _]`) and a compile-time argument
 a conversion builds (a list display at `Span[Scalar[dtype], _]`, over
-compile-time memory's origin, `Origin::Static`, upstream's `ComptimeOrigin`,
-R899) solve the origin binders their parameter's type names from the converted
-value's type, as upstream unifies the parameter with the converted value:
-`Checker::resolve_call_params` solves again over it, each argument's expression
-beside its pattern. A subscript is a call of its accessor: its contract's
-application comes from the checked contract, and a tuple destructuring's element
-read records the element's index as its accessor's argument
-(`Checker::tuple_unpack_plan`). A display spelled as its constructor's call (a
-tuple, list, or set display) records its application as that call, a pack
+compile-time memory's origin, `OriginPayload::StaticRoot`, upstream's
+`ComptimeOrigin`, R899) solve the origin binders their parameter's type names
+from the converted value's type, as upstream unifies the parameter with the
+converted value: `Checker::resolve_call_params` solves again over it, each
+argument's expression beside its pattern. A subscript is a call of its accessor:
+its contract's application comes from the checked contract, and a tuple
+destructuring's element read records the element's index as its accessor's
+argument (`Checker::tuple_unpack_plan`). A display spelled as its constructor's
+call (a tuple, list, or set display) records its application as that call, a
+pack
 struct's copy or move restates its pack as its construction binds it, and a
 checked method-call contract carries its application
 (`CheckedCallContract::instantiated_args`). Each reader indexes a declared slot
 directly; a reader keyed by the argument view (a nested body's generator scope)
 takes the view's solutions (`DeclaredParams::whole_view`). The shared
-`CtValue` model carries integers, booleans, strings, tuples/lists, types,
+`PayloadValue` model carries integers, booleans, strings, tuples/lists, types,
 residual parameter expressions, and zero-sized reflection handles. The check and
-the elaborator fold through `param_expr::fold`.
+the elaborator fold through `kgen::param::arithmetic`.
 
 ### Exact Numeric Literals
 
 Numeric source literals have dedicated compile-time types and representations.
 `IntLiteral` owns a `num_bigint::BigInt`; finite `FloatLiteral` owns a reduced
 `num_rational::BigRational` plus a negative-zero bit. Lexer tokens, AST nodes,
-`CtValue`, checked constants, the ops' constants, and VM CTFE bridges preserve
-those values without first passing through an `i64` or `f64`. Literal
+`PayloadValue`, checked constants, the ops' constants, and VM CTFE bridges
+preserve those values without first passing through an `i64` or `f64`. Literal
 arithmetic is therefore exact, subject only to the compiler's explicit
 exponent/shift resource quota.
 
@@ -3031,16 +3005,16 @@ and at an operator beside a non-literal operand, so a pointer offset (`p + 1`,
 scalar parameter converts at it (`VmBackend::thaw`).
 
 Above the waist a literal's type is the declared struct's application, as
-upstream's is: `IntLiteral[v]` and `FloatLiteral[v]` are `TyKind::Struct` over
+upstream's is: `IntLiteral[v]` and `FloatLiteral[v]` are `StructType` over
 a `#pop.int_literal`/`#pop.float_literal` slot or a symbolic expression of that
-type, which `TyKind::{int,float,numeric}_literal_slot` read and `Ty::new` folds
-when closed (`canonical_numeric_literal_application`). Its construction and
-copy are the declared struct's: the elaborator declares the field-less
-`IntLiteral`/`FloatLiteral` under its template name, as any non-`SIMD`
-application (`as_non_simd_struct`), so `TypeDeclInfo::struct_instance` reads it
-at its value, `IntLiteral[v]()` and `T()` call the declared `__init__(out
-self)`, and a `kgen.struct_create` of it is the VM's empty literal struct and
-Pliron's erased register. `as_non_simd_struct` answers it as the struct it is,
+type, which `domain::literal_slot` reads and `lit::application::application`
+folds when closed. Its construction and copy are the declared struct's: the
+elaborator declares the field-less `IntLiteral`/`FloatLiteral` under its
+template name, as any non-`SIMD` application (`domain::declared_struct`), so
+`TypeDeclInfo::struct_instance` reads it at its value, `IntLiteral[v]()` and
+`T()` call the declared `__init__(out self)`, and a `kgen.struct_create` of it
+is the VM's empty literal struct and Pliron's erased register.
+`domain::declared_struct` answers it as the struct it is,
 so its conformances are the declared lists through the struct arm of
 `Checker::conformance` and the elaborator's `type_conforms`, and the elaborator
 dispatches its operators to the declared dunders
@@ -3050,9 +3024,9 @@ the shared folder (`folds_as_struct`, `constraints.rs`), since every literal
 dunder is a builtin body over `pop.int_literal_bin`/`float_literal_bin`; a
 literal, being `TrivialRegisterPassable`, owns no droppable storage
 (`owns_droppable_storage`, `may_alias_owned_storage`, by
-`types::copy_is_identity`); and a read its use materializes is the conversion's
-value, never a borrowed place (`place_read`). An `IntLiteral` reaches a
-`FloatLiteral` through the declared `@implicit
+`TypeDeclInfo::copy_is_identity`); and a read its use materializes is the
+conversion's value, never a borrowed place (`place_read`). An `IntLiteral`
+reaches a `FloatLiteral` through the declared `@implicit
 FloatLiteral.__init__(IntLiteral[_])`, an initializer declaring its result (`->
 FloatLiteral[…]`), which the parser reads as an `out self` of that type
 following its parameters, so `IntLiteral`'s `FloatLiteral`-taking `+ - *` and
@@ -3081,7 +3055,7 @@ checks read the types LLVM translation sees
 (`TypeDeclInfo::translated_intrinsic_type`).
 
 Generic value parameters are also materialization boundaries. Their resolved
-`ParamDecl`s cross `CheckedProgram` through stable declaration-owned
+declarations cross `CheckedProgram` through stable declaration-owned
 `GenericSite`s into the ops declaration metadata, so the VM reifies a value at
 its declared type without reclassifying source bounds. This prevents an exact
 literal from leaking into an erased runtime slot and keeps hashing, equality,
@@ -3281,12 +3255,13 @@ referent), drop elaboration's liveness (`destructors/`), the move check
 unused-parameter removal (`remove_unused_params.rs`) read it; a call's result
 whose type names an origin (a tracked pointer, a reference, a view such as
 `Span`) inherits the provenance of the operands whose types name
-its origin (`RegisterLoanStep`'s `origin_operands`, `types::named_origins`), as
-upstream keeps an origin's memory live while a value whose type names it is,
-and copy elision's `lend` re-roots the operand's `mojito.ref_make`. The
-verifier rejects a value at every operand of a `kgen.call` or resolved
-`mojito.call_method` that binds a parameter by its callee's declaration
-(`signature_operand_parameters`), each operand at its layout slot, the operands of defaulted and variadic calls included (a spread
+its origin (`RegisterLoanStep`'s `origin_operands`,
+`type_facts::named_origins`), as upstream keeps an origin's memory live while a
+value whose type names it is, and copy elision's `lend` re-roots the operand's
+`mojito.ref_make`. The verifier rejects a value at every operand of a
+`kgen.call` or resolved `mojito.call_method` that binds a parameter by its
+callee's declaration (`signature_operand_parameters`), each operand at its
+layout slot, the operands of defaulted and variadic calls included (a spread
 pack at the positional collector's slot), wherever `by_address_parameter` takes
 the parameter by address, a `mut`/`ref` one and a `read` one whose declared
 type is not proven register-passable, as upstream's `lit.call` takes a
@@ -3447,12 +3422,12 @@ element, their `!lit.ref.pack` (`lit.ref.pack.create`, `lit.ref_pack_create`,
 which `lower-lit` makes the `kgen.struct_create` of the references, as
 `LowerLIT` makes it a `kgen.struct.create` of pointers), and the
 `kgen.struct_create` of the pack over it, standing for the inlined
-`VariadicPack.__init__`, whose type is
-`mojito_types::types::bound_variadic_pack_type` (the pack's list of element
-types in place of `*Ts`). An element is addressed where it lies (the private
-`pack_reference`): a loaded place or a field read out of one becomes the
-`mojito.ref_make` of that place, a read through a reference passes the
-reference, and a variable read by copy is addressed instead, except a
+`VariadicPack.__init__`, whose type is the bound pack's
+(`variadic_list::variadic_pack_type` over the
+pack's list of element types in place of `*Ts`). An element is addressed where
+it lies (the private `pack_reference`): a loaded place or a field read out of
+one becomes the `mojito.ref_make` of that place, a read through a reference
+passes the reference, and a variable read by copy is addressed instead, except a
 register-passable `read` parameter, which upstream's `emitMBValue` holds as an
 SSA value and materializes into a temporary (`reads_value_parameter`). Any
 other element is a value the call binds to a slot of its own, which it destroys
@@ -3466,7 +3441,7 @@ upstream's call and inlined constructor build it (`Emitter::construct_list`;
 the elaborator writes a reflected name list's display the same way,
 `transforms::list_displays::construct_display`): a `mojito.ref_make` per
 element, their `!pop.array` (`pop.array_create`, the emitter's
-`TyKind::PopArray`) stored in the caller's `__passed_varargs__` slot, as
+`ArrayType`) stored in the caller's `__passed_varargs__` slot, as
 upstream's call stores its `pop.array.create`, and a `kgen.call` of
 `VariadicList`'s `@implicit` constructor (`LangMethod::VariadicListInit`) on
 the slot's `!lit.ref`, which `inline-always` splices as it splices any
@@ -3789,8 +3764,8 @@ holds its symbol and its resolved function type: a `def`'s and a method's op
 hold the symbol it lowers to (a nested `def`'s own name, which its enclosing
 lowering qualifies), a method's its registered name (`__copyinit__` for a copy
 constructor), and a `CheckedSignature` read from the check's declaration sites
-(its compile-time `ParamDecl`s, each declared parameter's `Ty`, its result
-`Ty`, and its `DeclarationEffect`); a default wrapper holds one too, and a
+(its compile-time parameters, each declared argument's type, its result type,
+and its `DeclarationEffect`); a default wrapper holds one too, and a
 struct's op holds each field's checked type (`CheckedField`). A function's root
 statements are its op's body; the tables keep the module's and each default
 wrapper's. A lambda's op names its `def`'s statement node. HIR walks the
@@ -3835,8 +3810,8 @@ operand, a subscript store's slice bounds and multi-subscript arguments (the
 ids the op names), and a parameter default's binder scan
 (`EnclosingBinders::named_by`, a `CheckedTables::walk_expression` over the
 default's node that reads only resolved attributes: a bracket argument's
-`TyArg`, a type operand's `Ty`, and a lambda's checked function type, never a
-nested signature's annotation syntax). A local display binding holds its
+`PayloadTyArg`, a type operand's type, and a lambda's checked function type,
+never a nested signature's annotation syntax). A local display binding holds its
 value's node, which every crossing builds in place (`Emitter::display_read`).
 Literals and name reads lower by matching the node's `CheckedOp`, reading the
 node's own attributes (`Emitter::constant`); a name's slot is its binding's
@@ -3876,16 +3851,17 @@ is likewise a checked adjustment rather than emitter-side syntax evaluation.
 Span-indexed call/conversion maps remain only as public compatibility queries
 and are not part of lowering.
 
-Specialization values include nominal `CtValue::Struct` instances (a
-`DType` among them, the struct over its `CtValue::Dtype` attribute), `CtValue::Trait` (a trait bound to a trait-valued parameter,
+Specialization values include nominal `PayloadValue::Struct` instances (a
+`DType` among them, the struct over its `PayloadValue::Dtype` attribute),
+`PayloadValue::Trait` (a trait bound to a trait-valued parameter,
 which has no run-time form, and which a type binder bounded by that
-parameter, `T: Tr`, is checked against at each use), and `CtValue::Pointer { memory, offset }`
-leaves. A live pointer
+parameter, `T: Tr`, is checked against at each use), and `PayloadValue::Pointer
+{ memory, offset }` leaves. A live pointer
 freezes its allocation recursively; an absent slot remains uninitialized,
 `None` memory denotes a dangling pointer, and an empty allocation remains
 separate from a dangling pointer. Dead allocations and cycles reject
 explicitly. Each pointer freezes independently, so allocation aliasing is
-not preserved (R522). A `CtValue::StoreToMem` is a frozen reference into
+not preserved (R522). A `PayloadValue::StoreToMem` is a frozen reference into
 compile-time memory, upstream's `#lit.store_to_mem`: the value it reads,
 which thaw stores in fresh compile-time memory. Its run-time form is the
 materializer's: compile-time memory holding the referent, never freed
@@ -3894,7 +3870,7 @@ A compile-time call of a callable returning a reference (a subscript
 `l[0]` spelled as its getter's application, `t.__getitem_param__[0]()`)
 is that application read by the parameter domain's `load_from_mem`
 (`ParamOp::LoadFromMem`); the elaborator freezes the reference the call
-returns, into compile-time memory or the heap, as a `CtValue::StoreToMem`,
+returns, into compile-time memory or the heap, as a `PayloadValue::StoreToMem`,
 over which the op folds to the referent.
 
 A `Const::Value` carries these values across the verified waist. The VM and
@@ -3914,7 +3890,7 @@ by the read's register and never calls the value's initializer, so an
 `__init__` that transforms its arguments runs once, at compile time, as the
 pin's does. A display constant (`comptime L = [M(1), M(2)]`) is the `Array` its
 lifted application's CTFE builds and freezes as a struct holding its inline
-`#pop.array` of elements: `ParamContext::answer_queries` keeps that frozen
+`#pop.array` of elements: `QueryEvaluationContext` keeps that frozen
 value rather than flattening it to its elements, and each read materializes it
 with no element initializer run. The one residual construction is a reflected
 field-name list read at an `Array`, built at each read by the list-literal
@@ -4112,7 +4088,7 @@ each copy of a declaration as a local of its own (`renumber_locals`). HIR may
 suffix the internal slot name, but downstream place lookup is by owner
 identity; independently inferred sibling types therefore never merge into one
 slot type. A substituted local `ref` alias has no runtime handle payload, yet
-its analytical slot retains the checked `TyKind::Ref` capability used by every
+its analytical slot retains the checked `RefType` capability used by every
 `Place::through` access.
 
 Whether a slot binds a reference is a fact of its own, its `lit.var_decl`'s, as
@@ -4139,9 +4115,9 @@ anchor), a `ref` or bare destructuring leaf, and a loop or comprehension
 target the iteration plan binds by `BorrowReference`
 (`declare_loop_binder`). A name reads through to its referent only when
 its owner is recorded (`ref_binding`; `owner_binds_reference` for a
-capture, which holds only the owner); a binding typed `TyKind::Ref` by any
+capture, which holds only the owner); a binding typed `RefType` by any
 other declaration is a value binding. The binding's published type stays
-`TyKind::Ref`, the reference value it holds, as upstream's is `!lit.ref`.
+`RefType`, the reference value it holds, as upstream's is `!lit.ref`.
 A module-scope `ref` binding has no interface carrier, so a package refuses
 to export one. `declare_loop_binder` also sorts the loop and comprehension
 targets a `^` may move out of: one declared `ref`, or one not declared `var`
@@ -4165,7 +4141,7 @@ that a read goes through and a borrow forwards is `place_holds_reference`: a
 whole root holds one when it is a `ref` binding (`binds_reference`), and no
 member or element ever does. A handle's type (`place_handle_ty`), a stored
 handle's forward (`stored_handle`), an augmented assignment, and register-type
-closure's read-through all ask it, never a place's `TyKind::Ref` type. A
+closure's read-through all ask it, never a place's `RefType` type. A
 capture reads through only a captured `ref` binding
 (`CheckedCapture::binds_reference`). A closure storage's by-reference capture
 (`CheckedStorageField::reference`, upstream's `isByReferenceCapture`) is a
@@ -4223,10 +4199,10 @@ two halves of augmented assignment cannot select different same-spelled
 bindings.
 
 Public collection types, including heterogeneous `Tuple[*Ts]`, cross the
-checked boundary as `TyKind::Struct` with their concrete type arguments.
-`TyKind::ComptimeList` exists only while materializing `CtValue::List`;
-`TyKind::Tuple(Vec<Ty>)` is the compiler-private heterogeneous pack carrier and
-is never the type of a public tuple expression. `TyKind::Variant(Vec<Ty>)` is
+checked boundary as `StructType` with their concrete type arguments.
+`ComptimeListType` exists only while materializing `PayloadValue::List`;
+`MetaTupleType` is the compiler-private heterogeneous pack carrier and
+is never the type of a public tuple expression. `VariantType` is
 the compiler-private tagged-union storage of the bundled
 `__VariantStorage[*Ts]` field behind `std.utils.Variant` (gated on
 `bundled_stdlib_declaration`, never the type of a public expression); it
@@ -4331,27 +4307,27 @@ the VM retain static dispatch and need no trait-object representation.
 Associated compile-time members may be monomorphic or parameterized.
 `TraitComptime` and `StructComptime` retain a name and requirement/value plus an
 optional member-local parameter list (type, value, and origin parameters, with
-the `//` infer-only boundary), and `Type::Assoc`/`TyKind::Assoc` carry application
-arguments (`TyArg::Ty`/`Val`/`Origin`, the origin erased from the runtime ABI like
-a pointer origin). A type-parameterized member instantiated by a conforming struct
-resolves concretely by substituting those arguments into the member's lowered
-template. The bundled owned iterator protocol uses the monomorphic
-`IteratorOwnedType` member. Current Mojo's borrowed
+the `//` infer-only boundary), and `Type::Assoc`/`ParamType` carry application
+arguments (`PayloadTyArg::Ty`/`Val`/`Origin`, the origin erased from the runtime
+ABI like a pointer origin). A type-parameterized member instantiated by a
+conforming struct resolves concretely by substituting those arguments into the
+member's lowered template. The bundled owned iterator protocol uses the
+monomorphic `IteratorOwnedType` member. Current Mojo's borrowed
 `IteratorType[iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]]`
 and the dependent application `Self.IteratorType[origin_of(self)]` parse, check,
 and arity-validate.
 
 A struct's own origin arguments are part of its checked identity:
-`TyKind::Struct` carries one argument per declared parameter in declared order,
-each `Origin`/`OriginSet` binder's `TyArg::Origin` **in place**, infer-only
-ones included (bound by keyword, `VariadicList[origin=o, T, owned]`, or left
-unbound), as upstream's `!kgen.struct` attributes sit (`P[origin_of(xs)]` and
-`P[origin_of(ys)]` are different types, as upstream). The argument records its
-attribute type (`OriginKind`): an `OriginSet` binder's is upstream's
-`!lit.origin.set` (`TyArg::origin_set`, `TyArg::origin_for` from the binder),
-which converts to any other set where two `Origin` arguments must agree
-(`types.rs::arguments_coerce`), binds an already-bound binder without conflict
-(`bind_origin_argument`, `origins/construct.rs`), and carries for exclusivity
+`StructType` carries one argument per declared parameter in declared order,
+each `Origin`/`OriginSet` binder's `PayloadTyArg::Origin` **in place**,
+infer-only ones included (bound by keyword, `VariadicList[origin=o, T, owned]`,
+or left unbound), as upstream's `!kgen.struct` attributes sit
+(`P[origin_of(xs)]` and `P[origin_of(ys)]` are different types, as upstream).
+The argument records its attribute type: an `OriginSet` binder's is upstream's
+`!lit.origin.set` (`OriginSetType`), which converts to any other set where two
+`Origin` arguments must agree (`AstType::arguments_coerce`), binds an
+already-bound binder without conflict (`bind_origin_argument`,
+`origins/construct.rs`), and carries for exclusivity
 the set the argument's own type holds (`record_held_sets`,
 `origins/exclusivity.rs`). Each origin's `mut=` binder holds its slot in place
 too (`Span[True, Int, o]`), so `Span[mut=True, …]` and `Span[mut=False, …]` are
@@ -4360,15 +4336,16 @@ owner's, a cast's or a static origin's `False`, an explicit `mut=` keyword's
 value), and the read of the enclosing `mut=` binder that decides it (`Span[m,
 Int, o]` in `def f[m: Bool, //, o: Origin[mut=m]](s: Span[Int, o])`, whose
 signature scope holds `m`), `Self`'s own binder's read in a struct body, and
-the unsolved node (`TyArg::unsolved`, upstream's `?`) where nothing decides it
-yet, which is to the `mut=` value what `Origin::Unbound` is to the origin: an
-unbound origin's, and one a binder out of scope decides. A call binds its
-callee's `mut=` binders over the whole declared list (`Checker::call_values`,
-from `declared_call_arguments`) in every type it substitutes, and leaves a read
-of one the call leaves unsolved unsolved (`Checker::defer_mutability_reads`),
-so no callee binder reaches a caller. An origin rooted at an argument
-(`origin_of(self)`, `origin_of(xs)`) has that argument's mutability in its
-signature as in its body, as upstream's signature emits each argument at its
+the unsolved node (`DeclaredParam::unsolved`, upstream's `?`) where nothing
+decides it yet, which is to the `mut=` value what `OriginPayload::Unbound` is to
+the origin: an unbound origin's, and one a binder out of scope decides. A call
+binds its callee's `mut=` binders over the whole declared list
+(`Checker::call_values`, from `declared_call_arguments`) in every type it
+substitutes, and leaves a read of one the call leaves unsolved unsolved
+(`Checker::defer_mutability_reads`), so no callee binder reaches a caller. An
+origin rooted at an argument (`origin_of(self)`, `origin_of(xs)`) has that
+argument's mutability in its signature as in its body, as upstream's signature
+emits each argument at its
 convention's origin: `True` for a `mut` or owned argument, `False` for a read
 one, and a `ref` argument's clause binder's `mut=` binder (a bare `ref`'s
 implicit `x_is_mut`), which a call binds from the receiver or argument it
@@ -4399,7 +4376,7 @@ decides. Because the checker relates bound origins by its own rule (an
 while a `mut=` value spelled over an unbound origin (`Span[mut=False, Int, _]`)
 still decides, so a mutable span converts through the implicit immutable-view
 constructor, as upstream's does; an unsolved value agrees with any
-(`types::coerces`), and no `mut=` value changes a layout
+(`AstType::coerces`), and no `mut=` value changes a layout
 (`TypeDeclInfo::translated_type`, the checker's rebind check). Every reader
 pairs a list of binders with an instance's arguments by kind
 (`DeclaredParams::aligned`): an argument view, which
@@ -4411,16 +4388,16 @@ instance's arguments through `DeclaredParams::view`
 (`StructInfo::view_arguments`, `StructReads::view_arguments`) rather than
 skipping arguments by kind. An elaborated instance keeps each `mut=` slot, as
 upstream's `Q[True, o]` and `Q[False, o]` are distinct types: the elaborator
-keys it on every binder but the origins (`ParamDecl::instance_binders`,
-`DeclaredParams::instance_view`), `close_type` closes the slot
-(`StructCatalog::closed_mutability`) to the `Bool` its origin decides or a
-binder the instance binds (a member's receiver, or a declaration's own `mut=`
-binder beside an origin the instance erased), and erases one no binding
-decides, or one naming a binder the generator removed, to `_REMOVED_ARG`
-(`CtValue::RemovedArg`), as upstream's generator spells a parameter it does not
-bind. A parameter typed by a struct with an unbound origin (`Span[T, _]`)
-declares that origin's binder pair, so its instance keys the slot. A closed
-instance still meets an erased one where a generator removed the binder: the
+keys it on every binder but the origins (`DeclaredParams::instance_view`),
+`close_type` closes the slot (`StructCatalog::closed_mutability`) to the `Bool`
+its origin decides or a binder the instance binds (a member's receiver, or a
+declaration's own `mut=` binder beside an origin the instance erased), and
+erases one no binding decides, or one naming a binder the generator removed, to
+`_REMOVED_ARG` (`PayloadValue::RemovedArg`), as upstream's generator spells a
+parameter it does not bind. A parameter typed by a struct with an unbound origin
+(`Span[T, _]`) declares that origin's binder pair, so its instance keys the
+slot. A closed instance still meets an erased one where a generator removed the
+binder: the
 elaborator's `bind_value` lets `_REMOVED_ARG` yield to any value, the
 verifier's `erased_struct_agrees` admits the edge, and the VM thaws a frozen
 value of the closed instance as the erased one its parameter declares.
@@ -4437,15 +4414,16 @@ the checker's `StructInfo::self_instance`), so no bare spelling stands for
 the owner. A call of a member is checked against its declared types at the
 owner instance its `Self`-typed operand carries (`kgen/call/verify.rs`), so
 `Counter[length]`'s method building a `Counter[length + 1]` passes it to
-`__moveinit__`. `Origin::Unbound` marks a slot the use site infers (a bare or
-`_` parameter or initialized-local annotation, an alias body); `Origin::Param`
-in an instance is the struct's own binder, rigid inside its methods.
-`Origin::coerces_to` is the instance rule: unbound accepts anything, everything
-else demands identity, a field or element projection of the slot's origin
-(`Origin::is_specialized_within`, upstream's `isSpecializedOriginWithin`, which
-`OriginType::covers` asks first), or containment. An instance's origins erase
-below the checker exactly like a pointer origin — the type mangler and the
-specialization encoder emit one `O` marker at each origin's position and the
+`__moveinit__`. `OriginPayload::Unbound` marks a slot the use site infers (a
+bare or `_` parameter or initialized-local annotation, an alias body);
+`OriginPayload::Binder` in an instance is the struct's own binder, rigid inside
+its methods. `origin::coerces_to` is the instance rule: unbound accepts
+anything, everything else demands identity, a field or element projection of the
+slot's origin (`origin::is_specialized_within`, upstream's
+`isSpecializedOriginWithin`, which `OriginType::covers` asks first), or
+containment. An instance's origins erase below the checker exactly like a
+pointer origin — the type mangler and the specialization encoder emit one `O`
+marker at each origin's position and the
 overload key none, the ops' verification compares struct arguments with their
 origins set aside, monomorphization treats origin-differing instances as one
 (the native instance key erases its arguments' origins, since the instance
@@ -4454,8 +4432,8 @@ first one's symbol), and the checker's instantiation records reset it to
 unbound so a place origin (a per-check owner id) never makes an instantiation
 look new across passes. An instance's bindings are its key's origin-erased form
 (`Bindings::erase_origins`, sharing the key's one erasure
-`mojito_types::types::erase_origins`), as upstream binds a type parameter to a
-type whose origins read `origin={ }`, so no caller's binders or places leak
+`mojito_dialect::type_facts::erase_origins`), as upstream binds a type parameter
+to a type whose origins read `origin={ }`, so no caller's binders or places leak
 into the instance whichever caller demands it first. A pointer's erased origin
 keeps the closed mutability it carries, since that is upstream's `Pointer`
 `mut` parameter: `Pointer[mut=True, …]` and `Pointer[mut=False, …]` key two
@@ -4468,20 +4446,17 @@ origins. The post-elaboration inliner gives a value an inlined instance returns
 the call's own type where the two agree once erased, so a caller's dereference
 of `id(Pointer(to=x))` keeps `x`'s origin. The instance's own origin binders
 and its body's own places stay symbolic, as upstream keeps an instance's origin
-parameters unspecialized (`$0`, `$1`), so concrete ops admits `Origin::Param`.
-A method instance's `Self` is likewise its receiver's type, whose owner origin
-binders stay symbolic, as upstream spells it `::Span[$0, $1, $2, $3]`, the same
-type an explicit `Span[T, origin]` names.
+parameters unspecialized (`$0`, `$1`), so concrete ops admits
+`OriginPayload::Binder`. A method instance's `Self` is likewise its receiver's
+type, whose owner origin binders stay symbolic, as upstream spells it
+`::Span[$0, $1, $2, $3]`, the same type an explicit `Span[T, origin]` names.
 
-A type's node caches whether it is closed (`Ty::is_closed`: no parameter,
-projection, literal or inference type, callable, pointer, reference,
-expression, deferred value, or bound origin at any depth), so `is_symbolic`,
-`mentions_open`, `substitute`, the literal, origin, and callable-environment
-canonicalizers, and every `TyRewrite` that does not opt in through
-`visits_closed` pass a closed type whole (see Types).
+A replacement returns a type that names no parameter as it came
+(`kgen::utils::is_parametric`), and answers a type or a parameter it has already
+replaced in the same scope from its memo (`parameter_replacer::Replacing`).
 
 An `origin_of(self)` argument on a trait method's *abstract* signature has no
-bound `self` place, so it lowers to the symbolic `Origin::SelfParam` — the
+bound `self` place, so it lowers to the symbolic `OriginPayload::SelfRef` — the
 origin a view result names as its receiver's slot `*[0,0]` — which
 carries the receiver origin through the associated-type application and, like
 every non-`Place` origin, erases from the runtime ABI (collapsing to the single
@@ -4582,7 +4557,7 @@ arithmetic, bitwise, or shift operators, so the compiler knows none.
 Conversions (`Int`/`Float64`/`Bool` via `__int__`/`__float__`/`__bool__`) and
 `abs`/`round` (`__abs__`/`__round__`) route the same way for concrete structs,
 matching the paths opaque parameters already used. Builtin scalars keep
-primitive execution (`mojito_types::mlir::{binary_lane, unary_lane}`) behind
+primitive execution (`mojito_dialect::mlir::{binary_lane, unary_lane}`) behind
 the protocol, except `+`, `-`, `*`, `&`, `|`, `^`, `<<`, `>>`, prefix `-` and
 `~`, and the in-place operators `+=` through `>>=`, which are `SIMD`'s declared
 dunders, called as a struct's are and spliced by `inline-parametric`, their
@@ -4744,7 +4719,7 @@ binder's `__init__` witness, which `native::mono` writes as the bound type's
 default construction. A type bracket argument has no run-time form: as Mojo's
 call carries a type parameter as an attribute, it rides the call's instantiated
 arguments, and a forwarded binder (`hash[HasherType=Self.H](x)` in a body
-generic over `H`) is a `TyKind::Param` there, which substitution closes under
+generic over `H`) is a `ParamType` there, which substitution closes under
 the caller's bindings (`Bindings.types`, keyed by `ParamRef`), as it closes
 `DefaultHashBuilder.build_hasher`'s `Self.H()`, so an explicit `Dict[K, V,
 DefaultHashBuilder[SumHasher]]` hashes under `SumHasher` on insertion as well
@@ -4776,7 +4751,7 @@ together with the contract they instantiate (`Emitter::value_target`), as
 Mojo's `#kgen.bind_params` does; the verifier rejects one that carries none.
 The caller's binders those arguments name stay bound in the instantiated
 contract. The checked call carries a closed argument as a parameter attribute
-(`CheckedParamArg::Attribute`, over `CtValue::is_parameter_attribute`), and the
+(`CheckedParamArg::Attribute`, over `PayloadValue::is_parameter_attribute`), and the
 emitter lowers no code for any argument. A construction's instantiated
 arguments are the struct's followed by the selected constructor's own, the
 layout its declaration restates them in (`Counter[4](1)` calls
@@ -4786,7 +4761,7 @@ same instantiated arguments. The verifier accepts a value slot only where the
 instantiated arguments hold it, a type argument's slot never holds a register,
 and an instance keeps no slot. A compile-time value is checked against its
 declared type closed under the call's instantiated arguments and the receiver's
-(`owner_arguments`, a `SIMD`'s through `nominal_parts`), and the checker closes
+(`owner_arguments`, a `SIMD`'s through its slots), and the checker closes
 a declared contract the same way: the pin substitutes the whole parameter list
 into a parameter's type before converting its argument, so `h: def(SIMD[d, 2])`
 takes a `def(SIMD[DType.int32, 2])` at `d = DType.int32`. The checker closes a
@@ -4922,15 +4897,15 @@ pointer's type names, so `p[].a` over `var p = Pointer(to=s)` is `s.a`
 of places or an untracked origin, the subscript and the fields below it are at
 that origin (`Checker::place_origin`). A pointer at the function's own origin
 parameter keeps the place `p[…]`. Paths compare as upstream's
-`OriginPath::mayOverlap` compares them (`OriginPlace::may_overlap`): two
+`OriginPath::mayOverlap` compares them (`origin::may_overlap`): two
 closed indices that differ are distinct elements, and two that differ with a
 symbolic one among them may be one element, unless the scope's assumptions
 prove one such pair unequal (`Checker::may_alias`). A `comptime` alias folds to
 its constant first. Any other subscript stays a dynamic index that overlaps every
 element. An element is part of its base value, so
-`Origin::union` absorbs an element beside its base, a declared origin covers
+`origin::union` absorbs an element beside its base, a declared origin covers
 the fields and elements of it a body returns, stopping at an interior
-(`origin_is_declared` over the shared `Origin::is_specialized_within`,
+(`origin_is_declared` over the shared `origin::is_specialized_within`,
 upstream's `OriginType::covers`), and loan analysis treats an element access as
 one of the whole base, as upstream's `CheckLifetimes` does.
 
@@ -4956,90 +4931,89 @@ spelling. `unsafe_origin_cast` rebinds provenance without a runtime operation
 modulo origin) and never upgrades a statically immutable capability.
 
 A pointer's provenance is the struct origin argument upstream's `Pointer[mut,
-T, origin]` holds plus its `mut` argument, an `Origin` beside a `Mutability`,
-with no second vocabulary: a struct's `Origin` holds the same interior and
-subtree projections over a binder or the receiver (`Origin::Projected`) and the
-unsafe-any origin (`Origin::UnsafeAny`), and both project through one rule
+T, origin]` holds plus its `mut` argument, an `OriginKey` beside an
+`OriginMutSlot`, with no second vocabulary: a struct's origin argument holds the
+same interior and subtree projections over a binder or the receiver and the
+unsafe-any origin (`OriginPayload::Any`), and both project through one rule
 (`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
 the origin a signature's `origin_of(x)` over a `ref[o] x` argument names and a
 call binding a callee's `origin_of(self)` to such a place gives, is
-`Origin::Of`: it is the storage `o` names wherever origins convert
-(`Origin::reduced`, which coercion and `canonical_pointer_parts` apply), so a
+`OriginPayload::OriginOf`: it is the storage `o` names wherever origins convert
+(`origin::reduced`, which coercion and `origin::pointer_parts` apply), so a
 pointer or concrete struct never spells it, but an abstract associated
 application compares its arguments exactly, keeping
 `T.IteratorType[origin_of(o)]` apart from `T.IteratorType[o]` as the pin does.
 A provenance reader, the checker's included, reads the pointer's `!lit.ref`
-record (`TyKind::pointer_lit_ref`, or `pointer_or_lit_ref` for a pointer or a
-`!lit.ref`, both a `RefTy`) and asks the `Origin` and `Mutability` themselves:
-`Origin::canonical_pointer_parts` is the one rule saying which origin and `mut`
+record (`AstType::pointer_lit_ref`, or `pointer_or_lit_ref` for a pointer or a
+`!lit.ref`, both a `RefType`) and asks its origin and mutability themselves:
+`origin::pointer_parts` is the one rule saying which origin and `mut`
 a pointer holding them is spelled with (a known cast over non-static storage is
 that storage at the cast's mutability, and a place holds any mutability, a
 field below a `ref[o]` parameter or receiver its binder's;
-`holdable_by_pointer` asks only whether one exists), which the decode,
-`Ty::new`'s canonical fold, the bracket, the origin-binding solvers, coercion,
+`None` where none exists), which the decode, `lit::application::application`'s
+canonical fold, the bracket, the origin-binding solvers, coercion,
 the type display, and the specialization-key respell all ask;
-`Origin::binder_projection` is the origin binder a pointer origin is rooted in
+`origin::binder_projection` is the origin binder a pointer origin is rooted in
 with the projection below it, and `without_projection` (`lit/origin.rs`) drops a
-binder pattern's projection from an actual origin; `Origin::pointer_loan_origin` is
+binder pattern's projection from an actual origin; `origin::loan_origin` is
 the loan-tracked root, with the projection dropped, for the readers that ask
-which storage a loan keeps, `Origin::clone_binder_for_place` the clone origin
-binder a caller place respells as in a specialization key, `single_place` and
-`ends_in_subtree` (`lit/origin.rs`)
-the address rules, and `Mutability::known` the static
+which storage a loan keeps, `single_place` and `ends_in_subtree`
+(`lit/origin.rs`) the address rules, and `OriginMutSlot::known` the static
 permission. The checker asks each of these of the dialects' own attribute, by the
 rule of the same name in `lit/origin.rs`, wherever it types a place, an
 argument, a construction, or a bracket. A union origin argument over concrete members (`origin_of(x, y)`)
-is read as the `Origin::Union` value: its loans are each place member's
+is read as the `OriginPayload::Union` value: its loans are each place member's
 (`Emitter::construction_loans` for a construction,
 `mojito_emit::origin_loans::pointer_origin_loans` for a method's pointer
 result), its coercion is `origin::provenance_coerces`'s, which accepts a field
 or element projection of the expected storage (`Pointer(to=b.items)` is a
 `Pointer[List[Int], origin_of(b)]`), a union binds a struct's origin binder as
 a place does, mutable only when every member is, and an argument carrying it
-carries every member place. A `!lit.ref` is `TyKind::Ref`, upstream's one
-reference type, whose `RefTy` holds an `Origin` beside a `Mutability`, and
-`TyKind::LitRefPack` holds the same pair. A producer builds those parts too: a
+carries every member place. A `!lit.ref` is `RefType`, upstream's one
+reference type, which holds an `OriginKey` beside an `OriginMutSlot`, and
+`RefPackType` holds the same pair. A producer builds those parts too: a
 `ref[o]` binding's origin in its body, the receiver's included, is the binder
 its clause names and its declared `mut` (`Checker::clause_bound_place`), a lent
-receiver's (`self`, `mut self`, or a bare `ref self`) is `Origin::SelfParam`,
-upstream's `self_is_origin`, at the convention's `mut`
-(`Checker::lent_receiver`), a place's address is the `RefTy` under the place's
+receiver's (`self`, `mut self`, or a bare `ref self`) is
+`OriginPayload::SelfRef`, upstream's `self_is_origin`, at the convention's `mut`
+(`Checker::lent_receiver`), a place's address is the `RefType` under the place's
 origin and `mut` (`Checker::infer_place_address`), and a fixed provenance is
-its `Origin` (`Origin::static_at` for static storage) beside a `Mutability`. An
+its origin (`origin::static_at` for static storage) beside a mutability. An
 artifact spells the same pair, `pointer { element, origin, mutability }`, as it
 spells a `ref` record.
 
 The bundled library declares upstream's `struct Pointer`, and the compiler's
 pointer type is that struct's application `Pointer[mut, T, origin,
-address_space]` in one canonical form (`Ty::pointer`, over an `Origin` and a
-`Mutability`): the `mut` argument is a `Bool` or the read of the `Bool` binder
-that decides it, `m` in `o: Origin[mut=m]` (`Mutability::Param` holds that
-binder, `Mutability::mut_argument` spells its read), as upstream's
+address_space]` in one canonical form (`lit::application::pointer_over`, over an
+`OriginKey` and an `OriginMutSlot`): the `mut` argument is a `Bool` or the read
+of the `Bool` binder that decides it, `m` in `o: Origin[mut=m]`
+(`OriginMutSlot::Expr` holds the read of that binder), as upstream's
 `!lit.origin<m>` holds `#kgen.param.decl.ref<"m">`; a place below a `ref[o]`
 parameter carries the parameter's `mut=` binder (`Checker::constructed_type`).
 A value substitution reaches a pointer's or reference's `mut` as any `mut=`
-argument (`types::rewrite_ty`), and the elaborator
+argument (`ParameterEvaluator::rebound_type`), and the elaborator
 closes both at its instance, an origin that decides the mutability (an
 untracked or static one) deciding it for a pointer, and an immutable one
-keeping a `!lit.ref` immutable. `Ty::new` folds every other spelling into it,
-`TyKind::pointer_lit_ref` reads its arguments back as the `RefTy` it is built
-from, and `Ty::pointer_from_lit_ref` builds the canonical pointer back from one
-(through `Ty::new`'s fold); an application no pointer holds
-(`Origin::holdable_by_pointer`) stays the nominal struct. A rewrite that maps a
+keeping a `!lit.ref` immutable. `lit::application::application` folds every
+other spelling into it, `AstType::pointer_lit_ref` reads its arguments back as
+the `RefType` it is built from, and `lit::application::pointer_over` builds the
+canonical pointer back from one (through `lit::application::application`'s
+fold); an application no pointer holds (`origin::pointer_parts` answers `None`)
+stays the nominal struct. A rewrite that maps a
 pointer's pointee or address space reads its `!lit.ref` record and rebuilds
-through `Ty::pointer_from_lit_ref`, keeping the origin and `mut` as stored. A
-pointer is a declared struct for member lookup, associated members,
+through `lit::application::pointer_over`, keeping the origin and `mut` as
+stored. A pointer is a declared struct for member lookup, associated members,
 conformance, and reflection, read through `nominal_struct`, never through a
 kind test, and below the waist for layout, default and copy construction, and
-the runtime too: `TyKind::as_non_simd_struct` answers it, so the ops, the
+the runtime too: `domain::declared_struct` answers it, so the ops, the
 elaborator, the VM, and Pliron treat it as the one-field
 `TrivialRegisterPassable` struct it is, held as its `!kgen.pointer` field
 (`translated_type`; the VM's native layout). Its elaborated instance erases a
 `mut` argument its layout does not read (`_REMOVED_ARG`), as any struct's does,
 so readers below the waist read the pointee and address space off its arguments
-without decoding provenance (`TyKind::pointer_layout`, `is_pointer_layout`;
-`address_parts` reads it). Above the waist the checker, symbol, and comptime
-crates read the staging accessor `TyKind::as_non_pointer_struct`, which
+without decoding provenance (`pop::memory::pointer_layout`; `address_parts`
+reads it). Above the waist the checker, symbol, and comptime
+crates read the staging accessor `AstType::non_pointer_struct`, which
 excludes a decoded pointer, since its copies, loans, and origin binding are
 still the compiler's rules there (R2501); so do the elaborator's operator
 receivers and its provenance substitution. Its parameters (`p.origin`,
@@ -5061,7 +5035,7 @@ comptime pass parameterizes its holes as it does an argument's (`$mut_self`,
 deduces the method's own binders from the receiver with a `"self"` pattern, and
 the receiver must match the bound annotation up to origins
 (`check_custom_receiver`), the pin's implicit `identical` clauses tying
-`Self`'s binders to it. The body binds `self` at that type, and [`Ty`]s the
+`Self`'s binders to it. The body binds `self` at that type, and types the
 receiver parameter by `CheckedSignature::receiver`. Overloads may differ by
 receiver type alone (`SignatureKey`'s `receiver`). On a plain or `Self`
 receiver, a free function, or a trait method the decorator changes nothing. The
@@ -5132,9 +5106,9 @@ demand for every later assignment, not only its initializer.
 
 The **conservative subtree form** (`origin._subtree`, current Mojo's
 experimental `Origin._subtree`) is a third origin shape beside precise places
-and named interior generations: a terminal `OriginSeg::Subtree` on a place path
-(or a terminal `._subtree` in a binder's or the receiver's `Origin::Projected`
-path, appended to the solved place after the interior tags). It deliberately
+and named interior generations: a terminal `OriginPayload::Subtree` on a place
+path (or a terminal `._subtree` in a binder's or the receiver's projected path,
+appended to the solved place after the interior tags). It deliberately
 forgets which descendant of its base the pointer designates, which drives every
 rule downstream. It is single-element, so on a
 place it is one place (`single_place`, the one predicate the offset and
@@ -5439,12 +5413,12 @@ A variadic type parameter retains a leading `*` in the checked parameter name.
 Generic-call inference recognizes the matching `*args: *Pack` element type and
 checks each overflow argument independently against the pack bounds instead of
 forcing all arguments to unify to one type. Specialization records the concrete
-sequence as the internal checked `TyKind::RuntimePack([T0, ...])` call ABI; the VM
+sequence as the internal checked `RuntimePackType([T0, ...])` call ABI; the VM
 lays that collector out as a C struct of its elements, as the native backend does. An ordinary
 homogeneous `*args: Tuple[...]` instead remains a nominal `List` whose repeated
 element type is the public nominal `Tuple`. This supports heterogeneous calls
 and pack length queries without confusing a public tuple with the private
-`TyKind::Tuple` carrier. Specialization infers literal
+`MetaTupleType` carrier. Specialization infers literal
 and directly constructed call-argument types, binds the pack's type tuple into
 the compile-time environment, and unrolls `args.__len__()`-driven loops.
 The check tests every inferred element against every declared pack bound at
@@ -5518,7 +5492,7 @@ losslessly respelled as a source `def(...)` annotation: defaults, variadics,
 generic declarations, capture origins, and typed errors are richer semantic
 facts. Generated Tuple AST therefore carries only an opaque,
 parser-unconstructible callable-type id. The compiler seeds the final checker
-pass with the corresponding `Ty`; the source AST never embeds or reconstructs
+pass with the corresponding type; the source AST never embeds or reconstructs
 that semantic type. The checker resolves a subscript on such a struct at a
 compile-time-constant index and records its complete selected accessor
 contract. The emitter makes the accessor's call of it, so ordinary value reads,
@@ -5568,7 +5542,7 @@ call or a conditional expression yields, whose origin may be the union of
 several places. HIR `BorrowIter` preserves that origin instead of invoking the
 source's value copy lifecycle. The emitter
 always binds the retained source as a genuine reference (a `mojito.ref_make`
-into a `TyKind::Ref`-typed retained-source slot; a borrowed `__iter__(ref
+into a `RefType`-typed retained-source slot; a borrowed `__iter__(ref
 self)` re-roots at the source, so the handle is read only by the `__iter__`
 call and dropped afterward as a no-op) and normalizes the iterator into a
 distinct iterator-object slot. Whole-source versus interior borrowing is
@@ -5590,15 +5564,15 @@ The public `Tuple` is an ordinary struct generator. `std/builtin/tuple.mojo`
 declares one template, the check types it once with `*Ts` symbolic, and
 `native::mono` mints an instance per element list. A tuple's type is the
 nominal `Tuple[T0, ...]` applied element by element
-(`types::canonical_pack_arguments`); a display types its literal elements as
-literals, and the instance is named by their materialized types
+(`declared_params::declared_pack_arguments`); a display types its literal
+elements as literals, and the instance is named by their materialized types
 (`mono/unify.rs:bind_pack`). `t[k]` is `__getitem_param__[k](ref self)`, whose
 reference result is the element's place, and a temporary tuple lends it from a
 hidden slot. The two transforms are declared with upstream's signatures: a
 named `out` result typed by a spread of a list computed from the element packs,
 `Tuple[*Self.Ts.reverse()]` and `Tuple[*TypeList._concat[Self.Ts.values,
 OtherTs.values]()]`, which the checker carries as
-`ParamKind::ListTabulate`/`ListConcat` and the elaborator closes per instance.
+`PayloadNode::ListTabulate`/`ListConcat` and the elaborator closes per instance.
 Each consuming member moves its elements out with
 `Pointer(to=self[i]).unsafe_take_pointee()` inside a `comptime for` the
 template keeps and then ends the storage with `lit.ownership_mark_destroyed`,
@@ -5689,7 +5663,7 @@ Concrete iterator selection retains an exact checked `__next__` operation:
 target, raising effect, executable result type, and (when present) the
 origin-bearing reference result. HIR and the emitter carry that contract
 unchanged, and the ops' verification checks it against the selected
-declaration. Thus a reference-yielding iterator writes a `TyKind::Ref` register
+declaration. Thus a reference-yielding iterator writes a `RefType` register
 and binding; the VM is never relied on to smuggle a reference handle through a
 register typed as its referent. Compiler-private iterator carriers alone omit
 the nominal operation contract.
@@ -6013,8 +5987,8 @@ final storage type.
 
 Dynamic `Index(Reg)` projections conservatively overlap every index. A
 `ConstIndex` is emitted only for an exact nonnegative literal selecting an
-element of compiler-private heterogeneous `TyKind::Tuple` storage. This gives each
-pack element a distinct ownership path without changing nominal collection
+element of compiler-private heterogeneous `MetaTupleType` storage. This gives
+each pack element a distinct ownership path without changing nominal collection
 subscript dispatch. A store to such an element is a store to that path: an
 `out self` initializer builds the storage one element at a time
 (`self.storage[i] = Self.Ts[i]()`), the checker counts the field
@@ -6023,7 +5997,7 @@ holds one placeholder per element for the stores to fill.
 
 When an accessor returns a reference used immediately as another receiver or
 place — including the target of a field store or augmented assignment
-(`xs[i].field = v`) — lowering evaluates it once into a hidden `TyKind::Ref`
+(`xs[i].field = v`) — lowering evaluates it once into a hidden `RefType`
 local. A `lit.ref_store` stores the handle and `mojito.loans_establish` retains its owner
 generation; the derived place names that local in `through`. Later chained
 loads, projections, stores, and calls therefore preserve provenance without
@@ -6054,10 +6028,10 @@ The elaborator verifies the ops it built:
   ordering of an atomic read-modify-write or compare-exchange.
 
 A concrete module admits a type with no LLVM type
-(`types::has_no_llvm_type`, `!kgen.deferred`, `!kgen.target`), as upstream's
-elaborated KGEN holds attributes freely: an elaborator request runs a body
-holding one, the VM carrying the attribute as an opaque value, and translation
-legality decides what survives.
+(`type_facts::has_no_llvm_type`, `!kgen.deferred`, `!kgen.target`), as
+upstream's elaborated KGEN holds attributes freely: an elaborator request runs a
+body holding one, the VM carrying the attribute as an opaque value, and
+translation legality decides what survives.
 
 A struct member's `where` clause is declaration metadata:
 `FunctionDeclaration.availability`. What decides it rides with it.
@@ -6065,7 +6039,7 @@ A struct member's `where` clause is declaration metadata:
 each with its condition over the struct's binders;
 `StructDeclaration.conformances` holds the struct's synthesized answer
 for each lifecycle trait and `IsTrivially*` spelling
-(`mojito_types::conformance::LIFECYCLE_TRAITS`), which depends on its
+(`mojito_dialect::conformance::LIFECYCLE_TRAITS`), which depends on its
 methods and fields as well; and `Declarations.traits` holds each declared
 trait with its parents (a package's, through `trait_declaration`, decoded on
 first lookup). The checker states these facts once per declaration
@@ -6073,7 +6047,7 @@ first lookup). The checker states these facts once per declaration
 and an importer's check for its own, and answers no struct for a trait
 ahead of use. The elaborator decides `conforms_to(S, X)` when a clause asks
 it, under an instance's bindings (`mono/availability.rs`), by the rule the
-checker shares (`mojito_types::conformance::struct_trait_rule`): a declared
+checker shares (`mojito_dialect::conformance::struct_trait_rule`): a declared
 trait from the declared conformances that are `X` or refine it, a lifecycle
 trait from its row, an operation trait never, and any other compiler-known
 trait always. A compiler-modeled type that is not a struct (a `SIMD`
@@ -6097,7 +6071,7 @@ call's types. A parameterized member rides in
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its template
 plus every parameter it declares, its infer-only `mut=` binders included
 (schema 1.240), each keyed as the template names it, a value parameter by its
-binder. An application (`TyKind::Assoc`) carries the same whole list, as
+binder. An application (`ParamType`) carries the same whole list, as
 upstream's does: the checker builds it once
 (`Checker::member_application_arguments`), each `mut=` argument the mutability
 its governed origin argument gives it, and a site that rebinds an application's
@@ -6108,16 +6082,17 @@ the lookup `inline-parametric`'s `StructDeclOp::associated_type` uses too,
 as upstream's substitution finds the alias in the conformance's witness: it
 picks the row, checks the application's arity, binds the application's origin
 arguments and the struct's own origins (each origin binder's argument in the
-instance) into the template (`mojito_types::types::substitute_origin_params`,
+instance) into the template
+(`checker::origins::subst::substitute_origin_params`,
 which the checker's `substitute_assoc` shares), and returns its type and value
 parameters beside their arguments (`AssociatedMember`). Each phase then applies
 the struct's parameters and those binders through its own substituter, a `mut=`
 binder the application leaves deferred staying its own reference in each struct
 slot that reads it: `declared_associated_type` under the instance's `Bindings`
 (`struct_instance`, which binds packs, defaults, and erased arguments),
-`associated_type` through `ParamBindings`. The elaborator reads the declaration
-row off the struct's op (`StructCatalog::op`, `mono/catalog.rs`). Elaborated ops
-carry no associated types.
+`associated_type` through `ParameterEvaluator`. The elaborator reads the
+declaration row off the struct's op (`StructCatalog::op`, `mono/catalog.rs`).
+Elaborated ops carry no associated types.
 
 A loop or comprehension whose iterable has an `__iter__` step, borrowed or
 owned, splits its source from its iterator, as upstream's iterator is a value
@@ -6142,18 +6117,18 @@ A struct's compile-time value members ride beside them:
 expression over the struct's own binders
 (`ConformanceFacts::associated_values`, text schema 1.36). A read of a member
 through a type that is still a parameter (`T.K`, `Self.T.K`) is a
-`ParamKind::TypeMember` node, upstream's member lookup on a type the elaborator
-binds; the checker records it as `CheckedOp::ParamConstant`
+`PayloadNode::TypeMember` node, upstream's member lookup on a type the
+elaborator binds; the checker records it as `CheckedOp::ParamConstant`
 (`Checker::read_type_member`, `type_member_value`), the emitter carries it as
 `Const::Param`, and `native::mono` answers it per instance
-(`ParamContext::answer_type_members` with `type_member_answer`,
+(`QueryEvaluationContext` with `type_member_answer`,
 `mono/symbolic.rs`), evaluating the member under the bound instance's own
 bindings. A member whose value is a compile-time application (`comptime V =
 P(2)`) is first expanded to that application, closed over the instance's
-bindings (`ParamContext::expand_type_members` with `type_member_application`,
+bindings (`QueryEvaluationContext` with `type_member_application`,
 from `Specializer::applied`), which the elaborator then runs on the VM like any
 application, as upstream's substitution reads the witness's attribute. A field
-read off such a member (`T.V.a`) is a `ParamKind::Field` over the read, as for
+read off such a member (`T.V.a`) is a `PayloadNode::Field` over the read, as for
 a compile-time binding, so only the field crosses. A read on a closed type
 (`A.K`, `B[4].K`, `Self.K`) folds in the checker. A parameterized value member,
 upstream's generator, rides in `StructTypes::parameterized_values`
@@ -6268,7 +6243,7 @@ ends no value, and reaching it through a shared reference is no write through
 that reference, since the checker bound the reference to the parameter.
 
 A place's storage type is distinct from its expression value type. For a field
-declared `ref[origin] T`, the place stores `TyKind::Ref`, while an ordinary
+declared `ref[origin] T`, the place stores `RefType`, while an ordinary
 load produces `T`. The VM chooses reference read/write behavior from this
 checked place type; an address carries no tag to rediscover semantics from. The
 whole of a slot whose type is a pointer value (a `Pointer`, its `!kgen.pointer`
@@ -6355,7 +6330,7 @@ ultimate referent and never replaces the reference stored in the List element.
 Relatedly, a chained subscript's loaded base register may legitimately stay
 reference-typed one level above its place — the VM's `lit.ref_load` reads
 through the address the slot holds — so the verifier peels exactly one
-`TyKind::Ref` level on both the storage and the loaded register when checking a
+`RefType` level on both the storage and the loaded register when checking a
 subscript receiver, symmetric by design. No consumer needs the register retyped
 (analysis and drops read place types, not the loaded base register), so this
 one-level tolerance is the sanctioned contract rather than a gap.
@@ -6530,17 +6505,17 @@ source-name/arity selection. The checker has already matched the arguments
 against the callable signature, so indirect execution shares the same
 function/reference ABI without adding dynamic overload ranking.
 
-For a generic indirect call, `kgen.call_indirect` also carries the checked anonymous
-callable's `ParamDecl` list. The VM first binds source-ordered positional and
-named bracket arguments to that contract, then evaluates omitted scalar and
-symbolic callable defaults in declaration order. Only after the contract has
-produced concrete value slots are they renamed positionally to the
+For a generic indirect call, `kgen.call_indirect` also carries the checked
+anonymous callable's parameter list. The VM first binds source-ordered
+positional and named bracket arguments to that contract, then evaluates omitted
+scalar and symbolic callable defaults in declaration order. Only after the
+contract has produced concrete value slots are they renamed positionally to the
 alpha-equivalent implementation binders. Contract defaults therefore govern
 partial and named calls even when the runtime function value declares different
 defaults. Origin/OriginSet arguments remain semantic-only and never enter this
 runtime vector. When checking has concretely instantiated a generic callable,
-the emitter also gives the call its complete declaration-order `TyArg` list
-(including defaults) and the resulting monomorphic contract. This pair is
+the emitter also gives the call its complete declaration-order `PayloadTyArg`
+list (including defaults) and the resulting monomorphic contract. This pair is
 semantic-only: the verifier reconstructs type/value substitution from it rather
 than searching earlier `Const` ops. A dependent indexed type must thereby
 resolve to one concrete operand/result type before executable argument
@@ -6551,42 +6526,38 @@ the retained declaration list against the callee register type, validates every
 value register, and rejects malformed raising and statically decidable
 reference-result metadata.
 
-`TyKind::Func` holds its signature, a `FuncTy`, behind a box, so a `Ty` is sized
-for its common variants; a compile-time assertion beside `Ty` pins that size. A
-generic function's type is a `TyKind::Generator` whose body is a `TyKind::Func`,
+`FuncType` holds its signature (`FuncSignature` reads its parts). A
+generic function's type is a `GeneratorType` whose body is a `FuncType`,
 as upstream's `FuncTypeGeneratorType` is a view of a `GeneratorType` whose body
-is a `FuncType`: `Ty::as_generic_func` gives that view (`FuncGeneratorTy`), and
-`Ty::callable` reads either form's signature. The check reads a signature off
-the handle alone (`AstType::callable`), and a call off its callee's
+is a `FuncType`: `AstType::generic_func` gives that view, and
+`AstType::callable` reads either form's signature. The check reads a signature
+off the handle alone (`AstType::callable`), and a call off its callee's
 (`overload_support::CalleeType`). A generator that *yields* a
 function type is another type, `__generator_type[n: Int] def() thin -> Int`
 beside `def[n: Int]() thin -> Int`. Its body is a generator of no parameters
 over the function, as upstream types every function by a generator.
-`GeneratorTy::body_of` adds that generator where a type becomes a generator's
-body, a replaced type parameter included, and `GeneratorTy::yielded` takes it
-off; `kgen::param::generator` has the same pair over handles. The type of a
-function with no parameters is a bare `TyKind::Func` anywhere else (R3743).
-The signature retains both the `raises` effect and its optional
-error type.
+`kgen::param::generator::body_of` adds that generator where a type becomes a
+generator's body, a replaced type parameter included, and `yielded` beside it
+takes it off. The type of a function with no parameters is a bare `FuncType`
+anywhere else (R3743). The signature retains both the `raises` effect and its
+optional error type.
 
 The type of a function read as a value also names the function whose declared
 defaults a call through it takes for the arguments it leaves out
-(`FuncTy::defaults`), where upstream's function type holds the default
-attributes themselves. So a variable keeps the defaults of the function it was
-declared from whatever is assigned to it later, and one annotated `def(...)
-thin` has none. The check puts it on where a name is read as a value
+(its pog's `PogDefault::Declared`), where upstream's function type holds the
+default attributes themselves. So a variable keeps the defaults of the function
+it was declared from whatever is assigned to it later, and one annotated
+`def(...) thin` has none. The check puts it on where a name is read as a value
 (`Checker::with_named_defaults`) and only when the defaults are read at run
 time. It is part of the type's identity, so two functions merge in an `if`
 expression, a display, or an `==` of types only when they declare equal
 defaults: `Checker::shared_defaults` gives functions of one signature and equal
 defaults one representative, as upstream's structurally equal attributes are
-one. No conversion reads it (`types::coerces`), but an argument of a nominal
-type keeps it (`types::arguments_coerce`). `filled_defaults` and the emitter
+one. No conversion reads it (`AstType::coerces`), but an argument of a nominal
+type keeps it (`AstType::arguments_coerce`). `filled_defaults` and the emitter
 bind a call through a value against that function
-(`mojito_emit::call_defaults::value_bindings`). The dialect's function type
-holds it too, in the argument's pog (`PogDefault::Declared`, which
-`verify-parameters` checks as any other use of a parameter), so two handles are
-equal exactly when their `Ty`s are.
+(`mojito_emit::call_defaults::value_bindings`). `verify-parameters` checks it as
+any other use of a parameter.
 
 An instance holds no argument list. The elaborator drops each argument's name,
 passing kind, and default from a function type as it closes an instance's types
@@ -6594,15 +6565,15 @@ passing kind, and default from a function type as it closes an instance's types
 alone share one instance, as they do past upstream's `LowerLIT`, which rebuilds
 each from its values, conventions, and effects. Before that they are distinct,
 and no conversion of a nominal type's argument drops one
-(`types::arguments_coerce`).
+(`AstType::arguments_coerce`).
 
 The type of a function taking `*args` holds the collector's element type and
-its convention (`FuncTy::{variadic, variadic_convention}`), as upstream's
+its convention (`call_contract::variadic_convention`), as upstream's
 holds a convention per argument: a `var *xs` function and a `*xs` one do not
 assign to one another, and every rule about the arguments a call gathers
 reads the convention off the callee's type, never by the callee's name. The
 keyword-only marker a declaration's collector always sets is dropped from the
-type when no parameter follows it (`FuncTy::keyword_only_start`), since
+type when no parameter follows it (`FuncSignature::keyword_only_start`), since
 upstream's type marks keyword-only arguments and there is none to mark.
 
 A source function type also retains a `var **kwargs: T` parameter as the
@@ -6628,30 +6599,30 @@ for trait requirements and bounded method calls. `kgen.call`,
 accessor's call) retain the selected optional error type for the ops'
 verification; the VM does not rediscover an effect from a source declaration.
 
-A generic function's type closed over its own binders (`types::has_free_binders`
-is false) is not symbolic: it is a concrete type argument (`OptionalReg[G]`, a
-`Pointer[G]` element, an op's type operand), as upstream's generator type is,
-and concrete ops may carry it there. No value of it has a runtime form, so the
-checker rejects a runtime binding of one with the pin's "cannot use parametric
-function as a runtime closure", as it does one deduced into a type parameter or
-a pack element (`generics::unify`'s `Param` arm, which a callable-bounded
-binder is exempt from, and `infer_use_params`' pack arm). A `comptime` alias of
-a function type with its own binders lowers through
-`Checker::lower_anonymous_callable_type`, as a callable bound does.
+A generic function's type closed over its own binders
+(`kgen::utils::has_free_binders` is false) is not symbolic: it is a concrete
+type argument (`OptionalReg[G]`, a `Pointer[G]` element, an op's type operand),
+as upstream's generator type is, and concrete ops may carry it there. No value
+of it has a runtime form, so the checker rejects a runtime binding of one with
+the pin's "cannot use parametric function as a runtime closure", as it does one
+deduced into a type parameter or a pack element (`generics::unify`'s `Param`
+arm, which a callable-bounded binder is exempt from, and `infer_use_params`'
+pack arm). A `comptime` alias of a function type with its own binders lowers
+through `Checker::lower_anonymous_callable_type`, as a callable bound does.
 
-When a generic function's type appears where a concrete `TyKind::Func` is expected, the
-checker solves its type parameters from the expected parameter and result types
-and validates the resulting monomorphic signature. When both sides are generic,
-it alpha-normalizes their binder names, preserves arity and bounds, and compares
-the resulting callable shapes directionally. Binder defaults and the infer-only
-marker govern calls through the contract but are not part of current Mojo's
-generic-callable conformance identity.
+When a generic function's type appears where a concrete `FuncType` is expected,
+the checker solves its type parameters from the expected parameter and result
+types and validates the resulting monomorphic signature. When both sides are
+generic, it alpha-normalizes their binder names, preserves arity and bounds, and
+compares the resulting callable shapes directionally. Binder defaults and the
+infer-only marker govern calls through the contract but are not part of current
+Mojo's generic-callable conformance identity.
 
 There are two source forms that otherwise look similar in a declaration's
 compile-time parameter list:
 
 - `F: def(T) -> T` declares a type parameter with a checked anonymous callable
-  constraint. Its `ParamDecl::Type { callable_bound, ... }` retains the complete
+  constraint. Its `DeclExtra::Type { callable_bound, ... }` retains the complete
   dependent function type, generic or not, so a call through `F` inside the
   template is checked against that signature. A monomorphic contract requires
   one monomorphic function type or a struct with nominal `def(...)` conformance;
@@ -6670,20 +6641,20 @@ compile-time parameter list:
   own nested `def[...]` binder scope; ordinary runtime parameters cannot use
   that parametric type directly and must use one of these compile-time forms.
 
-An omitted callable-value argument is represented by `CallableDefault`, not by
-`CtValue`. `Symbol` retains the checker-selected function specialization,
-`Parameter` aliases an earlier reified callable, and `If` selects recursively
-between those plans using a dependent compile-time condition. The VM evaluates
-the plan in declaration order after preceding scalar and callable parameters
-have been reified. The generic identity carries only a symbolic occupied-slot
-marker, so neither a static function nor a captured environment is serialized
-as a compile-time closure payload.
+An omitted callable-value argument is represented by `CallableDefaultPayload`,
+not by `PayloadValue`. `Symbol` retains the checker-selected function
+specialization, `Parameter` aliases an earlier reified callable, and `If`
+selects recursively between those plans using a dependent compile-time
+condition. The VM evaluates the plan in declaration order after preceding scalar
+and callable parameters have been reified. The generic identity carries only a
+symbolic occupied-slot marker, so neither a static function nor a captured
+environment is serialized as a compile-time closure payload.
 
 An explicit `function[origin_of(place)]` expression is the current-Mojo
 spelling for materializing an origin-generic function as a value without
 erasing its loan contract. The checker binds the function's semantic-only
 Origin parameters to the caller's checked origins and produces a concrete
-`TyKind::Func`; its parameter reference signatures and reference-result
+`FuncType`; its parameter reference signatures and reference-result
 signature are then ordinary indirect- call facts. The runtime value still needs
 only the resolved symbol because the origin substitution has already
 constrained legal calls and escapes. A non-overloaded stateless nested function
@@ -6723,12 +6694,13 @@ ops' verification checks an abstract target against the callable type, then
 checks a concrete nominal target against its declaration and argument types
 whenever the receiver is statically known.
 
-The environment is semantic callable-type data. `CallableEnvironment`
-distinguishes an unqualified contract, an explicitly `thin` function, a
-closure's storage, and a capturing closure, whose capture set is a canonical
-concrete list of `CaptureOrigin { origin, access }` entries; no source
-spelling names one since the pin removed the `capturing` effect. The latter records read versus write
-access, flattens origin unions, removes duplicates, and lets a write subsume a
+The environment is semantic callable-type data.
+`lit::signature::PayloadEnvironment` distinguishes an unqualified contract, an
+explicitly `thin` function, a closure's storage, and a capturing closure, whose
+capture set is a canonical concrete list of `PayloadCapture { origin, write }`
+entries; no source spelling names one since the pin removed the `capturing`
+effect. The latter records read versus write access, flattens origin unions,
+removes duplicates, and lets a write subsume a
 read of the same origin. An `OriginSet` is deliberately not a reference-origin
 union: it describes storage retained and accessed by a callable environment,
 not storage a returned reference may designate. Substitution and nominal
@@ -6749,9 +6721,9 @@ the lazy within-frame layer (interior origins are invalidation generations,
 not exclusive loans; eager whole-loan exclusivity is not promised). Mapping
 key yields are declaration-level immutable via the `ref` signature's
 immutable-origin cast (`ImmOrigin(...)`), which
-`Checker::lower_ref_clause` unwraps and pins to `Mutability::Immutable` so the loop
-site's parametric-mutability upgrade never applies; the upgrade direction is
-rejected.
+`Checker::lower_ref_clause` unwraps and pins to `OriginMutSlot::Known(false)` so
+the loop site's parametric-mutability upgrade never applies; the upgrade
+direction is rejected.
 
 Nested functions are lifted with explicit closure environments. Capture lists
 appear directly as `{...}` after effects; the removed `unified {...}` spelling
@@ -6769,7 +6741,7 @@ when the closure is used under its checked capture convention; owned copy/move
 captures instead operate on their field of the closure's storage.
 
 The checker resolves every explicit, defaulted, and intermediate forwarding
-capture to a stable `OwnerId`, exact storage `Ty`, and capture convention. This
+capture to a stable `OwnerId`, exact storage type, and capture convention. This
 includes explicit captures unused by the body: copy/move still happens when the
 declaration executes. Checked call, identifier, type-application, and
 declaration occurrence identities then select a nested registry keyed by
@@ -6813,9 +6785,9 @@ OriginSet, and explicit callable-value parameters remain on its signature, and
 their source arguments remain on the rewritten call. A scalar-controlled branch
 can therefore select code that later invokes a captured callback without asking
 the compile-time universe to own that callback. A function's symbol is a
-compile-time value, `CtValue::FuncSymbol` (upstream's `#kgen.func.symbol`): the
-checker resolves a struct's or a `def`'s callable-value argument to it, or to
-an enclosing callable binder's reference, so `S[seven]` and `g[seven]` are
+compile-time value, `PayloadValue::FuncSymbol` (upstream's `#kgen.func.symbol`):
+the checker resolves a struct's or a `def`'s callable-value argument to it, or
+to an enclosing callable binder's reference, so `S[seven]` and `g[seven]` are
 instances of their own, the emitter carries the symbol as a parameter attribute
 rather than a register, a body reads `f` or `Self.f` as the parameter constant
 the elaborator folds to `Const::Function`, and the elaborator binds a callable
@@ -6866,14 +6838,14 @@ slot the bracket left open (`first[_, 6]`) holding the origin the call infers
 (`folded_call_arguments`), as upstream folds a call of a `#kgen.func.symbol`
 constant. VM compile-time execution freezes a function value back to its symbol
 (`Freezer`, `machine/comptime.rs`, reading the code address its `invoke`
-holds), a closed constant may hold one as a leaf (`CtValue::is_closed_leaf`),
+holds), a closed constant may hold one as a leaf (`argument::is_closed_leaf`),
 and the elaborator and the native reachable set treat each such leaf as a
-function value the instance reaches (`CtValue::func_symbols`). `CtValue` has no
-closure variant: this residualization is not arbitrary callable CTFE, and it
-does not make closures escaping. A closure's storage does not convert to a
-run-time `def(...)` value or bind a compile-time callable value (matching
-current Mojo), while a closure-trait binder `F: def(...)` takes it as a
-run-time argument.
+function value the instance reaches (`PayloadValue::func_symbols`).
+`PayloadValue` has no closure variant: this residualization is not arbitrary
+callable CTFE, and it does not make closures escaping. A closure's storage does
+not convert to a run-time `def(...)` value or bind a compile-time callable value
+(matching current Mojo), while a closure-trait binder `F: def(...)` takes it as
+a run-time argument.
 
 Runtime `for`, tuple-unpack, and `except` targets likewise retain checked owner
 identity and storage type across HIR and structured-region lowering. Unpack uses
@@ -6923,7 +6895,7 @@ instead of special-casing `name#arity`.
 Signature identity and this name scheme are owned by one canonical module,
 `crates/mojito-symbol/src/symbol.rs`: a signature is typed data
 (`SignatureKey`, built from either the declared annotation expression or the
-checker-resolved `Ty` — both spell a type from its annotation, e.g. `Point`,
+checker-resolved type — both spell a type from its annotation, e.g. `Point`,
 `Pair$Int`) and only the module formats the final symbol. The checker, the
 emitter, and the elaborator all route through it, so the recorded callee always
 names the emitted function; `tests/symbol_test.rs` pins the spellings and scans
@@ -6937,7 +6909,7 @@ identities even though their sole declared element type is `Int`; definition-
 and resolution-side symbol construction use the same field.
 
 Across phase boundaries, Mojito names source syntax and checked semantics
-explicitly. An annotation expression is parser-owned syntax; `Ty`,
+explicitly. An annotation expression is parser-owned syntax; an `AstType`,
 `binding_ty`, and a declaration's `FunctionTypes` are checker-resolved facts. An
 annotation is one whole expression, as upstream's AST keeps it, and the AST has
 no second representation of a type. The checker types an annotation as
@@ -6976,7 +6948,7 @@ expression. No view is stored anywhere: the checker's own tables keep the
 annotation expression (`ApplicableFunction::result`,
 `StructInfo::associated_spellings`) and view it where they read it.
 `AnnotationSite` keys declaration annotations at the checked boundary, after
-which the HIR, the ops, and the VM carry only the resolved `Ty`. In particular,
+which the HIR, the ops, and the VM carry only the resolved type. In particular,
 variable initialization and function-entry coercion no longer reinterpret
 source annotations in the backend. Missing checked facts are compiler invariant
 diagnostics carried by the lowering/backend result—not permission for
@@ -7065,9 +7037,9 @@ storage's binders (`mojito_emit::storage_binders`). Every parameter is replaced
 at once, an origin among them, so an argument that names the caller's own
 parameters is never replaced again. A generator type binds the parameters it
 declares wherever its own type names them, so whether one is open
-(`kgen::utils::is_parametric`, the check's `types::is_symbolic`) is a walk that
-hides them, as upstream's `isParameterizedType` is (R3726). A binding moves its
-arguments into the generator's scope before it replaces with them, and the
+(`kgen::utils::is_parametric`, the check's `AstType::is_symbolic`) is a walk
+that hides them, as upstream's `isParameterizedType` is (R3726). A binding moves
+its arguments into the generator's scope before it replaces with them, and the
 result out of it, as upstream's `IndexDepthAdjuster` does by one and by minus
 one, so a slot of a signature around the generator keeps the signature it names
 (`kgen::parameter_evaluator::{within_one_signature, outside_one_signature}`,
@@ -7075,7 +7047,7 @@ and `types.rs`'s own). An evaluator asks its
 `kgen::parameter_evaluation_context` (upstream's `ParameterEvaluationContext`)
 of each part it rebuilt: an inlined call's is the `KgenModule`, which closes an
 associated type its bindings made concrete. Only the taken arm of a conditional
-parameter is replaced, there and in `ParamContext`.
+parameter is replaced, there and in `kgen::param`.
 
 The emitter builds `and`/`or`, conditional expressions, comparison chains, and
 comprehensions as `hlcf.if` and `hlcf.loop`, each region one block (a
@@ -7458,16 +7430,15 @@ rewrites its clause to name `$x_is_origin`, so the check sees a declared
 `ref[o]` and a diagnostic names the binder as the pin does (`x_is_mut`,
 `ast::ref_binder_display`). The raw `x_is_mut` decides an origin's mutability
 as the `Bool` its storage creates, `Bool(mlir_value=x_is_mut)`
-(`ParamRef::mutability_read`, `Mutability::mut_argument`), which
-`ParamExpr::as_decl_ref` reads back as the binder and the pin prints as
-`x_is_mut` (`Origin[mut=x_is_mut]`). A call records the binder's argument at
-its declared type, the storage of the mutability it solved
-(`Checker::origin_mutability_slot`, `call_mutability_slot`), a substitution
-converts a `Bool` bound to it and a storage read in a `Bool` slot
-(`ParamContext::bool_at` in `bound_value`), and the elaborator keys an instance
+(`boolean::mutability_read`), which `boolean::read_binder` reads back as the
+binder and the pin prints as `x_is_mut` (`Origin[mut=x_is_mut]`). A call records
+the binder's argument at its declared type, the storage of the mutability it
+solved (`Checker::origin_mutability_slot`, `call_mutability_slot`), a
+substitution converts a `Bool` bound to it and a storage read in a `Bool` slot
+(`conversion::bool_at` in `bound_value`), and the elaborator keys an instance
 by the storage (`mono::unify::declared_argument`, `bound_argument`). Only the
 implicit binder is read as storage (`ast::is_ref_mutability_binder`):
-`Mutability::Param` names a binder without its type, so a raw binder declared
+`OriginMutSlot::Expr` names a binder without its type, so a raw binder declared
 in source as an origin's mutability is rejected (`docs/non-goals.md`). A
 function type's `def(ref x: T)` declares no such pair: `x` is typed over an
 implicit origin of the signature, at a mutability each call decides
@@ -7491,7 +7462,7 @@ reads the argument as the `!lit.ref` it lends (`solving_reference_actual`: a
 temporary lends its materialized slot immutably, whatever the clause), so `o`
 binds to its place and `m` to its capability, which the recorded arguments
 carry, and the body's handle carries `o`'s `mut=` binder `m` as its
-`Mutability::Param` (`register_reference_binder`). A write through it is
+`OriginMutSlot::Expr` (`register_reference_binder`). A write through it is
 refused as through any function-own binder (`require_writable_reference`), and
 `automatic-inline`'s splice binds it to the call's mutability (R1339). Both are
 spelled the same way: the `mojito.ref_make` that the emitter
@@ -7508,8 +7479,8 @@ it as the argument's type (`FunctionTypes::parameters`, a receiver's as
 (`call_contract::value_types`). A `mut` argument, and a `read` one of a type
 not proven register-passable, a receiver included, is typed
 `!lit.ref<T, *[0,k]>` over an implicit origin of the signature
-(`Origin::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it, and so
-is a memory-only `var` or `deinit` one, over a mutable origin.
+(`OriginPayload::Implicit`), as upstream's `makeImplicitRefTypeForArg` types it,
+and so is a memory-only `var` or `deinit` one, over a mutable origin.
 `Checker::implicit_origins` numbers them in the signature's order, a collector
 counted and a `ref` argument not. So whether a `mut` or `read` argument passes
 by address is read off its declared type (`call_bindings::by_address`), and the
@@ -7584,11 +7555,11 @@ A `ref` result is typed the same way, as upstream's `typeCheckResult` types it:
 `!lit.ref<T, o>` over the origin its clause names
 (`DeclarationEffect::ref_result`, `FunctionTypes::result`), a field of an
 argument that argument's origin projected, and a union as mutable as the `and`
-of its members (`Mutability::and`, upstream's `OriginUnionAttr::get`). Upstream's
-`refresult` effect, `returns_reference`, stays beside the type, since a function
-may also return a `!lit.ref` by value, and the declarations' verifier refuses one
-set over any other result type. A reader of the value returned goes through
-`CalleeResults`.
+of its members (`origin::union_mutability`, upstream's `OriginUnionAttr::get`).
+Upstream's `refresult` effect, `returns_reference`, stays beside the type, since
+a function may also return a `!lit.ref` by value, and the declarations' verifier
+refuses one set over any other result type. A reader of the value returned goes
+through `CalleeResults`.
 
 `inline-parametric` and `always-inline` bind it to the argument's mutability
 where the body is spliced (`argument_mutabilities`), as the check's solve binds
@@ -7750,15 +7721,16 @@ forwarding through `StringSpan(self)`) is pure library code.
 The `StringLiteral`-vs-`String` split is realized at the type level. A string
 literal `"ab"` is upstream's `StringLiteral["ab"]`, the application of the
 struct `std/builtin/string_literal.mojo` declares, held as that struct's
-`TyKind::Struct` as `SIMD`'s is (`Ty::new` folds a closed slot to its text, and
-`TyKind::string_literal_value` reads it), and the elaborator keeps it under its
-template name. Like upstream's, it holds nothing at run time: the native layout
-is zero-sized, so the VM holds it as no bytes, and every reader (a builtin's
-argument, an operator operand, a compile-time crossing, Pliron's constant
-lowering in `kgen_to_llvm/constants.rs`) takes the text from the register's
-closed type. The ops' verifiers hold a literal to its own type, so two texts
-are two types. Its copy, operators, and register passability are the declared
-struct's, and `as_non_simd_struct` answers its application as any struct's, so
+`StructType` as `SIMD`'s is (`lit::application::application` folds a closed slot
+to its text, and `domain::literal_slot` reads it), and the elaborator keeps it
+under its template name. Like upstream's, it holds nothing at run time: the
+native layout is zero-sized, so the VM holds it as no bytes, and every reader (a
+builtin's argument, an operator operand, a compile-time crossing, Pliron's
+constant lowering in `kgen_to_llvm/constants.rs`) takes the text from the
+register's closed type. The ops' verifiers hold a literal to its own type, so
+two texts are two types. Its copy, operators, and register passability are the
+declared struct's, and `domain::declared_struct` answers its application as any
+struct's, so
 a builtin body's `return {}` at `StringLiteral[#pop.string_concat<…>]` folds as
 that type's `__init__()` and closes to the concatenated text. The elaborator
 still keeps a literal's type under its template name, so a literal receiver
@@ -7778,7 +7750,7 @@ literal constructor), including operator operands (mixed literal/nominal
 comparisons and concatenation normalize onto the struct's dunders),
 tuple-display and fieldwise-construction elements, and specialized-pack
 constructor arguments. The builtin string producer `input()` returns the
-nominal String itself, as upstream's function does: [`Ty`]s the call's register
+nominal String itself, as upstream's function does: it types the call's register
 as the struct, so drop elaboration destroys the buffer it owns, and its library
 body builds the struct from the bytes it `read`s. `Error(msg)`/`raise` and the
 Writer `write_string` contract accept either spelling; the VM's report of an
@@ -9206,7 +9178,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   subscript or iterator target, a closure's function, a function constant, a
   compile-time application, a default's evaluator or conversion, a struct type
   or frozen struct value) encodes its spelling as a symbol reference
-  (`mojito_types::symbol_ref`, MLIR's `SymbolRefAttr`). Every such field
+  (`mojito_symbol::symbol_ref`, MLIR's `SymbolRefAttr`). Every such field
   holds it as a typed `SymbolRef`, never a bare string, and
   `replace_symbol_uses` rewrites the references an op holds in place, as MLIR's
   `replaceAllSymbolUses` does. The walk over a module of `kgen.generator`s is
@@ -9322,13 +9294,13 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   an operand, as MLIR's does): when source and destination are typed alike by a
   type `TypeDeclInfo::copy_is_identity` accepts, the copy is removed and every
   reader names the source, chains resolved to their root. That is a value held
-  whole in one register on both backends (`types::copy_is_identity`: a scalar,
-  pointer, `None`, or one SIMD lane), or a register-passable trivial one, which
-  upstream's parser loads into an SSA value its copies are: a compiler-known
-  type upstream declares `TrivialRegisterPassable`
-  (`types::trivially_register_passable_leaf`: vector SIMD, `StringLiteral`), or
-  a struct declaring it unconditionally with no `__copyinit__` or `__del__` and
-  only such fields; a tuple is not one, as upstream's is not. Upstream's
+  whole in one register on both backends (`TypeDeclInfo::copy_is_identity`: a
+  scalar, pointer, `None`, or one SIMD lane), or a register-passable trivial
+  one, which upstream's parser loads into an SSA value its copies are: a
+  compiler-known type upstream declares `TrivialRegisterPassable`
+  (`AstType::trivially_register_passable_leaf`: vector SIMD, `StringLiteral`),
+  or a struct declaring it unconditionally with no `__copyinit__` or `__del__`
+  and only such fields; a tuple is not one, as upstream's is not. Upstream's
   `kgen.struct` folds join it: a `mojito.field_get` of a `kgen.struct_create`
   result is its operand at the field's declaration position
   (`StructExtractOp::fold`), and a `kgen.struct_create` whose operands are the
@@ -9708,7 +9680,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `Mem2Reg.cpp`. An allocation is promoted when every user is a
   `pop.load` through it or a `pop.store` through it of a value other than
   its address, each of the allocation's type as `LowerLIT` makes it
-  (`types::lit_lowered_type`), and each stored value defined once. The
+  (`kgen::param::order::same_lowered`), and each stored value defined once. The
   walk (`Promoter`) is upstream's `processRegion` over `hlcf`: one scoped
   walk, each region a scope, in which the allocation holds nothing, a
   store binds its current value, and each use of a load reads that value
@@ -9766,24 +9738,24 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   symbolic value, writes as its `__bool__` body, so only a template body or a
   pass test still holds one), and an identity copy, over values whose constant
   kind is the one their register's type names. A conversion folds by
-  `CtValue::folded_conversion` over `ct::convert_lane`, and folds nothing for a
+  `scalar::converted_lane`, and folds nothing for a
   float converted to `Int` or `UInt` that is out of range or not finite, which
   the pin's interpreter refuses and only run time saturates. A materialization
-  folds to the value `CtValue::materialize_as` gives. The literal lane rule
-  (`CtLane::of_int_literal`, `CtLane::of_float_literal`) is the VM's own, which
-  `mojito_dialect::materialize` reaches through `CtLane::from_value`; a
-  `UInt` or SIMD result is a `Const::Value`, upstream's `kgen.param.constant`
-  over a typed attribute. The operator fold is `param_expr::fold`, the one
-  compile-time folder, for an operator over two numeric literals (the literal
-  parameter expression it stands for). A lane op, a `pop.cast`, or a
+  folds to the value `conversion::materialized` gives. The literal lane rule
+  (`CtLane::of_int_literal`, `CtLane::of_float_literal`,
+  `kgen/param/lane.rs`) is the VM's own; a `UInt` or SIMD result is a
+  `Const::Value`, upstream's `kgen.param.constant`
+  over a typed attribute. The operator fold is `kgen::param::arithmetic`, the
+  one compile-time folder, for an operator over two numeric literals (the
+  literal parameter expression it stands for). A lane op, a `pop.cast`, or a
   `pop.simd_splat` over constant lanes folds by its operator's evaluator:
   `mlir::{binary_lane, unary_lane, cast_lane, splat_lane}`, which the VM's
   `Op::Binary`, `Op::Unary`, `Op::Cast`, and `Op::Splat` run too, as upstream's
   folder is its interpreter's semantics. It folds nothing where the evaluator
   computes no lane (a zero integer divisor, `**`, an operator the lanes do not
   take, a `pop.simd_splat` element of another dtype), so the run-time op stays
-  and traps there. `param_expr::fold` computes a machine scalar's or a SIMD
-  lane's operator dunder by the same evaluator, adding what the dunder adds
+  and traps there. `kgen::param::arithmetic` computes a machine scalar's or a
+  SIMD lane's operator dunder by the same evaluator, adding what the dunder adds
   around its `pop` op: an integer `//` or `%` by zero is the zero lane
   `SIMD.__floordiv__` selects, a shift outside the lane is refused, and a float
   `%` does not fold. The rewrite replaces each op that folds over the final
@@ -9871,7 +9843,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   runs on generators (W2.5). A value argument, a dependent type, and a
   projection read their binders whole as well; the slot of a callable value
   parameter or a pack, the only binders whose read takes one
-  (`types::binder_read_takes_slot`, matched by name, as the elaborator fills
+  (`AstType::binder_read_takes_slot`, matched by name, as the elaborator fills
   it), addressed by anything but a drop or declaration of a scalar or of a
   callable parameter, whose value is a compile-time one (every other value
   binder's read is its `param(param_decl_ref …)` constant, read by its
@@ -10025,15 +9997,15 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   resumption, and an application nested in a struct type's value argument is
   never demanded for the type (`symbolic::keyed_applications`). The check that
   an elaborated type is concrete treats such an argument as concrete
-  (`types::is_elaborated_symbolic`). Upstream instead rewrites the generator's
-  signature and its callers; Mojito keeps both, and an instance clears the
-  field. The verifier takes a removed binder out of the body's scope but inside
-  a struct argument, which an instance erases (R996), and reports a removed
-  parameter the body reads. Before the parameters, the pass removes the runtime
-  arguments the body never uses (R997), upstream's `identifyUnusedArguments`:
-  it records in `mojito.body` each parameter slot that no op or handler binding
-  names but to drop a value whose drop runs no code
-  (`transforms::unused_arguments::identify_unused_arguments`,
+  (`kgen::utils::is_elaborated_parametric`). Upstream instead rewrites the
+  generator's signature and its callers; Mojito keeps both, and an instance
+  clears the field. The verifier takes a removed binder out of the body's scope
+  but inside a struct argument, which an instance erases (R996), and reports a
+  removed parameter the body reads. Before the parameters, the pass removes the
+  runtime arguments the body never uses (R997), upstream's
+  `identifyUnusedArguments`: it records in `mojito.body` each parameter slot
+  that no op or handler binding names but to drop a value whose drop runs no
+  code (`transforms::unused_arguments::identify_unused_arguments`,
   `TypeDeclInfo::drop_runs_no_code`, upstream's `IsTriviallyDeinitable`), or,
   in a lowered body, whose entry register nothing reads but its dead spill, and
   reads the body and declaration with them gone
@@ -10186,11 +10158,11 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   upstream's generator spells it `_REMOVED_ARG` (R976): `Bindings::removed`
   holds the template's removed binders, which stay bound for the forwards that
   still evaluate them, and `close_type`'s struct arm replaces each argument
-  naming one by `CtValue::RemovedArg`, erasing whole a value argument or a type
-  argument that names it outside a struct type, while a struct type argument
-  erases its own (`List[Box[n]]` is `List[Box[_REMOVED_ARG]]`). So one instance
-  `fb$mono` takes `Box$mono$V$REMOVED$ARG` for every `Box[n]`. The erased
-  instance binds no erased parameter (`unify::bind_ty_args` records it in
+  naming one by `PayloadValue::RemovedArg`, erasing whole a value argument or a
+  type argument that names it outside a struct type, while a struct type
+  argument erases its own (`List[Box[n]]` is `List[Box[_REMOVED_ARG]]`). So one
+  instance `fb$mono` takes `Box$mono$V$REMOVED$ARG` for every `Box[n]`. The
+  erased instance binds no erased parameter (`unify::bind_ty_args` records it in
   `Bindings::removed` instead, and `apply_defaults` skips it) and is declared
   with its substituted fields (`Specializer::discover_instance_structs`), so it
   lays out as every instance agreeing on the kept arguments, upstream's
@@ -10427,7 +10399,7 @@ check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation sees,
 `TypeDeclInfo::translated_type` (R1547): a struct `register_field` answers is
-its field, as `LowerKGENToLLVM` unwraps it, and a `TyKind::Tuple` (upstream's
+its field, as `LowerKGENToLLVM` unwraps it, and a `MetaTupleType` (upstream's
 `!kgen.struct<…>`, which the check resolves to tuple storage) is LLVM's literal
 struct, never unwrapped. The elaborator asks it of an instance's template,
 since the instance struct is declared only once its body is discovered; the VM
@@ -10843,7 +10815,7 @@ generator body's types.
   not the address (`passes_address`: the call's `ref<P>` operand at a `P`
   parameter, `addressed_operand`). A parameter bound to a handle
   (`Binding::Handle`) takes it from such a by-address register, never from a
-  place's or register's `TyKind::Ref` type, and a bound place is a caller's
+  place's or register's `RefType` type, and a bound place is a caller's
   reference, for the inferred `mut` binder and for a store in place, when its
   root is a `ref` binding (`binds_reference`).
 
@@ -11106,7 +11078,7 @@ crates/mojito-vm/src/runtime.rs
 and the trap messages, and the host text its libc emulation writes. A value is
 bytes at its native layout (Stage 8). The lane arithmetic, casts,
 reductions, and intrinsic folds both engines compute live in
-`mojito_types::mlir` and `mojito_types::llvm_intrinsic`, shared with
+`mojito_dialect::mlir` and `mojito_dialect::llvm_intrinsic`, shared with
 Pliron's constant folding and the elaborator's, so no backend keeps its
 own copy of a scalar rule.
 
@@ -11114,7 +11086,7 @@ own copy of a scalar rule.
 `std.sys.info`, not VM helpers. Their KGEN attributes
 `#kgen.param.expr<get_sizeof|get_alignof, #kgen.type<T>, target>` are parameter
 expressions, applications of `kgen.get_sizeof` and `kgen.get_alignof`
-(`ParamContext::layout_query`), which only the elaborator answers, from the
+(`target::layout_query`), which only the elaborator answers, from the
 shared `native::layout::LayoutCx` under the target operand once it is the
 compilation's (`layout_query_answer`), each declared struct the type reaches
 laid out from its declaration, a generic instance's fields at its arguments
@@ -11126,7 +11098,7 @@ size_of[Int]() == 8` and `flag[size_of[Int]() == 8]()` fold alike.
 
 The compilation target is answered the same way. Upstream's
 `_current_target()` returns `#kgen.param.expr<current_target>`, which the
-check keeps as the symbolic application `ParamContext::current_target`, so
+check keeps as the symbolic application `target::current_target`, so
 one checked program serves any `--target`, `--target-cpu`, or
 `--target-features`. The elaborator answers it with the `!kgen.target`
 attribute `NativeTarget::kgen_target` builds from its native target, and
@@ -11137,8 +11109,8 @@ elaborator request, as for `!kgen.deferred`.
 
 `external_call["callee", ReturnType, num_fixed_args=n](args...)` is the one
 host boundary below the stdlib: a builtin over the closed libc callee table
-`mojito_types::ffi::CALLEES`. The checker (`checker/ffi_calls.rs`) accepts only
-an allowlisted callee (any other name is a contextual error), checks each
+`mojito_dialect::ffi::CALLEES`. The checker (`checker/ffi_calls.rs`) accepts
+only an allowlisted callee (any other name is a contextual error), checks each
 argument and the declared return type against the C prototype, and types the
 call as never raising. It records the call as the decided op
 `MlirOpKind::ExternalCall { symbol }`, upstream's `pop.external_call` that the

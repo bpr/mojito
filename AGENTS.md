@@ -71,18 +71,21 @@ historical `mojito::<module>` path, so tests and consumers never spell crate
 names. Bottom-up dependency order (Cargo-enforced):
 
 ```text
-mojito-common      token/literal/error/slot vocabulary (no mojito deps)
+mojito-common      token/literal/error/slot/binding-owner vocabulary (no
+                   mojito deps)
 mojito-ast         AST + structural call binding (call.rs) + lang-item table
-mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
-mojito-symbol      callable identity / overload + specialization mangling
+mojito-symbol      callable identity / overload mangling + symbol references
 mojito-lexer       tokenization
 mojito-parser      parsing
 mojito-module      linking + bundled stdlib root
-mojito-native-core native target/rt_abi (below the dialects)
+mojito-native-core native target/rt_abi + the target a layout query asks
+                   (below the dialects)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, the
-                   values an op holds, the program's declarations and a
-                   package's records of its own, each type's native layout,
+                   one form of a type, a parameter, a value, and an origin,
+                   the program's declarations and a package's records of its
+                   own, each type's native layout, the tables of ops,
+                   intrinsics, and C callees both backends read,
                    the ownership, call, inlining, and folding rules the
                    emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)

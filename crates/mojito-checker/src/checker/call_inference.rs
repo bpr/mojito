@@ -78,7 +78,7 @@ impl Checker<'_> {
             // An `enum`'s storage: `__EnumStorage[T0, ...](payload,
             // index=i)` builds case `i` from its payload, by index, since
             // cases may share a payload type.
-            _ if name == mojito_types::types::ENUM_STORAGE_TYPE_NAME => {
+            _ if name == mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME => {
                 if !self.enum_storage_allowed() {
                     return Err(TypeError::Unsupported(format!(
                         "'{name}' is the storage of an 'enum'; declare one instead"
@@ -86,7 +86,7 @@ impl Checker<'_> {
                 }
                 self.infer_enum_storage_construction(span, param_args, args, kwargs)
             }
-            _ if name == mojito_types::types::VARIANT_STORAGE_TYPE_NAME => {
+            _ if name == mojito_dialect::library_names::VARIANT_STORAGE_TYPE_NAME => {
                 if !self.bundled_stdlib_declaration {
                     return Err(TypeError::Unsupported(format!(
                         "'{name}' is compiler-private storage; use Variant from std.utils"
@@ -125,7 +125,7 @@ impl Checker<'_> {
                 reason: "keyword arguments are not supported here".to_string(),
             }),
             // Upstream's libc FFI spelling over Mojito's closed callee
-            // table (`mojito_types::ffi`): the op `pop.external_call` its
+            // table (`mojito_dialect::ffi`): the op `pop.external_call` its
             // body emits.
             "external_call" => self.infer_external_call(&span, param_args, args),
             // `_unqualified_type_name[T]()` (upstream `std.reflection`):
@@ -1100,7 +1100,7 @@ impl Checker<'_> {
                                         .non_pointer_struct(self.ctx)
                                 })
                                 .any(|applied| {
-                                    mojito_types::types::SCALAR_RANGE_FAMILY
+                                    mojito_dialect::library_names::SCALAR_RANGE_FAMILY
                                         .iter()
                                         .any(|family| applied.symbol.contains(family.name()))
                                 })
@@ -3711,7 +3711,7 @@ fn reject_uninferred_origins(
             || explicit.origins().iter().any(|bound| bound.id == id)
             || origins.is_some_and(|origins| origins.bound.origins.contains_key(&id))
     };
-    let value_bound = |id: &mojito_types::param_expr::ParamId| {
+    let value_bound = |id: &mojito_dialect::kgen::param::binder::ParamId| {
         explicit.mutabilities().iter().any(|bound| bound.id == *id)
     };
     super::origins::uninferred_origin_parameter(ctx, params, &origin_bound, &value_bound).map_or(

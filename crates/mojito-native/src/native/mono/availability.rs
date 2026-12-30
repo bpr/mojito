@@ -14,14 +14,15 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::InfixOp;
-use mojito_dialect::conformance::{leaf_conforms, modeled_declares};
+use mojito_dialect::conformance::{
+    Conformance, StructTraitRule, TrivialLifecycle, leaf_conforms, modeled_declares, refines,
+    struct_trait_rule, trivial_predicate_spelling,
+};
 use mojito_dialect::kgen::param::domain::{declared_struct, vector};
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::{same, same_value};
 use mojito_dialect::kgen::param::scalar;
-use mojito_dialect::kgen::param::{
-    PayloadLifecycle, PayloadNode, PayloadPackPredicate, PayloadPackQuery,
-};
+use mojito_dialect::kgen::param::{PayloadNode, PayloadPackPredicate, PayloadPackQuery};
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
 };
@@ -29,8 +30,6 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
-use mojito_types::conformance::{Conformance, StructTraitRule, refines, struct_trait_rule};
-use mojito_types::types::trivial_predicate_spelling;
 use std::borrow::Cow;
 
 /// The verdict of a member's availability clauses under an instance's
@@ -99,7 +98,7 @@ impl Specializer<'_> {
 
     /// Whether the concrete type `ty` conforms to `trait_name`: a struct by
     /// its template's declaration under the instance's arguments, by
-    /// `mojito_types::conformance::struct_trait_rule`, any other type by its
+    /// `mojito_dialect::conformance::struct_trait_rule`, any other type by its
     /// shape.
     pub(super) fn type_conforms(
         &self,
@@ -281,12 +280,12 @@ impl Specializer<'_> {
     fn trivially(
         &self,
         ctx: &Context,
-        lifecycle: PayloadLifecycle,
+        lifecycle: TrivialLifecycle,
         ty: TypeHandle,
         visiting: &Visiting,
     ) -> Option<bool> {
         if declared_struct(ctx, ty).is_some() {
-            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            let predicate = trivial_predicate_spelling(lifecycle);
             return self.type_conforms(ctx, ty, predicate, visiting);
         }
         if let Some(elements) = positional_elements(ctx, ty) {
@@ -303,9 +302,9 @@ impl Specializer<'_> {
             return None;
         }
         let capability = match lifecycle {
-            PayloadLifecycle::Movable => "Movable",
-            PayloadLifecycle::Copyable => "Copyable",
-            PayloadLifecycle::Deinitable => "Deinitable",
+            TrivialLifecycle::Movable => "Movable",
+            TrivialLifecycle::Copyable => "Copyable",
+            TrivialLifecycle::Deinitable => "Deinitable",
         };
         self.type_conforms(ctx, ty, capability, visiting)
     }

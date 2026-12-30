@@ -3,12 +3,11 @@
 
 use std::fmt::Write as _;
 
-use mojito_types::param_expr::{ParamId, signature_owner};
-use mojito_types::types::CONTRACT_BINDER_OWNER;
 use pliron::builtin::types::FP64Type;
 
 use super::super::value::PayloadLane;
 use super::*;
+use crate::kgen::param::binder::{CONTRACT_BINDER_OWNER, ParamId, signature_owner};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, DeclExtra};

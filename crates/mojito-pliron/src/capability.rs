@@ -9,8 +9,8 @@
 //! section derives directly from the `rt_abi` contract tables, `since`
 //! versions included.
 
+use mojito_dialect::named_types::ScalarKind;
 use mojito_native::native::rt_abi::{MJRT_ABI_VERSION, RT_DATA_SYMBOLS, RT_SYMBOLS};
-use mojito_types::types::ScalarKind;
 
 /// Render the complete capability matrix in its canonical TSV form.
 pub fn matrix() -> String {
@@ -502,7 +502,7 @@ pub const OP_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
     (
         "pop.external_call",
         CapabilityStatus::Partial,
-        "a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects",
+        "a C call of an allowlisted libc callee (`mojito_dialect::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects",
     ),
     (
         "pop.call_llvm_intrinsic",

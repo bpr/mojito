@@ -3,9 +3,8 @@
 
 use std::fmt::Write as _;
 
-use mojito_types::param_expr::LIST_LENGTH_FUNCTION;
-
 use super::*;
+use crate::kgen::param::list::LIST_LENGTH_FUNCTION;
 use crate::kgen::parameter_evaluation_context::{
     CallEvaluation, Evaluation, QueryEvaluationContext,
 };

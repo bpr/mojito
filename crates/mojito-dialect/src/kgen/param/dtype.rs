@@ -5,15 +5,16 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::CtLane;
-use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING};
 
 use super::ParamKey;
 use super::domain::spelled;
+use super::error::ParamError;
+use super::lane::CtLane;
 use super::operator::{cast_operand, node};
+use super::param_op::ParamOp;
 use super::scalar::{unsupported, vector};
 use super::value::{PayloadLane, PayloadValue, typed_constant};
+use crate::display::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING};
 use crate::kgen::types::DTypeType;
 use crate::named_types;
 use crate::types::PayloadDtype;

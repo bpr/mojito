@@ -25,6 +25,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_bindings::entry_value;
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
+use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField,
@@ -34,6 +35,7 @@ use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
 use mojito_dialect::lit::type_decl_info::literal_elements;
 use mojito_dialect::lit::types::{self as lit, RefType};
 use mojito_dialect::materialize::materialize;
+use mojito_dialect::mlir::Lane;
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
@@ -41,8 +43,6 @@ use mojito_dialect::pop::memory::address_parts;
 use mojito_dialect::pop::types::ArrayType;
 use mojito_dialect::types::{PayloadDtype, dyn_cast, isa};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::ct::CtLane;
-use mojito_types::mlir::Lane;
 use std::cell::Cell;
 use std::collections::HashSet;
 

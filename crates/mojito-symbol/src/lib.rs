@@ -4,4 +4,5 @@
 //! spells from either form the compiler holds a type in.
 
 pub mod symbol;
+pub mod symbol_ref;
 pub mod type_key;

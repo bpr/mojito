@@ -5,17 +5,18 @@
 use pliron::context::Context;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::CtLane;
-use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::KGEN_STRING_TYPE_SPELLING;
 
 use super::ParamKey;
+use super::error::ParamError;
+use super::lane::CtLane;
 use super::operator::node;
+use super::param_op::ParamOp;
 use super::scalar::{unsupported, vector};
 use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, constant_of, spelled_value,
     typed_constant,
 };
+use crate::display::KGEN_STRING_TYPE_SPELLING;
 use crate::kgen::types::StringType;
 use crate::lit::application::{scalar, static_pointer};
 use crate::pop::scalar::index_scalar;

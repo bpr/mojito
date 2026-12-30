@@ -24,6 +24,79 @@ use crate::lit::types::StructType;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::PayloadTyArg;
 
+/// A scalar kind the compiler builds in: the width-one `SIMD` applications
+/// `Int`, `UInt`, and `Float64`, `Bool`, and the three literal types.
+///
+/// Each kind's spelling is its lang-item row's, so a map to or from a
+/// kind's name, and a diagnostic that names one, reads [`ScalarKind::name`]
+/// rather than spelling it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScalarKind {
+    Int,
+    UInt,
+    Float64,
+    Bool,
+    IntLiteral,
+    FloatLiteral,
+    StringLiteral,
+}
+
+impl ScalarKind {
+    /// Every scalar kind.
+    pub const ALL: [Self; 7] = [
+        Self::Int,
+        Self::UInt,
+        Self::Float64,
+        Self::Bool,
+        Self::IntLiteral,
+        Self::FloatLiteral,
+        Self::StringLiteral,
+    ];
+
+    /// The lang item that declares the kind's name.
+    pub const fn item(self) -> LangItem {
+        match self {
+            Self::Int => LangItem::Int,
+            Self::UInt => LangItem::UInt,
+            Self::Float64 => LangItem::Float64,
+            Self::Bool => LangItem::Bool,
+            Self::IntLiteral => LangItem::IntLiteral,
+            Self::FloatLiteral => LangItem::FloatLiteral,
+            Self::StringLiteral => LangItem::StringLiteral,
+        }
+    }
+
+    /// The kind's spelling (`Int`, `StringLiteral`).
+    pub const fn name(self) -> &'static str {
+        self.item().name()
+    }
+
+    /// The kind spelled `name`, or `None` for any other spelling.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// Whether it is a literal kind, whose type carries its value.
+    pub const fn is_literal(self) -> bool {
+        matches!(
+            self,
+            Self::IntLiteral | Self::FloatLiteral | Self::StringLiteral
+        )
+    }
+
+    /// The type a value parameter's or a binding's annotation of this kind
+    /// materializes to: the kind's type, with an integer literal taking
+    /// `Int`, a float literal `Float64`, and a string literal `String`.
+    pub const fn materialized_name(self) -> &'static str {
+        match self {
+            Self::IntLiteral => LangItem::Int.name(),
+            Self::FloatLiteral => LangItem::Float64.name(),
+            Self::StringLiteral => LangItem::String.name(),
+            _ => self.name(),
+        }
+    }
+}
+
 /// `Int`, `Scalar[DType.int]`.
 pub fn int(ctx: &Context) -> TypeHandle {
     scalar(ctx, Dtype::Int)

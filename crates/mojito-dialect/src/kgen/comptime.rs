@@ -30,7 +30,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::is_stdlib_string_span_struct;
+use mojito_symbol::symbol::is_stdlib_string_span_struct;
 
 use super::constant::{Constant, ConstantAttr, constant_of, decided_condition, set_constant};
 use super::param::ParamAttr;

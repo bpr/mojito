@@ -15,7 +15,7 @@ use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::types::struct_template;
+use mojito_symbol::symbol::struct_template;
 
 use crate::call_bindings::ParameterBinding;
 use crate::inline_cost::is_address;

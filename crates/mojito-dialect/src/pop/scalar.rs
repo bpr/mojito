@@ -35,6 +35,7 @@ use pliron::builtin::op_interfaces::{
 };
 
 use crate::effects::{Effects, MemoryEffectsInterface};
+use crate::mlir::{CmpPredicate, LaneKinds};
 use crate::mojito::IndexType;
 use crate::named_types;
 use pliron::common_traits::Verify;
@@ -54,7 +55,6 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::mlir::{CmpPredicate, LaneKinds};
 
 use crate::export::{ScalarForm, scalar_form};
 use crate::fold::rules::Side;

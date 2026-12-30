@@ -475,8 +475,7 @@ fn omitted_argument(
         return Err(format!("the type of '{name}' names `Self`"));
     }
     let by_address = by_address_parameter(ctx, &shape.operands, slot, ty, types)
-        .map_err(|error| error.err.to_string())?
-        .is_some();
+        .map_err(|error| error.err.to_string())?;
     Ok(Omitted {
         slot,
         name: name.clone(),

@@ -12,6 +12,7 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::boolean::{as_bool, bool_constant, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::bool_at;
+use mojito_dialect::kgen::param::domain::BoolDomain;
 use mojito_dialect::kgen::param::value::unsolved;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
@@ -23,7 +24,6 @@ use mojito_dialect::lit::origin::{
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::PayloadOriginKind;
-use mojito_types::param_expr::domain::BoolDomain;
 
 /// The struct origin binders one construction binds: each binder's one
 /// origin, and the `mut` a pointer argument bound it with.
@@ -44,7 +44,7 @@ pub(in crate::checker) struct ConstructorOriginBindings {
 #[derive(Default)]
 pub(in crate::checker) struct CallValues {
     pub(in crate::checker) values: SolvedValues,
-    pub(in crate::checker) open: Vec<mojito_types::param_expr::ParamId>,
+    pub(in crate::checker) open: Vec<mojito_dialect::kgen::param::binder::ParamId>,
 }
 
 /// The origin binders a callee's call binds from its arguments: every one
@@ -204,7 +204,7 @@ pub(in crate::checker) fn uninferred_origin_parameter(
     ctx: &Context,
     params: &TableParams,
     origin_bound: &dyn Fn(OriginParamId) -> bool,
-    value_bound: &dyn Fn(&mojito_types::param_expr::ParamId) -> bool,
+    value_bound: &dyn Fn(&mojito_dialect::kgen::param::binder::ParamId) -> bool,
 ) -> Option<String> {
     let params = params.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
@@ -640,7 +640,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn defer_mutability_reads(
         &self,
         ty: AstType,
-        open: &[mojito_types::param_expr::ParamId],
+        open: &[mojito_dialect::kgen::param::binder::ParamId],
     ) -> AstType {
         if open.is_empty() {
             return ty;

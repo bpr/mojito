@@ -17,10 +17,11 @@ use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use crate::conformance::TrivialLifecycle;
 use crate::declaration::CheckedConst;
 
 use super::param::value::{PayloadValue, float_literal, int_literal};
-use super::param::{ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate};
+use super::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use crate::types::PayloadTyArg;
 
 /// One constraint's node in a Pliron context.
@@ -185,7 +186,7 @@ pub enum ConstraintPayload {
     },
     #[format("`<` $lifecycle `, ` $operand `>`")]
     Trivial {
-        lifecycle: PayloadLifecycle,
+        lifecycle: TrivialLifecycle,
         operand: PayloadOperand,
     },
     #[format("`<` $0 `, ` $1 `>`")]
@@ -208,8 +209,8 @@ pub enum ConstraintPayload {
     Bool(bool),
 }
 
-/// A constraint's operand ([`ConstraintOperand`]). A boxed operand is a
-/// one-element list, as Pliron prints no `Box`.
+/// A constraint's operand. A boxed operand is a one-element list, as Pliron
+/// prints no `Box`.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadOperand {

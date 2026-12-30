@@ -18,7 +18,9 @@ use mojito_dialect::bytecode::{decoded_type, encoded_type};
 use mojito_dialect::display::{PrinterContext, Source};
 use mojito_dialect::instantiation;
 use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
+use mojito_dialect::kgen::param::binder::ParamId;
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{self, PayloadValue};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, order};
@@ -30,6 +32,7 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
 };
 use mojito_dialect::kgen::utils;
+use mojito_dialect::library_names::SCALAR_RANGE_FAMILY;
 use mojito_dialect::lit::application::{application, pointer_over, scalar, vector};
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
 use mojito_dialect::lit::type_decl_info;
@@ -46,8 +49,6 @@ use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::variadic_list;
-use mojito_types::param_expr::{ParamId, ParamOp};
-use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};

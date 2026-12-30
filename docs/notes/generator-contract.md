@@ -25,7 +25,7 @@ The argument, per property:
 
 - **Typing.** Every fact in the generator either does not mention a
   parameter, or is a type over parameters that substitution rewrites
-  (`types::replace_parameters`, `mono/closing.rs:close_type`), or is an
+  (`ParameterEvaluator`, `mono/closing.rs:close_type`), or is an
   operation whose meaning is read from its operand's substituted type. The
   third kind is listed operation by operation in §The inventory. Nothing
   else in a body may depend on the instance.
@@ -58,14 +58,14 @@ vocabulary.
 
 | What | Carried by | In MIR today |
 |---|---|---|
-| Binders | `ParamDecl::{Type, Value}` with its `ParamId`; uses are `Ty::Param { binder: ParamRef }` and `ParamExpr` over `ParamRef` | `MirFunctionDeclaration.param_decls`, `MirStructDeclaration.param_decls` |
-| Assumptions a bound supplies | `ParamDecl::Type.bounds`, `callable_bound`, and `constraints: Vec<GenericConstraint>` | Yes, serialized with the declaration |
-| Availability of a conditional member | `GenericConstraint` (the checker's `MethodSig.availability`) | `MirFunctionDeclaration.availability`. See §Availability |
-| A struct's conformances, with their conditions | `StructConformance`: a trait and the `GenericConstraint`s any of which proves it | `MirStructDeclaration.conformances`, and the declared traits in `MirDeclarations.traits` |
-| Value propositions an instance owes | `ParamConstraint`: a `Bool` `ParamExpr` with its location and message, decided by `ParamConstraint::verdict` into a `ConstraintVerdict` | Not yet used above the waist; see §Predicates |
+| Binders | `ParamDeclAttr` with its `ParamId`; uses are `ParamType` and `ParamKey` over `ParamRef` | `MirFunctionDeclaration.param_decls`, `MirStructDeclaration.param_decls` |
+| Assumptions a bound supplies | `DeclExtra::Type.bounds`, `callable_bound`, and `constraints: Vec<ConstraintPayload>` | Yes, serialized with the declaration |
+| Availability of a conditional member | `ConstraintPayload` (the checker's `MethodSig.availability`) | `MirFunctionDeclaration.availability`. See §Availability |
+| A struct's conformances, with their conditions | `StructConformance`: a trait and the `ConstraintPayload`s any of which proves it | `MirStructDeclaration.conformances`, and the declared traits in `MirDeclarations.traits` |
+| Value propositions an instance owes | A `Bool` `ParamKey` with its location and message, decided into a `kgen::constraint::Verdict` | Not yet used above the waist; see §Predicates |
 | Selected calls | Callable identity from `mojito-symbol`: the lowered symbol on `Call.func`, `MethodCall.resolved`, `CallIndirect.resolved`, `GetIter.prepare`, and the iterator call of `TryNext` | Yes |
 | Witness requests | The abstract receiver `symbol::TRAIT_DISPATCH` (`__trait_dispatch.copy$ov$…`) on those same fields, and type-directed operations (§The inventory) | Yes |
-| Compile-time arguments of a call | The call's instantiated arguments, a forwarded binder a `Ty::Param` among them; a `MirParamArg` slot only for a value argument over the caller's binders or a callable; and the spelled receiver type of a static call (`MirInstr::Call::receiver`) | Yes |
+| Compile-time arguments of a call | The call's instantiated arguments, a forwarded binder a `ParamType` among them; a `MirParamArg` slot only for a value argument over the caller's binders or a callable; and the spelled receiver type of a static call (`MirInstr::Call::receiver`) | Yes |
 | Lifecycle requirements | `var.use` modes, `CopyValue`, `DropVar`, `DropPlace`, `ConsumeVar`, `ConsumePlace` over a symbolic type | Yes |
 | Origin and loan facts of a body | `EstablishLoans`, `arg_places`, `capture_accesses`, `MethodCall.reference_result` | Yes. `InvalidateInteriors` serves the lifetime check alone and ends at `lower-lit`, before a body becomes a generator |
 | Transfer and call-through summaries | `checker::effects::{TransferEffect, CallThroughEffect}` (`mojito-checker`), keyed by lowered symbol | **No.** Checker tables only |
@@ -74,10 +74,10 @@ vocabulary.
 Two vocabularies describe a predicate, and both stay, each for its own
 operand kind:
 
-- `GenericConstraint` speaks about types: conformance, pack predicates,
-  trivial lifecycle, and comparisons of `ConstraintOperand`s. `where`
+- `ConstraintPayload` speaks about types: conformance, pack predicates,
+  trivial lifecycle, and comparisons of `PayloadOperand`s. `where`
   clauses are stored in it, and MIR text already serializes it.
-- `ParamConstraint` speaks about values: a canonical `ParamExpr` of type
+- A value proposition speaks about values: a canonical `ParamKey` of type
   `Bool`. It is the form for a predicate over value binders.
 
 A generator obligation is one or the other. `TemplateObligation` in
@@ -130,7 +130,7 @@ Classes:
 | 24 | Comprehension binders | M; D; X | The clause's protocol is 21. Droppability is 11. Numbering is 4. |
 | 25 | `with` desugars | X | The desugar is lowered once, into the generator. |
 | 26 | Nested `def` declarations | M; D | Signatures and capture types substitute. A capture's capability (`ImplicitlyCopyable` for `var item`, `Movable` for `var item^`) is demanded of the bound, like 3 and 10. |
-| 27 | Lane shapes | P; M | `to_bits` no narrower than the lane, and no `bool` lane in a `cast`, are predicates over value binders: `ParamConstraint`s. The dtype and width substitute. This row is P3c's, listed so the form is fixed now. |
+| 27 | Lane shapes | P; M | `to_bits` no narrower than the lane, and no `bool` lane in a `cast`, are predicates over value binders: value propositions. The dtype and width substitute. This row is P3c's, listed so the form is fixed now. |
 | 28 | Bound conversions | B → M | `Int(x)` over `T: Intable` is `call { func: Int }` on a parameter-typed operand, resolved on the substituted type. A witness that raises would add an effect, so the requirement's signature decides the effect and a raising witness does not satisfy it. |
 | — | The declaration's own bounds and `where` clauses | B, P | Checked where the generator is applied: at the call, for a call the checker sees, and by the elaborator for an application it discovers. |
 
@@ -155,7 +155,7 @@ Read by class:
 
 | Variant | Rows | Fate |
 |---|---|---|
-| `DeclarationConstraints` | last | Stays, as `GenericConstraint`s on the declaration |
+| `DeclarationConstraints` | last | Stays, as `ConstraintPayload`s on the declaration |
 | `RebindEqualities` | 2 | Becomes an instantiation-time predicate |
 | `ImplicitCopies` | 3 | Deleted: proved on the declaration |
 | `PlainDataArguments` | 12 | Deleted: derivation limit |
@@ -182,7 +182,7 @@ materializes an instance, with the instance's `Bindings`.
 - A disproven availability predicate on a *discovered* member means the
   member is not part of the instance. It is skipped, silently and on
   purpose (§Availability).
-- A predicate the bindings do not decide (`ConstraintVerdict::Residual`) in
+- A predicate the bindings do not decide (`Verdict::Residual`) in
   a concrete instance is an invariant violation: concrete bindings close
   every operand.
 
@@ -196,7 +196,7 @@ What the generator carries:
 
 - **The availability clause, on the declaration.**
   `MirFunctionDeclaration.availability` holds the member's
-  `Vec<GenericConstraint>`, one entry per clause, serialized as binder
+  `Vec<ConstraintPayload>`, one entry per clause, serialized as binder
   constraints are. The operands name the owner's and the member's binders by
   `ParamRef`. No new type was needed.
 - **The conformances, on the struct.** `MirStructDeclaration.declared`
@@ -209,13 +209,13 @@ What the generator carries:
   ahead of use: the elaborator decides one when a clause asks it, from the
   declared conformances and the trait refinement graph, by the rule the
   checker's `conforms_to` shares
-  (`mojito_types::conformance::struct_trait_rule`), so it ranks nothing and
+  (`mojito_dialect::conformance::struct_trait_rule`), so it ranks nothing and
   re-derives nothing. A package struct carries the package build's facts,
   and an importer adds nothing to it.
 - **The declared traits, on the program.** `MirDeclarations.traits` holds
   each with its parents; a package's resolve on first lookup. A compiler-known type conforms to none of them, and to a built-in
   trait by its shape alone. That shape rule is
-  `mojito_types::conformance::leaf_conformance` for the checker's
+  `mojito_dialect::conformance::leaf_conformance` for the checker's
   `conforms_to` and its copy over a type handle,
   `mojito_dialect::conformance::leaf_conforms`, for the elaborator and
   `AstType`.

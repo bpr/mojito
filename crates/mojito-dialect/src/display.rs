@@ -15,28 +15,22 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp, ref_binder_display};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
-use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-use mojito_types::param_expr::{ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
-use mojito_types::symbol_ref::member_owner;
-use mojito_types::types::{
-    KGEN_DEFERRED_TYPE_SPELLING, KGEN_DTYPE_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING,
-    KGEN_TARGET_TYPE_SPELLING, MLIR_I1_TYPE_SPELLING, MLIR_INDEX_TYPE_SPELLING,
-    MLIR_UI8_TYPE_SPELLING, POP_FLOAT_LITERAL_TYPE_SPELLING, POP_INT_LITERAL_TYPE_SPELLING,
-    TYPE_OF_ALL_TYPES, trivial_predicate_spelling,
-};
+use mojito_symbol::symbol_ref::member_owner;
 
 use crate::call_contract::value_types;
+use crate::conformance::{TYPE_OF_ALL_TYPES, trivial_predicate_spelling};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
-    LiteralKind, bool_domain, dtype_value, int_domain, is_simd_length, is_string, is_type, known,
-    length_value, literal_slot, storage, vector,
+    BoolDomain, IntDomain, LiteralKind, bool_domain, dtype_value, int_domain, is_simd_length,
+    is_string, is_type, known, length_value, literal_slot, storage, vector,
 };
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
-use crate::kgen::param::struct_value::{int_of_index, one_field};
+use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
 use crate::kgen::param::{
     ParamKey, PayloadHole, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadSlot, order,
@@ -48,6 +42,7 @@ use crate::kgen::pog::{
 };
 use crate::kgen::types as kgen;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::address_space_slot;
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_static,
@@ -59,6 +54,64 @@ use crate::lit::types::{OriginMutSlot, OriginType};
 use crate::pop::memory::pointer_struct;
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 use crate::{mojito, pop::types as pop};
+
+/// The spelling of upstream's `!kgen.string` type ,
+/// as the pin prints it.
+pub const KGEN_STRING_TYPE_SPELLING: &str = "__mlir_type.`!kgen.string`";
+
+/// The spelling of upstream's `!pop.int_literal` type
+/// , as the pin prints it.
+pub const POP_INT_LITERAL_TYPE_SPELLING: &str = "__mlir_type.`!pop.int_literal`";
+
+/// The spelling of upstream's `!pop.float_literal` type
+/// , as the pin prints it.
+pub const POP_FLOAT_LITERAL_TYPE_SPELLING: &str = "__mlir_type.`!pop.float_literal`";
+
+/// The spelling of upstream's `!kgen.deferred` type
+/// , as the pin prints it.
+pub const KGEN_DEFERRED_TYPE_SPELLING: &str = "__mlir_type.`!kgen.deferred`";
+
+/// The spelling of upstream's `!kgen.target` type ,
+/// as the pin prints it.
+pub const KGEN_TARGET_TYPE_SPELLING: &str = "__mlir_type.`!kgen.target`";
+
+/// The spelling of upstream's MLIR builtin `index` type ,
+/// as the pin prints it.
+pub const MLIR_INDEX_TYPE_SPELLING: &str = "__mlir_type.index";
+
+/// The spelling of upstream's MLIR builtin `i1` type , as
+/// the pin prints it.
+pub const MLIR_I1_TYPE_SPELLING: &str = "__mlir_type.i1";
+
+/// The spelling of upstream's MLIR builtin `ui8` type , as
+/// the pin prints it.
+pub const MLIR_UI8_TYPE_SPELLING: &str = "__mlir_type.ui8";
+
+/// The spelling of upstream's `!kgen.dtype` type ,
+/// as the pin prints it.
+pub const KGEN_DTYPE_TYPE_SPELLING: &str = "__mlir_type.`!kgen.dtype`";
+
+/// The construct a refusal of `SIMD` lanes of `dtype` names, lanes
+/// [`Dtype::has_lane`] does not admit.
+pub fn laneless_simd_message(dtype: Dtype) -> String {
+    format!("{} lanes of {}", LangItem::Simd.name(), Member(dtype))
+}
+
+/// The message of the instance assertion standing for `op`'s verifier.
+///
+/// The `pop` operation `op` over a symbolic dtype admits the element types
+/// `dtypes` describes. Upstream judges it in the op's verifier rather than
+/// as an operation of the body.
+pub fn operand_verification_message(op: &str, dtypes: &str) -> String {
+    format!("'{op}' op operand #0 must be SIMD type whose element type is {dtypes} dtype")
+}
+
+/// Whether `message` is an [`operand_verification_message`].
+pub fn is_operand_verification_message(message: &str) -> bool {
+    message.starts_with("'pop.")
+        && message.contains("' op operand #0 must be SIMD type whose element type is ")
+        && message.ends_with(" dtype")
+}
 
 /// `part`, of `ctx`, as source spells it.
 pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
@@ -760,7 +813,7 @@ impl Display for Source<'_, ConstraintKey> {
                 write!(f, "{list}[{operand}.values]().contains[{element}]()")
             }
             ConstraintPayload::Trivial { lifecycle, operand } => {
-                let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+                let predicate = trivial_predicate_spelling(*lifecycle);
                 write!(f, "{predicate}[{}]", printer.source(operand))
             }
             ConstraintPayload::Eq(left, right) => compared(f, left, "==", right),
@@ -817,7 +870,7 @@ impl Display for Lane {
 }
 
 /// The member of `DType` that names a dtype.
-struct Member(Dtype);
+pub(crate) struct Member(pub(crate) Dtype);
 
 impl Display for Member {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -1302,7 +1355,7 @@ fn write_reduction(
     let reduction = if all { "all" } else { "any" };
     match predicate {
         PayloadPackPredicate::Trivial(lifecycle) => {
-            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            let predicate = trivial_predicate_spelling(*lifecycle);
             write!(f, ".{reduction}[{predicate}]()")
         }
         PayloadPackPredicate::Alias(name) => write!(f, ".{reduction}[{name}]()"),
@@ -1341,7 +1394,7 @@ fn write_parameter(
             trait_name,
         } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
         PayloadNode::Trivial { lifecycle, subject } => {
-            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            let predicate = trivial_predicate_spelling(*lifecycle);
             write!(f, "{predicate}[{}]", show(subject))
         }
         PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
@@ -1353,7 +1406,7 @@ fn write_parameter(
         PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
         PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
         PayloadNode::Reflect { subject, query } => {
-            write!(f, "reflect[{}].{}", show(subject), query.query())
+            write!(f, "reflect[{}].{}", show(subject), query)
         }
         PayloadNode::TypeMember {
             subject,

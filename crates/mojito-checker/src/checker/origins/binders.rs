@@ -1345,7 +1345,7 @@ impl Checker<'_> {
                 let read = ParamArg::Value(Expr::new(
                     ExprKind::Member {
                         object: Box::new(value.clone()),
-                        field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
+                        field: mojito_dialect::library_names::MLIR_VALUE_FIELD.to_string(),
                     },
                     value.span,
                 ));
@@ -1384,7 +1384,7 @@ impl Checker<'_> {
         if name != "__mlir_attr" || self.binds(name) {
             return None;
         }
-        let (text, operands) = mojito_types::types::mlir_attribute_spelling(&args);
+        let (text, operands) = crate::checker::mlir_spelling::mlir_attribute_spelling(&args);
         let shape: String = text.split_whitespace().collect();
         let unsupported = || {
             TypeError::Unsupported(format!(
@@ -1519,7 +1519,7 @@ impl Checker<'_> {
                     Expr::new(ExprKind::Identifier("Self".to_string()), span),
                     "mut",
                 ),
-                mojito_types::ct::MLIR_VALUE_FIELD,
+                mojito_dialect::library_names::MLIR_VALUE_FIELD,
             );
             self.mlir_bool_operand(&ParamArg::Value(own_mut))?
         } else {
@@ -1651,7 +1651,7 @@ impl Checker<'_> {
             }) => ParamArg::Value((**inner).clone()),
             operand => operand.clone(),
         };
-        let operand = match mojito_types::types::mlir_value_operand(&operand) {
+        let operand = match crate::checker::mlir_spelling::mlir_value_operand(&operand) {
             Some(base) => match substitute_binding(base, bindings) {
                 ParamArg::Value(Expr {
                     kind: ExprKind::Bool(literal),
@@ -1660,7 +1660,7 @@ impl Checker<'_> {
                 ParamArg::Value(base) => ParamArg::Value(Expr::new(
                     ExprKind::Member {
                         object: Box::new(base),
-                        field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
+                        field: mojito_dialect::library_names::MLIR_VALUE_FIELD.to_string(),
                     },
                     operand_span(&operand),
                 )),

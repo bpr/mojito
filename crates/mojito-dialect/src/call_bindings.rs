@@ -18,7 +18,6 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
-use mojito_types::origin::Mutability;
 
 use crate::call_contract::{CalleeSignature, Input, InputAddress};
 use crate::declaration::{FunctionDeclaration, SlotParameter};
@@ -112,12 +111,11 @@ pub fn signature_operand_parameters(
     )
 }
 
-/// How a callee receives its regular parameter `parameter`, whose operand
+/// Whether a callee receives its regular parameter `parameter`, whose operand
 /// passes a value of type `operand_ty`, by address.
 ///
-/// The answer is the mutability of the reference its operand is, `None`
-/// when it is received by value (an owned, `deinit`, or register-passable
-/// `read` one). A requirement spells its parameters over `Self`, so the
+/// An owned, `deinit`, or register-passable `read` one it receives by value. A
+/// requirement spells its parameters over `Self`, so the
 /// operand's type is the parameter's at the call.
 ///
 /// # Errors
@@ -129,9 +127,9 @@ pub fn by_address_parameter(
     parameter: usize,
     operand_ty: TypeHandle,
     info: &TypeDeclInfo,
-) -> Result<Option<Mutability>> {
+) -> Result<bool> {
     let Some(&input) = signature.parameters.get(parameter) else {
-        return Ok(None);
+        return Ok(false);
     };
     let ty = if signature.requirement {
         operand_ty
@@ -141,12 +139,12 @@ pub fn by_address_parameter(
     input_by_address(ctx, input, ty, info)
 }
 
-/// How a method receives its receiver, of type `receiver_ty` at the call,
+/// Whether a method receives its receiver, of type `receiver_ty` at the call,
 /// by address.
 ///
-/// A `mut` or `ref` receiver is a mutable reference, a `read` one typed as
-/// an address an immutable one, and an owned (`var`, `deinit`) or
-/// register-passable `read` receiver is `None`.
+/// A `mut` or `ref` receiver is a reference, and so is a `read` one typed as an
+/// address. An owned (`var`, `deinit`) or register-passable `read` receiver is
+/// a value.
 ///
 /// # Errors
 ///
@@ -156,29 +154,24 @@ pub fn by_address_receiver(
     signature: &CalleeSignature,
     receiver_ty: TypeHandle,
     info: &TypeDeclInfo,
-) -> Result<Option<Mutability>> {
-    signature.receiver.map_or(Ok(None), |input| {
+) -> Result<bool> {
+    signature.receiver.map_or(Ok(false), |input| {
         input_by_address(ctx, input, receiver_ty, info)
     })
 }
 
-/// How `input` is received by address, its value's type `register_passable`
+/// Whether `input` is received by address, its value's type `register_passable`
 /// or not: as its type says ([`InputAddress`]), a `mut` or `ref` one
 /// always.
 #[must_use]
-pub const fn by_address(input: Input, register_passable: bool) -> Option<Mutability> {
+pub const fn by_address(input: Input, register_passable: bool) -> bool {
     if input.reference {
-        return Some(Mutability::Mutable);
+        return true;
     }
     let reads = matches!(input.convention, None | Some(ArgConvention::Imm));
-    let addressed = match input.address {
+    match input.address {
         InputAddress::Typed | InputAddress::Unstated => reads && !register_passable,
         InputAddress::Value => false,
-    };
-    if addressed {
-        Some(Mutability::Immutable)
-    } else {
-        None
     }
 }
 
@@ -574,7 +567,7 @@ impl<'c> BoundCall<'c> {
             let input = parameter.and_then(|parameter| self.signature.parameters.get(parameter));
             if let Some(input) = input
                 && addressed_operand(ctx, operand_tys[position], input.ty).is_some()
-                && input_by_address(ctx, *input, input.ty, info)?.is_none()
+                && !input_by_address(ctx, *input, input.ty, info)?
             {
                 loaded.push(position);
             }
@@ -611,13 +604,13 @@ fn receiver_leads(symbol: &str, convention: Option<ArgConvention>) -> bool {
     convention != Some(ArgConvention::Out) && !initializer
 }
 
-/// How `input`, at type `ty`, is received by address ([`by_address`]).
+/// Whether `input`, at type `ty`, is received by address ([`by_address`]).
 fn input_by_address(
     ctx: &Context,
     input: Input,
     ty: TypeHandle,
     info: &TypeDeclInfo,
-) -> Result<Option<Mutability>> {
+) -> Result<bool> {
     Ok(by_address(input, info.register_passable(ctx, ty)?))
 }
 

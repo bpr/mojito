@@ -197,7 +197,7 @@ use std::rc::Rc;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
 use mojito_dialect::declarations::ImportedDeclarations;
-use mojito_dialect::display::source;
+use mojito_dialect::display::{laneless_simd_message, source};
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
@@ -288,7 +288,6 @@ use mojito_dialect::transforms::trivial_types::TrivialTypes;
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::types::laneless_simd_message;
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver,
@@ -2701,7 +2700,7 @@ fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// holds, which are never elaborated, nor those of a callee `inline-parametric`
 /// spliced into it ([`ParamAssertOp::spliced`], or under its `inlined_cf_scope`
 /// loop), nor one standing for a `pop` operation's verifier
-/// ([`mojito_types::types::is_operand_verification_message`]).
+/// ([`mojito_dialect::display::is_operand_verification_message`]).
 fn dead_tail_asserts(ctx: &Context, op: Ptr<Operation>) -> Vec<ParamAssertOp> {
     let mut asserts = Vec::new();
     push_tail_asserts(ctx, ops_after(ctx, op), &mut asserts);
@@ -2717,7 +2716,7 @@ fn push_tail_asserts(ctx: &Context, ops: Vec<Ptr<Operation>>, asserts: &mut Vec<
             let verifies = matches!(
                 message.as_ref().and_then(|message| message.closed(ctx)),
                 Some(PayloadValue::Str(message))
-                    if mojito_types::types::is_operand_verification_message(message)
+                    if mojito_dialect::display::is_operand_verification_message(message)
             );
             if !assert.spliced(ctx) && !verifies {
                 asserts.push(assert);

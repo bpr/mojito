@@ -5,7 +5,7 @@
 //! builtin and its `!kgen.scalar` storage, and its `pop.dtype.to_ui8` and
 //! `pop.dtype.from_ui8` between a `!kgen.dtype` and its code, typed as their MLIR verifiers type
 //! them, with the `pred`, `fastmathFlags`, and `_type` attributes they
-//! take. The admitted set is `mojito_types::mlir::MlirOp`, beside
+//! take. The admitted set is `mojito_dialect::mlir::MlirOp`, beside
 //! `pop.simd.shuffle`, whose `mask` attribute is a lane list rather than a
 //! payload-free op.
 
@@ -14,13 +14,13 @@ use super::*;
 use mojito_dialect::kgen::param::domain::{known_dtype, known_width};
 use mojito_dialect::kgen::param::operator::infix;
 use mojito_dialect::kgen::types::{DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot};
+use mojito_dialect::mlir::{
+    LaneKinds, MlirLowering, MlirOp, MlirOpError, is_fastmath_attribute, storage_bits,
+};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pop::simd::known_mask;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::PayloadDtype;
-use mojito_types::mlir::{
-    LaneKinds, MlirLowering, MlirOp, MlirOpError, is_fastmath_attribute, storage_bits,
-};
 
 impl Checker<'_> {
     /// Type `__mlir_op.`name`[attributes](operands)` for an admitted `pop`
@@ -330,7 +330,8 @@ impl Checker<'_> {
             .reduce(|left, right| infix(self.ctx, InfixOp::And, left?, right?).map_err(param_error))
             .transpose()?;
         if let Some(value) = value {
-            let message = mojito_types::types::operand_verification_message(name, lanes.describe());
+            let message =
+                mojito_dialect::display::operand_verification_message(name, lanes.describe());
             self.record_instance_constraint(span, value, &message);
         }
         Ok(())

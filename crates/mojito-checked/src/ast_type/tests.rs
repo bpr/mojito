@@ -8,6 +8,7 @@ use super::*;
 use expect_test::{ExpectFile, expect_file};
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
+use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::func::{FuncSignature, PayloadConvention, RegularArgument};
 use mojito_dialect::kgen::param::list::{list_get, type_list};
@@ -15,13 +16,11 @@ use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
 use mojito_dialect::lit::application::declared_application;
-use mojito_dialect::lit::origin::{OriginPayload, binder_origin, static_at};
+use mojito_dialect::lit::origin::{OriginParamId, OriginPayload, binder_origin, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::PayloadOriginKind;
-use mojito_types::origin::OriginParamId;
-use mojito_types::types;
 use pliron::printable::Printable;
 
 use samples::{
@@ -577,7 +576,7 @@ fn an_mlir_name_denotes_its_type() {
         ("i1", "__mlir_type.i1"),
         ("ui8", "__mlir_type.ui8"),
         ("!kgen.dtype", "__mlir_type.`!kgen.dtype`"),
-        ("!kgen.type", types::TYPE_OF_ALL_TYPES),
+        ("!kgen.type", TYPE_OF_ALL_TYPES),
         ("!kgen.string", "__mlir_type.`!kgen.string`"),
         ("!pop.int_literal", "__mlir_type.`!pop.int_literal`"),
         ("!pop.float_literal", "__mlir_type.`!pop.float_literal`"),

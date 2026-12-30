@@ -92,7 +92,8 @@ These facts were measured at `403f3f4a9`.
   R2052.
 - **Operators fold in one canonicalizer.** `compile_dependent_ct_expr`
   builds every compile-time expression with `ParamContext`, and
-  `mojito_types::param_expr::fold` (1,409 lines) folds closed operators.
+  `mojito_types::param_expr::fold` (1,409 lines) folds closed operators
+  (`kgen::param` and its `scalar` since R3586).
   `constraints.rs`'s `where` checks (`validate_constraint_in_environment`,
   `fold_closed_constraint`) read that same folder. That is upstream's
   constraint simplification, not a second evaluator.

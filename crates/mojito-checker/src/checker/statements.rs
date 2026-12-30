@@ -4864,7 +4864,7 @@ impl Checker<'_> {
         // The builtin `IsTrivially*` predicates are compiler spellings, not a
         // shadowable namespace: every evaluation surface recognizes them
         // before consulting the alias registry.
-        if mojito_types::types::trivial_predicate_name(name).is_some() {
+        if mojito_dialect::conformance::trivial_predicate_name(name).is_some() {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
         // Resolve and classify the annotation, so a declared type is not

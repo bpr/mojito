@@ -17,7 +17,6 @@ use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::r#type::{Type, TypeHandle};
 
 use mojito_ast::ast::Dtype;
-use mojito_types::types::ApplicationArgument;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::types as kgen;
@@ -51,12 +50,6 @@ pub enum PayloadTyArg {
     },
 }
 
-impl ApplicationArgument for PayloadTyArg {
-    fn is_origin_argument(&self) -> bool {
-        matches!(self, Self::Origin { .. })
-    }
-}
-
 /// The type of an origin argument: `!lit.origin` or `!lit.origin.set`. An
 /// `!lit.origin`'s mutability is not kept here (R3068).
 #[format]
@@ -72,8 +65,7 @@ pub struct PayloadDtype(pub Dtype);
 
 spelled_leaf!(PayloadDtype, Dtype, "dtype", Dtype::name, Dtype::from_name);
 
-/// An address-space slot ([`AddressSpaceSlot`]): upstream's `index`
-/// parameter, a closed space or an `AddressSpace`-valued expression.
+/// An address-space slot: upstream's `index` parameter, a closed space or an `AddressSpace`-valued expression.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadAddressSpace {

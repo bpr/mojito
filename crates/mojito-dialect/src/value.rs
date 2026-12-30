@@ -6,7 +6,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::slot::VarId;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::holds_value;

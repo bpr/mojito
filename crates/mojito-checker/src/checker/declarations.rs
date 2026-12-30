@@ -6630,12 +6630,9 @@ impl Checker<'_> {
         let own_params = sig.declared.generator(self.ctx);
         let own_params = DeclaredParams::new(self.ctx, &own_params);
         let counted = literal_size
-            .zip(
-                own_params
-                    .params()
-                    .iter()
-                    .find(|param| param.pog.name == mojito_types::types::ARRAY_LITERAL_SIZE_PARAM),
-            )
+            .zip(own_params.params().iter().find(|param| {
+                param.pog.name == mojito_dialect::library_names::ARRAY_LITERAL_SIZE_PARAM
+            }))
             .map(|(count, size)| {
                 let own = std::slice::from_ref(size);
                 let mask: Vec<Option<PayloadTyArg>> = refinement

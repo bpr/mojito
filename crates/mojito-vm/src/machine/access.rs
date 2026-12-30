@@ -12,7 +12,7 @@ use super::load::{LaneSlot, Op, Slot};
 use super::memory::{AddressSpace, AllocationKind, Held};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
-use mojito_types::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
+use mojito_dialect::mlir::{AtomicBinOp, AtomicOp, Lane, PopOp};
 
 /// Run the memory op `op` over the register block `registers` of a frame
 /// whose `pop.stack_allocation`s' storage, then its parameters', is at
@@ -260,7 +260,7 @@ fn combine(
                     } else {
                         mojito_ast::ast::InfixOp::Sub
                     };
-                    mojito_types::mlir::binary_lane(infix, shape.dtype, a, b)
+                    mojito_dialect::mlir::binary_lane(infix, shape.dtype, a, b)
                         .map_err(|_| undefined())
                 }
                 (_, Lane::Int(a), Lane::Int(b)) => {
@@ -269,7 +269,7 @@ fn combine(
                     } else {
                         PopOp::Min
                     };
-                    mojito_types::mlir::pop_int_lane(pop, shape.dtype, &[a, b])
+                    mojito_dialect::mlir::pop_int_lane(pop, shape.dtype, &[a, b])
                         .map(Lane::Int)
                         .ok_or_else(undefined)
                 }
@@ -279,7 +279,7 @@ fn combine(
                     } else {
                         PopOp::Min
                     };
-                    mojito_types::mlir::pop_float_lane(pop, shape.dtype, &[a, b])
+                    mojito_dialect::mlir::pop_float_lane(pop, shape.dtype, &[a, b])
                         .map(Lane::Float)
                         .ok_or_else(undefined)
                 }

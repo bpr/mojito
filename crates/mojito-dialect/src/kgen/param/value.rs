@@ -21,10 +21,11 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, KgenTarget};
-use mojito_types::param_expr::ParamError;
-use mojito_types::types::is_nominal_instance;
+use mojito_native_core::kgen_target::KgenTarget;
+use mojito_symbol::symbol::is_nominal_instance;
 
+use super::error::ParamError;
+use super::lane::CtLane;
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator};
 use crate::display::source;
 use crate::kgen::types::{
@@ -625,8 +626,7 @@ pub fn constant_of(
     Ok(constant(ctx, ty, value))
 }
 
-/// Whether `value` names a parameter, as
-/// [`ct_value_is_symbolic`] asks it; of an elaborated value when `keyed`
+/// Whether `value` names a parameter; of an elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
     let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value, keyed));

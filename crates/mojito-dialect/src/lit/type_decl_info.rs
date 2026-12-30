@@ -18,12 +18,12 @@ use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_native_core::target::{NativeTarget, Triple};
-use mojito_types::types::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
 
 use super::application::application;
 use super::signature::PayloadEnvironment;
 use super::structs::StructDeclOp;
 use super::types::{RefPackType, RefType, StructType};
+use crate::conformance::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
 use crate::kgen::declared_params::{DeclaredParams, type_arguments};
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::domain::{
@@ -1023,7 +1023,7 @@ impl<'a> Judge<'a> {
                 let Some(ty) = self.operand_type(operand) else {
                     return Ok(None);
                 };
-                (self.conforms)(ty, trivial_predicate_spelling(lifecycle.lifecycle()))?
+                (self.conforms)(ty, trivial_predicate_spelling(*lifecycle))?
             }
             ConstraintPayload::WithMessage { condition, .. }
             | ConstraintPayload::Located {

@@ -15,12 +15,13 @@ use mojito_ast::ast::{Dtype, Expr, ExprKind, ParamArg, named_subscript};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
-use mojito_types::ct::{CtLane, LITERAL_VALUE_MEMBER};
 
 use crate::display::source;
 use crate::kgen::param::domain::{dtype_value, known, vector};
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::value::{PayloadLane, PayloadValue, float_literal, int_literal};
 use crate::kgen::types::NoneType;
+use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
 use crate::mojito::IndexType;
 use crate::pop::memory::holds_reference;

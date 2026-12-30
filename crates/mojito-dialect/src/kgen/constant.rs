@@ -19,6 +19,7 @@
 //! !kgen.scalar<bool>`, a constant node of that type, and a symbolic one its
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
+use crate::kgen::param::error::ParamError;
 use crate::mojito::IndexType;
 use crate::named_types;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
@@ -43,8 +44,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamError;
-use mojito_types::types::is_nominal_instance;
+use mojito_symbol::symbol::is_nominal_instance;
 
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::boolean::truth;

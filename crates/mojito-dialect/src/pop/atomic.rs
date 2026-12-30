@@ -41,7 +41,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
 use super::memory::address_element;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
@@ -52,6 +51,7 @@ use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{
     DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, StructType as KgenStructType,
 };
+use crate::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,

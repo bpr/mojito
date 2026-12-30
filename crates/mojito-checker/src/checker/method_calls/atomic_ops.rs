@@ -1,5 +1,5 @@
 //! The atomic `__mlir_op` expressions `std.atomic` is written in
-//! ([`mojito_types::mlir::AtomicOp`]): `pop.atomic.rmw`,
+//! ([`mojito_dialect::mlir::AtomicOp`]): `pop.atomic.rmw`,
 //! `pop.atomic.cmpxchg`, and `pop.fence`, typed as their MLIR verifiers type
 //! them, and the `ordering` and `syncscope` attributes they and an atomic
 //! `pop.load` or `pop.store` take. A closed ordering an op refuses is
@@ -9,7 +9,7 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_dialect::kgen::types::{DeferredType, SimdWidthSlot, StringType};
-use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
+use mojito_dialect::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
 /// The spelling of `pop.atomic.rmw`.
 pub(super) const ATOMIC_RMW: &str = "pop.atomic.rmw";

@@ -11,13 +11,14 @@ use super::*;
 use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args};
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::conformance::Conformance;
 use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, connective, domain_type, truth};
 use mojito_dialect::kgen::param::comparison::{simd_cmp, simd_reduce};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
-    holds_value, is_type, is_type_list, same_kind, spellable_type, spelled, value_type,
+    BoolDomain, holds_value, is_type, is_type_list, same_kind, spellable_type, spelled, value_type,
 };
 use mojito_dialect::kgen::param::generator::{self, bind_params, generator_constant};
 use mojito_dialect::kgen::param::list::{self, list_get};
@@ -25,7 +26,7 @@ use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
 };
-use mojito_dialect::kgen::param::target::layout_query;
+use mojito_dialect::kgen::param::target::{KgenTarget, layout_query};
 use mojito_dialect::kgen::param::type_value::{
     as_type, resolve, type_expr, type_member, type_shape,
 };
@@ -34,8 +35,8 @@ use mojito_dialect::kgen::param::value::{
     is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadHole, PayloadLifecycle, PayloadNode, PayloadOp, PayloadPackPredicate,
-    PayloadPackQuery, PayloadReflect, PayloadSlot, operator, proposition, scalar,
+    PayloadBinder, PayloadHole, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery,
+    PayloadReflect, PayloadSlot, operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -51,9 +52,7 @@ use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::conformance::Conformance;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 /// The reason a constraint neither proven nor disproven fails with, as
 /// upstream reports an undischarged proposition.
@@ -268,7 +267,7 @@ impl Checker<'_> {
         let declared = self.emit_expr_type(annotation)?;
         if declared.isa::<TypeType>(self.ctx) {
             return Ok(CtMemberReq::Type {
-                bounds: vec![mojito_types::types::TYPE_OF_ALL_TYPES.to_string()],
+                bounds: vec![mojito_dialect::conformance::TYPE_OF_ALL_TYPES.to_string()],
                 params: params.to_vec(),
             });
         }
@@ -1455,7 +1454,7 @@ impl Checker<'_> {
             || self.local_comptime_value(name).is_some()
             || self.overload_sets.is_function(name)
             || self.traits.contains_key(name)
-            || mojito_types::conformance::COMPILER_TRAITS.contains(&name)
+            || mojito_dialect::conformance::COMPILER_TRAITS.contains(&name)
             || !matches!(
                 self.build_ct_name(name, Recording::Silent),
                 Err(TypeError::NotComptime(unknown)) if unknown == name
@@ -1613,7 +1612,7 @@ impl Checker<'_> {
             && method == "__enum_init"
             && matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
             && kwargs.is_empty()
-            && name == mojito_types::types::ENUM_STORAGE_TYPE_NAME
+            && name == mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME
             && matches!(
                 payload.as_slice(),
                 [Expr {
@@ -2422,7 +2421,7 @@ impl Checker<'_> {
             // "None".value`, `(4).value`), or a `StringLiteral` value
             // parameter's (`s.value`), which each instance closes.
             ExprKind::Member { object, field }
-                if field == mojito_types::ct::LITERAL_VALUE_MEMBER
+                if field == mojito_dialect::library_names::LITERAL_VALUE_MEMBER
                     && let Some(literal) = self.literal_operand(object, recording) =>
             {
                 self::field(ctx, literal, field, self.string_type()).map_err(param_error)
@@ -2982,11 +2981,11 @@ impl Checker<'_> {
                     .map(|operand| self.build_ct(operand, recording).ok())
                     .collect::<Option<Vec<_>>>()?;
                 let built = match (op, operands.as_slice()) {
-                    (mojito_types::mlir::MlirOp::PopCmp(predicate), [left, right]) => {
+                    (mojito_dialect::mlir::MlirOp::PopCmp(predicate), [left, right]) => {
                         simd_cmp(ctx, predicate, *left, *right)
                     }
                     (_, [mask]) => match op.lowering() {
-                        mojito_types::mlir::MlirLowering::Reduce(reduction) => {
+                        mojito_dialect::mlir::MlirLowering::Reduce(reduction) => {
                             simd_reduce(ctx, reduction, *mask)
                         }
                         _ => return None,
@@ -3002,7 +3001,9 @@ impl Checker<'_> {
             _ if let Some(operator) = super::builtin_fold::mlir_op_operator(expr) => {
                 Some(self.build_ct(&operator, recording))
             }
-            ExprKind::Member { object, field } if field == mojito_types::ct::MLIR_VALUE_FIELD => {
+            ExprKind::Member { object, field }
+                if field == mojito_dialect::library_names::MLIR_VALUE_FIELD =>
+            {
                 let value = self.build_ct(object, recording).ok()?;
                 let storage = self.value_type(value)?.simd_storage(ctx)?;
                 Some(self::field(ctx, value, field, storage.0).map_err(param_error))
@@ -3822,8 +3823,8 @@ impl Checker<'_> {
     /// `None` for any other expression.
     fn trivial_predicate_value(&self, expr: &Expr) -> Option<Result<ParamKey, TypeError>> {
         let (name, args) = expr.bracket_application()?;
-        let kind =
-            mojito_types::types::trivial_predicate_name(name).filter(|_| !self.binds(name))?;
+        let kind = mojito_dialect::conformance::trivial_predicate_name(name)
+            .filter(|_| !self.binds(name))?;
         let subject = match &*args {
             [mojito_ast::ast::ParamArg::Value(value)] => self.comptime_type_operand(value),
             _ => Err(TypeError::Unsupported(format!(
@@ -3840,7 +3841,7 @@ impl Checker<'_> {
             let Some(subject) = self.conformance_subject(ty) else {
                 return Ok(bool_constant(self.ctx, BoolDomain::Bool, false));
             };
-            let lifecycle = PayloadLifecycle::from_lifecycle(kind);
+            let lifecycle = kind;
             proposition::trivial(self.ctx, lifecycle, subject).map_err(param_error)
         }))
     }
@@ -4110,7 +4111,7 @@ impl Checker<'_> {
         args: &[ParamArg],
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
-        let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
+        let (text, operands) = crate::checker::mlir_spelling::mlir_attribute_spelling(args);
         if operands.is_empty() {
             return super::comptime_validation::mlir_attribute_expr(self.ctx, &text)
                 .map(|(value, _)| value);
@@ -4172,7 +4173,7 @@ impl Checker<'_> {
                 let string = self.bracket_operand(string, recording)?;
                 let is_view = |ty: TypeHandle| {
                     dyn_cast::<StructType>(ctx, ty).is_some_and(|view| {
-                        mojito_types::types::is_stdlib_string_span_struct(&view.symbol)
+                        mojito_symbol::symbol::is_stdlib_string_span_struct(&view.symbol)
                     })
                 };
                 if !is_view(string.get(ctx).ty) {
@@ -4269,7 +4270,9 @@ impl Checker<'_> {
                     .strip_prefix("#kgen.param.expr<")
                     .and_then(|rest| rest.strip_suffix(",#kgen.type<{}>:!kgen.type,{}>:index"))
                     .and_then(|name| {
-                        mojito_types::param_expr::LayoutQuery::of_function(&format!("kgen.{name}"))
+                        mojito_dialect::kgen::param::target::LayoutQuery::of_function(&format!(
+                            "kgen.{name}"
+                        ))
                     }) =>
             {
                 let ty = self.bracket_type_operand(ty, recording)?;
@@ -5197,7 +5200,7 @@ impl Checker<'_> {
             ExprKind::Bool(value) => ConstraintPayload::Bool(*value),
             // `IsTriviallyMovable[T]`, in whichever bracket node it parsed as.
             _ if let Some((name, args)) = expr.bracket_application()
-                && let Some(kind) = mojito_types::types::trivial_predicate_name(name) =>
+                && let Some(kind) = mojito_dialect::conformance::trivial_predicate_name(name) =>
             {
                 let [argument] = &*args else {
                     return Err(TypeError::Unsupported(format!(
@@ -5209,7 +5212,7 @@ impl Checker<'_> {
                     DeclaredAttributes::of_builtin(name, T_PARAMS, &args, vec![attribute])?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
                 ConstraintPayload::Trivial {
-                    lifecycle: PayloadLifecycle::from_lifecycle(kind),
+                    lifecycle: kind,
                     operand,
                 }
             }
@@ -5450,8 +5453,10 @@ impl Checker<'_> {
                         kind: ExprKind::Identifier(name),
                         ..
                     }) => {
-                        if let Some(kind) = mojito_types::types::trivial_predicate_name(name) {
-                            PayloadPackPredicate::Trivial(PayloadLifecycle::from_lifecycle(kind))
+                        if let Some(kind) =
+                            mojito_dialect::conformance::trivial_predicate_name(name)
+                        {
+                            PayloadPackPredicate::Trivial(kind)
                         } else if matches!(self.predicate_alias(name), Some((params, _)) if params.len(self.ctx) == 1)
                         {
                             PayloadPackPredicate::Alias(name.clone())
@@ -5542,7 +5547,7 @@ impl Checker<'_> {
     /// `s`), a KGEN string or POP literal attribute with no run-time form.
     pub(super) fn reads_literal_value(&self, expr: &Expr) -> bool {
         matches!(&expr.kind, ExprKind::Member { field, .. }
-            if field == mojito_types::ct::LITERAL_VALUE_MEMBER)
+            if field == mojito_dialect::library_names::LITERAL_VALUE_MEMBER)
             && self
                 .compile_dependent_ct_expr(expr)
                 .ok()
@@ -6612,7 +6617,7 @@ impl Checker<'_> {
                     Some(PayloadTyArg::Ty(ty)) => {
                         let ty = AstType(ty);
                         let archetype = ty.isa::<ParamType>(ctx) && !ty.is_self_type(ctx);
-                        if self.is_trivially(lifecycle.lifecycle(), ty) {
+                        if self.is_trivially(*lifecycle, ty) {
                             decided(true)
                         } else if archetype && let Some(subject) = self.conformance_subject(ty) {
                             // An archetype's triviality is unknown: its proposition.
@@ -6809,9 +6814,7 @@ impl Checker<'_> {
     /// element type.
     fn eval_pack_predicate(&self, predicate: &PayloadPackPredicate, ty: AstType) -> bool {
         match predicate {
-            PayloadPackPredicate::Trivial(lifecycle) => {
-                self.is_trivially(lifecycle.lifecycle(), ty)
-            }
+            PayloadPackPredicate::Trivial(lifecycle) => self.is_trivially(*lifecycle, ty),
             PayloadPackPredicate::Alias(name) => {
                 let Some((params, template)) = self.predicate_alias(name) else {
                     return false;
@@ -7190,7 +7193,7 @@ impl Checker<'_> {
         };
         match &key.get(ctx).node {
             PayloadNode::Trivial { lifecycle, subject } => {
-                closed(*subject).map(|ty| self.is_trivially(lifecycle.lifecycle(), ty))
+                closed(*subject).map(|ty| self.is_trivially(*lifecycle, ty))
             }
             PayloadNode::Conforms {
                 subject,
@@ -7970,7 +7973,7 @@ pub(super) fn assoc_param_kind(param: &mojito_ast::ast::TypeParam) -> AssocParam
     if param.value_type.is_some()
         || param
             .lone_bound()
-            .is_some_and(|only| ScalarKind::named(only).is_some_and(|kind| kind.ty().is_some()))
+            .is_some_and(|only| ScalarKind::named(only).is_some_and(|kind| !kind.is_literal()))
     {
         AssocParamKind::Value
     } else {
@@ -8329,17 +8332,17 @@ fn literal_binary_attribute_op(shape: &str) -> Option<InfixOp> {
 
 /// The field a whitespace-free `#kgen.param.expr<target_get_field, {},
 /// "name" : !kgen.string> : T` reads, when `T` is the field's own type
-/// ([`mojito_types::ct::KgenTarget::field`]).
+/// ([`KgenTarget::field`]).
 fn target_field_read(shape: &str) -> Option<&str> {
     let (field, ty) = shape
         .strip_prefix("#kgen.param.expr<target_get_field,{},\"")?
         .split_once("\":!kgen.string>:")?;
-    let expected = if mojito_types::ct::KgenTarget::is_index_field(field) {
+    let expected = if KgenTarget::is_index_field(field) {
         "index"
     } else {
         "!kgen.string"
     };
-    (ty == expected && mojito_types::ct::KgenTarget::reads_field(field)).then_some(field)
+    (ty == expected && KgenTarget::reads_field(field)).then_some(field)
 }
 
 /// Whether `expression` is an application (`f(1)`), a field chain of one

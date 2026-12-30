@@ -60,8 +60,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
-use mojito_types::param_expr::ParamId;
-
 use crate::call_bindings::{addressed_operand, by_address_parameter, by_address_receiver};
 use crate::export::{binary_operator, body_removals};
 use crate::import::{STD_PACKAGE, param_id as record_param};
@@ -69,6 +67,7 @@ use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterf
 use crate::kgen::decl::without_arguments;
 use crate::kgen::module::{Callee, declare_package_function};
 use crate::kgen::ops::{GeneratorOp, Signature, function_type};
+use crate::kgen::param::binder::ParamId;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::{CallAttr, CallMethodOp, name_of, optional_name};
 use crate::mojito::constant::SourceSitesAttr;
@@ -884,9 +883,9 @@ fn rewrite_of(
     let argument_removed = removed_argument_operands(signature, target.slots, 1).contains(&0);
     let receiver_fits = receiver_removed
         || referent(ctx, a_ty).is_some()
-        || by_address_receiver(ctx, signature, a_ty, info)?.is_none();
+        || !by_address_receiver(ctx, signature, a_ty, info)?;
     let argument_fits = argument_removed
-        || by_address_parameter(ctx, signature, 0, b_ty, info)?.is_none()
+        || !by_address_parameter(ctx, signature, 0, b_ty, info)?
         || signature
             .parameters
             .first()

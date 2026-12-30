@@ -17,12 +17,12 @@ use mojito_symbol::symbol::{self, contract_symbol};
 use mojito_symbol::type_key::{
     AddressKind, KeyArg, KeyForm, KeyNode, KeySpace, KeyValue, TypeConstructor, instance_name,
 };
-use mojito_types::types::CONTRACT_BINDER_OWNER;
 
 use crate::call_contract::value_types;
 use crate::display::{PrinterContext, known_space, source};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::binder::CONTRACT_BINDER_OWNER;
 use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
     LiteralKind, holds_value, is_struct, known, literal_slot, storage, vector,

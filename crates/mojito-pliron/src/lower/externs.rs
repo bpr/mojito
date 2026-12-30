@@ -1,5 +1,5 @@
 //! `external_call` lowering: the op's allowlisted libc callee
-//! (`mojito_types::ffi::CALLEES`) becomes a real C call against an
+//! (`mojito_dialect::ffi::CALLEES`) becomes a real C call against an
 //! on-demand `llvm.func` declaration. Integer operands and results resize
 //! between the checked scalar width and the C width; pointer operands are
 //! the checked `Pointer` value or the single pointer field of a
@@ -7,7 +7,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::ffi::{CType, FfiCallee};
+use mojito_dialect::ffi::{CType, FfiCallee};
 
 /// The LLVM function type of the libc callee `row`, by its C prototype.
 pub fn c_function_type(ctx: &Context, row: &FfiCallee) -> TypedHandle<FuncType> {

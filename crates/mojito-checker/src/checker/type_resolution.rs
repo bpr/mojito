@@ -10,6 +10,7 @@ use mojito_ast::ast::FunctionTypeExpr;
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_checked::checked::BracketBound as BoundAttribute;
+use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
@@ -41,7 +42,6 @@ use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::pop::types::ArraySizeSlot;
 use mojito_dialect::types::{PayloadAddressSpace, isa};
-use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// Current Mojo treats a bare `def(...)` in a general type position (struct
 /// field, collection element) as a trait, not a storable callable-value type;
@@ -105,7 +105,7 @@ pub(super) enum BracketUse {
 #[derive(Clone)]
 pub(super) struct BoundMutability {
     pub(super) slot: usize,
-    pub(super) id: mojito_types::param_expr::ParamId,
+    pub(super) id: mojito_dialect::kgen::param::binder::ParamId,
     pub(super) position: usize,
     pub(super) value: PayloadTyArg,
 }
@@ -1749,12 +1749,12 @@ impl Checker<'_> {
     /// references a `Pointer` and a `VariadicPack` hold. Every other spelling
     /// is outside the subset.
     fn mlir_applied_type(&self, args: &[mojito_ast::ast::ParamArg]) -> Result<AstType, TypeError> {
-        let (text, operands) = mojito_types::types::mlir_type_spelling(args);
+        let (text, operands) = crate::checker::mlir_spelling::mlir_type_spelling(args);
         match (text.as_str(), operands.as_slice()) {
             ("!kgen.param_list<{}>", [element]) => self.mlir_param_list_type(element),
             ("!kgen.simd<{},{}>", [length, dtype]) => {
                 let width = self.mlir_index_operand(length)?;
-                let dtype = mojito_types::types::mlir_value_operand(dtype)
+                let dtype = crate::checker::mlir_spelling::mlir_value_operand(dtype)
                     .ok_or_else(|| mlir_operand_mismatch("!kgen.dtype", LangItem::DType.name()))?;
                 let vector = self.simd_of(self.dtype_from_arg(&dtype)?, &positive_width(width)?)?;
                 Ok(vector.simd_storage(self.ctx).unwrap_or(vector))
@@ -1936,12 +1936,13 @@ impl Checker<'_> {
         use mojito_ast::ast::ParamArg;
         let holder = format!("{}._value", LangItem::AddressSpace.name());
         let not_index = || mlir_operand_mismatch("index", &holder);
-        let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
+        let operand =
+            crate::checker::mlir_spelling::mlir_value_operand(arg).ok_or_else(not_index)?;
         if let ParamArg::Value(Expr {
             kind: ExprKind::Member { object, field },
             ..
         }) = &operand
-            && field == mojito_types::types::ADDRESS_SPACE_VALUE_FIELD
+            && field == mojito_dialect::library_names::ADDRESS_SPACE_VALUE_FIELD
         {
             return self.address_space_arg(&ParamArg::Value((**object).clone()));
         }
@@ -2027,7 +2028,8 @@ impl Checker<'_> {
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<SimdWidthSlot, TypeError> {
         let not_index = || mlir_operand_mismatch("index", LangItem::SimdLength.name());
-        let operand = mojito_types::types::mlir_value_operand(arg).ok_or_else(not_index)?;
+        let operand =
+            crate::checker::mlir_spelling::mlir_value_operand(arg).ok_or_else(not_index)?;
         let length = self.slot_value(&operand)?;
         if !(self.value_type(length)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
             return Err(not_index());
@@ -2045,7 +2047,9 @@ impl Checker<'_> {
         arg: &mojito_ast::ast::ParamArg,
     ) -> Result<OriginMutSlot, TypeError> {
         let not_bool = || mlir_operand_mismatch("i1", ScalarKind::Bool.name());
-        let mutability = if let Some(operand) = mojito_types::types::mlir_value_operand(arg) {
+        let mutability = if let Some(operand) =
+            crate::checker::mlir_spelling::mlir_value_operand(arg)
+        {
             self.slot_value(&operand)?
         } else {
             let storage = self.slot_value(arg)?;
@@ -2172,7 +2176,7 @@ impl Checker<'_> {
         // Compiler-private tagged-union storage (the self-hosted
         // `Variant`'s field): the intrinsic union type, reachable only
         // from bundled standard-library sources.
-        if name == mojito_types::types::VARIANT_STORAGE_TYPE_NAME {
+        if name == mojito_dialect::library_names::VARIANT_STORAGE_TYPE_NAME {
             if !self.bundled_stdlib_declaration {
                 return Err(TypeError::Unsupported(format!(
                     "'{name}' is compiler-private storage; use Variant from std.utils"
@@ -2182,7 +2186,7 @@ impl Checker<'_> {
         }
         // The case-indexed storage of an `enum`: the intrinsic union over
         // the case payload types, which may repeat and may be none at all.
-        if name == mojito_types::types::ENUM_STORAGE_TYPE_NAME {
+        if name == mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME {
             if !self.enum_storage_allowed() {
                 return Err(TypeError::Unsupported(format!(
                     "'{name}' is the storage of an 'enum'; declare one instead"
@@ -3592,7 +3596,7 @@ impl Checker<'_> {
         // `List[T: AnyType]`: only a `!kgen.type` binder falls short. An
         // inference hole (`List[_]`) is unknown until its binding solves it.
         if self.conformance(element[0], "AnyType")
-            == mojito_types::conformance::Conformance::Refuted
+            == mojito_dialect::conformance::Conformance::Refuted
         {
             return Err(TypeError::TraitNotSatisfied {
                 param: "T".to_string(),
@@ -4734,7 +4738,7 @@ impl Checker<'_> {
             .map(|arg| self.type_param_argument(arg, "enum case payload"))
             .collect::<Result<Vec<_>, _>>()?;
         let attributes = DeclaredAttributes::of_builtin(
-            mojito_types::types::ENUM_STORAGE_TYPE_NAME,
+            mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME,
             PACK_PARAMS,
             args,
             self.types_attributes(args, &alternatives),
@@ -5094,7 +5098,7 @@ pub(super) fn is_value_parameter(param: &mojito_ast::ast::TypeParam) -> bool {
     param.value_type.is_some()
         || param
             .lone_bound()
-            .is_some_and(|only| ScalarKind::named(only).is_some_and(|kind| kind.ty().is_some()))
+            .is_some_and(|only| ScalarKind::named(only).is_some_and(|kind| !kind.is_literal()))
 }
 
 /// The literal address space `N` an MLIR type spelling's text ends with

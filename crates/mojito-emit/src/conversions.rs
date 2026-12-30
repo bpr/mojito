@@ -45,6 +45,7 @@ use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::constant::ParamConstantOp;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
 use mojito_dialect::lit::type_decl_info::is_string_literal;
@@ -61,7 +62,6 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::single_nominal_string_ctor;
-use mojito_types::ct::MLIR_VALUE_FIELD;
 
 use crate::call_shape::ShapedCallee;
 use crate::calls::{CallTarget, CollectorOperand};

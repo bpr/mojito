@@ -184,7 +184,8 @@ pub(in crate::checker) fn reads_raw_origin(argument: &mojito_ast::ast::ParamArg)
 /// `!lit.origin`'s (`LITMutOrigin`, `LITImmOrigin`) when `lit`.
 pub(in crate::checker) fn origin_value_type(fixed: Option<bool>, lit: bool) -> String {
     match (fixed, lit) {
-        (Some(fixed), true) => mojito_types::types::LitOriginMut::Known(fixed).to_string(),
+        (Some(true), true) => "LITMutOrigin".to_string(),
+        (Some(false), true) => "LITImmOrigin".to_string(),
         (None, true) => "LITOrigin".to_string(),
         (Some(true), false) => LangItem::MutOrigin.name().to_string(),
         (Some(false), false) => LangItem::ImmOrigin.name().to_string(),

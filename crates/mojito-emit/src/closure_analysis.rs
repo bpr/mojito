@@ -12,7 +12,7 @@ use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, binder_origin};
+use mojito_dialect::lit::origin::{OriginKey, OriginParamId, TypedOrigin, binder_origin};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast};
@@ -28,9 +28,9 @@ use mojito_checked::checked::{
     CheckedClosureStorage, CheckedDef, CheckedNodeId, CheckedProgram, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_types::origin::{OriginParamId, OwnerId};
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
 

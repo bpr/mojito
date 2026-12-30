@@ -13,7 +13,11 @@ use closing::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
 use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
+use mojito_dialect::kgen::param::error::ParamError;
+use mojito_dialect::kgen::param::list::LIST_LENGTH_FUNCTION;
+use mojito_dialect::kgen::param::target::{CURRENT_TARGET_FUNCTION, LayoutQuery};
+use mojito_symbol::symbol_ref::SymbolRef;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,9 +55,6 @@ use mojito_dialect::pliron::utils::table::HMap;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::param_expr::{
-    CURRENT_TARGET_FUNCTION, LIST_LENGTH_FUNCTION, LayoutQuery, ParamError, ParamId, ParamRef,
-};
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use rebind::rebind_mismatch;
 pub(in crate::native) use seam::{
@@ -238,9 +239,9 @@ impl From<mojito_dialect::construction::TypeConstructionError> for MonoError {
 /// that spawns no thread it runs on the caller's, and a panic in it resumes
 /// in the caller.
 pub fn on_elaborator_stack<R: Send>(mut elaborate: impl FnMut() -> R + Send) -> R {
-    let defines = mojito_types::param_expr::fold::compile_time_defines();
+    let defines = mojito_dialect::kgen::param::target::compile_time_defines();
     let mut run =
-        || mojito_types::param_expr::fold::with_compile_time_defines(&defines, &mut elaborate);
+        || mojito_dialect::kgen::param::target::with_compile_time_defines(&defines, &mut elaborate);
     let spawned = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("elaborator".to_string())

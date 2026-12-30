@@ -14,7 +14,7 @@ use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{read_binder, truth};
-use mojito_dialect::kgen::param::domain::{bool_domain, dtype_value, holds_value};
+use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, dtype_value, holds_value};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
@@ -28,7 +28,6 @@ use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{erase_captures, same_space};
 use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
-use mojito_types::param_expr::domain::BoolDomain;
 use replace::spread_bounded_by;
 pub(super) use replace::{
     Solutions, SolvedTypes, SolvedValues, StructArguments, bind_packs, holds_instances, replaced,
@@ -2416,17 +2415,20 @@ pub(super) fn violated_constraint_reason(constraint: &impl std::fmt::Display) ->
 /// upstream spells it: an implicit binder without its `$`, and an origin
 /// binder's implicit `mut` binder (`$mut_o` of `o: Origin`) by the field
 /// it fills, `mut`.
-fn spelled_origin_type(binder: &mojito_types::param_expr::ParamRef, lit: bool) -> String {
+fn spelled_origin_type(
+    binder: &mojito_dialect::kgen::param::binder::ParamRef,
+    lit: bool,
+) -> String {
     let name = match binder.name.strip_prefix('$') {
         Some(implicit) if implicit.starts_with("mut_") => std::sync::Arc::from("mut"),
         Some(implicit) => std::sync::Arc::from(implicit),
         None => binder.name.clone(),
     };
-    mojito_types::types::OriginMutability::Binder(mojito_types::param_expr::ParamRef {
-        id: binder.id.clone(),
-        name,
-    })
-    .binder_type(lit)
+    if lit {
+        format!("LITOrigin[{name}]")
+    } else {
+        format!("{}[mut={name}]", LangItem::Origin.name())
+    }
 }
 
 /// Whether `ty` is a function value's type whose calls may leave an

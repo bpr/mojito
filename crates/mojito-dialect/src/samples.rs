@@ -13,12 +13,12 @@ use pliron::context::Context;
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::r#type::TypeHandle;
 
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::param_expr::{ParamError, ParamId, ParamOp, ParamRef};
-
 use crate::declaration::{DeclaredStruct, StructDeclaration, StructTypes};
 use crate::display::{ParameterType, source};
 use crate::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
+use crate::kgen::param::binder::{ParamId, ParamRef};
+use crate::kgen::param::error::ParamError;
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
@@ -29,6 +29,7 @@ use crate::kgen::types::{
     FuncType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot, SimdType,
     SimdWidthSlot, StructType as LiteralType,
 };
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
@@ -283,7 +284,7 @@ pub fn structure(
 
 /// The origin binder numbered `id`.
 pub fn origin(ctx: &Context, id: u32) -> OriginKey {
-    binder_origin(ctx, mojito_types::origin::OriginParamId(id))
+    binder_origin(ctx, crate::lit::origin::OriginParamId(id))
 }
 
 /// A reference to `referent` over `origin`, as mutable as `slot`, in the

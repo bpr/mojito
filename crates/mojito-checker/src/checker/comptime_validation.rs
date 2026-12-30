@@ -10,13 +10,14 @@ use super::*;
 use mojito_ast::ast::{CaptureList, ParamArg};
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
+use mojito_dialect::conformance::Conformance;
 use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
-    is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
+    BoolDomain, is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
 };
 use mojito_dialect::kgen::param::generator::generator_converts;
 use mojito_dialect::kgen::param::memory::{load_from_mem, referent, store_to_mem};
@@ -24,7 +25,7 @@ use mojito_dialect::kgen::param::order::{compare, same_value};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
-use mojito_dialect::kgen::param::target::current_target;
+use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
 use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, decl_ref, typed_constant};
 use mojito_dialect::kgen::param::{
@@ -43,8 +44,6 @@ use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType}
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
-use mojito_types::conformance::Conformance;
-use mojito_types::param_expr::domain::BoolDomain;
 use pliron::builtin::types::IntegerType;
 
 /// A local `comptime` binding of a display the elaborator evaluates per
@@ -549,7 +548,7 @@ pub(in crate::checker) struct NestedScope {
     binders: ParamList,
     /// The origin `mut=` binders among [`Self::binders`], which a nested
     /// body's function value is not keyed on.
-    mutability: HashSet<mojito_types::param_expr::ParamId>,
+    mutability: HashSet<mojito_dialect::kgen::param::binder::ParamId>,
     /// How many times the body spells each nested `def`'s name.
     spellings: HashMap<String, usize>,
     /// The signatures of the nested `def`s bound so far in any block of
@@ -1044,8 +1043,8 @@ pub(super) fn mlir_attribute(
         (c == ':' && depth == 0).then_some(at)
     });
     let Some(colon) = colon else {
-        if text.starts_with(mojito_types::mlir::FASTMATH_ATTRIBUTE_PREFIX)
-            && !mojito_types::mlir::is_fastmath_attribute(text)
+        if text.starts_with(mojito_dialect::mlir::FASTMATH_ATTRIBUTE_PREFIX)
+            && !mojito_dialect::mlir::is_fastmath_attribute(text)
         {
             return Err(TypeError::BadCall {
                 func: "__mlir_attr".to_string(),
@@ -1075,7 +1074,7 @@ pub(super) fn mlir_attribute(
              '#kgen.dtype.constant<...>' of type '!kgen.dtype', and a \
              '#kgen.target<...>' or '#kgen.param.expr<current_target>' of type \
              '!kgen.target' are read",
-            mojito_types::types::KGEN_DEFERRED_TYPE_SPELLING
+            mojito_dialect::display::KGEN_DEFERRED_TYPE_SPELLING
         ))
     })
 }
@@ -1104,7 +1103,7 @@ pub(super) fn kgen_deferred_runtime_read() -> TypeError {
     TypeError::Unsupported(format!(
         "a '{}' value read at run time is not supported; only a compile-time position or a \
          function returning one reads it",
-        mojito_types::types::KGEN_DEFERRED_TYPE_SPELLING
+        mojito_dialect::display::KGEN_DEFERRED_TYPE_SPELLING
     ))
 }
 
@@ -1114,7 +1113,7 @@ pub(super) fn kgen_deferred_runtime_call(callee: &str) -> TypeError {
     TypeError::Unsupported(format!(
         "failed to convert call result type: '{callee}' returns '{}', which only a \
          compile-time position may call",
-        mojito_types::types::KGEN_DEFERRED_TYPE_SPELLING
+        mojito_dialect::display::KGEN_DEFERRED_TYPE_SPELLING
     ))
 }
 
@@ -1515,7 +1514,7 @@ impl Checker<'_> {
                 || given.isa::<StringType>(ctx)
                 || given.is_nominal_string(ctx)
                 || given.non_pointer_struct(ctx).is_some_and(|applied| {
-                    mojito_types::types::is_stdlib_string_span_struct(&applied.symbol)
+                    mojito_symbol::symbol::is_stdlib_string_span_struct(&applied.symbol)
                 });
             if !stringish {
                 return Err(TypeError::Unsupported(format!(
@@ -1572,7 +1571,7 @@ impl Checker<'_> {
             _ if cond.bracket_application().is_some() => {
                 self.predicate_alias_application(cond).is_some()
                     || predicate_spelling(cond).is_some_and(|name| {
-                        mojito_types::types::trivial_predicate_name(name).is_some()
+                        mojito_dialect::conformance::trivial_predicate_name(name).is_some()
                     })
             }
             ExprKind::Invoke { .. } => {
@@ -1815,7 +1814,7 @@ impl Checker<'_> {
             // An application of an undeclared name (`TriviallyCopyable[Int]`)
             // is neither a predicate nor a type.
             _ if let Some((name, _)) = self.parameter_application(cond)
-                && mojito_types::types::trivial_predicate_name(name).is_none()
+                && mojito_dialect::conformance::trivial_predicate_name(name).is_none()
                 && self.comptime_name_resolves(name).is_err() =>
             {
                 return Err(TypeError::UnknownType(name.to_string()));
@@ -4153,7 +4152,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         names: &[String],
-    ) -> Option<HashSet<mojito_types::param_expr::ParamId>> {
+    ) -> Option<HashSet<mojito_dialect::kgen::param::binder::ParamId>> {
         struct Types(bool);
         impl mojito_ast::visit::Visitor for Types {
             fn visit_annotation(&mut self, _annotation: &Expr) {
@@ -5474,7 +5473,7 @@ impl Checker<'_> {
                     .comptime_aliases
                     .get(name)
                     .is_some_and(|alias| !matches!(alias.body, super::AliasBody::Type(_)))
-                    || mojito_types::types::trivial_predicate_name(name).is_some()) =>
+                    || mojito_dialect::conformance::trivial_predicate_name(name).is_some()) =>
             {
                 Ok(None)
             }
@@ -7042,7 +7041,7 @@ pub(super) fn comptime_for_owner(iter: &Expr) -> String {
     let span = iter.source_span();
     format!(
         "{}{}:{}..{}",
-        mojito_types::param_expr::COMPTIME_FOR_OWNER,
+        mojito_dialect::kgen::param::binder::COMPTIME_FOR_OWNER,
         super::overload_support::library_relative(span.source.as_deref().unwrap_or_default()),
         span.span.0,
         span.span.1
@@ -7718,7 +7717,7 @@ fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadV
         let target = body
             .strip_prefix("#kgen.target<")?
             .strip_suffix('>')
-            .and_then(mojito_types::ct::KgenTarget::parse)?;
+            .and_then(KgenTarget::parse)?;
         return Some((
             PayloadValue::KgenTarget(PayloadTarget::import(&target)),
             AstType(TargetType::get(ctx).into()),
@@ -7735,7 +7734,7 @@ fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadV
         .strip_prefix("#kgen.simd<")?
         .strip_suffix('>')?
         .split(',')
-        .map(|lane| mojito_types::ct::CtLane::parse_attribute(lane, dtype))
+        .map(|lane| mojito_dialect::kgen::param::lane::CtLane::parse_attribute(lane, dtype))
         .collect::<Option<Vec<_>>>()?;
     (i64::try_from(lanes.len()).ok() == Some(width)).then(|| (vector(dtype, &lanes), storage))
 }

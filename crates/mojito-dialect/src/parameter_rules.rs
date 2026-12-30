@@ -16,13 +16,13 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use crate::declaration::SlotParameter;
+use crate::kgen::param::binder::ParamId;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
     is_initializer_member, lifted_owner, owns_binder, split_method_symbol,
 };
-use mojito_types::param_expr::ParamId;
 
 use crate::call_bindings::signature_passes_receiver;
 use crate::call_contract::{CalleeSignature, value_types};

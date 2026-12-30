@@ -13,9 +13,9 @@ use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::materialize::{Image, Relocation, Target, materialize};
+use mojito_dialect::mlir::PopOp;
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Reg;
-use mojito_types::mlir::PopOp;
 use std::cell::Cell;
 
 impl Loader<'_> {

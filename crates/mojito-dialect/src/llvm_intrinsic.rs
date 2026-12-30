@@ -1001,7 +1001,7 @@ pub fn int_lane(intrinsic: LlvmIntrinsic, dtype: Dtype, lanes: &[i128]) -> Optio
         }
         _ => return None,
     };
-    Some(crate::ct::wrap_lane(dtype, lane))
+    Some(crate::kgen::param::lane::wrap_lane(dtype, lane))
 }
 
 /// One float lane of the elementwise `intrinsic` over lanes of `dtype`,
@@ -1077,7 +1077,7 @@ pub fn scalef_lane(src1: f64, src2: f64) -> f64 {
 /// own position, wrapped to the lane.
 pub fn step_lanes(dtype: Dtype, width: usize) -> Vec<i128> {
     (0..width)
-        .map(|lane| crate::ct::wrap_lane(dtype, lane as i128))
+        .map(|lane| crate::kgen::param::lane::wrap_lane(dtype, lane as i128))
         .collect()
 }
 
@@ -1101,7 +1101,7 @@ pub fn reduce_ints(reduction: VectorReduction, dtype: Dtype, lanes: &[i128]) -> 
         .iter()
         .map(|lane| read_lane(*lane, width, signed))
         .reduce(pick)?;
-    Some(crate::ct::wrap_lane(dtype, lane))
+    Some(crate::kgen::param::lane::wrap_lane(dtype, lane))
 }
 
 /// The float reduction of `lanes`: `fmax` and `fmin` are LLVM's `maxnum`

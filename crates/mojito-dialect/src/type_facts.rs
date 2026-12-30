@@ -21,17 +21,15 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::{is_nominal_instance, struct_template};
+use mojito_symbol::symbol::{is_nominal_instance, struct_template};
 
 use crate::call_contract::{reference_contracts, value_types};
 use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
-    LiteralKind, declared_struct, held_vector, is_bool_or_i1, is_numeric_literal, is_struct, known,
-    known_dtype, known_width, literal_slot, spelled_type, storage, vector,
+    BoolDomain, LiteralKind, declared_struct, held_vector, is_bool_or_i1, is_numeric_literal,
+    is_struct, known, known_dtype, known_width, literal_slot, spelled_type, storage, vector,
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{
@@ -53,6 +51,7 @@ use crate::lit::origin::{
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
+use crate::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
 use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};

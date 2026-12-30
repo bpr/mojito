@@ -54,7 +54,7 @@ fn clauses(ctx: &Context) -> Vec<ConstraintKey> {
                 },
                 Clause::PackPredicate {
                     operand: operand.clone(),
-                    predicate: PayloadPackPredicate::Trivial(PayloadLifecycle::Movable),
+                    predicate: PayloadPackPredicate::Trivial(TrivialLifecycle::Movable),
                     all: true,
                 },
                 Clause::PackContains {
@@ -62,7 +62,7 @@ fn clauses(ctx: &Context) -> Vec<ConstraintKey> {
                     element: int_type.clone(),
                 },
                 Clause::Trivial {
-                    lifecycle: PayloadLifecycle::Copyable,
+                    lifecycle: TrivialLifecycle::Copyable,
                     operand: operand.clone(),
                 },
                 Clause::Eq(operand.clone(), three.clone()),

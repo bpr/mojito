@@ -14,7 +14,7 @@ use pliron::r#type::TypeHandle;
 use crate::declaration::TraitDeclaration;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::struct_template;
+use mojito_symbol::symbol::struct_template;
 
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::domain::{is_struct, known, spelled_type, vector};

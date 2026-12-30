@@ -1,9 +1,8 @@
 //! Each step of a list under construction gives the list it is meant to.
 
-use mojito_types::types::CONTRACT_BINDER_OWNER;
-
 use super::*;
 use crate::kgen::param::PayloadBinder;
+use crate::kgen::param::binder::CONTRACT_BINDER_OWNER;
 use crate::kgen::param::generator::closed;
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintPayload, PayloadOperand,

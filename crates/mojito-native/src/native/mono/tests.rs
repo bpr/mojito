@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito::CompiledProgram;
+use mojito_dialect::conformance::TrivialLifecycle;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::export::{binary_operator, body_removals, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
@@ -14,7 +15,7 @@ use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, decl_ref};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadLifecycle, PayloadPackPredicate};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     BodyConstraint, ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
@@ -27,7 +28,7 @@ use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::{application, pointer_over, simd, static_pointer};
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_origin, static_at, untracked,
+    OriginKey, OriginParamId, OriginPayload, TypedOrigin, binder_origin, static_at, untracked,
 };
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
@@ -50,8 +51,6 @@ use mojito_dialect::type_facts::{erases_an_argument, pointer_or_lit_ref};
 use mojito_dialect::types::{
     PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast, isa,
 };
-use mojito_types::origin::OriginParamId;
-use mojito_types::types::TrivialLifecycle;
 use std::path::Path;
 
 /// A module of function ops and what it declares: a program's generators,
@@ -314,7 +313,7 @@ impl Program {
     /// Whether `ty` is a struct whose template is `template`.
     fn is_struct(&self, ty: TypeHandle, template: &str) -> bool {
         dyn_cast::<StructType>(&self.ctx, ty).is_some_and(|applied| {
-            mojito_types::types::struct_template(&applied.symbol) == template
+            mojito_symbol::symbol::struct_template(&applied.symbol) == template
         })
     }
 
@@ -489,7 +488,7 @@ fn is_method(callee: &str, method: &str) -> bool {
 
 fn test_binder(name: &str) -> ParamRef {
     ParamRef {
-        id: mojito_types::param_expr::ParamId::new(&format!("$test:{name}"), 0),
+        id: mojito_dialect::kgen::param::binder::ParamId::new(&format!("$test:{name}"), 0),
         name: name.into(),
     }
 }
@@ -625,8 +624,8 @@ fn dependent_lambda_calls_specialize_once_per_index_and_element_type() {
 
 #[test]
 fn same_spelled_binders_of_two_declarations_bind_apart() {
-    let binder = |owner: &str| mojito_types::param_expr::ParamRef {
-        id: mojito_types::param_expr::ParamId::new(owner, 0),
+    let binder = |owner: &str| mojito_dialect::kgen::param::binder::ParamRef {
+        id: mojito_dialect::kgen::param::binder::ParamId::new(owner, 0),
         name: "T".into(),
     };
     let ctx = &registered();
@@ -829,8 +828,8 @@ fn substitution_resolves_nested_type_and_value_arguments() {
     let generators = program.generator_module();
     let mut bindings = program.specializer(&generators, None).base_bindings();
     let ctx = &program.ctx;
-    let size = mojito_types::param_expr::ParamRef {
-        id: mojito_types::param_expr::ParamId::new("Holder", 1),
+    let size = mojito_dialect::kgen::param::binder::ParamRef {
+        id: mojito_dialect::kgen::param::binder::ParamId::new("Holder", 1),
         name: "n".into(),
     };
     bindings.types.insert(test_binder("T"), uint(ctx));
@@ -853,8 +852,8 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
     let generators = program.generator_module();
     let mut bindings = program.specializer(&generators, None).base_bindings();
     let ctx = &program.ctx;
-    let binder = |owner: &str| mojito_types::param_expr::ParamRef {
-        id: mojito_types::param_expr::ParamId::new(owner, 0),
+    let binder = |owner: &str| mojito_dialect::kgen::param::binder::ParamRef {
+        id: mojito_dialect::kgen::param::binder::ParamId::new(owner, 0),
         name: "n".into(),
     };
     for (owner, value) in [("Grid", 4), ("Grid.resize", 9)] {
@@ -1348,7 +1347,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
         }
     };
     let held_pack = || PayloadOperand::Param(PayloadBinder::from_ref(&pack));
-    let copyable = || PayloadLifecycle::from_lifecycle(TrivialLifecycle::Copyable);
+    let copyable = || TrivialLifecycle::Copyable;
     let trivially = |all| ConstraintPayload::PackPredicate {
         operand: held_pack(),
         predicate: PayloadPackPredicate::Trivial(copyable()),
@@ -2253,7 +2252,7 @@ fn an_erased_pointer_field_points_to_none() {
         .struct_names()
         .into_iter()
         .find(|name| {
-            mojito_types::types::struct_template(name) == "PtrBox" && name.contains("REMOVED")
+            mojito_symbol::symbol::struct_template(name) == "PtrBox" && name.contains("REMOVED")
         })
         .expect("the erased instance is declared");
     let ctx = &specialized.ctx;
@@ -2718,7 +2717,7 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
         let params = specialized.param_tys(instance);
         let written = peeled(&specialized.ctx, params[1]);
         let written = dyn_cast::<StructType>(&specialized.ctx, written)
-            .map(|written| mojito_types::types::struct_template(&written.symbol).to_string())
+            .map(|written| mojito_symbol::symbol::struct_template(&written.symbol).to_string())
             .expect("the writer is a struct");
         assert_eq!(
             written.rsplit('$').next(),
@@ -2786,7 +2785,10 @@ fn an_undisplayed_simd_type_declares_its_instance() {
         .expect("a closed SIMD names one");
     assert_eq!(
         specialized.fields(&name),
-        [(mojito_types::ct::MLIR_VALUE_FIELD.to_string(), storage)]
+        [(
+            mojito_dialect::library_names::MLIR_VALUE_FIELD.to_string(),
+            storage
+        )]
     );
 }
 

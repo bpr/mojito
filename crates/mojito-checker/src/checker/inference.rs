@@ -2342,7 +2342,7 @@ impl Checker<'_> {
             index.and_then(|index| alternatives.get(index).map(|payload| (index, *payload)))
         else {
             return Err(TypeError::BadCall {
-                func: mojito_types::types::ENUM_STORAGE_TYPE_NAME.to_string(),
+                func: mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME.to_string(),
                 reason: "expected one payload and a literal 'index' naming a case".to_string(),
             });
         };

@@ -38,6 +38,7 @@ use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::{GeneratorType, StructType as LiteralStructType};
+use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
 use mojito_dialect::place::{
@@ -46,7 +47,6 @@ use mojito_dialect::place::{
 use mojito_dialect::slots::MATERIALIZED_SLOT;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use mojito_hir::hir::HirExpr;
-use mojito_types::ct::MLIR_VALUE_FIELD;
 
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};

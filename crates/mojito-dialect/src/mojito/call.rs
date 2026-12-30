@@ -32,7 +32,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use super::OptionalName;
 use crate::hlcf::ops::new_op;

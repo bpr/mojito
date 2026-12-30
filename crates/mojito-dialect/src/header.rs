@@ -16,10 +16,9 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
 
-use mojito_types::param_expr::ParamId;
-
 use crate::export::{body_removals, ordered_regions};
 use crate::kgen::ops::GeneratorOp;
+use crate::kgen::param::binder::ParamId;
 use crate::lit::ops::{ELSE_REGION, TryOp};
 
 /// A generator's removals and parameter count, without its region.

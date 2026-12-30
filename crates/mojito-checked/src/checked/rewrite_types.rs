@@ -30,11 +30,11 @@ use crate::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
-use mojito_types::param_expr::ParamError;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 
@@ -1455,7 +1455,7 @@ mod tests {
                 CheckedInitializer {
                     ty: AstType::int(ctx),
                     trait_name: "Defaultable".to_string(),
-                    requirement: mojito_types::symbol_ref::SymbolRef::new(
+                    requirement: mojito_symbol::symbol_ref::SymbolRef::new(
                         "__trait_dispatch.__init__$ov$",
                     ),
                 },

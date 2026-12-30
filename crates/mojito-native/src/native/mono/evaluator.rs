@@ -18,9 +18,11 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
 use mojito_dialect::kgen::param::list::{length, type_list};
 use mojito_dialect::kgen::param::operator::{self, closed_value};
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
 use mojito_dialect::kgen::param::type_value::reflection_value;
@@ -38,7 +40,6 @@ use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::reflected_names::reflected_type_name;
-use mojito_types::param_expr::{ParamError, ParamOp};
 
 /// The answer of a proposition (a `conforms_to`, an `IsTrivially*`, a pack's
 /// test) at an instance, `None` where the instance leaves it open.

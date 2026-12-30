@@ -31,7 +31,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::mlir::storage_bits;
 
 use super::scalar::index_scalar;
 use super::types::{ArraySizeSlot, ArrayType};
@@ -44,6 +43,7 @@ use crate::kgen::param::domain::{known, storage};
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::mlir::storage_bits;
 use crate::mojito::IndexType;
 use crate::types::{PayloadDtype, dyn_cast, isa};
 

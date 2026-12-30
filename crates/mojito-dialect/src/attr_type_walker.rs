@@ -23,8 +23,6 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::ParamError;
-
 use crate::hlcf::ops::ATTR_KEY_CONDS;
 use crate::index::CmpPredicateAttr;
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
@@ -32,6 +30,7 @@ use crate::kgen::comptime::{ATTR_KEY_COND, ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MES
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
+use crate::kgen::param::error::ParamError;
 use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::OptionalType;

@@ -50,6 +50,7 @@ use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::module::Callee;
+use crate::kgen::param::binder::ParamId;
 use crate::kgen::types::{GeneratorType, PointerType};
 use crate::lifecycle_rules::destroyed_by;
 use crate::lit::ops::TryOp;
@@ -83,7 +84,6 @@ use crate::transforms::forward_view::{Body, View};
 use crate::transforms::lifecycle_calls::destroy_witness;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{PayloadTyArg, dyn_cast};
-use mojito_types::param_expr::ParamId;
 
 /// A function op's body read without the arguments the function removed
 /// and those each of its calls passes for its callee's.

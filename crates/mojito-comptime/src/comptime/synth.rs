@@ -7,10 +7,10 @@
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::types::{StringType, TypeType};
 use mojito_dialect::source_expr::type_call_head;
 use mojito_dialect::types::isa;
-use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// Materialize the `Copyable` trait's default `copy` method (current Mojo:
 /// `@inline(.always) def copy(self) -> Self: return Self(copy=self)`;
@@ -410,7 +410,7 @@ fn conformance_reaches(
             .or_else(|| installed?.trait_parents(name))
             .map(std::borrow::Cow::Borrowed)
     };
-    conformance == required || mojito_types::conformance::refines(&parents, conformance, required)
+    conformance == required || mojito_dialect::conformance::refines(&parents, conformance, required)
 }
 
 /// Fold a module-scope vector alias (`comptime U256 = SIMD[DType.uint64, 4]`)

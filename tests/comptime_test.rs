@@ -4,8 +4,7 @@
 //! the declaration's parameters symbolic before elaboration selects one, and
 //! `comptime for` unrolls with the loop variable substituted as a literal.
 
-use mojito::types::{Ty, TyKind};
-use mojito::{Compiler, CtValue, elaborate};
+use mojito::{Compiler, elaborate};
 
 /// Parse `source` with the bundled library linked, since `print`, `Bool`,
 /// and `StringLiteral` are its declarations, as upstream's prelude's are.
@@ -30,14 +29,6 @@ fn run_compiled(src: &str) -> Result<String, String> {
         .execute(&program)
         .map(|execution| execution.output)
         .map_err(|error| error.to_string())
-}
-
-#[test]
-fn ct_value_can_carry_a_type() {
-    let ty = TyKind::ComptimeList(Ty::int());
-    let value = CtValue::Type(ty.into());
-
-    assert_eq!(value.to_string(), "<comptime-list[Int]>");
 }
 
 #[test]
@@ -1931,7 +1922,7 @@ fn a_bare_string_literal_argument_is_automatically_parameterized() {
 
 #[test]
 fn a_package_struct_is_parameterized_from_its_checked_parameters() {
-    // A package struct's parameters are its checked `ParamDecl`s, as
+    // A package struct's parameters are its checked declaration's, as
     // upstream's `addImplicitTypeParams` reads the resolved struct type:
     // `IndexList[3, ...]` leaves the keyword-only `element_type` to a
     // binder its application spells by keyword, and a bare `IndexList`

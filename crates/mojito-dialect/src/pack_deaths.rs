@@ -119,7 +119,7 @@ fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_types::param_expr::ParamRef;
+    use crate::kgen::param::binder::ParamRef;
 
     use crate::mojito::RuntimePackType;
     use crate::named_types;

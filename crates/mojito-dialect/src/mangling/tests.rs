@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 use expect_test::expect_file;
 use mojito_ast::ast::Dtype;
 use mojito_symbol::symbol::TypeKey;
-use mojito_types::param_expr::ParamRef;
 
 use super::*;
 use crate::kgen::func::{FnEffects, FuncSignature};
+use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::struct_value::apply;
 use crate::kgen::param::value::constant;
 use crate::kgen::param_list::Parameter;

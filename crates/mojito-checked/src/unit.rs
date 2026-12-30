@@ -13,13 +13,13 @@ use crate::checked::{
     WalkResult, Walked,
 };
 use crate::package::{ProgramConstants, ProgramOverloads};
+use mojito_common::owner::encoding_packaged_owners;
 use mojito_common::token::SyntaxId;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::always;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::package_declarations::LibraryRoot;
-use mojito_types::origin::encoding_packaged_owners;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;

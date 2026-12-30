@@ -441,10 +441,43 @@ impl SignatureKey {
     }
 }
 
-/// The bundled stdlib's nominal `String` and `StringSpan` structs, whose
-/// lang items the checker's construction routing and the VM's
-/// literal-to-struct bridge key on.
-pub use mojito_types::types::{is_stdlib_string_span_struct, is_stdlib_string_struct};
+/// The template a struct symbol names: a backend-monomorphized instance
+/// (`List$mono$…`) names the struct it instantiates.
+pub fn struct_template(name: &str) -> &str {
+    name.split_once("$mono$")
+        .map_or(name, |(template, _)| template)
+}
+
+/// Whether the struct symbol `name` is the bundled `nominal` struct, by its
+/// bare or module-qualified spelling, a backend-monomorphized instance
+/// included.
+pub fn is_nominal_instance(name: &str, nominal: &str) -> bool {
+    let template = struct_template(name);
+    template
+        .strip_suffix(nominal)
+        .is_some_and(|module| module.is_empty() || module.ends_with('$'))
+}
+
+/// The name the struct of the linked name `linked` is declared by, without its
+/// module or a specialization suffix (`Name$...`).
+pub fn unqualified_struct_name(linked: &str) -> &str {
+    let base = linked
+        .strip_prefix("__module$")
+        .map_or(linked, |rest| rest.rsplit('$').next().unwrap_or(rest));
+    base.split('$').next().unwrap_or(base)
+}
+
+/// Whether `name` is the bundled nominal `String` struct — the linked
+/// qualified identity, or the bare name in unlinked/focused contexts.
+pub fn is_stdlib_string_struct(name: &str) -> bool {
+    name == LangItem::String.name() || name == LangItem::String.linked()
+}
+
+/// Whether `name` is the bundled `StringSpan` view struct, whose
+/// `StringLiteral` constructor the backends replace with a literal bridge.
+pub fn is_stdlib_string_span_struct(name: &str) -> bool {
+    name == LangItem::StringSpan.linked()
+}
 
 /// The lowered symbol of an overloaded free function: `pick$ov$Int`.
 pub fn function_symbol(base: &str, sig: &SignatureKey) -> String {
@@ -1077,7 +1110,7 @@ pub fn lifecycle_constructor(symbol: &str) -> Option<(&str, &str)> {
     ["__init__", "__copyinit__", "__moveinit__"]
         .iter()
         .find_map(|lifecycle| {
-            mojito_types::symbol_ref::member_owner(symbol, lifecycle)
+            crate::symbol_ref::member_owner(symbol, lifecycle)
                 .map(|struct_name| (struct_name, *lifecycle))
         })
 }

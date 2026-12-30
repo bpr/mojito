@@ -9,7 +9,7 @@ publish = false
 # `mojito-native`, `mojito-vm`, and the root, so the default graph holds
 # Pliron but no LLVM (tests/backend_isolation_test.rs). Each Mojito edge is added by
 # the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
-# parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
+# parameter attribute (R3046) adds `mojito-ast` (`Dtype`)
 # and `mojito-common` (the literals); the declarations add `mojito-symbol`, the
 # symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); a type's
 # native layout (R3561) adds `mojito-native-core`, the target it is for.
@@ -20,7 +20,6 @@ mojito-ast = { path = "../mojito-ast" }
 mojito-common = { path = "../mojito-common" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
-mojito-types = { path = "../mojito-types" }
 # A package's functions, which gain the clones its bodies' finishes make
 # while a pass reads the table (`kgen::module`).
 elsa = "1.11.2"

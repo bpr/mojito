@@ -26,8 +26,6 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
-use mojito_types::param_expr::ParamError;
-use mojito_types::param_expr::domain::BoolDomain;
 
 use crate::attr_type_replacer::Replacement;
 use crate::call_contract::CalleeResults;
@@ -37,7 +35,8 @@ use crate::kgen::declared_params::{
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
-use crate::kgen::param::domain::{LiteralKind, is_function, literal_slot, spelled};
+use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
+use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant_of};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, spelled_param};

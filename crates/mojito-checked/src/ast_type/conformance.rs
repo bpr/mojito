@@ -6,10 +6,10 @@
 //! bounds', which `Checker::conformance` reads.
 
 use mojito_dialect::conformance;
+use mojito_dialect::conformance::Conformance;
 use mojito_dialect::display::{PrinterContext, storage_closure_trait};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
-use mojito_types::conformance::Conformance;
 use pliron::context::Context;
 
 use super::AstType;

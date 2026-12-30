@@ -26,8 +26,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::param_expr::ParamError;
-
 use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeForOp};
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
@@ -35,6 +33,7 @@ use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ParamConstantOp, constant_bool, constant_of, replace_constant};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorOp};
+use crate::kgen::param::error::ParamError;
 use crate::kgen::param::generator::declared_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder};

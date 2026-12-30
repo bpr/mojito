@@ -1177,7 +1177,7 @@ impl CallUses<'_> {
         else {
             return Ok(());
         };
-        if by_address_receiver(ctx, signature, found, self.info)?.is_none() {
+        if !by_address_receiver(ctx, signature, found, self.info)? {
             return Ok(());
         }
         call.refuse(&format!(
@@ -1211,7 +1211,7 @@ impl CallUses<'_> {
             };
             let found = operand.get_type(ctx);
             if addressed_operand(ctx, found, input.ty).is_none() {
-                if by_address_parameter(ctx, signature, parameter, found, self.info)?.is_some() {
+                if by_address_parameter(ctx, signature, parameter, found, self.info)? {
                     return call.refuse(&format!(
                         "receives argument #{index} by address, but is passed a {} value",
                         spelled_type(ctx, found)

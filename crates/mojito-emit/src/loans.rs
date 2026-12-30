@@ -19,6 +19,7 @@ use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedTransferDest, ConversionSource, ImplicitOp, ValueCategory, VariantOp,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::lit::origin::{
     OriginKey, PayloadSeg, PayloadTag, place_owner, place_parts, step, uncast,
@@ -28,7 +29,6 @@ use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{carries_references, pointer_or_lit_ref};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::OwnerId;
 
 use crate::calls::child;
 use crate::conversions::fresh_temporary;

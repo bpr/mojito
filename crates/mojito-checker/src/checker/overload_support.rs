@@ -265,7 +265,7 @@ pub(super) fn binder_conformance_assumed(
 
 /// Whether the trivial-lifecycle predicate `available` proves the
 /// lifecycle trait `required` it makes trivial. The traits' own
-/// refinements are [`mojito_types::conformance::refines`]'s.
+/// refinements are [`mojito_dialect::conformance::refines`]'s.
 pub(super) fn builtin_trait_implies(available: &str, required: &str) -> bool {
     matches!(
         (available, required),

@@ -59,7 +59,7 @@ use mojito_dialect::type_facts::{casts_to_scalar, owns_droppable_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::calls::{AwaitedStart, CallInvalidation, CallSetup, CallTail, child};
 use crate::conversions::fresh_temporary;

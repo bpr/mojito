@@ -1,7 +1,7 @@
 # Upstream's `std/sys/intrinsics.mojo` surface for the proof subset:
 # `llvm_intrinsic`, the call of an LLVM intrinsic by name through
 # `pop.call_llvm_intrinsic`. The intrinsics Mojito computes are
-# `mojito_types::llvm_intrinsic::LlvmIntrinsic`'s; a reached call of any
+# `mojito_dialect::llvm_intrinsic::LlvmIntrinsic`'s; a reached call of any
 # other is rejected when its instance is elaborated.
 #
 # The body is upstream's but for the `expandPackOperandIdx` attribute of

@@ -85,6 +85,7 @@ use mojito_dialect::index::{
 };
 use mojito_dialect::kgen::constant::{IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::lit::pointer::RefToPointerOp;
+use mojito_dialect::mlir::{CmpPredicate, PopOp};
 use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
 use mojito_dialect::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
@@ -109,7 +110,6 @@ use mojito_dialect::pop::simd::{
     SimdSelectOp, SplatOp,
 };
 use mojito_dialect::pop::variant::VariantBitcastOp;
-use mojito_types::mlir::{CmpPredicate, PopOp};
 
 use super::carried;
 use super::constants::{ConstantData, lowers_to_data, materialized, scalar_constant};

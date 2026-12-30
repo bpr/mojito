@@ -9,10 +9,10 @@ use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::types::is_operand_verification_message;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::display::is_operand_verification_message;
 use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::generator::is_closed;

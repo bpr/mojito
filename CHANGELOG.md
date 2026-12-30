@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type, a parameter expression, a compile-time value, and an origin each have
+  one form (R3586), the dialects', as upstream has one form of each. The crate
+  `mojito-types` is gone, and so are the modules the facade re-exported from it:
+  `Ty`, `ParamExpr`, `CtValue`, and `Origin`, with their folds, which nothing
+  read. What every phase still reads moved: the tables of `pop` ops, LLVM
+  intrinsics, and C callees to `mojito_dialect::{mlir, llvm_intrinsic, ffi}`, a
+  binding's owner to `mojito_common::owner`, a symbol reference to
+  `mojito_symbol::symbol_ref`, and a layout query's target to
+  `mojito_native_core::kgen_target`. The package format stays 387. No program's
+  output changes. Two reports of the old types are closed, since every probe
+  of them already matched the pin: an implicit origin binder printed twice
+  (R2938) and a compile-time `String` at `-O0` (R3341).
+
 - A declaration table's row holds each type as the dialects' handle alone
   (R3761), as upstream's `ASTType` is one, where it held a Rust `Ty` beside it
   (`TableType`). No file of the checker names a `Ty` outside its tests. Which C

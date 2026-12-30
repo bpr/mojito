@@ -1,8 +1,7 @@
 //! A struct's associated type at the arguments of an instance.
 
-use mojito_types::param_expr::ParamRef;
-
 use super::*;
+use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::value::PayloadValue;
 use crate::lit::origin::{OriginKey, OriginPayload, static_at};
 use crate::lit::types::OriginMutSlot;

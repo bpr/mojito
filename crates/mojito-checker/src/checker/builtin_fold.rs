@@ -18,13 +18,13 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
 use mojito_dialect::kgen::param::conversion::materialized;
 use mojito_dialect::kgen::param::domain::value_type;
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::{apply, construction, field, struct_value};
 use mojito_dialect::kgen::param::value::typed_constant;
 use mojito_dialect::kgen::param::{PayloadField, PayloadNode};
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::StructType;
-use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
-use mojito_types::param_expr::ParamOp;
+use mojito_dialect::mlir::{MlirLowering, MlirOp, PopOp};
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
@@ -1586,14 +1586,14 @@ pub(super) fn mlir_op_operator(expr: &Expr) -> Option<Expr> {
                     value: operand.clone(),
                 }],
             })),
-            field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
+            field: mojito_dialect::library_names::MLIR_VALUE_FIELD.to_string(),
         },
         (MlirLowering::BuiltinCast, [operand]) if typed && op == MlirOp::PopCastToBuiltin => {
             method_call(operand.clone(), "__mlir_index__")
         }
         (MlirLowering::BuiltinCast, [operand]) if typed => ExprKind::Member {
             object: Box::new(at_call(storage_call(ScalarKind::Int.name(), operand))),
-            field: mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
+            field: mojito_dialect::library_names::MLIR_VALUE_FIELD.to_string(),
         },
         _ if typed => return None,
         // `pop.cmp` is elementwise, where an infix comparison is the

@@ -6,18 +6,26 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_types::ct::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
-use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
-
 use super::boolean::{domain_type, image};
-use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
+use super::domain::{
+    BoolDomain, IntDomain, LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector,
+};
+use super::error::ParamError;
 use super::operator::{arithmetic, closed_value, domain_name, get, machine_type, map_polynomial};
+use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{PayloadValue, PayloadValueField, constant_of, spelled_value, typed_constant};
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, order, spelled_param};
+use crate::library_names::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
 use crate::lit::types::StructType;
 use crate::types::dyn_cast;
+
+/// The callable symbol spelling a scalar created from a storage atom.
+///
+/// It is a [`PayloadNode::StructValue`] spelling (`struct.create` of an `Int`
+/// over its `!kgen.scalar`) that names no declaration: the value is its
+/// field, and a closed one folds to the scalar's constant.
+pub const SCALAR_FROM_STORAGE_FUNCTION: &str = "$scalar_from_storage";
 
 /// The field `name` of the struct value `base`, of the declared type `ty`.
 ///

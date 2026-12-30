@@ -287,7 +287,7 @@ bumps the MIR text schema.
   through `from std.os import abort`.
 - `_write_float` (`builtin/_format_float.mojo`) calls the runtime's
   `mjrt_fmt_f64` through `external_call`; the callee table
-  (`mojito_types::ffi`) gained the C `double` kind for it.
+  (`mojito_dialect::ffi`) gained the C `double` kind for it.
 - The checker has no builtin `len`, `abs`, `min`, `max`, `input`, or
   `range`: a call binds the library function the prelude or an import
   names, and with no library linked the name is undefined, as at the pin.
@@ -501,7 +501,7 @@ as it folded the cast. The planned arms below are as written.
 
 - The folder (`MirInstr::folded_constant`) and the VM's `binary`,
   `unary`, and `simd.*` arms call one evaluator per op, in
-  `mojito-types::mlir` beside the `pop_*_lane` functions, as upstream's
+  `mojito_dialect::mlir` beside the `pop_*_lane` functions, as upstream's
   folder is its interpreter's semantics.
 - `fold_infix` keeps only what parameter expressions need. The VM's
   `numeric_op` and `simd_binop` go.

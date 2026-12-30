@@ -63,10 +63,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use crate::declarations::Declarations;
+use crate::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
-use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::header::GeneratorHeader;
 use crate::index::{
@@ -886,7 +886,7 @@ pub fn builtin_cast(
 }
 
 /// The `mojito.body` record of the compile-time parameter `id`.
-pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId {
+pub(crate) fn param_id(id: &crate::kgen::param::binder::ParamId) -> PayloadParamId {
     PayloadParamId {
         owner: id.owner.to_string(),
         slot: id.slot as u64,

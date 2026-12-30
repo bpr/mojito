@@ -9,7 +9,7 @@ use super::*;
 use crate::kgen::func::FuncSignature;
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::param::domain::spelled_type;
-use crate::lit::signature::FnOriginMetadata;
+use crate::lit::signature::{FnOriginMetadata, PayloadCapture};
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{self, binder, function_of, held, origin, read, reference, signature};
@@ -453,4 +453,187 @@ fn a_mutability_slot_is_its_argument() {
     assert_eq!(m.and(ctx, &m).as_ref(), Some(&m));
     let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
     assert_eq!(known_mut.argument(ctx), mutable);
+}
+
+/// The outer cast of a cast is the one that holds, as the pin compares casts,
+/// a cast to an origin's own mutability is the origin, and an untracked origin
+/// takes the mutability.
+#[test]
+fn a_cast_has_one_form() {
+    let ctx = &registered_context();
+    let cast = |origin, mutable| mut_cast(ctx, origin, OriginMutSlot::Known(mutable));
+    let x = place(ctx, 1);
+    let immutable = cast(x, false);
+    let mutable = cast(immutable, true);
+    assert_eq!(mutable, cast(x, true));
+    assert_eq!(uncast(ctx, mutable), x);
+    assert_eq!(static_mutability(ctx, mutable), Some(true));
+    assert_eq!(cast(immutable, false), immutable);
+    assert_eq!(cast(static_storage(ctx), false), static_storage(ctx));
+    assert_eq!(cast(untracked(ctx, true), false), untracked(ctx, false));
+    let unbound = OriginKey::new(ctx, OriginPayload::Unbound);
+    assert_eq!(cast(unbound, true), unbound);
+    assert!(!coerces_to(ctx, mutable, immutable));
+    assert!(!coerces_to(ctx, immutable, mutable));
+}
+
+/// A union is flat, in one order, holds an origin once, and absorbs what is
+/// projected from a member. A capture set is ordered so too, and a write of an
+/// origin takes the place of a read of it.
+#[test]
+fn a_union_and_a_capture_set_have_one_form() {
+    let ctx = &registered_context();
+    let [a, b, c] = [1, 2, 3].map(|root| place(ctx, root));
+    let nested = union(ctx, [b, union(ctx, [a, b])]);
+    assert_eq!(nested, union(ctx, [a, b]));
+    assert!(matches!(nested.get(ctx), OriginPayload::Union(held) if *held == [a, b]));
+    for base in [a, origin(ctx, 2)] {
+        let [zeroth, first] = [0, 1].map(|index| reprojected(ctx, base, &[element(index)]));
+        let deep = reprojected(ctx, base, &[element(0), element(1)]);
+        assert_eq!(union(ctx, [zeroth, base]), base);
+        assert_eq!(union(ctx, [deep, base]), base);
+        let siblings = union(ctx, [zeroth, first]);
+        assert!(matches!(siblings.get(ctx), OriginPayload::Union(held) if held.len() == 2));
+    }
+    let captures = [
+        PayloadCapture::read(b),
+        PayloadCapture::read(a),
+        PayloadCapture::write(a),
+        PayloadCapture::read(union(ctx, [c, a])),
+    ];
+    assert_eq!(
+        PayloadCapture::canonical(ctx, captures),
+        [
+            PayloadCapture::write(a),
+            PayloadCapture::read(b),
+            PayloadCapture::read(c),
+        ]
+    );
+}
+
+/// Two elements are disjoint at two unequal known indices. One at a parameter
+/// is disjoint from another only where the indices are unequal, whichever step
+/// that is.
+#[test]
+fn elements_are_disjoint_where_an_index_is_unequal() {
+    let ctx = &registered_context();
+    let i = read(ctx, &binder("f", 0, "i"), named_types::int(ctx));
+    let open = || PayloadSeg::Element(PayloadIndex::Expr(i));
+    let x = place(ctx, 1);
+    let conditions = |left: &[PayloadSeg], right: &[PayloadSeg]| {
+        let [left, right] = [left, right].map(|path| reprojected(ctx, x, path));
+        may_overlap(ctx, left, right).map(|unequal| unequal.len())
+    };
+    assert_eq!(conditions(&[element(0)], &[element(1)]), None);
+    assert_eq!(conditions(&[element(0)], &[element(0)]), Some(0));
+    assert_eq!(conditions(&[element(0)], &[]), Some(0));
+    assert_eq!(conditions(&[element(0)], &[PayloadSeg::AnyIndex]), Some(0));
+    assert_eq!(conditions(&[open()], &[element(0)]), Some(1));
+    assert_eq!(conditions(&[open()], &[open()]), Some(0));
+    let zeros = [element(0), element(0)];
+    assert_eq!(conditions(&[open(), open()], &zeros), Some(2));
+    let apart = [element(0), element(1)];
+    assert_eq!(conditions(&[open(), element(0)], &apart), None);
+    assert_eq!(may_overlap(ctx, x, place(ctx, 2)), None);
+}
+
+/// A field or an element at any depth is within its base, as upstream's
+/// `isSpecializedOriginWithin` walks. An interior, a subtree, an index no
+/// identity holds, a sibling, and an owner in its own field are not.
+#[test]
+fn a_projection_is_within_its_base() {
+    let ctx = &registered_context();
+    let x = place(ctx, 1);
+    let below = |path: &[PayloadSeg]| reprojected(ctx, x, path);
+    let within = |origin, root| is_specialized_within(ctx, origin, root);
+    let a = below(&[field("a")]);
+    for path in [
+        vec![field("a")],
+        vec![field("a"), field("b")],
+        vec![element(0)],
+        vec![field("t"), element(0)],
+    ] {
+        assert!(within(below(&path), x));
+    }
+    assert!(within(below(&[field("a"), field("b")]), a));
+    let o = origin(ctx, 0);
+    assert!(within(reprojected(ctx, o, &[element(0)]), o));
+    for path in [
+        vec![field("items"), interior("element")],
+        vec![PayloadSeg::Subtree],
+        vec![PayloadSeg::AnyIndex],
+    ] {
+        assert!(!within(below(&path), x));
+    }
+    assert!(!within(a, below(&[field("b")])));
+    assert!(!within(a, place(ctx, 2)));
+    assert!(!within(x, a));
+}
+
+/// A slot takes its own storage, a `_subtree` slot also the storage it
+/// projects and never the reverse, and an unsafe-any slot any origin at least
+/// as mutable.
+#[test]
+fn an_origin_converts_to_a_wider_one() {
+    let ctx = &registered_context();
+    let any = |mutable| {
+        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+        OriginKey::new(ctx, OriginPayload::Any(ty))
+    };
+    let o = origin(ctx, 0);
+    let element = reprojected(ctx, o, &[interior("element")]);
+    let subtree = |origin| reprojected(ctx, origin, &[PayloadSeg::Subtree]);
+    assert!(coerces_to(ctx, o, subtree(o)));
+    assert!(!coerces_to(ctx, subtree(o), o));
+    assert!(!coerces_to(ctx, o, element));
+    assert!(coerces_to(ctx, element, subtree(element)));
+    assert!(!coerces_to(ctx, any(true), o));
+
+    let typed = |origin, mutable| {
+        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+        TypedOrigin { origin, ty }
+    };
+    let [x, y, z] = [1, 2, 3].map(|root| place(ctx, root));
+    let both = union(ctx, [x, y]);
+    let converts = |mutable, expected, slot| {
+        provenance_coerces(ctx, &typed(both, mutable), &typed(expected, slot))
+    };
+    assert!(converts(true, both, true));
+    assert!(converts(true, union(ctx, [x, y, z]), false));
+    assert!(converts(true, any(false), false));
+    assert!(converts(true, any(true), true));
+    assert!(!converts(false, any(true), true));
+    assert!(!converts(true, x, false));
+}
+
+/// A pointer is spelled with the storage below a known cast, at the cast's
+/// mutability, but for the static origin's. An unbound origin, one whose own
+/// mutability is another, and a union of a parameter are spelled with none.
+#[test]
+fn a_pointer_is_spelled_without_a_cast() {
+    let ctx = &registered_context();
+    let known = OriginMutSlot::Known;
+    let parts = |origin, mutability| pointer_parts(ctx, origin, mutability);
+    let [x, y] = [1, 2].map(|root| place(ctx, root));
+    let o = origin(ctx, 3);
+    let both = union(ctx, [x, y]);
+    let open = deciding(ctx, 1, "m");
+    let element = reprojected(ctx, o, &[interior("element"), PayloadSeg::Subtree]);
+    for origin in [x, o, both, element] {
+        for mutability in [known(true), known(false), open.clone()] {
+            let spelled = Some((origin, mutability.clone()));
+            assert_eq!(parts(origin, mutability), spelled);
+        }
+        let immutable = mut_cast(ctx, origin, known(false));
+        assert_eq!(parts(immutable, known(true)), Some((origin, known(false))));
+    }
+    let symbolic = mut_cast(ctx, o, open.clone());
+    assert_eq!(parts(symbolic, open.clone()), Some((o, open)));
+    let storage = mut_cast(ctx, static_storage(ctx), known(true));
+    assert_eq!(parts(storage, known(true)), Some((storage, known(true))));
+    let unbound = OriginKey::new(ctx, OriginPayload::Unbound);
+    assert_eq!(parts(unbound, known(false)), None);
+    assert_eq!(parts(static_storage(ctx), known(true)), None);
+    assert_eq!(parts(untracked(ctx, true), known(false)), None);
+    assert_eq!(parts(union(ctx, [x, o]), known(true)), None);
 }

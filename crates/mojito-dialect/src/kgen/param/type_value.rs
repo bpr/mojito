@@ -5,9 +5,8 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_types::param_expr::ReflectError;
-
 use super::domain::spelled_type;
+use super::error::ReflectError;
 use super::value::{PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect, PayloadTypeName};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
@@ -94,7 +93,7 @@ pub fn reflection_value(
     }
     let fields = fields.ok_or_else(|| ReflectError::NotStruct {
         subject: spelled_type(ctx, subject),
-        query: query.query().to_string(),
+        query: query.to_string(),
     })?;
     let position = |wanted: &str| {
         fields

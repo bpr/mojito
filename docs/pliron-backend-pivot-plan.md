@@ -379,8 +379,8 @@ above `lit` (R3287, planned 2026-12-24).
       (W6.9 to W6.14, then W6.15 to W6.18), or each asker would export again.
 12. **Two copies of the folds and of the type predicates exist** from W6.5 to
     W7.21, the check's over `Ty` and the dialects'. A fix goes in both, and
-    each port is compared with the original over the corpus. W7.21 deletes the
-    old copy.
+    each port is compared with the original over the corpus. W7.21 deleted the
+    old copy on 2026-12-29, and one form is left of each.
     - What names no form of a parameter is shared, not copied: the integer
       domains (`param_expr::domain`), the scalar arithmetic
       (`param_expr::fold`), and the walk that compares two nodes
@@ -1330,7 +1330,7 @@ package's checked syntax.
 | W7.20c | R3782 (landed 2026-12-29) | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. Landed with one module of the types a rule names. What was found is below. | `kgen::param::domain::closed_type` is gone. | Nothing |
 | W7.20d | R3783 (landed 2026-12-29) | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. Landed with one module that spells a type's handle as syntax, which the check asks too. What was found is below. | `mojito-comptime` names no type of the lattice. | Nothing |
 | W7.20e | R3784 (landed 2026-12-29) | The seam, the second type section, and each `import_*` stay for their last callers. Landed with all three deleted, and with the names of a specialization that no phase wrote. What was found is below. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
-| W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
+| W7.21 | R3586 (landed 2026-12-29) | `mojito-types` defines a second type lattice with no reader. Landed with the crate deleted, and with the tables of ops, intrinsics, and C callees in the dialects. What was found is below. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
 
 #### W8: a body is final when its check ends
@@ -2257,7 +2257,7 @@ package's checked syntax.
   - `names_binder` answers alike over a handle and its `Ty` where registering a
     declaration asks it, in 5,352 questions of the library and 700 fixtures.
   - A diagnostic's printer reads a closure's trait from its struct's row. `Ty`'s
-    own `Display` still reads the table of `closure_trait.rs` (R3586).
+    own `Display` read the table of `closure_trait.rs` until R3586 deleted both.
   - The parameter lists are a slice of their own (W7.7a): 341 readers in 28
     files. So is what registration matches on (W7.12a), which no slice listed.
   - The package is 6.00 MB, from 5.99 MB, and two builds write the same bytes.
@@ -2784,7 +2784,7 @@ package's checked syntax.
   - The checker still looked up the clones of the deleted discovery rounds,
     named by `mojito_symbol::symbol::mangle`. No phase writes such a name, and
     no lookup was reached over 3,811 checked fixtures, so the lookups are gone.
-    `specialization_template` still has readers (a probe of R3586).
+    `specialization_template` still had readers, which R3784 ended.
   - The checker's one `FuncSymbolRef` was the fact `callable_defaults`, which
     R3585 ended.
   - A package holds a module's values as nodes of its dialect section, and the
@@ -2932,6 +2932,25 @@ package's checked syntax.
     print what they did, but for two diagnostics. A constructor's origin mismatch
     printed the number of the place it found (`origin_of(#368)`) and now names it
     (`origin_of(x)`), as the check's printer does everywhere else.
+- What R3586 (W7.21) found, on 2026-12-29:
+  - Nothing read the lattice, but its crate also held names, tables, and numbers
+    that every phase reads. Each went to the lowest crate that has a use for it,
+    and no crate gained an edge. A binding's owner (`OwnerId`) is
+    `mojito-common`'s, since a package's encoding numbers it. A symbol
+    reference is `mojito-symbol`'s, and the target a layout query asks
+    is `mojito-native-core`'s. The rest is the dialects': the tables of `pop`
+    ops, LLVM intrinsics, and C callees, the scalar arithmetic, a binder's
+    identity, and the names the library's declarations are known by.
+  - The old constructors had tests of 14 identities over parameter expressions
+    that no test of the dialects asked, and six of origins. They are asked of
+    `kgen::param` and `lit::origin` now. The rest were pinned already by the
+    dialects' own tests or by a fixture.
+  - Two roadmap entries blamed the deleted types for faults that are gone:
+    R2938, an instance's implicit origin binder printed twice, and R3341, a
+    compile-time `String` at `-O0`. Every probe of both prints what the pin
+    does, before this change as after it.
+  - The workspace is some 26,000 lines shorter, and the package format stays 387.
+  - `check`, `own`, or `run` over 1,906 fixtures prints what it did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

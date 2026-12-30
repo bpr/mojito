@@ -23,6 +23,7 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::binder::ParamRef;
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -36,7 +37,6 @@ use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::{rename_error_slots, replace_with_region};
-use mojito_types::param_expr::ParamRef;
 
 use super::{Construct, Flow, Instantiation, may_leave, nested_ops};
 use crate::native::mono::{Bindings, MonoError, Specializer};

@@ -12,9 +12,9 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::types::{self as lit, RefPackType};
 use mojito_dialect::mojito::{IndexType, RuntimePackType};
+use mojito_dialect::named_types::ScalarKind;
 use mojito_dialect::pop::memory::address_space;
 use mojito_dialect::pop::types::ArrayType as PopArrayType;
-use mojito_types::types::ScalarKind;
 use pliron::printable::Printable;
 
 impl ScalarTy {

@@ -4011,11 +4011,9 @@ fn an_importer_answers_no_package_struct_conformance_again() {
         .map(|row| row.trait_name.as_str())
         .collect();
     assert_eq!(declared, ["Copyable", "Greeter", "Movable"]);
-    assert!(
-        conformances.structs["Hi"]
-            .iter()
-            .all(|row| mojito::conformance::LIFECYCLE_TRAITS.contains(&row.trait_name.as_str()))
-    );
+    assert!(conformances.structs["Hi"].iter().all(|row| {
+        mojito::dialect::conformance::LIFECYCLE_TRAITS.contains(&row.trait_name.as_str())
+    }));
     assert_eq!(
         importing.execute(&imported).expect("execute").output,
         "greeter\nplain\n"

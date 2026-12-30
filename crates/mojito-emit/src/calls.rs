@@ -106,6 +106,7 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr, referent};
+use mojito_dialect::named_types::ScalarKind;
 use mojito_dialect::place::{Place, Proj, StoredHandle, UseMode, place_handle_ty, stored_handle};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::pointer_struct;
@@ -114,8 +115,7 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::types::{ScalarKind, struct_template};
+use mojito_symbol::symbol::{OverloadLookup, struct_template};
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::ShapedCallee;

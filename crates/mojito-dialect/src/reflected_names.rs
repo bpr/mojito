@@ -11,11 +11,9 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{
-    SimdDtype, is_nominal_instance, struct_template, unqualified_struct_name,
-};
+use mojito_symbol::symbol::{is_nominal_instance, struct_template, unqualified_struct_name};
 
-use crate::display::{PrinterContext, source, storage_closure_trait};
+use crate::display::{Member, PrinterContext, source, storage_closure_trait};
 use crate::kgen::declared_params::type_arguments;
 use crate::kgen::param::domain::{
     LiteralKind, dtype_value, is_struct, known_dtype, literal_slot, vector,
@@ -176,7 +174,7 @@ impl TypeNameSpeller<'_> {
     /// SIMD[DType.int, 1], True}`), and a one-field struct its field alone.
     fn value(&self, value: &PayloadValue) -> String {
         if let Some(dtype) = dtype_value(value) {
-            return self.dtype(&SimdDtype::Known(dtype).to_string());
+            return self.dtype(&Member(dtype).to_string());
         }
         match value {
             PayloadValue::Bool(value) => bool_text(*value),
@@ -194,7 +192,7 @@ impl TypeNameSpeller<'_> {
                     [_] => elements.trim_start_matches('[').trim_end_matches(']'),
                     _ => elements,
                 };
-                let dtype = SimdDtype::Known(dtype.0).to_string();
+                let dtype = Member(dtype.0).to_string();
                 format!("{elements} : {}", self.simd(&dtype, &lanes.len()))
             }
             PayloadValue::Type(ty) => self.name(*ty),
@@ -238,7 +236,7 @@ impl TypeNameSpeller<'_> {
 
     /// `value` as a constant of the width-one vector of `dtype`.
     fn scalar(&self, value: &dyn std::fmt::Display, dtype: Dtype) -> String {
-        let dtype = SimdDtype::Known(dtype).to_string();
+        let dtype = Member(dtype).to_string();
         format!("{value} : {}", self.simd(&dtype, &1))
     }
 
@@ -372,7 +370,7 @@ impl UnqualifiedSpeller<'_> {
     /// and a type its own name.
     fn value(self, value: &PayloadValue) -> String {
         let scalar = |value: &dyn std::fmt::Display, dtype| {
-            let dtype = SimdDtype::Known(dtype);
+            let dtype = Member(dtype);
             format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
         };
         match value {
@@ -415,7 +413,7 @@ fn pack_list(ctx: &Context, arguments: &[PayloadTyArg]) -> Option<usize> {
 }
 
 fn scalar(dtype: Dtype) -> Named {
-    Named::Simd(SimdDtype::Known(dtype).to_string(), "1".to_string())
+    Named::Simd(Member(dtype).to_string(), "1".to_string())
 }
 
 /// The dtype of a vector as source spells it.
@@ -424,7 +422,7 @@ fn dtype_text(ctx: &Context, vector: &SimdType) -> String {
         SimdDtypeSlot::Expr(key) if known_dtype(ctx, vector).is_none() => {
             source(ctx, *key).to_string()
         }
-        _ => known_dtype(ctx, vector).map_or_default(|dtype| SimdDtype::Known(dtype).to_string()),
+        _ => known_dtype(ctx, vector).map_or_default(|dtype| Member(dtype).to_string()),
     }
 }
 

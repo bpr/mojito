@@ -7,15 +7,16 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::CtLane;
-use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{is_nominal_instance, struct_template};
+use mojito_symbol::symbol::{is_nominal_instance, struct_template};
 
 use super::boolean::{bool_constant, image, truth};
 use super::domain::{
     LiteralKind, bool_domain, is_function, is_string, is_struct, known, literal_slot, spelled_type,
     storage, value_type, vector,
 };
+use super::error::ParamError;
+use super::lane::CtLane;
+use super::param_op::ParamOp;
 use super::scalar::{host_scalar, lane_vector, vector as lanes_of};
 use super::value::{
     PayloadValue, constant, constant_of, is_symbolic, spelled_value, type_of, typed_constant,

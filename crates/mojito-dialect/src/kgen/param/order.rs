@@ -13,10 +13,8 @@ use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::order::{
-    self, Order, form, integer, list, number, optional, text, typed,
-};
-use mojito_types::types::struct_template;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_symbol::symbol::struct_template;
 
 use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
@@ -53,7 +51,7 @@ pub fn compare(ctx: &Context, left: ParamKey, right: ParamKey) -> Ordering {
         }
         _ => Ordering::Equal,
     });
-    quick.then_with(|| order::compare(&KeyOrder::new(ctx), &Node::Param(left), &Node::Param(right)))
+    quick.then_with(|| compare_nodes(&KeyOrder::new(ctx), &Node::Param(left), &Node::Param(right)))
 }
 
 /// Whether two keys name one parameter.
@@ -68,7 +66,7 @@ pub fn same_value(ctx: &Context, left: &PayloadValue, right: &PayloadValue) -> b
 
 /// Whether two handles are one type, as two parameters of them compare.
 pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
-    order::compare(&KeyOrder::new(ctx), &Node::Type(left), &Node::Type(right)).is_eq()
+    compare_nodes(&KeyOrder::new(ctx), &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
 /// Whether two origins are one, whatever spells the parameters they read.
@@ -92,13 +90,13 @@ pub fn compare_constraint(ctx: &Context, left: ConstraintKey, right: ConstraintK
         return Ordering::Equal;
     }
     let (left, right) = (constraint_term(ctx, left), constraint_term(ctx, right));
-    order::compare_terms(&KeyOrder::new(ctx), &left, &right)
+    compare_terms(&KeyOrder::new(ctx), &left, &right)
 }
 
 /// The canonical order of two operands of a `where` constraint.
 pub fn compare_operand(ctx: &Context, left: &PayloadOperand, right: &PayloadOperand) -> Ordering {
     let (left, right) = (operand_term(ctx, left), operand_term(ctx, right));
-    order::compare_terms(&KeyOrder::new(ctx), &left, &right)
+    compare_terms(&KeyOrder::new(ctx), &left, &right)
 }
 
 /// Whether two handles are one type as a type comparison (`T == Int`)
@@ -109,7 +107,7 @@ pub fn same_template(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool
         naming: Naming::Template,
         ..KeyOrder::new(ctx)
     };
-    order::compare(&templates, &Node::Type(left), &Node::Type(right)).is_eq()
+    compare_nodes(&templates, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
 /// Whether two handles are one type after `LowerLIT`, so a load or store of one
@@ -123,7 +121,7 @@ pub fn same_lowered(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool 
         naming: Naming::Lowered,
         ..KeyOrder::new(ctx)
     };
-    order::compare(&lowered, &Node::Type(left), &Node::Type(right)).is_eq()
+    compare_nodes(&lowered, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
 /// Whether two keys are one parameter after `LowerLIT`: [`same`], each type
@@ -133,12 +131,12 @@ pub fn same_lowered_param(ctx: &Context, left: ParamKey, right: ParamKey) -> boo
         naming: Naming::Lowered,
         ..KeyOrder::new(ctx)
     };
-    order::compare(&lowered, &Node::Param(left), &Node::Param(right)).is_eq()
+    compare_nodes(&lowered, &Node::Param(left), &Node::Param(right)).is_eq()
 }
 
 /// The canonical order of two origin paths, step by step, a prefix first.
 pub fn compare_paths(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> Ordering {
-    order::compare_terms(&KeyOrder::new(ctx), &path_term(left), &path_term(right))
+    compare_terms(&KeyOrder::new(ctx), &path_term(left), &path_term(right))
 }
 
 /// Both operands of a commutative operator, in canonical order.
@@ -176,26 +174,32 @@ impl<'c> KeyOrder<'c> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Param(ParamKey),
     Type(TypeHandle),
 }
 
-type Part = order::Term<Node>;
+/// What one part of a node holds, as the order reads it.
+#[derive(Clone)]
+enum Term {
+    /// A number, a flag, or the number of a form among its alternatives.
+    Number(i128),
+    Int(IntLiteral),
+    Float(FloatLiteral),
+    Text(String),
+    /// The parts of one form in order, compared in order.
+    Parts(Vec<Self>),
+    /// A list of any length: the shorter list comes first, as upstream
+    /// orders two lists of sub-elements.
+    List(Vec<Self>),
+    /// A node opened only when it differs from its counterpart.
+    Node(Node),
+}
 
-impl Order for KeyOrder<'_> {
-    type Node = Node;
-
-    fn same(&self, left: &Node, right: &Node) -> bool {
-        match (left, right) {
-            (Node::Param(left), Node::Param(right)) => left == right,
-            (Node::Type(left), Node::Type(right)) => left == right,
-            _ => false,
-        }
-    }
-
-    fn open(&self, node: &Node) -> Part {
+impl KeyOrder<'_> {
+    /// The parts of `node`.
+    fn open(&self, node: &Node) -> Term {
         match node {
             Node::Param(key) => key_term(self.ctx, *key),
             Node::Type(handle) => (self.naming == Naming::Lowered)
@@ -206,35 +210,118 @@ impl Order for KeyOrder<'_> {
     }
 }
 
-fn same_term(ctx: &Context, left: &Part, right: &Part) -> bool {
-    order::compare_terms(&KeyOrder::new(ctx), left, right).is_eq()
+/// The order of `left` and `right`: `Equal` exactly when no part that
+/// identity reads tells them apart.
+fn compare_nodes(order: &KeyOrder<'_>, left: &Node, right: &Node) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    compare_terms(order, &order.open(left), &order.open(right))
 }
 
-const fn param(key: ParamKey) -> Part {
-    order::Term::Node(Node::Param(key))
+/// The order of two parts, as [`compare_nodes`] orders the nodes holding them.
+fn compare_terms(order: &KeyOrder<'_>, left: &Term, right: &Term) -> Ordering {
+    const fn tag(term: &Term) -> u8 {
+        match term {
+            Term::Number(_) => 0,
+            Term::Int(_) => 1,
+            Term::Float(_) => 2,
+            Term::Text(_) => 3,
+            Term::Parts(_) => 4,
+            Term::List(_) => 5,
+            Term::Node(_) => 6,
+        }
+    }
+    let each = |left: &[Term], right: &[Term]| {
+        left.iter()
+            .zip(right)
+            .map(|(left, right)| compare_terms(order, left, right))
+            .find(|ordering| ordering.is_ne())
+            .unwrap_or_else(|| left.len().cmp(&right.len()))
+    };
+    match (left, right) {
+        (Term::Number(left), Term::Number(right)) => left.cmp(right),
+        (Term::Int(left), Term::Int(right)) => left.cmp(right),
+        (Term::Float(left), Term::Float(right)) => left.cmp(right),
+        (Term::Text(left), Term::Text(right)) => left.cmp(right),
+        (Term::Parts(left), Term::Parts(right)) => each(left, right),
+        (Term::List(left), Term::List(right)) => {
+            left.len().cmp(&right.len()).then_with(|| each(left, right))
+        }
+        (Term::Node(left), Term::Node(right)) => compare_nodes(order, left, right),
+        _ => tag(left).cmp(&tag(right)),
+    }
 }
 
-const fn ty(handle: TypeHandle) -> Part {
-    order::Term::Node(Node::Type(handle))
+/// `value` as the order reads a form's number, flag, or tag.
+fn number(value: impl Into<i128>) -> Term {
+    Term::Number(value.into())
 }
 
-fn parts<const COUNT: usize>(parts: [Part; COUNT]) -> Part {
-    order::Term::Parts(parts.into())
+/// `text` as the order reads it.
+fn text(value: &str) -> Term {
+    Term::Text(value.to_string())
 }
 
-fn keys(keys: &[ParamKey]) -> Part {
+/// `values`, each read by `term`, as one list.
+fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
+    Term::List(values.into_iter().map(term).collect())
+}
+
+/// An optional part, an absent one first.
+fn optional(value: Option<Term>) -> Term {
+    Term::List(value.into_iter().collect())
+}
+
+/// The form numbered `tag` over `parts`.
+fn form<const COUNT: usize>(tag: u8, parts: [Term; COUNT]) -> Term {
+    Term::Parts(std::iter::once(number(tag)).chain(parts).collect())
+}
+
+/// A type of the Pliron type `name` over `parts`.
+fn typed<const COUNT: usize>(name: &str, parts: [Term; COUNT]) -> Term {
+    Term::Parts(std::iter::once(text(name)).chain(parts).collect())
+}
+
+/// An integer constant: every integer form orders by value, and two equal
+/// values by `form`.
+fn integer(value: IntLiteral, form: u8) -> Term {
+    Term::Parts(vec![number(INTEGER), Term::Int(value), number(form)])
+}
+
+/// The number [`integer`] gives every integer constant, below every other
+/// constant's.
+const INTEGER: u8 = 0;
+
+fn same_term(ctx: &Context, left: &Term, right: &Term) -> bool {
+    compare_terms(&KeyOrder::new(ctx), left, right).is_eq()
+}
+
+const fn param(key: ParamKey) -> Term {
+    Term::Node(Node::Param(key))
+}
+
+const fn ty(handle: TypeHandle) -> Term {
+    Term::Node(Node::Type(handle))
+}
+
+fn parts<const COUNT: usize>(parts: [Term; COUNT]) -> Term {
+    Term::Parts(parts.into())
+}
+
+fn keys(keys: &[ParamKey]) -> Term {
     list(keys, |key| param(*key))
 }
 
-fn types(handles: &[TypeHandle]) -> Part {
+fn types(handles: &[TypeHandle]) -> Term {
     list(handles, |handle| ty(*handle))
 }
 
-fn names(names: &[String]) -> Part {
+fn names(names: &[String]) -> Term {
     list(names, |name| text(name))
 }
 
-fn binder(binder: &PayloadBinder) -> Part {
+fn binder(binder: &PayloadBinder) -> Term {
     parts([text(&binder.owner), number(binder.slot)])
 }
 
@@ -267,7 +354,7 @@ const fn rank(node: &PayloadNode) -> u8 {
 }
 
 /// A node by its kind, its payload, and its type.
-fn key_term(ctx: &Context, key: ParamKey) -> Part {
+fn key_term(ctx: &Context, key: ParamKey) -> Term {
     let payload = key.get(ctx);
     let mut held = vec![number(rank(&payload.node))];
     match &payload.node {
@@ -276,7 +363,7 @@ fn key_term(ctx: &Context, key: ParamKey) -> Part {
         PayloadNode::IndexRef { depth, index } => held.extend([number(*depth), number(*index)]),
         PayloadNode::Op { op, operands } => held.extend([
             number(op.0 as u8),
-            order::Term::Parts(operands.iter().map(|key| param(*key)).collect()),
+            Term::Parts(operands.iter().map(|key| param(*key)).collect()),
         ]),
         PayloadNode::Identical(left, right) => held.extend([param(*left), param(*right)]),
         PayloadNode::Conforms {
@@ -302,7 +389,7 @@ fn key_term(ctx: &Context, key: ParamKey) -> Part {
         PayloadNode::PackQuery { pack, query } => held.extend([param(*pack), pack_term(query)]),
         PayloadNode::Apply { function, args } => held.extend([
             text(function),
-            order::Term::Parts(args.iter().map(|key| param(*key)).collect()),
+            Term::Parts(args.iter().map(|key| param(*key)).collect()),
         ]),
         PayloadNode::ListTabulate { count, element } => {
             held.extend([param(*count), param(*element)]);
@@ -318,7 +405,7 @@ fn key_term(ctx: &Context, key: ParamKey) -> Part {
                 })
             }),
         ]),
-        PayloadNode::StructValue { fields, .. } => held.push(order::Term::Parts(
+        PayloadNode::StructValue { fields, .. } => held.push(Term::Parts(
             fields
                 .iter()
                 .map(|field| parts([text(&field.name), param(field.value)]))
@@ -328,10 +415,10 @@ fn key_term(ctx: &Context, key: ParamKey) -> Part {
         PayloadNode::Hole { kind, token } => held.extend([number(*kind as u8), number(*token)]),
     }
     held.push(ty(payload.ty));
-    order::Term::Parts(held)
+    Term::Parts(held)
 }
 
-fn reflect_term(query: &PayloadReflect) -> Part {
+fn reflect_term(query: &PayloadReflect) -> Term {
     match query {
         PayloadReflect::IsStruct => form(0, []),
         PayloadReflect::FieldCount => form(1, []),
@@ -347,7 +434,7 @@ fn reflect_term(query: &PayloadReflect) -> Part {
     }
 }
 
-fn pack_term(query: &PayloadPackQuery) -> Part {
+fn pack_term(query: &PayloadPackQuery) -> Term {
     match query {
         PayloadPackQuery::Length => form(0, []),
         PayloadPackQuery::Conforms(name) => form(1, [text(name)]),
@@ -359,7 +446,7 @@ fn pack_term(query: &PayloadPackQuery) -> Part {
     }
 }
 
-fn predicate_term(predicate: &PayloadPackPredicate) -> Part {
+fn predicate_term(predicate: &PayloadPackPredicate) -> Term {
     match predicate {
         PayloadPackPredicate::Trivial(lifecycle) => form(0, [number(*lifecycle as u8)]),
         PayloadPackPredicate::Alias(name) => form(1, [text(name)]),
@@ -368,22 +455,22 @@ fn predicate_term(predicate: &PayloadPackPredicate) -> Part {
 
 /// An exact integer from its digits; text that is none, which import never
 /// writes, by its spelling.
-fn digits_term(digits: &str) -> Part {
-    int_literal(digits).map_or_else(|_| text(digits), order::Term::Int)
+fn digits_term(digits: &str) -> Term {
+    int_literal(digits).map_or_else(|_| text(digits), Term::Int)
 }
 
-fn exact_term(spelling: &str) -> Part {
-    float_literal(spelling).map_or_else(|_| text(spelling), order::Term::Float)
+fn exact_term(spelling: &str) -> Term {
+    float_literal(spelling).map_or_else(|_| text(spelling), Term::Float)
 }
 
-fn value_term(ctx: &Context, value: &PayloadValue) -> Part {
+fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let values = |values: &[PayloadValue]| list(values, |value| value_term(ctx, value));
     match value {
         PayloadValue::Int(value) => integer((*value).into(), 0),
         PayloadValue::UInt(value) => integer((*value).into(), 1),
         PayloadValue::Index(value) => integer((*value).into(), 2),
         PayloadValue::IntLiteral(digits) => {
-            parts([number(order::INTEGER), digits_term(digits), number(3)])
+            parts([number(INTEGER), digits_term(digits), number(3)])
         }
         PayloadValue::Float(bits) => form(1, [number(*bits)]),
         PayloadValue::FloatLiteral(value) => form(2, [exact_term(value)]),
@@ -433,7 +520,7 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Part {
                 number(*offset),
             ],
         ),
-        PayloadValue::StoreToMem(referent) => order::Term::Parts(
+        PayloadValue::StoreToMem(referent) => Term::Parts(
             std::iter::once(number(15))
                 .chain(referent.iter().map(|value| value_term(ctx, value)))
                 .collect(),
@@ -465,15 +552,15 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Part {
     }
 }
 
-fn symbol_parts(ctx: &Context, symbol: &str, arguments: &[PayloadTyArg]) -> [Part; 2] {
+fn symbol_parts(ctx: &Context, symbol: &str, arguments: &[PayloadTyArg]) -> [Term; 2] {
     [text(symbol), arguments_term(ctx, arguments)]
 }
 
-fn arguments_term(ctx: &Context, arguments: &[PayloadTyArg]) -> Part {
+fn arguments_term(ctx: &Context, arguments: &[PayloadTyArg]) -> Term {
     list(arguments, |argument| argument_term(ctx, argument))
 }
 
-fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Part {
+fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Term {
     match argument {
         PayloadTyArg::Ty(handle) => form(0, [ty(*handle)]),
         PayloadTyArg::Val(key) => form(1, [param(*key)]),
@@ -492,7 +579,7 @@ fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Part {
 
 /// A type: its Pliron type's name, then the parts it holds. A struct is
 /// named by its template where `templates` asks it.
-fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
+fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Term {
     let name = handle.deref(ctx).get_type_id().to_string();
     let name = name.as_str();
     if let Some(held) = dyn_cast::<lit::StructType>(ctx, handle) {
@@ -590,7 +677,7 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
 
 /// The term of a type `LowerLIT` replaces or whose arguments hold an origin
 /// ([`same_lowered`]); `None` for any other, whose parts alone may differ.
-fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Part> {
+fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Term> {
     let pointer = |element, space| kgen::PointerType::get(ctx, element, space).into();
     let replaced = if let Some(held) = dyn_cast::<lit::RefType>(ctx, handle) {
         pointer(held.referent, held.address_space.clone())
@@ -626,13 +713,13 @@ fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Part> {
             });
         return Some(typed(
             &name,
-            [text(&held.symbol), order::Term::List(arguments.collect())],
+            [text(&held.symbol), Term::List(arguments.collect())],
         ));
     };
     Some(type_term(ctx, replaced, false))
 }
 
-fn body_term(ctx: &Context, body: &kgen::ParamTypeBody) -> Part {
+fn body_term(ctx: &Context, body: &kgen::ParamTypeBody) -> Term {
     match body {
         kgen::ParamTypeBody::Binder {
             binder: reference,
@@ -656,19 +743,19 @@ fn body_term(ctx: &Context, body: &kgen::ParamTypeBody) -> Part {
     }
 }
 
-fn space_term(space: &PayloadAddressSpace) -> Part {
+fn space_term(space: &PayloadAddressSpace) -> Term {
     match space {
         PayloadAddressSpace::Known(space) => form(0, [number(*space)]),
         PayloadAddressSpace::Expr(key) => form(1, [param(*key)]),
     }
 }
 
-fn typed_origin(ctx: &Context, origin: &TypedOrigin) -> [Part; 2] {
+fn typed_origin(ctx: &Context, origin: &TypedOrigin) -> [Term; 2] {
     [origin_term(ctx, origin.origin), ty(origin.ty)]
 }
 
 /// An origin, its projections read as one path from their root.
-fn origin_term(ctx: &Context, origin: OriginKey) -> Part {
+fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
     let mut path = Vec::new();
     let mut root = origin;
     loop {
@@ -715,11 +802,11 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Part {
     }
 }
 
-fn path_term(path: &[PayloadSeg]) -> Part {
-    order::Term::Parts(path.iter().map(segment_term).collect())
+fn path_term(path: &[PayloadSeg]) -> Term {
+    Term::Parts(path.iter().map(segment_term).collect())
 }
 
-fn segment_term(segment: &PayloadSeg) -> Part {
+fn segment_term(segment: &PayloadSeg) -> Term {
     match segment {
         PayloadSeg::Field(name) => form(0, [text(name)]),
         PayloadSeg::AnyIndex => form(1, []),
@@ -741,7 +828,7 @@ fn segment_term(segment: &PayloadSeg) -> Part {
     }
 }
 
-fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
+fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Term {
     let (inputs, results) = dyn_cast::<FunctionType>(ctx, func.values)
         .map_or_default(|values| (values.arg_types(), values.res_types()));
     let inputs = inputs
@@ -766,7 +853,7 @@ fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
         })
         .collect();
     let origins = &func.metadata.origins;
-    let mut held = vec![text(name), order::Term::List(inputs)];
+    let mut held = vec![text(name), Term::List(inputs)];
     held.extend(results.into_iter().map(ty));
     held.extend([
         number(func.metadata.effects.throws),
@@ -783,11 +870,11 @@ fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
         number(func.metadata.effects.refresult),
         number(origins.implicit_origins),
     ]);
-    order::Term::Parts(held)
+    Term::Parts(held)
 }
 
 /// A generator's declarations, each with the constraints stated on it.
-fn decls_term(ctx: &Context, generator: &kgen::GeneratorType) -> Part {
+fn decls_term(ctx: &Context, generator: &kgen::GeneratorType) -> Term {
     let decls = generator
         .inputs
         .iter()
@@ -816,8 +903,8 @@ fn decl_term(
     input: TypeHandle,
     pog: &PogMetadata,
     extra: &DeclExtra,
-    constraints: Part,
-) -> Part {
+    constraints: Term,
+) -> Term {
     let name = text(&pog.name);
     let passing = number(pog.passing as u8);
     let variadic = number(pog.variadic as u8);
@@ -896,7 +983,7 @@ fn decl_term(
     }
 }
 
-fn callable_default_term(ctx: &Context, default: CallableDefaultKey) -> Part {
+fn callable_default_term(ctx: &Context, default: CallableDefaultKey) -> Term {
     match default.get(ctx) {
         CallableDefaultPayload::Symbol { symbol, arguments } => {
             form(0, symbol_parts(ctx, symbol, arguments))
@@ -917,7 +1004,7 @@ fn callable_default_term(ctx: &Context, default: CallableDefaultKey) -> Part {
     }
 }
 
-fn constraint_term(ctx: &Context, constraint: ConstraintKey) -> Part {
+fn constraint_term(ctx: &Context, constraint: ConstraintKey) -> Term {
     let operand = |operand: &PayloadOperand| operand_term(ctx, operand);
     let pair = |tag, left: &PayloadOperand, right: &PayloadOperand| {
         form(tag, [operand(left), operand(right)])
@@ -969,9 +1056,9 @@ fn constraint_term(ctx: &Context, constraint: ConstraintKey) -> Part {
     }
 }
 
-fn operand_term(ctx: &Context, operand: &PayloadOperand) -> Part {
+fn operand_term(ctx: &Context, operand: &PayloadOperand) -> Term {
     let nested = |tag, operands: &[PayloadOperand]| {
-        order::Term::Parts(
+        Term::Parts(
             std::iter::once(number(tag))
                 .chain(operands.iter().map(|operand| operand_term(ctx, operand)))
                 .collect(),

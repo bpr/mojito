@@ -1,6 +1,6 @@
 //! The `__mlir_op` expressions over a `!kgen.pointer` or a `!lit.ref` that
 //! upstream's `struct Pointer` bodies are written in
-//! ([`mojito_types::mlir::PointerOp`]): `lit.ref.to_pointer` and
+//! ([`mojito_dialect::mlir::PointerOp`]): `lit.ref.to_pointer` and
 //! `lit.ref.from_pointer` between a `!lit.ref` and a `!kgen.pointer`,
 //! `pop.pointer.bitcast`, `pop.offset`, `pop.pointer_to_index`, and the
 //! `pop.load` and `pop.store` of a register-passable element, typed as
@@ -13,8 +13,8 @@ use mojito_ast::ast::ParamArg;
 use mojito_dialect::kgen::param::operator::infix;
 use mojito_dialect::kgen::types::{PointerType, StringType};
 use mojito_dialect::lit::types::RefType;
+use mojito_dialect::mlir::PointerOp;
 use mojito_dialect::type_facts::same_space;
-use mojito_types::mlir::PointerOp;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`name`[attributes](operands)`` for the pointer op
@@ -197,9 +197,9 @@ impl Checker<'_> {
         if let Some(ordering) = attribute("ordering") {
             let ordering = self.atomic_ordering_attribute(name, "ordering", ordering)?;
             let atomic = if op == PointerOp::Load {
-                mojito_types::mlir::AtomicOp::Load
+                mojito_dialect::mlir::AtomicOp::Load
             } else {
-                mojito_types::mlir::AtomicOp::Store
+                mojito_dialect::mlir::AtomicOp::Store
             };
             self.record_atomic_op(span, atomic, ordering, None, syncscope)?;
             return Ok(result);

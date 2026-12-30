@@ -18,8 +18,10 @@ use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::{LoopIndex, value_names};
+use mojito_common::owner::OwnerId;
 use mojito_dialect::kgen::constant::condition;
 use mojito_dialect::kgen::declared_params::DeclaredParam;
+use mojito_dialect::kgen::param::binder::ParamRef;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::value::{PayloadValue, decl_ref};
 use mojito_dialect::kgen::param::{ParamAttr, ParamKey, PayloadBinder, PayloadNode, visit};
@@ -28,8 +30,6 @@ use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::ParamRef;
 
 /// The binders in scope at a declaration: the enclosing struct's and
 /// functions', then its own.

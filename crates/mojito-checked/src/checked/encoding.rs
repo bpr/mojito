@@ -278,9 +278,9 @@ mod tests {
     use super::super::{CheckedCallTransfer, CheckedOp, CheckedTransferDest};
     use super::*;
     use crate::ast_type::AstType;
+    use mojito_common::owner::OwnerId;
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_dialect::kgen::param::value::{PayloadValue, constant};
-    use mojito_types::origin::OwnerId;
     use pliron::context::Context;
     use std::sync::Arc;
 
@@ -306,7 +306,7 @@ mod tests {
     fn encode(ctx: &Context, node: &CheckedExpr) -> (Vec<u8>, Arc<Section>) {
         let mut section = SectionWriter::new(None);
         let bytes = encoding(ctx, &mut section, || {
-            mojito_types::origin::encoding_packaged_owners(|| postcard::to_stdvec(node))
+            mojito_common::owner::encoding_packaged_owners(|| postcard::to_stdvec(node))
         })
         .expect("encodes");
         let entries = section.finish();
@@ -322,7 +322,7 @@ mod tests {
     ) -> Result<CheckedExpr, postcard::Error> {
         section.attach(ctx);
         decoding(ctx, section, || {
-            mojito_types::origin::encoding_packaged_owners(|| postcard::from_bytes(bytes))
+            mojito_common::owner::encoding_packaged_owners(|| postcard::from_bytes(bytes))
         })
     }
 

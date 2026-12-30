@@ -18,8 +18,6 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_types::mlir::{CmpPredicate, PopOp};
-use mojito_types::param_expr::ParamId;
 
 use crate::hlcf::ops::{IfOp, MatchOp};
 use crate::index::{
@@ -28,9 +26,11 @@ use crate::index::{
 };
 use crate::kgen::call::RaiseEdgeInterface;
 use crate::kgen::memory::{GepIndex, gep_index};
+use crate::kgen::param::binder::ParamId;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
+use crate::mlir::{CmpPredicate, PopOp};
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::slot::{
     PayloadProject, PayloadVar, PlaceAttr, RefProjectOp, SlotsAttr, referent,

@@ -22,10 +22,10 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::CtLane;
 
 use crate::display::source;
 use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_string, known};
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, spelled_value,
@@ -526,9 +526,9 @@ pub fn lane_shape(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, usize)> {
 fn fit_lane(lane: &CtLane, dtype: Dtype) -> Option<CtLane> {
     match lane {
         CtLane::Int(value) if dtype == Dtype::Bool => Some(CtLane::Bool(*value != 0)),
-        CtLane::Int(value) if !dtype.is_float() => {
-            Some(CtLane::Int(mojito_types::ct::wrap_lane(dtype, *value)))
-        }
+        CtLane::Int(value) if !dtype.is_float() => Some(CtLane::Int(
+            crate::kgen::param::lane::wrap_lane(dtype, *value),
+        )),
         CtLane::Float(bits) if dtype.is_float() => Some(CtLane::Float(
             dtype.round_lane(f64::from_bits(*bits)).to_bits(),
         )),

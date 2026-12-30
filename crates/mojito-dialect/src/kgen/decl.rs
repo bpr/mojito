@@ -40,7 +40,6 @@ use crate::declaration::{
 };
 use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
-use mojito_types::types::FuncTy;
 
 use super::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
 use super::ops::{Signature, signature_func};
@@ -377,7 +376,7 @@ fn declared_signature(
     }
     // A bare marker no parameter follows stays, for the signature to refuse.
     let keyword_only = if declaration.variadic.is_some() {
-        FuncTy::keyword_only_start(declaration.keyword_only, count)
+        FuncSignature::keyword_only_start(declaration.keyword_only, count)
     } else {
         declaration.keyword_only
     };

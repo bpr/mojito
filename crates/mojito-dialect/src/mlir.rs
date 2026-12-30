@@ -621,12 +621,6 @@ impl PopOp {
         matches!(self, Self::StringSize | Self::StringAddress)
     }
 
-    /// Whether this reads or moves a `!kgen.pointer` operand, whose result
-    /// is an `index` or a pointer rather than lanes of the operand's type.
-    pub const fn is_pointer_op(self) -> bool {
-        matches!(self, Self::PointerToIndex | Self::Offset)
-    }
-
     /// Whether this converts a `!kgen.dtype` to or from its `ui8` code.
     pub const fn is_dtype_code(self) -> bool {
         matches!(self, Self::DtypeToUi8 | Self::DtypeFromUi8)
@@ -1098,7 +1092,7 @@ pub fn pop_int_lane(op: PopOp, dtype: Dtype, lanes: &[i128]) -> Option<i128> {
         (PopOp::Uge, [a, b]) => return Some(i128::from(unsigned(*a) >= unsigned(*b))),
         _ => return None,
     };
-    Some(crate::ct::wrap_lane(dtype, lane))
+    Some(crate::kgen::param::lane::wrap_lane(dtype, lane))
 }
 
 /// One `bool` lane of `op`: `max` is the lanes' or and `min` their and,
@@ -1143,7 +1137,7 @@ pub fn pop_float_lane(op: PopOp, dtype: Dtype, lanes: &[f64]) -> Option<f64> {
 /// One lane of a pure core op's operand or result.
 ///
 /// An integer lane is held sign- or zero-extended as its dtype reads it
-/// ([`crate::ct::wrap_lane`]), a float lane at double precision, already
+/// ([`crate::kgen::param::lane::wrap_lane`]), a float lane at double precision, already
 /// rounded to its dtype.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Lane {
@@ -1174,10 +1168,10 @@ pub enum LaneFault {
 /// rounded once to the lane: `//` is `pop.floordiv`, the floor of the
 /// lane-rounded quotient, and `%` the floored remainder. `bool` lanes take
 /// `& | ^`, and `+ - *` as `i1`'s wrapping arithmetic. A comparison is
-/// `pop.cmp`, a `bool` lane ([`crate::ct::lane_compare`]), and `**` is no
+/// `pop.cmp`, a `bool` lane ([`crate::kgen::param::lane::lane_compare`]), and `**` is no
 /// `pop` op.
 pub fn binary_lane(op: InfixOp, dtype: Dtype, a: Lane, b: Lane) -> Result<Lane, LaneFault> {
-    use crate::ct::lane_compare;
+    use crate::kgen::param::lane::lane_compare;
     let is_compare = matches!(
         op,
         InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge
@@ -1207,11 +1201,14 @@ pub fn binary_lane(op: InfixOp, dtype: Dtype, a: Lane, b: Lane) -> Result<Lane, 
 /// which `SIMD.__neg__`'s constraint refuses.
 pub fn unary_lane(op: PrefixOp, dtype: Dtype, a: Lane) -> Result<Lane, LaneFault> {
     match (op, a) {
-        (PrefixOp::Neg, Lane::Int(x)) => {
-            Ok(Lane::Int(crate::ct::wrap_lane(dtype, x.wrapping_neg())))
-        }
+        (PrefixOp::Neg, Lane::Int(x)) => Ok(Lane::Int(crate::kgen::param::lane::wrap_lane(
+            dtype,
+            x.wrapping_neg(),
+        ))),
         (PrefixOp::Neg, Lane::Float(x)) => Ok(Lane::Float(-x)),
-        (PrefixOp::Invert, Lane::Int(x)) => Ok(Lane::Int(crate::ct::wrap_lane(dtype, !x))),
+        (PrefixOp::Invert, Lane::Int(x)) => {
+            Ok(Lane::Int(crate::kgen::param::lane::wrap_lane(dtype, !x)))
+        }
         (PrefixOp::Invert | PrefixOp::Not, Lane::Bool(x)) => Ok(Lane::Bool(!x)),
         _ => Err(LaneFault::Undefined),
     }
@@ -1228,7 +1225,7 @@ pub fn unary_lane(op: PrefixOp, dtype: Dtype, a: Lane) -> Result<Lane, LaneFault
 /// widens to 0 or 1, and a `bool` target takes the low bit (`trunc` to
 /// `i1`) of the integer lane or of the float lane truncated.
 pub fn cast_lane(source: Dtype, target: Dtype, a: Lane) -> Lane {
-    use crate::ct::wrap_lane;
+    use crate::kgen::param::lane::wrap_lane;
     match (a, target) {
         (Lane::Int(x), Dtype::Bool) => Lane::Bool(x & 1 != 0),
         (Lane::Float(x), Dtype::Bool) => Lane::Bool((x.trunc() as i128) & 1 != 0),
@@ -1304,7 +1301,7 @@ fn int_binary_lane(op: InfixOp, dtype: Dtype, a: i128, b: i128) -> Result<i128, 
         }
         _ => return Err(LaneFault::Undefined),
     };
-    Ok(crate::ct::wrap_lane(dtype, lane))
+    Ok(crate::kgen::param::lane::wrap_lane(dtype, lane))
 }
 
 fn float_binary_lane(op: InfixOp, dtype: Dtype, a: f64, b: f64) -> Result<f64, LaneFault> {

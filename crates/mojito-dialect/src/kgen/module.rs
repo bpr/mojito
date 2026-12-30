@@ -23,6 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
+use crate::conformance::LIFECYCLE_TRAITS;
 use crate::declaration::{self, InlineLevel, TraitDeclaration};
 use crate::declarations::ImportedDeclarations;
 use crate::package_declarations::PackageDeclarations;
@@ -30,9 +31,8 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{
     MODULE_INITIALIZER, is_closure_storage_name, is_trait_dispatch_symbol, split_method_symbol,
+    struct_template,
 };
-use mojito_types::conformance::LIFECYCLE_TRAITS;
-use mojito_types::types::struct_template;
 
 use super::decl::import_declaration;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
@@ -484,7 +484,7 @@ impl KgenModule {
             }
         };
         let refines = candidate == item.linked()
-            || mojito_types::conformance::refines(&parents, candidate, item.linked());
+            || crate::conformance::refines(&parents, candidate, item.linked());
         unread.into_inner().map_or(Ok(refines), Err)
     }
 

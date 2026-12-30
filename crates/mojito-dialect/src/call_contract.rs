@@ -911,8 +911,8 @@ fn callable_bound(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kgen::param::binder::ParamRef;
     use mojito_symbol::symbol::{SignatureKey, TRAIT_DISPATCH, method_symbol};
-    use mojito_types::param_expr::ParamRef;
 
     use crate::kgen::func::PayloadConvention;
     use crate::kgen::param::PayloadBinder;

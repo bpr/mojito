@@ -58,6 +58,7 @@ use mojito_dialect::call_bindings::{lends_receiver_immutably, passes_receiver};
 use mojito_dialect::call_contract::{CallShape, CalleeSignature, method_witness, no_binders};
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::GeneratorType;
+use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
@@ -72,8 +73,7 @@ use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::ResultAdapter;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::{is_trait_dispatch_symbol, requirement_method, split_method_symbol};
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::resolve_callee;

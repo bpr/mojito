@@ -23,7 +23,8 @@ use mojito_dialect::kgen::declared_params::computed_spread;
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::conversion::bool_at;
-use mojito_dialect::kgen::param::domain::{declared_struct, is_struct, literal_slot};
+use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::constant_of;
@@ -38,6 +39,7 @@ use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NoneType, ParamType, ParamTypeBody, PointerType,
 };
 use mojito_dialect::kgen::utils::{function, is_elaborated_parametric, positional_elements};
+use mojito_dialect::library_names::binds_pack_elementwise;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, static_mutability};
 use mojito_dialect::lit::types::{
@@ -52,9 +54,6 @@ use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::pop::types::ArrayType;
 use mojito_dialect::type_facts::erases_an_argument;
 use mojito_dialect::types::isa;
-use mojito_types::param_expr::ParamError;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::binds_pack_elementwise;
 
 /// The type `ty` at the instance.
 pub(super) fn close_type(

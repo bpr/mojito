@@ -332,7 +332,7 @@ spelling that runs, given beside it.
   mutability, the spelling of a bare `ref` argument's implicit pair
   (``def r[m: __mlir_type.`!kgen.scalar<bool>`, o: __mlir_type[`!lit.origin<`,
   m, `>`], //](ref[o] x: Int)``), is "unsupported feature". A
-  `Mutability::Param` names its binder without the binder's type, and only
+  `OriginMutSlot::Expr` names its binder without the binder's type, and only
   the implicit `x_is_mut` is known to be raw
   (`ast::is_ref_mutability_binder`, R2812). Spell `ref x`, or `[m: Bool,
   //, o: Origin[mut=m]](ref[o] x: Int)`.

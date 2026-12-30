@@ -137,7 +137,7 @@ fn generic_keyword_variadic_role_is_part_of_callable_identity() {
 fn parameterized_annotation_type_parameters_spell_their_bounds() {
     // `Box[T]` in argument position arrives from the parser as a value
     // identifier; a declared type parameter there mangles as the checker's
-    // `TyKind::Param` does, so the overloaded generic member is the symbol its
+    // type parameter does, so the overloaded generic member is the symbol its
     // call names.
     let source = "struct Box[T: Copyable & Movable & Deinitable]:\n    var item: Self.T\n\n    def __init__(out self, var item: Self.T):\n        self.item = item^\n\ndef pick[T: Copyable & Movable & Deinitable](b: Box[T]) -> Int:\n    return 1\n\ndef pick(x: Int) -> Int:\n    return x\n\ndef main():\n    print(pick(Box(7)))\n    print(pick(5))\n";
     let names = lowered_names(source);

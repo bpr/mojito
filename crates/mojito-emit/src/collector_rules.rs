@@ -414,6 +414,7 @@ fn leaves_unbound(
 #[cfg(test)]
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
+    use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
     use mojito_dialect::kgen::param::list::{concat, type_list};
     use mojito_dialect::kgen::param::value::decl_ref;
     use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
@@ -422,7 +423,6 @@ mod tests {
     use mojito_dialect::named_types;
     use mojito_dialect::place::{Place, Proj};
     use mojito_dialect::types::PayloadTyArg;
-    use mojito_types::param_expr::{ParamId, ParamRef};
     use pliron::context::Context;
     use pliron::r#type::TypeHandle;
 

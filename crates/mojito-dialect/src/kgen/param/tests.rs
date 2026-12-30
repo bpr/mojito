@@ -13,8 +13,8 @@ use pliron::printable::Printable;
 use pliron::utils::table::FxHasher;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamError;
 
+use super::error::ParamError;
 use super::*;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
@@ -379,5 +379,6 @@ fn declaring(
 
 mod clauses;
 mod folds;
+mod identities;
 mod queries;
 mod replacement;

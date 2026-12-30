@@ -4,8 +4,8 @@
 //! over the register block's bytes at the native layout.
 //!
 //! Each lane goes through the evaluator the VM and the folder share:
-//! [`mojito_types::mlir::splat_lane`], [`mojito_types::mlir::cast_lane`],
-//! and [`mojito_types::llvm_intrinsic::evaluate`]. A `bool` vector packs one
+//! [`mojito_dialect::mlir::splat_lane`], [`mojito_dialect::mlir::cast_lane`],
+//! and [`mojito_dialect::llvm_intrinsic::evaluate`]. A `bool` vector packs one
 //! bit per lane ([`Shape`]), so a bitcast is a copy of the operand's bits.
 
 use super::lanes::Shape;
@@ -14,11 +14,11 @@ use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
 use mojito_dialect::kgen::types::StructType;
+use mojito_dialect::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
+use mojito_dialect::mlir::{Lane, SimdReduction};
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::types::dyn_cast;
 use mojito_dialect::value::Reg;
-use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
-use mojito_types::mlir::{Lane, SimdReduction};
 
 impl Loader<'_> {
     /// `pop.simd_splat` of `elements` into `dest`: one element per lane, or
@@ -297,7 +297,7 @@ pub(super) fn execute(op: &Op, registers: &mut Block) -> Option<Result<(), Runti
         Op::Cast { a, dest } => {
             let lanes: Vec<Lane> = (0..dest.shape.width)
                 .map(|index| {
-                    mojito_types::mlir::cast_lane(
+                    mojito_dialect::mlir::cast_lane(
                         a.shape.dtype,
                         dest.shape.dtype,
                         lane_at(registers, *a, index),
@@ -411,7 +411,7 @@ fn splat(registers: &mut Block, elements: &[LaneSlot], dest: LaneSlot) -> Result
     let lanes = elements
         .iter()
         .map(|element| {
-            mojito_types::mlir::splat_lane(
+            mojito_dialect::mlir::splat_lane(
                 element.shape.dtype,
                 dest.shape.dtype,
                 lane_at(registers, *element, 0),
@@ -485,7 +485,7 @@ fn intrinsic_call(
         .first()
         .map(|result| (result.shape.dtype, result.shape.width));
     let computed =
-        mojito_types::llvm_intrinsic::evaluate(intrinsic, shape, &operands).map_err(|fault| {
+        mojito_dialect::llvm_intrinsic::evaluate(intrinsic, shape, &operands).map_err(|fault| {
             match fault {
                 IntrinsicFault::Mismatch => mismatch(),
                 IntrinsicFault::Trap => RuntimeError::Abort("trap".to_string()),

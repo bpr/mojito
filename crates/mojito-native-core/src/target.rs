@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use mojito_types::ct::KgenTarget;
+use crate::kgen_target::KgenTarget;
 
 use x86_cpus::CpuModel;
 
@@ -278,7 +278,7 @@ impl NativeTarget {
         };
         KgenTarget {
             triple: self.triple.name().to_string(),
-            stdlib_plugin: mojito_types::ct::DEFAULT_STDLIB_PLUGIN.to_string(),
+            stdlib_plugin: crate::kgen_target::DEFAULT_STDLIB_PLUGIN.to_string(),
             arch: self.cpu.name().to_string(),
             features: self.cpu.features_string(),
             data_layout: self.triple.data_layout().to_string(),

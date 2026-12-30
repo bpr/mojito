@@ -2,25 +2,26 @@
 //! payloads, upstream's folds over `#kgen.int`, `index`, `#pop.simd`, and
 //! `#pop` literal attributes.
 //!
-//! The arithmetic is [`mojito_types::param_expr::fold`]'s. Only the choice of a rule by the operands' forms is
-//! stated here, over [`PayloadValue`]. A form no rule here takes is refused.
+//! The arithmetic is [`arithmetic`](super::arithmetic)'s. Only the choice of a rule by the
+//! operands' forms is stated here, over [`PayloadValue`]. A form no rule here takes is refused.
 
 use pliron::context::Context;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, lane_compare};
-use mojito_types::mlir::{SimdReduction, cast_lane, unary_lane};
-use mojito_types::param_expr::fold::{
+
+use super::arithmetic::{
     ExactNumber, fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs,
     fold_uint, machine_float, machine_int, machine_uint, neg_lane,
 };
-use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
-
 use super::domain::dtype_value;
+use super::error::ParamError;
+use super::lane::{CtLane, lane_compare};
 use super::order;
+use super::param_op::ParamOp;
 use super::value::{PayloadLane, PayloadValue, float_literal, int_literal};
+use crate::display::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
+use crate::mlir::{SimdReduction, cast_lane, unary_lane};
 use crate::types::PayloadDtype;
 
 /// Fold `left op right` over two constants.
@@ -532,8 +533,7 @@ fn splat(value: &PayloadValue, dtype: Dtype, width: usize) -> Option<Vec<CtLane>
     Some(vec![lane; width])
 }
 
-/// The one lane of a scalar and its dtype, as [`CtLane::of_scalar`] reads
-/// it. `None` for any other value.
+/// The one lane of a scalar and its dtype. `None` for any other value.
 fn scalar_lane(value: &PayloadValue) -> Option<(Dtype, CtLane)> {
     Some(match value {
         PayloadValue::Int(value) => (Dtype::Int, CtLane::Int(i128::from(*value))),

@@ -13,7 +13,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::struct_template;
+use mojito_symbol::symbol::struct_template;
 
 use crate::kgen::aggregate::value_elements;
 use crate::kgen::declared_params::is_spread;

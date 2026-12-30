@@ -21,6 +21,7 @@ use mojito_checked::checked::{
     CheckedIterationBinding, CheckedIteratorCall, CheckedOp, IterationBindingAction, IterationMode,
     IterationProtocol,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{BreakOp, UnreachableOp, loop_label_name, set_label};
@@ -39,7 +40,6 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::OwnerId;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;

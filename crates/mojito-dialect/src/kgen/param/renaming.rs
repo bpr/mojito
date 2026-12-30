@@ -11,8 +11,8 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::{ParamError, signature_owner};
-
+use super::binder::signature_owner;
+use super::error::ParamError;
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{CallableDefaultKey, ConstraintKey};

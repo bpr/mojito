@@ -20,12 +20,12 @@
 use super::*;
 use mojito_dialect::kgen::param::list::pointer_remove;
 use mojito_dialect::kgen::param::operator;
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::types::{PointerType, StringType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::{scalar, static_pointer};
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::types::PayloadAddressSpace;
-use mojito_types::param_expr::ParamOp;
 
 impl Checker<'_> {
     /// Type the `__mlir_op` statement `lit.ownership.mark_initialized` or
@@ -103,10 +103,10 @@ impl Checker<'_> {
         ) {
             return self.infer_atomic_op(span, method, call);
         }
-        if let Some(op) = mojito_types::mlir::PointerOp::parse(method) {
+        if let Some(op) = mojito_dialect::mlir::PointerOp::parse(method) {
             return self.infer_pointer_op(span, op, call);
         }
-        if let Some(op) = mojito_types::mlir::MojoVersionOp::parse(method) {
+        if let Some(op) = mojito_dialect::mlir::MojoVersionOp::parse(method) {
             return self.infer_mojo_version_op(span, method, op, call);
         }
         if matches!(
@@ -547,7 +547,7 @@ impl Checker<'_> {
     /// Type ``__mlir_op.`lit.mojo.version.major`()`` (or `.minor`, `.patch`),
     /// which upstream's `MojoVersion` spells: no attributes or operands, and
     /// an `index` result the op folds to, the component of
-    /// [`mojito_types::mlir::MOJO_VERSION`]. It records that constant as the
+    /// [`mojito_dialect::mlir::MOJO_VERSION`]. It records that constant as the
     /// parameter value the emitter lowers. Type
     /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static, read-only
     /// address of the compile-time value `v`, a `!kgen.pointer` to `v`'s type,
@@ -626,7 +626,7 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        op: mojito_types::mlir::MojoVersionOp,
+        op: mojito_dialect::mlir::MojoVersionOp,
         call: MethodCallArguments<'_>,
     ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
@@ -710,7 +710,7 @@ impl Checker<'_> {
         if !operand_ty.isa::<StringType>(self.ctx) {
             return Err(invalid(format!(
                 "operand #0 must be a '{}', but got '{}'",
-                mojito_types::types::KGEN_STRING_TYPE_SPELLING,
+                mojito_dialect::display::KGEN_STRING_TYPE_SPELLING,
                 operand_ty.display(self.printer())
             )));
         }
@@ -729,9 +729,9 @@ impl Checker<'_> {
                 span.clone(),
                 mojito_checked::checked::MlirOpKind::Pop {
                     op: if op == ParamOp::StringSize {
-                        mojito_types::mlir::MlirOp::PopStringSize
+                        mojito_dialect::mlir::MlirOp::PopStringSize
                     } else {
-                        mojito_types::mlir::MlirOp::PopStringAddress
+                        mojito_dialect::mlir::MlirOp::PopStringAddress
                     },
                     fastmath: None,
                 },

@@ -14,6 +14,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_dialect::attr_type_replacer::Replacement;
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{declared_type, retaining, signature_of};
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::PayloadValue;
@@ -25,7 +26,6 @@ use mojito_dialect::kgen::parameter_replacer::{
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintKey, ConstraintOwner};
 use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
-use mojito_types::param_expr::ParamError;
 
 /// The move of a storage's enclosing binders over the dialects' types: the
 /// policy of the replacer, which leaves no site open.

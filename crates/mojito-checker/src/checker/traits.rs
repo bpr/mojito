@@ -11,6 +11,10 @@ use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::conformance::{
+    Conformance, LIFECYCLE_TRAITS, StructTraitRule, TYPE_OF_ALL_TYPES, TrivialLifecycle,
+    struct_trait_rule,
+};
 use mojito_dialect::declaration::{
     DeclaredCollector, DeclaredTrait, FunctionTypes, ReceiverPassing, StructConformance,
     TraitDeclaration, TraitRequirement, Witness, WitnessTable,
@@ -23,9 +27,7 @@ use mojito_dialect::kgen::param::generator::{
 };
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
 use mojito_dialect::kgen::param::value::{is_symbolic, type_of};
-use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadLifecycle, PayloadNode, PayloadPackQuery, order,
-};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, PayloadPackQuery, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
@@ -41,11 +43,7 @@ use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_symbol};
-use mojito_types::conformance::{
-    Conformance, LIFECYCLE_TRAITS, StructTraitRule, struct_trait_rule,
-};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TYPE_OF_ALL_TYPES;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 /// How a consuming position takes its value: an ownership **move** into new
 /// storage (gated on `Movable`), or a **forward** into an owned argument — a
@@ -3052,7 +3050,7 @@ impl Checker<'_> {
             } => Some((binder(*subject)?, trait_name.clone())),
             PayloadNode::Trivial { lifecycle, subject } => Some((
                 binder(*subject)?,
-                mojito_types::types::trivial_predicate_spelling(lifecycle.lifecycle()).to_string(),
+                mojito_dialect::conformance::trivial_predicate_spelling(*lifecycle).to_string(),
             )),
             PayloadNode::PackQuery {
                 pack,
@@ -3334,7 +3332,7 @@ impl Checker<'_> {
         required: &str,
     ) -> Option<Vec<ConstraintKey>> {
         let always = || vec![always(self.ctx)];
-        let trivial = mojito_types::types::trivial_predicate_name(required);
+        let trivial = mojito_dialect::conformance::trivial_predicate_name(required);
         if !info.params.takes_arguments(self.ctx) {
             let self_ty = AstType(application(self.ctx, name, Vec::new()));
             let holds = trivial.map_or_else(
@@ -3394,7 +3392,7 @@ impl Checker<'_> {
     /// [`Self::is_trivially`] answers it: the `register_passable` conditions
     /// of a declared `TrivialRegisterPassable`, or the base capability with
     /// the struct's declared hook for the facet
-    /// ([`mojito_types::types::trivial_hook_name`]) holding, or, where it
+    /// ([`mojito_dialect::conformance::trivial_hook_name`]) holding, or, where it
     /// declares none, with no user lifecycle member for the facet and every
     /// field trivial, as upstream's `IsTriviallyDeinitable` reads the
     /// `__unsafe_is_trivially_deinitable` witness
@@ -3404,10 +3402,9 @@ impl Checker<'_> {
         &self,
         name: &str,
         info: &StructInfo,
-        kind: mojito_types::types::TrivialLifecycle,
+        kind: TrivialLifecycle,
         mut register_passable: Vec<ConstraintKey>,
     ) -> Option<Vec<ConstraintKey>> {
-        use mojito_types::types::TrivialLifecycle;
         // An unconditional `TrivialRegisterPassable` proves every facet at
         // every instance, whatever its fields' binders leave open.
         if (register_passable.iter()).any(|condition| is_always(self.ctx, *condition)) {
@@ -3415,7 +3412,7 @@ impl Checker<'_> {
         }
         let hook = info
             .associated
-            .get(mojito_types::types::trivial_hook_name(kind));
+            .get(mojito_dialect::conformance::trivial_hook_name(kind));
         if hook.is_none() && user_lifecycle_defeats(info, kind) {
             return Some(register_passable);
         }
@@ -3465,7 +3462,7 @@ impl Checker<'_> {
                 Some(false) => None,
                 None => fieldwise.map(|joined| {
                     let trivial = self.stated(ConstraintPayload::Trivial {
-                        lifecycle: PayloadLifecycle::from_lifecycle(kind),
+                        lifecycle: kind,
                         operand: PayloadOperand::Type(field_ty.0),
                     });
                     self.stated(ConstraintPayload::And(joined, trivial))
@@ -3796,8 +3793,7 @@ impl Checker<'_> {
     /// before the callee runs, so it reaches no storage a sibling argument
     /// may write.
     pub(super) fn borrowed_in_register(&self, declared: AstType) -> bool {
-        !self.memory_only(declared)
-            && self.is_trivially(mojito_types::types::TrivialLifecycle::Deinitable, declared)
+        !self.memory_only(declared) && self.is_trivially(TrivialLifecycle::Deinitable, declared)
     }
 
     /// Every initialized value of a concrete type is movable by default; only
@@ -3904,31 +3900,29 @@ impl Checker<'_> {
     /// The `IsTrivially{Movable,Copyable,Deinitable}[T]` predicate: the type
     /// conforms to `TrivialRegisterPassable`, OR the base capability holds AND
     /// the struct's declared hook for the facet
-    /// ([`mojito_types::types::trivial_hook_name`]) is `True` at its
+    /// ([`mojito_dialect::conformance::trivial_hook_name`]) is `True` at its
     /// arguments, or, where it declares none, the corresponding lifecycle
     /// operation is compiler-generated (no user
     /// `__moveinit__`/`__copyinit__`/`__deinit__` or named destructor for the
     /// queried facet) AND every field is recursively trivial — a bitwise
     /// move/copy or a no-op destructor, matching upstream `std.traits`.
-    pub(super) fn is_trivially(
-        &self,
-        kind: mojito_types::types::TrivialLifecycle,
-        ty: AstType,
-    ) -> bool {
+    pub(super) fn is_trivially(&self, kind: TrivialLifecycle, ty: AstType) -> bool {
         let mut visiting = std::collections::HashSet::new();
         self.trivial_lifecycle(kind, ty, &mut visiting)
     }
 
     fn trivial_lifecycle(
         &self,
-        kind: mojito_types::types::TrivialLifecycle,
+        kind: TrivialLifecycle,
         ty: AstType,
         visiting: &mut std::collections::HashSet<String>,
     ) -> bool {
-        use mojito_types::types::TrivialLifecycle;
         // A `where IsTrivially*[T]` clause on the enclosing body guarantees
         // the facet for the parameter it names.
-        if self.has_assumed_conformance(ty, mojito_types::types::trivial_predicate_spelling(kind)) {
+        if self.has_assumed_conformance(
+            ty,
+            mojito_dialect::conformance::trivial_predicate_spelling(kind),
+        ) {
             return true;
         }
         // The first upstream disjunct: `conforms_to(T, TrivialRegisterPassable)`.
@@ -3984,7 +3978,7 @@ impl Checker<'_> {
             // A declared hook decides the facet at these arguments.
             if let Some(hook) = info
                 .associated
-                .get(mojito_types::types::trivial_hook_name(kind))
+                .get(mojito_dialect::conformance::trivial_hook_name(kind))
             {
                 return self
                     .struct_member_at(info, &applied.args, hook.key())
@@ -4216,7 +4210,7 @@ impl Checker<'_> {
         };
         let pack = AstType(*pack);
         let tuple = LangItem::Tuple.linked();
-        (mojito_types::types::is_nominal_instance(&applied.symbol, tuple)
+        (mojito_symbol::symbol::is_nominal_instance(&applied.symbol, tuple)
             && pack.is_pack_spread(ctx)
             && undestroyable(pack))
         .then(|| ty.display(self.printer()).to_string())
@@ -4552,7 +4546,7 @@ impl Checker<'_> {
             ParamTypeBody::Binder { bounds, .. } => {
                 let mut refined = bounds.clone();
                 for assumed in self.assumed_bounds(ty) {
-                    if mojito_types::types::trivial_predicate_name(&assumed).is_none()
+                    if mojito_dialect::conformance::trivial_predicate_name(&assumed).is_none()
                         && !refined.contains(&assumed)
                     {
                         refined.push(assumed);
@@ -4571,7 +4565,7 @@ impl Checker<'_> {
                     .traits
                     .keys()
                     .chain(
-                        mojito_types::conformance::COMPILER_TRAITS
+                        mojito_dialect::conformance::COMPILER_TRAITS
                             .iter()
                             .copied()
                             .filter(|tr| !self.traits.contains_key(tr)),
@@ -4946,7 +4940,7 @@ pub(super) fn refines_trait(
     candidate: &str,
     required: &str,
 ) -> bool {
-    mojito_types::conformance::refines(
+    mojito_dialect::conformance::refines(
         &|name| {
             traits
                 .get(name)
@@ -5180,8 +5174,7 @@ fn requirement_default(default: &mojito_ast::ast::Expr) -> SignatureDefault {
 
 /// Whether the struct declares the lifecycle member a trivial `kind` rules
 /// out: a user move, copy, or destroy.
-fn user_lifecycle_defeats(info: &StructInfo, kind: mojito_types::types::TrivialLifecycle) -> bool {
-    use mojito_types::types::TrivialLifecycle;
+fn user_lifecycle_defeats(info: &StructInfo, kind: TrivialLifecycle) -> bool {
     match kind {
         TrivialLifecycle::Movable => info.methods.contains_key("__moveinit__"),
         TrivialLifecycle::Copyable => info.methods.contains_key("__copyinit__"),

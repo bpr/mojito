@@ -3,7 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::Dtype;
-use mojito_types::types::ScalarKind;
+use mojito_dialect::named_types::ScalarKind;
 
 /// Whether `parameter`, one of a declaration's `siblings`, binds a value (a
 /// pack, values), as the check classifies it, and not a type.
@@ -117,7 +117,7 @@ fn is_value_type_name(name: &str) -> bool {
 
 fn is_host_scalar_name(name: &str) -> bool {
     name == LangItem::DType.linked()
-        || ScalarKind::named(name).is_some_and(|kind| kind.ty().is_some())
+        || ScalarKind::named(name).is_some_and(|kind| !kind.is_literal())
 }
 
 /// Whether `source`, the annotation of `parameter`, is upstream's raw parameter

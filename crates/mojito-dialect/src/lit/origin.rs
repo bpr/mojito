@@ -21,16 +21,16 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::lang_items::LangItem;
 /// An origin binder's number, and a binding owner's: the ids a node names a
 /// parameter or a local by.
-pub use mojito_types::origin::{OriginParamId, OwnerId};
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{ParamError, ParamOp};
+pub use mojito_common::owner::OwnerId;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
 use crate::kgen::param::boolean::{
     as_bool, bool_constant, connective, domain_type, mutability_read, nested, read_binder, truth,
 };
-use crate::kgen::param::domain::bool_domain;
+use crate::kgen::param::domain::{BoolDomain, bool_domain};
+use crate::kgen::param::error::ParamError;
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
 use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -39,6 +39,33 @@ use crate::types::{dyn_cast, isa};
 
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.
 pub const STATIC_CONSTANTS: &str = "__constants__";
+
+/// Stable identity of a declared or inferred origin parameter.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct OriginParamId(pub u32);
+
+impl OriginParamId {
+    /// The implicit origin upstream gives a callable's heterogeneous
+    /// collector (`*args: *Ts`), above every declared binder's index: the
+    /// collector's `VariadicPack[origin=args, ...]` type carries it, so an
+    /// element reference (`args[i]`, `ref[Self.origin]`) names it
+    /// (`args.origin`) rather than any binder the callable declares. A
+    /// callable has at most one positional collector, so one id serves.
+    #[must_use]
+    pub const fn pack_binder() -> Self {
+        Self(Self::PACK_BINDER_ID)
+    }
+
+    /// Whether this is [`Self::pack_binder`].
+    #[must_use]
+    pub const fn is_pack_binder(self) -> bool {
+        self.0 == Self::PACK_BINDER_ID
+    }
+
+    const PACK_BINDER_ID: u32 = 1 << 17;
+}
 
 /// One origin's node in a Pliron context. Equal keys of one context are
 /// one payload; a clone into another context re-interns.
@@ -55,12 +82,11 @@ pub enum OriginPayload {
     /// `#kgen.param.decl.ref<"self">` in an abstract signature with no
     /// bound receiver.
     SelfRef,
-    /// `#kgen.param.decl.ref` to a local value (an `OriginPlace`'s root), by
-    /// its binding owner, spelled `$v<n>`.
+    /// `#kgen.param.decl.ref` to a local value, by its binding owner, spelled `$v<n>`.
     Local(u32),
-    /// No upstream attribute: `origin_of(o)` over the origin binder `o`
-    ///, which an abstract associated application compares
-    /// apart from `o` itself.
+    /// No upstream attribute: `origin_of(o)` over the origin binder `o`,
+    /// which an abstract associated application compares apart from `o`
+    /// itself.
     OriginOf(u32),
     /// `#lit.static.origin` at `!lit.origin<false>`: the root of
     /// `StaticConstantOrigin`, never an origin by itself.
@@ -80,7 +106,7 @@ pub enum OriginPayload {
     /// `#lit.origin.subtree<base>`.
     Subtree(OriginKey),
     /// No upstream attribute: an index projection whose value is not part
-    /// of the origin's identity (`OriginSeg::AnyIndex`).
+    /// of the origin's identity.
     AnyIndex(OriginKey),
     /// `#lit.origin.union<…>`, kept as it was built.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]

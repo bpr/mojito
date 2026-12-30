@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 
 use mojito_ast::ast::{Dtype, InfixOp};
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::param_expr::ParamRef;
 
 use super::*;
+use crate::conformance::TrivialLifecycle;
 use crate::declaration::{
     DeclaredStruct, DeclaredTrait, ExplicitDestroyObligation, StructConformance, StructMember,
     TraitDeclaration,
@@ -14,10 +13,9 @@ use crate::declaration::{
 use crate::declarations::Declarations;
 use crate::display::source;
 use crate::import::GeneratorModule;
+use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{
-    ParamKey, PayloadBinder, PayloadLifecycle, list as lists, type_value::resolve,
-};
+use crate::kgen::param::{ParamKey, PayloadBinder, list as lists, type_value::resolve};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::parameter_evaluator::type_pack_type;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PassingKind, PayloadOperand};
@@ -25,6 +23,7 @@ use crate::kgen::types::{
     DTypeType, DeferredType, NeverType, NoneType, PointerType, SimdDtypeSlot, SimdWidthSlot,
     StringType, TargetType,
 };
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{pointer_over, static_pointer, vector};
 use crate::lit::origin::{OriginKey, TypedOrigin, static_at};
 use crate::lit::types::{MetaType, OriginMutSlot};
@@ -602,7 +601,7 @@ fn a_struct_s_drop_is_its_row_s_or_its_fields() {
     let conditions = |ctx: &Context, row| {
         let t = PayloadBinder::from_ref(&binder("S", 0, "T"));
         let fieldwise = ConstraintPayload::Trivial {
-            lifecycle: PayloadLifecycle::from_lifecycle(TrivialLifecycle::Deinitable),
+            lifecycle: TrivialLifecycle::Deinitable,
             operand: PayloadOperand::Param(t),
         };
         match row {

@@ -13,17 +13,15 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamError;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
 
 use super::origin::{OriginKey, static_at, untracked};
 use super::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
-    address_space_constant, dtype_constant, dtype_value as dtype_of_value, is_simd_length,
-    is_struct, length_constant, spelled,
+    BoolDomain, address_space_constant, dtype_constant, dtype_value as dtype_of_value,
+    is_simd_length, is_struct, length_constant, spelled,
 };
+use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::scalar::integer_value;
@@ -32,6 +30,7 @@ use crate::kgen::param::value::{PayloadValue, constant, constant_of, hole, spell
 use crate::kgen::param::{ParamKey, PayloadHole, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
+use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
 use crate::named_types;
 use crate::pop::memory::PointerStruct;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};

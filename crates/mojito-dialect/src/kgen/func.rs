@@ -19,7 +19,7 @@
 //!
 //! A `!kgen.generator` holds one input type and one pog per declaration,
 //! the `where` constraints as body constraints, and what a declaration
-//! keeps beyond those ([`DeclExtra`]). Its body is a `!kgen.func` exactly
+//! keeps beyond those ([`DeclExtra`](crate::kgen::pog::DeclExtra)). Its body is a `!kgen.func` exactly
 //! when it is a generic function's. One that yields a function type is over
 //! a generator of no parameters over that function
 //! ([`crate::kgen::param::generator::body_of`]).
@@ -186,6 +186,17 @@ pub struct RegularArgument {
 }
 
 impl FuncSignature {
+    /// The [`Self::keyword_only`] of a signature of `arguments` regular
+    /// arguments for a declaration's marker `declared`.
+    ///
+    /// A declaration's collector marks where its keyword-only parameters
+    /// start even when it closes the list. Upstream's function type says it
+    /// by each argument's passing kind, so a marker no argument follows is
+    /// none.
+    pub fn keyword_only_start(declared: Option<usize>, arguments: usize) -> Option<usize> {
+        declared.filter(|at| *at < arguments)
+    }
+
     /// The `!kgen.func` of the signature, its slots yet to be uniqued.
     ///
     /// # Errors

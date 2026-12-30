@@ -11,6 +11,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::binder_scopes;
 use mojito_dialect::call_bindings::signature_passes_receiver;
 use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::conformance::{TrivialLifecycle, trivial_predicate_spelling};
 use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::Callee;
@@ -31,6 +32,7 @@ use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::type_decl_info::{is_string_literal, literal_elements};
 use mojito_dialect::lit::types::StructType;
+use mojito_dialect::llvm_intrinsic::LlvmIntrinsic;
 use mojito_dialect::mangling::{instance_symbol, member_table_name};
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::parameter_rules::{
@@ -41,9 +43,7 @@ use mojito_dialect::pliron::builtin::types::FunctionType;
 use mojito_dialect::pop::memory::holds_reference;
 use mojito_dialect::type_facts::{erases_an_argument, signature_type};
 use mojito_dialect::types::isa;
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{TrivialLifecycle, trivial_predicate_spelling};
+use mojito_symbol::symbol_ref::SymbolRef;
 use mojito_vm::runtime::RuntimeError;
 use std::collections::BTreeMap;
 

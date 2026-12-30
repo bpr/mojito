@@ -134,7 +134,7 @@ op	pop.simd_reduce_or	supported	`llvm.vector.reduce.and`/`or` over integer or `b
 op	pop.atomic_rmw	partial	LLVM's own over an integer, float, or pointer element; an element of another type rejects
 op	pop.atomic_cmpxchg	partial	LLVM's own over an integer, float, or pointer element; an element of another type rejects
 op	pop.fence	supported	LLVM's own
-op	pop.external_call	partial	a C call of an allowlisted libc callee (`mojito_types::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects
+op	pop.external_call	partial	a C call of an allowlisted libc callee (`mojito_dialect::ffi::CALLEES`), integer operands and results resized to their C widths; another callee or argument count rejects
 op	pop.call_llvm_intrinsic	partial	a call of the LLVM intrinsic itself for the `LlvmIntrinsic` subset; a name outside it rejects
 op	mojito.unrealized_conversion_cast	supported	`reconcile-unrealized-casts` erases it, once every reader has converted
 op	mojito.trap_if	supported	a conditional branch to the function's `mjrt_trap` block for its category

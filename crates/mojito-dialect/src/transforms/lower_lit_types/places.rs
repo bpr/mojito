@@ -24,8 +24,6 @@ use pliron::result::{Error, Result};
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::ct::MLIR_VALUE_FIELD;
-
 use super::Walk;
 use crate::export::value_register;
 use crate::import::builtin_cast;
@@ -38,6 +36,7 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{PointerType, VariantType};
 use crate::kgen::utils::positional_elements;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
 use crate::mojito::IndexType;

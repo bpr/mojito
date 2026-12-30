@@ -20,11 +20,10 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::ParamError;
-
 use crate::attr_type_walker::HeldPart;
 use crate::kgen::module::Callee;
 use crate::kgen::ops::Signature;
+use crate::kgen::param::error::ParamError;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};

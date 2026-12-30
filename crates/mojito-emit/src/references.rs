@@ -28,6 +28,7 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -39,7 +40,6 @@ use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::CALL_REF_SLOT;
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::OwnerId;
 
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
@@ -507,7 +507,7 @@ impl<'a> Emitter<'a> {
 
     /// The checked binding a call argument `argument` is a place of, under
     /// the uses over it: its name's, or the binding its HIR place roots at.
-    fn place_owner(&self, argument: &HirExpr) -> Option<mojito_types::origin::OwnerId> {
+    fn place_owner(&self, argument: &HirExpr) -> Option<mojito_common::owner::OwnerId> {
         let (used, _) = self.used(argument, "arg").ok()?;
         let node = self.tables.expression(used.node)?;
         node.binding

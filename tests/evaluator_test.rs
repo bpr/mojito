@@ -1,4 +1,4 @@
-use mojito::ct::CtLane;
+use mojito::dialect::kgen::param::lane::CtLane;
 use mojito::dialect::kgen::param::value::{PayloadLane, PayloadValue, PayloadValueField};
 use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadDtype;

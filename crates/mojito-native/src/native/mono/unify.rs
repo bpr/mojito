@@ -92,7 +92,7 @@ pub(super) fn owner_instance_ty(
     params: &DeclaredParams<'_>,
     bindings: &Bindings,
 ) -> Result<TypeHandle, MonoError> {
-    let elementwise = mojito_types::types::binds_pack_elementwise(template);
+    let elementwise = mojito_dialect::library_names::binds_pack_elementwise(template);
     let mut arguments = Vec::new();
     for param in params.instance_params() {
         match owner_solution(ctx, param, bindings, template)? {

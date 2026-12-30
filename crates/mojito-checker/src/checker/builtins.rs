@@ -238,7 +238,7 @@ impl Checker<'_> {
         let family = if dtype.is_float() {
             LangItem::FloatStridedRange.name()
         } else {
-            mojito_types::types::SCALAR_RANGE_FAMILY[args.len() - 1].name()
+            mojito_dialect::library_names::SCALAR_RANGE_FAMILY[args.len() - 1].name()
         };
         // The pin's overloads return the family struct at the inferred
         // dtype: the call is spelled as that struct's construction, under

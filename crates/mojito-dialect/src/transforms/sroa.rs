@@ -47,7 +47,6 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_types::param_expr::ParamId;
 
 use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_use};
@@ -58,6 +57,7 @@ use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_evaluator::parameter_references;

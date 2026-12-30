@@ -38,13 +38,19 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam, TableParams};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
+use mojito_dialect::conformance::COMPILER_TRAITS;
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::bool_constant;
-use mojito_dialect::kgen::param::domain::{dtype_constant, holds_value, known_dtype, value_type};
+use mojito_dialect::kgen::param::domain::{
+    BoolDomain, dtype_constant, holds_value, known_dtype, value_type,
+};
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_type};
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
@@ -70,12 +76,11 @@ use mojito_dialect::mangling::{contract_target, inflated_function_name};
 use mojito_dialect::mojito::{
     ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
 };
+use mojito_dialect::named_types::ScalarKind;
 use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_dialect::variadic_list;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::ScalarKind;
+use mojito_symbol::symbol_ref::SymbolRef;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -91,7 +96,6 @@ use std::path::Path;
 use traits_support::*;
 
 use mojito_common::timing;
-use mojito_types::conformance::COMPILER_TRAITS;
 
 use mojito_ast::ast::{
     ArgConvention, Dtype, Expr, ExprKind, FnParam, InfixOp, Method, PrefixOp, Stmt, StmtKind,
@@ -103,7 +107,6 @@ use mojito_ast::call::{
 };
 use mojito_common::error::TypeError;
 use mojito_common::token::{SourceSpan, SyntaxId};
-use mojito_types::param_expr::{ParamError, ParamId, ParamOp, ParamRef};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
@@ -338,6 +341,7 @@ mod effects;
 mod emit;
 mod function_symbol;
 mod member_object_memo;
+mod mlir_spelling;
 pub(crate) use declaration_table::DeclarationTable;
 pub(crate) use emit::Emitter;
 mod interface;
@@ -871,7 +875,7 @@ pub struct Checker<'c> {
     /// with that sibling: as upstream decides nothing of a `ParamType` over
     /// the trait metatype, a value of one is destroyed by the generic
     /// default, and a pack's `Ts.values` is a list of `Tr`.
-    trait_bounded_binders: RefCell<HashMap<mojito_types::param_expr::ParamId, ParamRef>>,
+    trait_bounded_binders: RefCell<HashMap<mojito_dialect::kgen::param::binder::ParamId, ParamRef>>,
     /// The types a generic `def` call solved for the callee's binders, held
     /// from the call's typing until its transfer replay takes them.
     call_bindings: RefCell<FactMap<SourceSpan, SolvedTypes>>,
@@ -3083,7 +3087,7 @@ impl<'c> Checker<'c> {
             self.record_instance_assertion(
                 &expression.source_span(),
                 &width,
-                mojito_types::types::BOOL_MASK_CONVERSION_MESSAGE,
+                BOOL_MASK_CONVERSION_MESSAGE,
             )?;
             return match self.implicit_conversion_constructor(from, to)? {
                 Some(selected) => self.record_selected_conversion(expression, from, selected, to),
@@ -3552,6 +3556,12 @@ impl PrinterDeclarations for Checker<'_> {
         Some(OriginBinderName::Declared(param.pog.name.clone()))
     }
 }
+
+/// The message of the `comptime assert Self.length == 1` of upstream's
+/// implicit `SIMD.__init__(out self: SIMD[DType.bool, Self.length], value:
+/// Bool)`, verbatim.
+const BOOL_MASK_CONVERSION_MESSAGE: &str =
+    "must be a scalar; use the `fill` keyword instead for explicit splatting";
 
 /// The ordinal of a truthiness test's `__bool__` call among the
 /// occurrences derived from its operand, past every ordinal a desugar

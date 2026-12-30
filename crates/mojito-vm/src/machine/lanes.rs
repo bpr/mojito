@@ -8,9 +8,9 @@
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::materialize::lane_shape;
+use mojito_dialect::mlir::Lane;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
-use mojito_types::mlir::Lane;
 
 /// The lanes a register of a lane type holds: its dtype and width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

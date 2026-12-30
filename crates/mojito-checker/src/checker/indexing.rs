@@ -1771,7 +1771,7 @@ impl Checker<'_> {
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<AstType, TypeError> {
         let value = self.compile_dependent_ct_expr(expr)?;
-        let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
+        let (text, operands) = crate::checker::mlir_spelling::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
             super::comptime_validation::mlir_attribute_expr(self.ctx, &text)?.1
         } else {

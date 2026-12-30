@@ -93,7 +93,6 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 half = "2.7.1"
-hashbrown = { version = "0.17.1", default-features = false }
 num-bigint = "0.4.6"
 num-integer = "0.1.46"
 num-rational = "0.4.2"
@@ -139,7 +138,6 @@ mojito-native-core = { path = "crates/mojito-native-core" }
 mojito-pliron = { path = "crates/mojito-pliron", optional = true }
 mojito-parser = { path = "crates/mojito-parser" }
 mojito-symbol = { path = "crates/mojito-symbol" }
-mojito-types = { path = "crates/mojito-types" }
 mojito-vm = { path = "crates/mojito-vm" }
 # Direct pliron (the same release crates/mojito-pliron resolves) powers the
 # canonical-text parse -> print fixpoint check in tests/pliron_backend_test.rs.

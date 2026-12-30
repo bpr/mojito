@@ -28,8 +28,10 @@ use crate::checked::{
 use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
 
+use mojito_common::owner::OwnerId;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{self, ParamKey, PayloadNode};
@@ -41,9 +43,7 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
-use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::cell::RefCell;

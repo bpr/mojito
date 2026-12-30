@@ -5,16 +5,20 @@
 //! reads the compile-time defines. The target itself and a type's layout
 //! under one are applications the elaborator answers.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::ct::{KgenTarget, TargetField};
-use mojito_types::param_expr::fold::compile_time_define;
-use mojito_types::param_expr::{CURRENT_TARGET_FUNCTION, LayoutQuery, ParamError, ParamOp};
+use mojito_native_core::kgen_target::TargetField;
 
 use super::ParamKey;
 use super::domain::{lane_type, spelled, spelled_type, value_type};
+use super::error::ParamError;
 use super::operator::node;
+use super::param_op::ParamOp;
 use super::scalar::unsupported;
 use super::struct_value::apply;
 use super::value::{PayloadValue, constant_of, typed_constant};
@@ -22,6 +26,82 @@ use crate::kgen::types::{StringType, TargetType};
 use crate::mojito::IndexType;
 use crate::named_types;
 use crate::types::isa;
+
+pub use mojito_native_core::kgen_target::KgenTarget;
+
+/// The callable symbol of KGEN's `get_sizeof` ([`layout_query`]).
+pub const GET_SIZEOF_FUNCTION: &str = "kgen.get_sizeof";
+
+/// The callable symbol of KGEN's `get_alignof` ([`layout_query`]).
+pub const GET_ALIGNOF_FUNCTION: &str = "kgen.get_alignof";
+
+/// The layout KGEN's `get_sizeof` or `get_alignof` reads of a type
+/// ([`layout_query`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutQuery {
+    Size,
+    Align,
+}
+
+impl LayoutQuery {
+    /// The query a layout application's callable symbol names.
+    pub fn of_function(function: &str) -> Option<Self> {
+        match function {
+            GET_SIZEOF_FUNCTION => Some(Self::Size),
+            GET_ALIGNOF_FUNCTION => Some(Self::Align),
+            _ => None,
+        }
+    }
+
+    /// The callable symbol of the query's application.
+    pub const fn function(self) -> &'static str {
+        match self {
+            Self::Size => GET_SIZEOF_FUNCTION,
+            Self::Align => GET_ALIGNOF_FUNCTION,
+        }
+    }
+}
+
+/// The callable symbol of the compilation target the elaborator answers
+/// ([`current_target`]).
+pub const CURRENT_TARGET_FUNCTION: &str = "kgen.current_target";
+
+/// The compile-time defines of one compilation (`mojo -D name=value`), by
+/// name. A `-D name` that gives no value defines `name` as the empty
+/// string, as at the pin.
+pub type CompileTimeDefines = Arc<BTreeMap<String, String>>;
+
+/// Run `run` with `defines` as the compilation's compile-time defines.
+///
+/// Every `get_env` fold reads the table ([`compile_time_define`]), and the
+/// enclosing table is restored afterwards. The table is per thread: a phase
+/// that moves its work to another thread reinstalls
+/// [`compile_time_defines`] there.
+pub fn with_compile_time_defines<R>(defines: &CompileTimeDefines, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<CompileTimeDefines>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(enclosing) = self.0.take() {
+                DEFINES.with(|table| table.replace(enclosing));
+            }
+        }
+    }
+    let _restore = Restore(Some(
+        DEFINES.with(|table| table.replace(Arc::clone(defines))),
+    ));
+    run()
+}
+
+/// The compile-time defines installed on this thread.
+pub fn compile_time_defines() -> CompileTimeDefines {
+    DEFINES.with(|table| Arc::clone(&table.borrow()))
+}
+
+/// The value of the compile-time define `name` (`mojo -D name=value`),
+/// if it is defined.
+pub fn compile_time_define(name: &str) -> Option<String> {
+    DEFINES.with(|table| table.borrow().get(name).cloned())
+}
 
 /// `op`, `target_get_field` or `target_has_feature` over a target and a
 /// `!kgen.string` name: the field's value or the feature's presence once
@@ -145,4 +225,8 @@ fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<PayloadValu
             found: spelled_type(ctx, ty),
         })
     }
+}
+
+thread_local! {
+    static DEFINES: RefCell<CompileTimeDefines> = RefCell::default();
 }

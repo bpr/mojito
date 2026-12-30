@@ -1,4 +1,6 @@
-//! Conformance of a compiler-known type to a built-in trait.
+//! Conformance to a built-in trait: the traits the compiler knows by name, how
+//! each refines another, which of a struct's answers its declaration gives,
+//! and how a compiler-known type conforms.
 //!
 //! A struct answers by its declaration and a type parameter by its bounds,
 //! which whoever holds those reads. What is left (scalars, vectors, literal
@@ -7,11 +9,13 @@
 //! The check asks these through `mojito_checked::ast_type`, and the elaborator
 //! asks them of an instance's types.
 
+use std::borrow::Cow;
+
 use pliron::context::Context;
+use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::conformance::Conformance;
 
 use crate::kgen::param::domain::{
     declared_struct, is_host_scalar, is_numeric_literal, is_struct, vector,
@@ -28,6 +32,238 @@ use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackTy
 use crate::pop::memory::holds_reference;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{dyn_cast, isa};
+
+/// Mojo's built-in traits the compiler knows by name. A program may also
+/// declare a trait of one of these names; its declaration then decides.
+pub const COMPILER_TRAITS: &[&str] = &[
+    "AnyType",
+    "Deinitable",
+    "Movable",
+    "Copyable",
+    "ImplicitlyCopyable",
+];
+
+/// A conformance query's answer, upstream's `TriBool`: an archetype whose
+/// bounds neither provide nor exclude a trait is unknown, not refuted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conformance {
+    Proven,
+    Refuted,
+    Unknown,
+}
+
+impl Conformance {
+    pub fn is_proven(self) -> bool {
+        self == Self::Proven
+    }
+
+    /// Whether it conforms; `None` where that is unknown.
+    #[must_use]
+    pub const fn known(self) -> Option<bool> {
+        match self {
+            Self::Proven => Some(true),
+            Self::Refuted => Some(false),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Both hold: a refutation decides, then an unknown.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Refuted, _) | (_, Self::Refuted) => Self::Refuted,
+            (Self::Proven, Self::Proven) => Self::Proven,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Either holds: a proof decides, then an unknown.
+    #[must_use]
+    pub const fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Proven, _) | (_, Self::Proven) => Self::Proven,
+            (Self::Refuted, Self::Refuted) => Self::Refuted,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl From<bool> for Conformance {
+    fn from(holds: bool) -> Self {
+        if holds { Self::Proven } else { Self::Refuted }
+    }
+}
+
+/// The traits a struct's declaration answers beside its declared list.
+///
+/// The lifecycle traits, which its methods and fields decide as well, and
+/// the `IsTrivially*` spelling of each trivial facet.
+pub const LIFECYCLE_TRAITS: [&str; 7] = [
+    "Copyable",
+    "ImplicitlyCopyable",
+    "Movable",
+    "Deinitable",
+    "IsTriviallyCopyable",
+    "IsTriviallyMovable",
+    "IsTriviallyDeinitable",
+];
+
+/// How a struct's conformance to a trait is decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructTraitRule {
+    /// By the struct's synthesized lifecycle answer.
+    Lifecycle,
+    /// By its declared conformances: a declared trait that is the trait or
+    /// refines it, under that declaration's condition.
+    Declared,
+    /// Always: `AnyType`, which every type conforms to.
+    Always,
+}
+
+/// The rule deciding whether a struct conforms to `trait_name`, which the
+/// program declares when `declared_by_program`.
+pub fn struct_trait_rule(trait_name: &str, declared_by_program: bool) -> StructTraitRule {
+    if trivial_predicate_name(trait_name).is_some() {
+        return StructTraitRule::Lifecycle;
+    }
+    if declared_by_program || !COMPILER_TRAITS.contains(&trait_name) {
+        return StructTraitRule::Declared;
+    }
+    match trait_name {
+        "AnyType" => StructTraitRule::Always,
+        "Copyable" | "ImplicitlyCopyable" | "Movable" | "Deinitable" => StructTraitRule::Lifecycle,
+        _ => StructTraitRule::Declared,
+    }
+}
+
+/// The parents upstream's `std.traits` declares for the compiler-known
+/// lifecycle trait `name`, which no declaration answers here:
+/// `Copyable(Movable)` and `ImplicitlyCopyable(Copyable)`.
+pub fn compiler_trait_parents(name: &str) -> &'static [&'static str] {
+    match name {
+        "Copyable" => &["Movable"],
+        "ImplicitlyCopyable" => &["Copyable"],
+        _ => &[],
+    }
+}
+
+/// Whether the trait `candidate` refines `required`, directly or through
+/// its parents.
+///
+/// `parents` answers a declared trait's parents and
+/// [`compiler_trait_parents`] a compiler-known one's. A refinement cycle
+/// proves nothing.
+pub fn refines<'a>(
+    parents: &dyn Fn(&str) -> Option<Cow<'a, [String]>>,
+    candidate: &str,
+    required: &str,
+) -> bool {
+    fn walk<'a>(
+        parents: &dyn Fn(&str) -> Option<Cow<'a, [String]>>,
+        candidate: &str,
+        required: &str,
+        visiting: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        if !visiting.insert(candidate.to_string()) {
+            return false;
+        }
+        let mut reaches =
+            |parent: &str| parent == required || walk(parents, parent, required, visiting);
+        match parents(candidate) {
+            Some(declared) => declared.iter().any(|parent| reaches(parent)),
+            None => compiler_trait_parents(candidate)
+                .iter()
+                .any(|parent| reaches(parent)),
+        }
+    }
+    walk(
+        parents,
+        candidate,
+        required,
+        &mut std::collections::HashSet::new(),
+    )
+}
+
+/// The bound of a type binder whose type is upstream's `!kgen.type`
+/// ([`TypeType`](crate::kgen::types::TypeType)), the name the pin prints for it: every type
+/// satisfies it, and it implies no trait, not even `AnyType`.
+pub const TYPE_OF_ALL_TYPES: &str = "__TypeOfAllTypes";
+
+/// The lifecycle facet queried by the
+/// `IsTrivially{Movable,Copyable,Deinitable}[T]` comptime predicates.
+///
+/// The type conforms to `TrivialRegisterPassable`, or the base capability
+/// holds and the corresponding lifecycle operation is compiler-generated with
+/// recursively trivial fields (a bitwise move/copy or a no-op destructor).
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
+pub enum TrivialLifecycle {
+    Movable,
+    Copyable,
+    Deinitable,
+}
+
+/// Recognize an `IsTrivially*` comptime-predicate name.
+///
+/// These are Bool-valued predicates, not traits: they are valid in `where`
+/// clauses, conformance conditions, and `comptime if`, but not as
+/// type-parameter bounds.
+pub fn trivial_predicate_name(name: &str) -> Option<TrivialLifecycle> {
+    match name {
+        "IsTriviallyMovable" => Some(TrivialLifecycle::Movable),
+        "IsTriviallyCopyable" => Some(TrivialLifecycle::Copyable),
+        "IsTriviallyDeinitable" => Some(TrivialLifecycle::Deinitable),
+        _ => None,
+    }
+}
+
+/// The predicate spelling of a [`TrivialLifecycle`] facet.
+///
+/// The inverse of [`trivial_predicate_name`], used to record a `where
+/// IsTrivially*[T]` fact as a body-side assumption and to look it up during
+/// capability queries.
+pub const fn trivial_predicate_spelling(kind: TrivialLifecycle) -> &'static str {
+    match kind {
+        TrivialLifecycle::Movable => "IsTriviallyMovable",
+        TrivialLifecycle::Copyable => "IsTriviallyCopyable",
+        TrivialLifecycle::Deinitable => "IsTriviallyDeinitable",
+    }
+}
+
+/// The `comptime` member through which a struct decides a
+/// [`TrivialLifecycle`] facet itself.
+///
+/// These are upstream's `__unsafe_is_trivially_deinitable`,
+/// `__unsafe_is_trivially_copyable`, and `__unsafe_is_trivially_movable`
+/// witnesses: a struct that declares one is trivial for the facet exactly
+/// where its value is `True` at the instance's arguments (`comptime
+/// __unsafe_is_trivially_deinitable: Bool = not Self.is_owned`), whatever its
+/// lifecycle members and fields. A member spelled with a name upstream
+/// retired (`__del__is_trivial`) is an ordinary member, as at the pin.
+pub const fn trivial_hook_name(kind: TrivialLifecycle) -> &'static str {
+    match kind {
+        TrivialLifecycle::Movable => "__unsafe_is_trivially_movable",
+        TrivialLifecycle::Copyable => "__unsafe_is_trivially_copyable",
+        TrivialLifecycle::Deinitable => "__unsafe_is_trivially_deinitable",
+    }
+}
+
+/// A trait composition read without the trait table: each trait once, in
+/// the order spelled.
+///
+/// Canonicalizing it needs that table, both to drop a trait another one
+/// implies and to order the rest by fully qualified symbol, as upstream's
+/// `sortAndDeduplicateTraitSymbols` does, so the checker's
+/// `canonical_trait_set` owns the canonical set.
+pub fn trait_set<I: IntoIterator<Item = String>>(names: I) -> Vec<String> {
+    let mut traits: Vec<String> = Vec::new();
+    for name in names {
+        if !traits.contains(&name) {
+            traits.push(name);
+        }
+    }
+    traits
+}
 
 /// What answers for a component of an aggregate: whether it conforms to the
 /// named trait, unknown where only an instance decides.
@@ -200,8 +436,8 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conformance::COMPILER_TRAITS;
     use mojito_ast::ast::Dtype;
-    use mojito_types::conformance::COMPILER_TRAITS;
     use pliron::printable::Printable;
 
     use crate::kgen::types::{

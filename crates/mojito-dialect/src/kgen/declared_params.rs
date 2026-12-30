@@ -16,9 +16,6 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::binds_pack_elementwise;
 
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
@@ -34,7 +31,10 @@ use super::pog::{
     OptionalType, PassingKind, PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
+use crate::kgen::param::domain::BoolDomain;
+use crate::library_names::binds_pack_elementwise;
 use crate::lit::origin::{OriginKey, OriginPayload, static_mutability};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;

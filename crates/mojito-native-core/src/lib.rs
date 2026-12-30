@@ -7,6 +7,7 @@
 //! for their own layout on a target (`mojito_dialect::layout`).
 //! Monomorphization and mangling remain above, in `mojito-native`.
 
+pub mod kgen_target;
 pub mod layout;
 pub mod rt_abi;
 pub mod target;

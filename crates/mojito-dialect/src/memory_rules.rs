@@ -9,8 +9,6 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::ct::MLIR_VALUE_FIELD;
-
 use crate::call_bindings::ParameterBinding;
 use crate::kgen::constant::{Constant, ConstantAttr};
 use crate::kgen::declared_params::is_spread;
@@ -19,6 +17,7 @@ use crate::kgen::param::domain::{spelled_type, vector};
 use crate::kgen::param::order::{same, same_lowered};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::PointerType;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::place::Proj;

@@ -665,7 +665,7 @@ impl Checker<'_> {
         };
         // Upstream's `StringSpan[origin: ImmOrigin]` only ever reads what it
         // views, where the bundled one keeps a `mut` parameter (R1916).
-        let read_only = mojito_types::types::is_stdlib_string_span_struct(&applied.symbol);
+        let read_only = mojito_symbol::symbol::is_stdlib_string_span_struct(&applied.symbol);
         // An origin whose `mut=` binder the instance closes to `False` is
         // only read (`Span[False, T, o]`), whatever its place lends; any
         // other is judged by its place.

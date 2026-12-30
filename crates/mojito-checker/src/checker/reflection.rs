@@ -13,6 +13,7 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ReflectedFieldStep;
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::list::{known_types, list_get, select};
 use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{as_type, reflect, reflection_value};
@@ -20,11 +21,10 @@ use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic}
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode, PayloadReflect, PayloadTypeName};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::library_names::LITERAL_VALUE_MEMBER;
 use mojito_dialect::lit::origin::static_at;
 use mojito_dialect::lit::types::{StructType, TraitType};
 use mojito_dialect::reflected_names::reflected_type_name;
-use mojito_types::ct::LITERAL_VALUE_MEMBER;
-use mojito_types::param_expr::ParamError;
 
 impl Checker<'_> {
     /// The type of a reflection read in a value position: a count, an index,
@@ -864,7 +864,7 @@ impl Checker<'_> {
                 "'reflect[{}].{}' is a compile-time list; bind it with 'comptime' \
                  and index it",
                 self.spelled_type(subject),
-                query.query()
+                query
             ))),
         }
     }

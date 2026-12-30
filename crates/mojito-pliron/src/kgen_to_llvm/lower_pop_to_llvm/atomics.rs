@@ -24,13 +24,13 @@ use pliron_llvm::ops::{
 
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::types::StructType;
+use mojito_dialect::mlir::AtomicOrdering;
 use mojito_dialect::pop::atomic::{
     AtomicCmpxchgOp as PopAtomicCmpxchgOp, AtomicRmwOp as PopAtomicRmwOp, FenceOp as PopFenceOp,
     Ordering, ordering, syncscope,
 };
 use mojito_dialect::pop::memory::{LoadOp as PopLoadOp, StoreOp as PopStoreOp};
 use mojito_dialect::types::dyn_cast;
-use mojito_types::mlir::AtomicOrdering;
 
 use super::super::constants::spelled_constant;
 use super::super::llvm_lowering_utils::{byte_offset, entry_storage, insert};

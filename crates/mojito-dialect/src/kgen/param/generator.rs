@@ -7,10 +7,9 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_types::param_expr::ParamError;
-use mojito_types::types::CONTRACT_BINDER_OWNER;
-
+use super::binder::CONTRACT_BINDER_OWNER;
 use super::domain::{is_type, spellable_type, spelled, value_type};
+use super::error::ParamError;
 use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_value::{resolve, type_member};

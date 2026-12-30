@@ -16,7 +16,6 @@ mojito-dialect = { path = "../mojito-dialect" }
 mojito-native = { path = "../mojito-native" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
-mojito-types = { path = "../mojito-types" }
 mojito-vm = { path = "../mojito-vm" }
 object = { version = "0.40.0", default-features = false, features = ["read", "std"] }
 pliron = "0.20.0"

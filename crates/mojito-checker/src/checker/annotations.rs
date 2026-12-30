@@ -322,8 +322,8 @@ pub(super) fn binder_read(ctx: &Context, binder: &ParamRef, ty: TypeHandle) -> P
 }
 
 /// The checker's diagnostic for a parameter-expression error.
-pub(super) fn param_error(error: mojito_types::param_expr::ParamError) -> TypeError {
-    use mojito_types::param_expr::ParamError;
+pub(super) fn param_error(error: mojito_dialect::kgen::param::error::ParamError) -> TypeError {
+    use mojito_dialect::kgen::param::error::ParamError;
     TypeError::NotComptime(match error {
         ParamError::Arithmetic(message) | ParamError::Unsupported(message) => message,
         other => other.to_string(),

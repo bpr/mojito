@@ -56,6 +56,7 @@ use mojito_dialect::kgen::param::domain::{holds_value, is_numeric_literal, stora
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal};
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
@@ -73,8 +74,7 @@ use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::operators::contracted;

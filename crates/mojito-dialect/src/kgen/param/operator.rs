@@ -17,14 +17,14 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
-use mojito_types::param_expr::domain::IntDomain;
-use mojito_types::param_expr::{ParamError, ParamOp};
 
 use super::domain::{
-    int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar, is_type_list,
-    named_type, spelled, storage, value_type,
+    IntDomain, int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar,
+    is_type_list, named_type, spelled, storage, value_type,
 };
+use super::error::ParamError;
 use super::literal::{literal_at, literal_convert};
+use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::struct_value::extract;
 use super::value::{PayloadValue, constant, constant_of, int_literal, type_of, typed_constant};

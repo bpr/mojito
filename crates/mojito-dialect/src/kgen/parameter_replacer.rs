@@ -11,7 +11,7 @@
 //! the walk is one deeper inside it, as upstream counts the depth of a
 //! `#kgen.param.index.ref`. A generator type is a signature too, which the
 //! depth of a function type's slots counts
-//! (`mojito_types::param_expr::ParamId::signature_slot`), and its other
+//! (`crate::kgen::param::binder::ParamId::signature_slot`), and its other
 //! declarations hide the bindings of the binders they redeclare.
 
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
@@ -23,9 +23,6 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{ParamError, signature_depth, signature_owner};
-use mojito_types::types::binds_pack_elementwise;
 
 use super::constraint;
 use super::func::FnMetadata;
@@ -49,6 +46,10 @@ use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, TypeType,
 };
+use crate::kgen::param::binder::{signature_depth, signature_owner};
+use crate::kgen::param::domain::BoolDomain;
+use crate::kgen::param::error::ParamError;
+use crate::library_names::binds_pack_elementwise;
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_symbolic_cast,

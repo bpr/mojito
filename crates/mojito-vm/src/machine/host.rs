@@ -1,5 +1,5 @@
 //! `external_call` on the VM: the libc allowlist
-//! (`mojito_types::ffi::CALLEES`) and the runtime's entry points other
+//! (`mojito_dialect::ffi::CALLEES`) and the runtime's entry points other
 //! than the heap's, emulated over the address space.
 //!
 //! Each callee keeps its glibc namesake's or its `mjrt_*` row's contract:
@@ -157,7 +157,7 @@ impl Loader<'_> {
                     " of `{symbol}` against a signature other than its runtime ABI row's"
                 ));
             }
-        } else if let Some(row) = mojito_types::ffi::callee(symbol) {
+        } else if let Some(row) = mojito_dialect::ffi::callee(symbol) {
             let arity = row.params.len()..=row.params.len() + row.variadic_extra.len();
             if !arity.contains(&args.len()) {
                 return Err(format!(" of `{symbol}` with {} operands", args.len()));

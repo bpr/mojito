@@ -8,12 +8,10 @@
 use pliron::context::Context;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_types::param_expr::ParamError;
-use mojito_types::param_expr::domain::BoolDomain;
-
 use super::boolean::{bool_constant, domain_type};
-use super::domain::{is_type, spelled};
-use super::{ParamKey, ParamPayload, PayloadLifecycle, PayloadNode, order};
+use super::domain::{BoolDomain, is_type, spelled};
+use super::error::ParamError;
+use super::{ParamKey, ParamPayload, PayloadNode, TrivialLifecycle, order};
 
 /// Whether `left` and `right` are one parameter value, a `Bool`. Two
 /// constants compare by value, whatever types them. This is not the numeric
@@ -50,7 +48,7 @@ pub fn conforms(
 /// the elaborator answers.
 pub fn trivial(
     ctx: &Context,
-    lifecycle: PayloadLifecycle,
+    lifecycle: TrivialLifecycle,
     subject: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     require_type(ctx, "IsTrivially*", subject)?;

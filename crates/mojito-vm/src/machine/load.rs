@@ -28,8 +28,10 @@ use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::layout::{Layout, LayoutCx, LayoutError};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::types::RefType;
+use mojito_dialect::llvm_intrinsic::LlvmIntrinsic;
 use mojito_dialect::location::SourcePoint;
 use mojito_dialect::materialize::{Image, materialize};
+use mojito_dialect::mlir::{AtomicOp, PopOp, SimdReduction};
 use mojito_dialect::place::{LoopLabel, TryLabel};
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
@@ -38,8 +40,6 @@ use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::type_facts::simd_storage;
 use mojito_dialect::types::{dyn_cast, isa};
 use mojito_dialect::value::Reg;
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
-use mojito_types::mlir::{AtomicOp, PopOp, SimdReduction};
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -437,7 +437,7 @@ pub(super) enum Op {
         args: Vec<Slot>,
         dest: Option<Slot>,
     },
-    /// A binary operator over lanes, by [`mojito_types::mlir::binary_lane`].
+    /// A binary operator over lanes, by [`mojito_dialect::mlir::binary_lane`].
     Binary {
         op: InfixOp,
         a: LaneSlot,
@@ -445,7 +445,7 @@ pub(super) enum Op {
         dest: LaneSlot,
         flag: Option<Slot>,
     },
-    /// A unary operator over lanes, by [`mojito_types::mlir::unary_lane`].
+    /// A unary operator over lanes, by [`mojito_dialect::mlir::unary_lane`].
     Unary {
         op: PrefixOp,
         a: LaneSlot,
@@ -595,12 +595,12 @@ pub(super) enum Op {
     /// runs the frame.
     InComptimeInterpreter { dest: Slot },
     /// `pop.simd_splat`: each element's one lane by
-    /// [`mojito_types::mlir::splat_lane`], one element in every lane.
+    /// [`mojito_dialect::mlir::splat_lane`], one element in every lane.
     Splat {
         elements: Vec<LaneSlot>,
         dest: LaneSlot,
     },
-    /// `pop.cast`: each lane by [`mojito_types::mlir::cast_lane`].
+    /// `pop.cast`: each lane by [`mojito_dialect::mlir::cast_lane`].
     Cast { a: LaneSlot, dest: LaneSlot },
     /// `pop.bitcast`: the operand's first `bits` bits, which are all it holds
     /// its lanes in, every other bit of `dest` clear.
@@ -643,7 +643,7 @@ pub(super) enum Op {
         dest: LaneSlot,
     },
     /// `pop.call_llvm_intrinsic`, by
-    /// [`mojito_types::llvm_intrinsic::evaluate`]: each result vector at its
+    /// [`mojito_dialect::llvm_intrinsic::evaluate`]: each result vector at its
     /// part of the result register, none for `NoneType`.
     Intrinsic {
         intrinsic: LlvmIntrinsic,
@@ -2045,7 +2045,7 @@ impl Loader<'_> {
             .transpose()?;
         let lanes = match (op, value) {
             (AtomicOp::Rmw(bin_op), Some((slot, shape)))
-                if bin_op != mojito_types::mlir::AtomicBinOp::Xchg =>
+                if bin_op != mojito_dialect::mlir::AtomicBinOp::Xchg =>
             {
                 Some(LaneSlot {
                     slot,

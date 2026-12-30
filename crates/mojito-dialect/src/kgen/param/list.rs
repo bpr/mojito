@@ -9,16 +9,15 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_common::literal::IntLiteral;
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-use mojito_types::param_expr::{LIST_LENGTH_FUNCTION, ParamError, ParamOp};
 
 use super::boolean::bool_constant;
 use super::domain::{
-    LiteralKind, holds_value, int_domain, is_function, is_list_of, is_simd_length, is_trait,
-    is_type, is_type_list, literal_slot, named_type, spelled,
+    BoolDomain, IntDomain, LiteralKind, holds_value, int_domain, is_function, is_list_of,
+    is_simd_length, is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
 };
+use super::error::ParamError;
 use super::operator::{closed_value, get, node};
+use super::param_op::ParamOp;
 use super::proposition::conforms;
 use super::scalar::integer_value;
 use super::struct_value::{apply, field, int_of_index, struct_value};
@@ -32,10 +31,15 @@ use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
 use crate::kgen::utils::is_parametric;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, dyn_cast, isa};
+
+/// The callable symbol of the length of a parameter list the elaborator
+/// evaluates ([`length`]).
+pub const LIST_LENGTH_FUNCTION: &str = "param_list.length";
 
 /// The length of the parameter list `list`, an `Int`.
 ///

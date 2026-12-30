@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::is_stdlib_string_struct;
+
+use crate::symbol::is_stdlib_string_struct;
 
 /// A form the compiler holds types and parameter values in.
 pub trait KeyForm: Sized {

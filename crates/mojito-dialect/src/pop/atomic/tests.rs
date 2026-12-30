@@ -6,16 +6,15 @@ use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::Operation;
 
-use mojito_types::mlir::AtomicOrdering;
-use mojito_types::param_expr::{ParamId, ParamRef};
-
 use super::{AtomicCmpxchgOp, AtomicRmwOp, ConstantAttr, Ordering};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::kgen::constant::Constant;
+use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::value::{PayloadValue, decl_ref};
 use crate::kgen::param::{ParamAttr, PayloadBinder};
 use crate::kgen::types::DeferredType;
+use crate::mlir::AtomicOrdering;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::transforms::translation_check::atomic_ordering;

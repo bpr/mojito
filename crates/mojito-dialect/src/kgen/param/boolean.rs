@@ -11,16 +11,17 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::{Dtype, is_ref_mutability_binder};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
 
-use super::domain::{bool_domain, erased, same_kind, spelled};
+use super::domain::{BoolDomain, bool_domain, erased, same_kind, spelled};
+use super::error::ParamError;
+use super::lane::CtLane;
 use super::operator::node;
-use super::struct_value::{apply, creation, one_field, read};
+use super::param_op::ParamOp;
+use super::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, read};
 use super::value::{PayloadLane, PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
 use crate::kgen::types::SimdType;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::named_types;
 use crate::types::PayloadDtype;
 

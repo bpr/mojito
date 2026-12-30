@@ -545,7 +545,7 @@ fn canonical_binder_refs(ctx: &Context, params: &DeclaredParams<'_>) -> SolvedVa
 /// The binder [`canonical_binder_refs`] names an argument binder at `slot` by.
 fn positional_binder(slot: u64) -> PayloadBinder {
     PayloadBinder {
-        owner: mojito_types::types::CONTRACT_BINDER_OWNER.to_string(),
+        owner: mojito_dialect::kgen::param::binder::CONTRACT_BINDER_OWNER.to_string(),
         slot,
         name: format!("${slot}"),
     }
@@ -554,7 +554,7 @@ fn positional_binder(slot: u64) -> PayloadBinder {
 /// The binder a method's own `mut=` binder at `slot` of its list is named by.
 fn canonical_mutability(slot: usize) -> PayloadBinder {
     PayloadBinder {
-        owner: mojito_types::types::CONTRACT_BINDER_OWNER.to_string(),
+        owner: mojito_dialect::kgen::param::binder::CONTRACT_BINDER_OWNER.to_string(),
         slot: u64::from(CANONICAL_ORIGIN_BASE) + slot as u64,
         name: format!("${slot}"),
     }

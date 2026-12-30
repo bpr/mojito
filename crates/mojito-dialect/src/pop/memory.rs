@@ -37,7 +37,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::mlir::AtomicOp;
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
@@ -58,6 +57,7 @@ use crate::lit::origin::{
     OriginKey, TypedOrigin, holds_loan, is_symbolic_cast, pointer_parts, reference_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
+use crate::mlir::AtomicOp;
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::pop::scalar::index_scalar;
 use crate::type_facts::{accessible_as, atomic_holds};

@@ -15,8 +15,7 @@ pub use mojito_module::module;
 pub use mojito_module::package as module_package;
 pub use mojito_native::native;
 pub use mojito_parser::parser;
-pub use mojito_symbol::symbol;
-pub use mojito_types::{conformance, ct, origin, param_expr, symbol_ref, types};
+pub use mojito_symbol::{symbol, symbol_ref};
 pub use mojito_vm::runtime;
 
 pub mod artifact;
@@ -40,7 +39,6 @@ pub use compiler::{
     ImportedSource, ModuleStage, finish_elaborated, validate_module_scope,
 };
 pub use comptime::{ComptimeError, elaborate};
-pub use ct::CtValue;
 pub use declaration::CheckedConst;
 pub use error::{LexError, OwnershipError, ParseError, TypeError};
 pub use lexer::Lexer;
@@ -49,14 +47,9 @@ pub use module::{
     LinkOptions, ModuleError, inject_prelude, inject_prelude_with_options, link, link_source,
     link_source_with_options, link_with_options,
 };
-pub use origin::{
-    CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, Mutability, Origin,
-    OriginParamId, OriginPlace, OriginSeg, OwnerId, RefTy,
-};
 pub use parser::{ParseReport, Parser};
 pub use runtime::RuntimeError;
 pub use token::{SourceSpan, SyntaxId, Token};
-pub use types::{ParamDecl, Ty, TyArg, TyKind};
 
 /// Lex `source` into its full token stream (a convenience for the **lex-only**
 /// use of mojito as a syntax-analysis tool). Stops at the first `LexError`.

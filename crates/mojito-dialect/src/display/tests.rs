@@ -372,7 +372,7 @@ fn a_diagnostic_elides_the_infer_only_arguments() {
 #[test]
 fn a_diagnostic_names_the_origins_in_scope() {
     let ctx = &registered_context();
-    let place = |root| owner_origin(ctx, mojito_types::origin::OwnerId(root));
+    let place = |root| owner_origin(ctx, mojito_common::owner::OwnerId(root));
     let cast = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
     let binder = |id| origin(ctx, id);
     let interior = |origin| {

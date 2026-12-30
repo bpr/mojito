@@ -1,6 +1,5 @@
 //! The canonical polynomial of the integer operators over parameter keys:
-//! a sum of products with collected coefficients, as
-//! `mojito_types::param_expr` builds it over expressions.
+//! a sum of products with collected coefficients.
 //!
 //! A key orders only within its context, so the terms are a sorted list.
 //! Every comparison is [`order`]'s, since two keys may be one parameter.
@@ -10,11 +9,15 @@ use std::cmp::Ordering;
 use pliron::context::Context;
 
 use mojito_common::literal::IntLiteral;
-use mojito_types::param_expr::domain::IntDomain;
-use mojito_types::param_expr::{MAX_MONOMIALS, ParamError, ParamOp};
 
-use super::domain::int_domain;
+use super::domain::{IntDomain, int_domain};
+use super::error::ParamError;
+use super::param_op::ParamOp;
 use super::{ParamKey, PayloadNode, order, scalar};
+
+/// The largest polynomial a canonicalizing constructor builds. Exceeding it is
+/// a resource diagnostic; no half-normalized node is ever produced.
+pub const MAX_MONOMIALS: usize = 4_096;
 
 /// What a product by a constant zero does to a monomial holding a partial
 /// atom.

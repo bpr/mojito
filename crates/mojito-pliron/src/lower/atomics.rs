@@ -9,7 +9,7 @@
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_types::mlir::{AtomicBinOp, AtomicOrdering};
+use mojito_dialect::mlir::{AtomicBinOp, AtomicOrdering};
 use pliron_llvm::attributes::{AtomicOrderingAttr, AtomicRmwKindAttr, SyncScopeAttr};
 
 /// The LLVM scope of an atomic op's `syncscope`: the system's when it has

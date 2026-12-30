@@ -30,6 +30,7 @@ use mojito_dialect::declaration::{
 };
 use mojito_dialect::declarations::{Declarations, link_declarations};
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType, always};
 use mojito_dialect::kgen::types::NoneType;
@@ -43,7 +44,6 @@ use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::variadic_list::variadic_collector_type;
-use mojito_types::param_expr::{ParamId, ParamRef};
 use pliron::context::Context;
 use pliron::input_error_noloc;
 use pliron::op::Op;

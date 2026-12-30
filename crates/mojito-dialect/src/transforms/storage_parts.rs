@@ -21,7 +21,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::hlcf::ops::{IfOp, YieldOp};
 use crate::import::pointer_conversion;

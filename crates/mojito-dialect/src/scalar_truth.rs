@@ -26,9 +26,9 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
-use mojito_types::param_expr::ParamOp;
 
 use crate::kgen::param::domain::{is_struct, literal_slot, storage, vector};
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::scalar::lane_vector;
 use crate::kgen::param::value::{PayloadValue, float_literal, int_literal};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};

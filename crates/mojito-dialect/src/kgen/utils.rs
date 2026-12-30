@@ -11,8 +11,6 @@ use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::{signature_depth, signature_owner};
-
 use super::declared_params::is_open;
 use super::param::boolean::as_bool;
 use super::param::domain::declared_struct;
@@ -24,6 +22,7 @@ use super::types::{
     FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
     SimdType, SimdWidthSlot, StructType, VariantType,
 };
+use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};

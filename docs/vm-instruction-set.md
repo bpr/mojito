@@ -58,7 +58,7 @@ a value carries its mask.
 ## Scalars And Lanes
 
 Each lane is computed by the evaluator the folder also calls
-(`mojito_types::mlir`, `mojito_types::llvm_intrinsic`).
+(`mojito_dialect::mlir`, `mojito_dialect::llvm_intrinsic`).
 
 | Op | What it does |
 |---|---|

@@ -52,7 +52,7 @@ migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
      `mojito-types`, `mojito-ast` (`Dtype`), and `mojito-common` (the
      literals); R3048 added `mojito-mir` and `mojito-checked`. Neither is a
      dependency now: `mojito-mir` is gone (R3510), and `mojito-checked` sits
-     above the dialects (R3567).
+     above the dialects (R3567). `mojito-types` is gone too (R3586).
      `postcard` was a test-only dependency, for the encoding comparison, until
      R3567 brought a package's declaration records here.
    - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
@@ -974,9 +974,8 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    keys, so equal subexpressions share one payload; constant values are
    inline `PayloadValue` trees inside a uniqued constant node.
    - Upstream has one `KGEN_ExprAttr` class per node kind. Each
-     `PayloadNode` variant keeps its `ParamKind` name and documents the
-     class it stands for. The classes arrive as their own attributes in
-     R3587 (W7.22), once `ParamKind` is deleted (R3586, W7.21).
+     `PayloadNode` variant documents the class it stands for. The classes
+     arrive as their own attributes in R3587 (W7.22).
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's
@@ -1015,6 +1014,9 @@ crate's unit tests cover the rest: every `ParamKind` and `CtValue` form,
 key sharing, a cross-context clone, and print and parse.
 
 ## Types mapping
+
+The Rust types this section maps from are deleted (R3586, 2026-12-29), and the
+right-hand forms are the only ones. The table keeps the correspondence.
 
 R3047 landed the types (`crates/mojito-dialect/src/types.rs`, with the
 `kgen`, `lit`, `pop`, and `mojito` type modules). `import_type` maps a

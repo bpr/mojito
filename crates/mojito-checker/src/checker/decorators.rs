@@ -8,9 +8,9 @@
 
 use mojito_ast::ast::{Decorator, Expr, ExprKind};
 use mojito_common::error::TypeError;
+use mojito_dialect::conformance::COMPILER_TRAITS;
 use mojito_dialect::declaration::InlineLevel;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::conformance::COMPILER_TRAITS;
 
 use super::Checker;
 

@@ -60,10 +60,13 @@
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
 //! [`display`] is what a type or an attribute reads as in source,
 //! [`source_expr`] the syntax it reads back as, [`named_types`] the types a
-//! rule names, [`mangling`] the symbols a type
+//! rule names, [`library_names`] what it names of the bundled library's declarations,
+//! [`mangling`] the symbols a type
 //! names, and [`reflected_names`] the name
 //! `reflect` answers; [`conformance`] is what a type's shape decides of its
-//! traits. [`layout`] is the native layout each type answers for,
+//! traits. [`mlir`], [`llvm_intrinsic`], and [`ffi`] are the tables of the
+//! raw ops, the LLVM intrinsics, and the C functions a library body may
+//! call. [`layout`] is the native layout each type answers for,
 //! [`materialize`] the bytes a constant holds at one, and [`bytecode`] how a
 //! package holds a type or an attribute.
 //! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
@@ -96,6 +99,7 @@ pub mod dialect_legality;
 pub mod display;
 pub mod effects;
 pub mod export;
+pub mod ffi;
 pub mod fold;
 pub mod header;
 pub mod hlcf;
@@ -108,14 +112,17 @@ pub mod interp;
 pub mod inventory;
 pub mod kgen;
 pub mod layout;
+pub mod library_names;
 pub mod lifecycle_rules;
 pub mod link;
 pub mod lit;
+pub mod llvm_intrinsic;
 pub mod loan_lattice;
 pub mod location;
 pub mod lowering_detail;
 pub mod materialize;
 pub mod memory_rules;
+pub mod mlir;
 pub mod mojito;
 pub mod move_lattice;
 pub mod named_types;

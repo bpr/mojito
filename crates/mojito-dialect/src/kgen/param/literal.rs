@@ -11,13 +11,13 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::literal::FloatLiteral;
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::param_expr::{ParamError, ParamOp};
 
 use super::domain::{
     int_domain, known, lane_type, spelled, spelled_type, storage, value_type, vector,
 };
+use super::error::ParamError;
 use super::operator::node;
+use super::param_op::ParamOp;
 use super::scalar::{lane_vector, unsupported};
 use super::struct_value::{apply, struct_value};
 use super::value::{
@@ -26,6 +26,7 @@ use super::value::{
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 

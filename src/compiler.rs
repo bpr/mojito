@@ -16,11 +16,11 @@ use crate::module::{
 };
 use crate::native::elaborate::{Elaborated, Placing, concrete_sizes};
 use crate::native::mono::{MonoError, MonoErrorKind};
-use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use mojito_dialect::declarations::Declarations;
+use mojito_dialect::kgen::param::target::{CompileTimeDefines, with_compile_time_defines};
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
@@ -947,13 +947,6 @@ impl Compiler {
             },
         ) = emit_and_check(ctx, &checked, &declarations, &sources)?;
         timing::count("emitted_functions", functions.len() as u64);
-        let param_stats = mojito_types::param_expr::ParamContext::shared().stats();
-        timing::count("param_expr.interned", param_stats.interned);
-        timing::count("param_expr.intern_hits", param_stats.hits);
-        timing::count("types.interned", param_stats.types_interned);
-        timing::count("types.intern_hits", param_stats.type_hits);
-        timing::count("param_expr.constant_folds", param_stats.constant_folds);
-        timing::count("param_expr.replacements", param_stats.replacements);
         if let Some(package) = &package {
             let shared: Vec<String> = functions
                 .iter()

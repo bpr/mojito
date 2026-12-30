@@ -168,7 +168,7 @@ JIT execution additionally requires `target == host`.
 | `Bool` | `i1` in SSA | At ABI boundaries (returns read through the JIT, future by-value fields) the storage unit is one byte and producers zero-extend; consumers may rely only on the low bit. Layout is size 1, align 1. |
 | `Float64` | `double` | IEEE 754 binary64, no fast-math flags. `!=` is the **UNE** predicate and every other comparison is ordered — so `NaN != x` is True (`Bool(NaN)` is True via `fcmp une 0.0`) and other NaN comparisons are False. Signed zero follows IEEE (`0.0 == -0.0`; displays keep the sign). `//` and `%` are `floor`-based expansions (`fdiv` + `llvm.floor`, `x - y*floor(x/y)`) with **no zero trap** — infinities and NaN flow through. `**` is `SIMD.__pow__`'s compiled body (`_powf_scalar`'s `exp(log)`), which the VM runs too, so the two agree bit for bit. |
 | `Float16` / `Float32` | `half` / `float` | IEEE 754 binary16 / binary32, layout 2/2 and 4/4. Arithmetic matches the VM, which computes at f64 and rounds the result to the lane once (`Dtype::round_lane`): scalar `+ - * /` widen with `fpext`, operate at `double`, and `fptrunc` back. `Float16` vector arithmetic and reductions, its rounding dunders, and its `pop.fma` widen the same way, because LLVM lowers `half` arithmetic through `float` (double-rounding a product or quotient) and has no half-precision libm entries. Comparisons and negation run at the lane type. Display and `hash` read the exact f64 view (`mjrt_fmt_f64`), so no runtime entry sees a narrow float. The `half` conversions may lower to the `__extendhfdf2`/`__truncdfhf2` builtins, which the linked runtime library provides. A JIT entry returning `Float16` is refused, since stable Rust has no `f16` return type. |
-| `DType` | `i8` | The bundled library struct, held as its one `!kgen.dtype` field: upstream's one-byte dtype code (`Dtype::code`: `bool` 1, `int` 3, `uint8`…`int64` 134–141, `float16` 79, `float32` 81, `float64` 82). Its `==`/`!=`, `is_*` queries (the code's masks: 64 float, 128 sized integer, 1 signed), `write_to`, and `__hash__` (the code as a `UInt8` lane) are its declared bodies over `pop.dtype.to_ui8`. Layout is size 1, align 1. No runtime entry sees it. Upstream's `!kgen.dtype` (`TyKind::KgenDtype`) is the same `i8`, and `pop.dtype.to_ui8` / `pop.dtype.from_ui8` are the identity on it: no native check rejects a code no dtype has. The builtin `ui8` (`TyKind::Ui8`) is a `UInt8`'s `i8`. |
+| `DType` | `i8` | The bundled library struct, held as its one `!kgen.dtype` field: upstream's one-byte dtype code (`Dtype::code`: `bool` 1, `int` 3, `uint8`…`int64` 134–141, `float16` 79, `float32` 81, `float64` 82). Its `==`/`!=`, `is_*` queries (the code's masks: 64 float, 128 sized integer, 1 signed), `write_to`, and `__hash__` (the code as a `UInt8` lane) are its declared bodies over `pop.dtype.to_ui8`. Layout is size 1, align 1. No runtime entry sees it. Upstream's `!kgen.dtype` (`DTypeType`) is the same `i8`, and `pop.dtype.to_ui8` / `pop.dtype.from_ui8` are the identity on it: no native check rejects a code no dtype has. The builtin `ui8` (`named_types::ui8`) is a `UInt8`'s `i8`. |
 
 Sized integer lanes (`UInt64`, `Int32`, … as width-1 `SIMD`) add `//` and
 `%` with upstream's integer-`SIMD` rule: floor semantics for signed dtypes,
@@ -184,12 +184,12 @@ the type's own `!=`; `Int(b)`/`Float64(b)` zero-extend/convert the i1.
 
 The VM implements the same wrapping definitions through the lane rules
 it shares with the native backend's constant folding
-(`mojito_types::mlir::binary_lane`), so integer overflow is no VM/native
+(`mojito_dialect::mlir::binary_lane`), so integer overflow is no VM/native
 divergence.
 
 ## Layout
 
-Owned by `native::layout::LayoutCx`, keyed off checker `Ty` plus the
+Owned by `native::layout::LayoutCx`, keyed off the type's handle plus the
 program's `Declarations` struct index (an op's struct identity is the
 specialized name; an erased instance, `Box$mono$V$REMOVED$ARG`, is declared
 with the same fields as every instance agreeing on its kept arguments, so it
@@ -261,15 +261,16 @@ Rules:
   packs one bit per lane, lane 0 the low bit, into the leading
   `ceil(N / 8)` bytes, as the pin's does; the rest of its storage is
   padding no access reads.
-- A **retained callable** (`TyKind::Func`) is the two-word value
+- A **retained callable** (`FuncType`) is the two-word value
   `{ invoke: ptr, env: ptr }` (16/8). `invoke` is a backend-interned thunk
   (`mjthunk_<n>`, outside the `mj_` mangle image); `env` points at the
   frame-local environment record of the creating `mojito.closure_make`, or is null
   for a bare function value or empty-capture closure. Generic callable
-  values (a `TyKind::Generator` over a `TyKind::Func`) have no representation: monomorphization turns
-  each call through one into a direct call to its instance, passing a
-  by-reference environment's places as the lifted body's leading reference
-  arguments. A by-value environment has nowhere to live and rejects.
+  values (a `GeneratorType` over a `FuncType`) have no representation:
+  monomorphization turns each call through one into a direct call to its
+  instance, passing a by-reference environment's places as the lifted body's
+  leading reference arguments. A by-value environment has nowhere to live and
+  rejects.
 - A numeric literal (`IntLiteral[v]`, `FloatLiteral[v]`) is zero-sized,
   as upstream's field-less literal structs are: it occupies no storage and
   no argument slot, and each reader converts the number its closed type
@@ -287,7 +288,7 @@ Rules:
   admit no `.`), numbered in deterministic first-use order and deduplicated
   by content within a module. Each global holds the bytes and then a NUL
   that no length counts, so a C string view over a literal needs no copy.
-- A **`!kgen.string`** (`TyKind::KgenString`) is the borrowed descriptor
+- A **`!kgen.string`** (`StringType`) is the borrowed descriptor
   `MjStrDesc { data: *const u8, len: u64 }` (16/8): `len` bytes of UTF-8,
   not NUL-terminated, never owned by the consumer. A constant is its
   interned bytes', `pop.string.address`
@@ -485,7 +486,7 @@ frozen reference's, or what a view such as a `StaticString` borrows), all
 private linkage — never exported from produced objects.
 
 The only other foreign symbols generated code references are the libc
-callees of `mojito_types::ffi::CALLEES` behind the `pop.external_call` builtin
+callees of `mojito_dialect::ffi::CALLEES` behind the `pop.external_call` builtin
 (`open`, `read`, `write`, `close`, `fcntl`, `lseek`, `unlink`, `mkdir`,
 `rmdir`, `opendir`, `readdir`, `closedir`, `getcwd`, `getenv`, `setenv`,
 `unsetenv`, `strerror`, `__errno_location`, `memcpy`, `strlen`, `__xstat`,

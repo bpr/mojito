@@ -8,25 +8,26 @@ use std::fmt::Write as _;
 use expect_test::{ExpectFile, expect_file};
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::mlir::{CmpPredicate, SimdReduction};
-use mojito_types::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
-use mojito_types::param_expr::{LayoutQuery, ParamError, ParamOp};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
 use super::super::{
-    ParamKey, ParamPayload, PayloadField, PayloadLifecycle, PayloadNode, PayloadPackPredicate,
-    PayloadPackQuery, PayloadReflect, PayloadTypeName, boolean, comparison, domain, generator,
+    ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackPredicate, PayloadPackQuery,
+    PayloadReflect, PayloadTypeName, TrivialLifecycle, boolean, comparison, domain, generator,
     list, memory, operator, proposition, scalar, struct_value, target, type_value, value,
 };
 use crate::display::source;
+use crate::kgen::param::error::ParamError;
+use crate::kgen::param::param_op::ParamOp;
+use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{
     DTypeType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, TargetType, TypeType,
 };
 use crate::lit::application::{simd, vector};
+use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
@@ -642,6 +643,9 @@ fn strings_dtypes_targets_and_memory() {
     for data in views {
         table.operator(ParamOp::DataToStr, &[texts[0], held(ctx, data)]);
     }
+    let prefix = held(ctx, view(b"llvm.", 0, 5));
+    let views = PayloadValue::Tuple(vec![view(b"xctpop", 1, 5), view(b".i8", 0, 3)]);
+    table.operator(ParamOp::DataToStr, &[prefix, held(ctx, views)]);
     table.section("dtypes");
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
     let code = param(ctx, 2, "code", named_types::ui8(ctx));
@@ -809,9 +813,9 @@ fn propositions_and_queries() {
             &proposition::conforms(ctx, *subject, "Copyable"),
         );
         for lifecycle in [
-            PayloadLifecycle::Movable,
-            PayloadLifecycle::Copyable,
-            PayloadLifecycle::Deinitable,
+            TrivialLifecycle::Movable,
+            TrivialLifecycle::Copyable,
+            TrivialLifecycle::Deinitable,
         ] {
             let fold = proposition::trivial(ctx, lifecycle, *subject);
             table.line(&format!("{lifecycle:?}"), &fold);
@@ -1005,7 +1009,7 @@ fn list_operations() {
             PayloadPackQuery::Length,
             PayloadPackQuery::Conforms("Copyable".to_string()),
             PayloadPackQuery::Predicate {
-                predicate: PayloadPackPredicate::Trivial(PayloadLifecycle::Movable),
+                predicate: PayloadPackPredicate::Trivial(TrivialLifecycle::Movable),
                 all: true,
             },
             PayloadPackQuery::Contains(element),

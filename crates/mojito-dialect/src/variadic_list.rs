@@ -16,18 +16,17 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::origin::OriginParamId;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::struct_template;
+use mojito_symbol::symbol::struct_template;
 
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::boolean::bool_constant;
+use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
-use crate::lit::origin::{OriginKey, OriginPayload};
+use crate::lit::origin::{OriginKey, OriginParamId, OriginPayload};
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};

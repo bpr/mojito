@@ -10,6 +10,7 @@ use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_contract::{owned_convention, reference_contracts};
 use mojito_dialect::display::known_space;
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
 use mojito_dialect::kgen::types::{
     FuncType as KgenFuncType, GeneratorType, NeverType, NoneType, PointerType as KgenPointerType,
@@ -17,7 +18,6 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lit::types::StructType as LitStructType;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::param_expr::ParamError;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::printable::Printable;
 use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};

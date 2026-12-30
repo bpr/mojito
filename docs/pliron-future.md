@@ -517,7 +517,8 @@ and can interleave with them.
    behavior users actually notice lives: errors before instantiation, rather
    than template stack traces.
 2. **Give parameter expressions a symbolic, normalized form.** *Landed*
-   (`docs/notes/param-expr-attributes.md`): `mojito_types::param_expr` stores
+   (`docs/notes/param-expr-attributes.md`): `mojito_types::param_expr`, which
+   the dialects' `kgen::param` has replaced (R3586), stored
    them typed, uniqued per compilation, and canonicalized, as independent Rust
    data shaped like Pliron attributes, so the later move is a re-homing of
    storage onto `uniqued_any`. The canonical form is the pinned Mojo's and no
@@ -708,10 +709,10 @@ onto code Mojito already has:
    suggests `hlcf`, then `pop`, then `kgen`, then `lit`, to exercise Pliron
    feature by feature. For Mojito, the first Pliron-shaped artifact is the
    symbolic parameter-expression form, which has landed outside Pliron
-   (`mojito_types::param_expr`). It is an attribute: a `#[pliron_attr]`
-   wrapper over a uniqued payload with canonicalization, once a dialect exists
-   to hold it. Next comes the parametric layer with its compile-time `if` and `for`,
-   then `mojito.core`.
+   (`mojito_types::param_expr`, until R3586). It is an attribute: a
+   `#[pliron_attr]` wrapper over a uniqued payload with canonicalization, once a
+   dialect exists to hold it. Next comes the parametric layer with its
+   compile-time `if` and `for`, then `mojito.core`.
 3. **Grow any declarative layer upstream, as a build-time generator rather
    than more derive macros.** Propose it to Pliron in line with the pivot
    plan's "upstream narrow additions" stance, as the answer to issue pliron#42

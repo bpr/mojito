@@ -37,6 +37,7 @@ use mojito_checked::checked::{
     MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
@@ -52,6 +53,7 @@ use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamAttr, ParamDeclAttr};
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
@@ -73,8 +75,6 @@ use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::OwnerId;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;

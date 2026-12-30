@@ -6,9 +6,9 @@
 //! ([`crate::fold`]) ask.
 //!
 //! A fold is a constant, or the operand the result always equals. Constant
-//! lanes fold by the evaluator of their operator, which the VM runs too ([`mojito_types::mlir::binary_lane`],
-//! [`mojito_types::mlir::unary_lane`], [`mojito_types::mlir::cast_lane`],
-//! [`mojito_types::mlir::splat_lane`]), so where the evaluator computes no
+//! lanes fold by the evaluator of their operator, which the VM runs too ([`crate::mlir::binary_lane`],
+//! [`crate::mlir::unary_lane`], [`crate::mlir::cast_lane`],
+//! [`crate::mlir::splat_lane`]), so where the evaluator computes no
 //! lane nothing folds and the run-time operation stays.
 
 use pliron::context::Context;
@@ -16,9 +16,6 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
-use mojito_types::mlir::{binary_lane, cast_lane, splat_lane};
-use mojito_types::param_expr::ParamOp;
 
 use crate::call_contract::{CalleeResults, CalleeSignature};
 use crate::kgen::declared_params::DeclaredParams;
@@ -27,15 +24,19 @@ use crate::kgen::param::domain::{
     LiteralKind, declared_struct, held_vector, int_literal_slot, is_bool_or_i1, is_host_scalar,
     is_struct, known, known_dtype, literal_slot, storage, vector as simd_vector,
 };
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::same_type;
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::scalar::{
     fold_infix, fold_invert, fold_neg, host_scalar, lane_vector, lanes_constant, unary_constant,
     vector,
 };
 use crate::kgen::param::value::{PayloadValue, PayloadValueField};
 use crate::kgen::types::{FuncType, GeneratorType};
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
+use crate::mlir::{binary_lane, cast_lane, splat_lane};
 use crate::mojito::IndexType;
 use crate::mojito::slot::referent;
 use crate::pop::memory::pointer_struct;
@@ -575,7 +576,7 @@ const fn is_numeric_literal(value: &PayloadValue) -> bool {
 }
 
 /// The operator `op` over two constants of one lane type, by its
-/// evaluator ([`mojito_types::mlir::binary_lane`]); `None` where the
+/// evaluator ([`crate::mlir::binary_lane`]); `None` where the
 /// evaluator computes no lane.
 fn binary_constant(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Option<PayloadValue> {
     let ((dtype, xs), (other, ys)) = (left.lanes()?, right.lanes()?);

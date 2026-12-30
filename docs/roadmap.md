@@ -479,7 +479,7 @@ change that needs a new `MJRT_ABI_VERSION`.
     Pliron reads a lowered value's space rather than the register type
     (`emit.rs::require_generic_at_boundary`).
   - Cause: `place_handle_ty` (`crates/mojito-dialect/src/place.rs`) and the
-    emitter's other builders of a `RefTy` leave the space generic.
+    emitter's other builders of a `RefType` leave the space generic.
   - Lever: give a handle the space of the last pointer or reference its
     place goes through, as `Checker::place_address_space` does for the
     checker.
@@ -617,7 +617,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   has no builtin `index`**
 
   Mojito builds only against a Pliron release, so the dialect types
-  `TyKind::Index` as its own `mojito.index` (`crates/mojito-dialect/src/mojito.rs`),
+  `IndexType` as its own `mojito.index` (`crates/mojito-dialect/src/mojito.rs`),
   where upstream's is MLIR's builtin `index`.
   - Upstream has no fix proposed. The owner's branch for one was deleted
     on 2026-12-12.
@@ -1394,8 +1394,9 @@ parser types a program with the dialects' own types, behind a thin wrapper
 (`ASTType`). Mojito's checker has a lattice of its own, which the emitter
 copies.
 
-- The seam now moves up through the emitter and the checker. A file below it
-  imports nothing, and a file above it still holds a `Ty`.
+- The seam moved up through the emitter and the checker and is gone since R3784
+  (2026-12-29). The Rust types it converted are gone since R3586 (2026-12-29),
+  so a type, a parameter, a value, and an origin each have one form.
 - A slice leaves the checker's diagnostics and the emitted module's text
   unchanged.
 - The first entry of each part corrects the part's other entries.
@@ -1439,31 +1440,8 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
 the dialects build the types they name (R3782, 2026-12-29), and
 `mojito-comptime` names none of the lattice (R3783, 2026-12-29). Nothing makes a
 node of a Rust type, parameter, value, or origin, or the reverse (R3784,
-2026-12-29). The `waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
-
-  Slice W7.21 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `Ty`, `TyKind`, `ParamExpr`, `ParamKind`, `ParamContext`,
-    `CtValue`, and `Origin`, with their folds and their tests. A test that
-    pins a rule moves to that rule's owner.
-  - `closure_trait.rs` goes too: `Ty`'s own `Display` is all that reads its
-    table, since a handle's printer reads the struct's row
-    (`Checker::printer`), and nothing fills it but the lattice's own tests.
-  - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
-    `ParamId` and `ParamRef` are left too: they name a parameter, and the
-    checker and the dialects both read them.
-  - Outside `mojito-types` three places name one: the re-exports of
-    `src/lib.rs`, the interner counts `src/compiler.rs` reports
-    (`ParamContext::stats`), and `ct_value_can_carry_a_type`
-    (`tests/comptime_test.rs`).
-  - `FuncTy::keyword_only_start` and `types::OriginMutability` are read by the
-    checker, the emitter, and the dialects, so they stay under another owner.
-  - `param_expr::domain::{IntDomain, BoolDomain}` serve the dialects' folds, but
-    their `of`, `ty`, `meta`, `name`, and `constant` serve a `ParamExpr` alone.
-  - Done when a type, a parameter, a value, and an origin each have one form.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+2026-12-29), and those Rust types are deleted (R3586, 2026-12-29). The
+`waist-w7a` track's intro holds the stage's rules.
 
 - [ ] **R3587 Every parameter expression is one attribute class, where
   upstream has a class for each kind**
@@ -2341,11 +2319,12 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   the pin says "cannot return reference with incompatible origin:
   'origin_of(t[1])' vs 'origin_of(t[0])'".
   - Cause: `Checker::clause_place` (`checker/origins/clause.rs`) lowers a subscript
-    in a `ref` clause to `OriginSeg::AnyIndex`, whatever its index, and
+    in a `ref` clause to `OriginPayload::AnyIndex`, whatever its index, and
     `origin_is_declared` lets that stand for any element.
   - The lever: a tuple subscript in a clause is the element its accessor
-    returns, `OriginSeg::Element`, as in a body (`Checker::subscript_reference`).
-    `ref[origin_of(t)._get_element[0]]` already lowers so.
+    returns, `OriginPayload::Element`, as in a body
+    (`Checker::subscript_reference`). `ref[origin_of(t)._get_element[0]]`
+    already lowers so.
   - Probe: `ref[t[j]]` over an index parameter `j`, returning `t[i]`.
   - Probe: `ref[self.t[0]]` on a method, returning `self.t[1]`.
   - Found while landing R3646 (2026-12-26).
@@ -2409,8 +2388,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   with "aliasing values passed mutably to 'a' argument and passed mutably to
   'b' argument in 'swap_add' call", since both places are at `o`.
   - Cause: `ArgumentAccess` (`origins/exclusivity.rs`) holds places of
-    owners alone. `Checker::record_origin_places` drops `Origin::Param`, and
-    `Checker::designated_places` gives a `ref[o]` parameter a root of its own.
+    owners alone. `Checker::record_origin_places` drops `OriginPayload::Binder`,
+    and `Checker::designated_places` gives a `ref[o]` parameter a root of its
+    own.
   - Probe: `ref r = p[]` and `ref k = q[]` over two `Pointer[Int, o]`
     parameters, then `swap_add(r, k)`.
   - Probe: `self.f(self.p)` in a method of `struct S[m: Bool, //, o:
@@ -2616,7 +2596,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `f: def(mut x: Int) thin __accesses(imm x)` is a parse error and a clause on
   a trait method is refused, where the pin accepts both and compares them
   with the function or method that stands for them.
-  - Lever: `FunctionTypeExpr`, `parser/types.rs`, and `FuncTy`, which gets the
+  - Lever: `FunctionTypeExpr`, `parser/types.rs`, and `FuncType`, which gets the
     `AccessContract` beside `transfers`. It stays out of mangled names.
   - A narrower function stands for a wider one, never the reverse:
     `coerces`, `callable_bound_accepts`, and `method_satisfies_requirement`,
@@ -2733,8 +2713,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `var s = p[][0:1]`, `p[].append(2)`, `print(len(s))` inside the
     same function is rejected at the pin and runs here (found while landing
     R3486).
-  - Cause: `Checker::origin_places` gives an `Origin::Param` no place, while
-    `r` is rooted at the parameter `p`.
+  - Cause: `Checker::origin_places` gives an `OriginPayload::Binder` no place,
+    while `r` is rooted at the parameter `p`.
   - Found while landing R2969 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -2827,24 +2807,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - `one(l)[1]` and `len(one(l))` run, so the slice's receiver is the site
     that types the call's result as a value.
   - Found while landing R3486 (2026-12-26).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2938 A struct type over an origin binder prints its implicit
-  `_mlir_origin` binder's origin as a second argument**
-
-  `cannot implicitly convert 'P[origin_of(ys), origin_of(ys)]' value to
-  'P[origin_of(xs), origin_of(xs)]'` is the right verdict, but the pin
-  prints `P[origin_of(ys)]`: a type's spelling omits an inferred binder.
-  - Since R2816 declared the implicit raw binder for every `Origin`-typed
-    binder, a struct instance's arguments hold that binder's origin beside
-    its sibling's, and `TyKind`'s `Display` (`mojito-types/src/types.rs`)
-    prints every origin argument, where it already omits the `mut=` binder.
-  - Probe: the three `assets/type_error` fixtures whose `# expect:` line
-    it now misses: `origin_of_read_parameter_view_mismatch.mojo`,
-    `rebound_view_origin_identity.mojo`, and
-    `struct_binder_origin_store_mismatch.mojo`.
-  - Found while landing R2933 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -3195,7 +3157,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   "'(expression temporary)' abandoned without being explicitly destroyed:
   unhandled explicitly destroyed type 'AnyType'".
   - `Checker::destruction_verdict` (`checker/traits.rs`) answers a type
-    parameter and an opaque element, not a `TyKind::Assoc` rooted at one,
+    parameter and an opaque element, not a `ParamType` rooted at one,
     which upstream's `getDestructorForType` refines and judges as an
     archetype.
   - Asking it today breaks the bundled `paramfor_*` stubs
@@ -3475,7 +3437,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   mismatch for type parameter 'T': expected Span[Int], found Span[Int]".
   - The pin names the origins: "cannot be converted from 'Span[Int,
     origin_of(ys)]' to 'Span[Int, origin_of(xs)]'".
-  - `Ty`'s display drops a struct's origin arguments, so every mismatch
+  - A type's display drops a struct's origin arguments, so every mismatch
     that differs only in an origin reads as no mismatch at all.
   - Found while binding a homogeneous `*args` element's origins
     (2026-09-29).
@@ -3704,9 +3666,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R2399 A nested `def`'s origin binder declares a slot its
   signature does not name, so its bracket origin never binds**
 
-  A nested function's `ParamDecl::Origin` carries its source index, while
+  A nested function's `DeclExtra::Origin` carries its source index, while
   its signature names the binder past the enclosing scope's binders, so
-  `Checker::bind_bracket_origins` finds no `Origin::Param` to substitute.
+  `Checker::bind_bracket_origins` finds no `OriginPayload::Binder` to
+  substitute.
   - Probe: `def inner[o: MutOrigin](p: Pointer[Int, o]) -> Int` nested in
     `outer2(x: Int)` and called as `inner[origin_of(y)](Pointer(to=y))`
     over a local `y` is rejected ("expected Pointer[Int, origin#1], found
@@ -3732,18 +3695,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 - [ ] **R2435 A pointer's origin cast to a `Bool` parameter's mutability
   keeps the cast's own binder**
 
-  `p.unsafe_mut_cast[m]()` inside `def show[m: Bool](p: Pointer[Int,
-  ...])`, called as `show[True](p)`, prints `5 False` for `q[], q.mut`,
-  where the pin prints `5 True`.
-  - A pointer origin's `Mutability` (`mojito-types/origin.rs`) names a
-    closed flag or an origin binder only, so binding `_OriginCastType`'s
-    `target_origin: Origin[mut=target_mut]` to `o.unsafe_mut_cast[m]()`
-    has no mutability to give it: `resolve_parameterized_member`
-    (`checker/type_resolution.rs`) keeps the binder's own, and the
-    instance reads it as immutable.
-  - Lever: a value-binder case of `Mutability`, substituted with the
-    binder's value as `Mutability::Param` is with an origin's.
-  - Probe: the shape above.
+  A write through `var q = p.unsafe_mut_cast[m]()`, with `m` a `Bool` parameter,
+  runs, where the pin rejects it.
+  - A pointer's `mut` is an `OriginMutSlot::Expr` over any `Bool` expression, so
+    the instance reads `m`'s own value (checked 2026-12-29). What is left is
+    the write below.
   - Probe: `q[] = 3` through `var q = p.unsafe_mut_cast[m]()` inside
     `def k[m: Bool, o: MutOrigin](p: Pointer[Int, o])` runs, where the pin
     rejects it ("expression must be mutable in assignment").
@@ -3753,7 +3709,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`Checker::settle_symbolic_cast_pointer`, `checker/generics.rs`; and
     `settle_symbolic_cast_pointers` for an inlined body's
     values, `mojito-dialect`'s `instantiation.rs`, which the first asks);
-    the lever replaces both.
+    the lever, a cast that keeps `m` until it folds, replaces both.
   - Found while landing R2427 (2026-11-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -3768,7 +3724,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     argument over `o` itself, with the cast's `mut` as the reference's
     mutability, so the call infers `o` from it. Upstream's origin is the cast
     (`#lit.origin.mutcast`), over which nothing infers `o`.
-  - Lever: give the clause `Origin::mut_cast`, and let a cast through
+  - Lever: give the clause `origin::mut_cast`, and let a cast through
     `OwnBinders::origin` (`traits_support.rs`), `CallReferences::is_self_rooted`
     (`origins/references.rs`), and `instantiate_bound_origin`.
   - `Checker::check_reference_operand` (`origins/solve.rs`) then needs no test
@@ -3910,13 +3866,13 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - `var p = s.ptr(); print(p[])` runs, since R2928 converts the body's
     `Pointer(to=self.x)` to the widened signature origin.
   - Cause: a receiver pointer origin (`Origin::SelfParam`, projected by
-    `Origin::Projected`) carries interior tags but no field path, so the
+    `OriginPayload::Field`) carries interior tags but no field path, so the
     signature widens `origin_of(self.x)` to the whole receiver
     (`explicit_origin_argument`, `origins/binders.rs`).
   - Probe: under a declared `ref[o] self` the same `poke(s.y, p)` is
     rejected the same way: the signature widens the field to `o`
     (`clause_bound_place`, `origins/ref_params.rs`), where the pin reads
-    `o.x`. An `Origin::Param` carries no field path either.
+    `o.x`. An `OriginPayload::Binder` carries no field path either.
   - Found while landing R679 (2026-10-20).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4040,9 +3996,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `S[UntrackedOrigin[mut=m]]()` inside `def f[m: Bool]()` is rejected ("a
   raw origin attribute whose mutability is symbolic"), where the pin
   accepts it.
-  - `Origin::Untracked` and `Origin::UnsafeAny` (`mojito-types/origin.rs`)
-    hold a closed `bool`, so the attribute `Checker::named_origin_value`
-    reads cannot keep a binder's mutability.
+  - `OriginPayload::Untracked` and `OriginPayload::Any`
+    (`mojito-dialect/src/lit/origin.rs`) hold an `!lit.origin` type, whose
+    `OriginMutSlot` can be an expression, but `Checker::named_origin_value`
+    reads only a closed one.
   - The bundled `Pointer.as_unsafe_any_origin` needs it
     (`UnsafeAnyOrigin[mut=Self.mut]`).
   - Probe: declare `as_unsafe_any_origin` in `std/memory/pointer.mojo`;
@@ -4051,8 +4008,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: the bundled `CStringSpan` omits upstream's
     `as_unsafe_any_origin`, which calls the pointer's
     (`stdlib/std/string.mojo`).
-  - Lever: the mutability becomes a `LitOriginMut`-like slot, substituted
-    as `Origin::Param` is.
+  - Lever: read the symbolic mutability into the origin's type, as a pointer's
+    is.
   - Probe: the line above.
   - Depends on R2422, R2420 (the declared member resolves).
   - Model: Opus, Not Planned.
@@ -4062,8 +4019,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `comptime r = Self.o._mlir_origin` over `struct S[o: ImmOrigin]` is
   rejected ("a raw origin of type 'LITImmOrigin' as a compile-time value
   (R2391)"), where the pin accepts it.
-  - `CtValue` has no form that holds an origin, so `X._mlir_origin` reads
-    only inside an origin slot, and a raw binder (`ParamDecl::Origin`'s
+  - `PayloadValue` has no form that holds an origin, so `X._mlir_origin` reads
+    only inside an origin slot, and a raw binder (`DeclExtra::Origin`'s
     `lit`) is a slot filler, not a value.
   - Lever: a value of type `LITOrigin[m]` whose node holds an `Origin`,
     read from the `_mlir_origin` argument of the operand's type, so
@@ -5168,10 +5125,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     reports "violated constraint" where the pin says "lacking evidence to
     prove correctness".
   - `constraint_proposition`'s `Trivial` arm (`constraints.rs`) already
-    keeps an archetype operand as its `ParamKind::Trivial` atom; only a
+    keeps an archetype operand as its `PayloadNode::Trivial` atom; only a
     struct operand folds through the Bool.
   - The lever: `trivial_lifecycle` answers a
-    `mojito_types::conformance::Conformance`, a field over an archetype
+    `mojito_dialect::conformance::Conformance`, a field over an archetype
     being unknown, and the `Trivial` arm keeps an unknown struct operand as
     its atom over `conformance_subject`, as the `Conforms` arm does.
   - Probe: `struct Box[T: Copyable & Deinitable](Copyable)` holding a
@@ -5204,7 +5161,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   channel**
 
   A conditional conformance's `where` premise reaches its conformance check
-  as an explicit `assumption: Option<&GenericConstraint>` argument
+  as an explicit `assumption: Option<&ConstraintPayload>` argument
   (`is_copyable_under_assumption`, `conforms_to_under_assumption[_inner]`,
   `eval_constraint_under_assumption`, `verify_builtin_conformance`,
   `ct_member_satisfies`, `struct_copyable_conformance_ok`,
@@ -5772,7 +5729,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Cause: the emitter fills a call's omitted arguments from the function that
     declares them (`Emitter::filled_defaults`), and this call reaches it with
     none (`mojito-emit/src/callables.rs`), though the field's type names it
-    (`FuncTy::defaults`).
+    (`PogDefault::Declared`).
   - Found while landing R3736 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -5798,7 +5755,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `var f: def(Int) thin -> Int` as a field fails "a 'def(...)' type names
   a trait in the type of struct field 'f'", where the pin accepts it.
   - `reject_stored_callable_type` (`checker/type_resolution.rs`) rejects
-    every `TyKind::Func`, though only a bare `def(...)`, with no `thin`,
+    every `FuncType`, though only a bare `def(...)`, with no `thin`,
     names a trait.
   - Probe: `struct Op(TrivialRegisterPassable)` with that field, a
     `def run(self, x: Int) -> Int: return self.f(x)`, and `var op =
@@ -5898,9 +5855,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `def count(*ys: Int) -> Int` is accepted. The pin rejects it ("ambiguous
   merge: left value has type 'def total(*xs: Int) thin -> Int'"), as it does
   two functions whose ordinary parameters differ in name.
-  - Cause: `FuncTy` (`crates/mojito-types/src/types.rs`) names its ordinary
-    parameters and neither collector, where upstream's function type names
-    every argument.
+  - Cause: `FuncType` (`crates/mojito-dialect/src/kgen/types.rs`) names its
+    ordinary parameters and neither collector, where upstream's function type
+    names every argument.
   - A diagnostic of a call through a held function says `args` for the
     collector's name for the same reason: the check looks the name up by the
     callee's name (`Checker::collector_names`), which a local is not. The
@@ -6009,7 +5966,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     type taking that parameter `var`: a callee that only reads accepts an
     owned argument. The reverse (`def(var x: Int)` to `def(Int)`) is
     rejected, as Mojito does.
-  - The `Func` arm of `coerces` (`mojito-types/src/types.rs`) demands
+  - The `Func` arm of `AstType::coerces`
+    (`mojito-checked/src/ast_type/conversions.rs`) demands
     `conventions == to_conventions`.
   - Lowering must then pass the caller's owned argument to a `read`
     callee and destroy it after the call, on the VM's `CallIndirect` and
@@ -6133,9 +6091,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   compile-time constant", where the pin prints `5`. Upstream's symbol
   reference names the struct's specialization and the static's together.
   - `Checker::static_value_symbol` (`checker/declarations.rs`) answers
-    `None` for a parametric owner, so the slot falls back to
-    `CtValue::Deferred` and the elaborator has nothing to bind.
-  - `ct::FuncSymbolRef` has no receiver: it needs one, as
+    `None` for a parametric owner, so the slot falls back to a deferred value
+    and the elaborator has nothing to bind.
+  - `PayloadValue::FuncSymbol` has no receiver: it needs one, as
     `Const::FunctionInstance` holds (`static_value_receiver`), mapped
     through `Constant::of_param`, the specialization encoding's
     `C` code, and `substitute_func_ref`.
@@ -6164,13 +6122,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `def run[f: def[n: Int]() thin -> Int, g: def() thin -> Int = f[9]]()`
   is rejected with "'f' has type undefined and is not callable", where the
   pin prints `18` for `run[twice]()`.
-  - `CallableDefault` (`mojito-types/src/types.rs`) holds a function's
-    symbol, an earlier parameter, or a conditional of those. It has no
-    form for an application of an earlier binder.
+  - `CallableDefaultPayload` (`mojito-dialect/src/kgen/pog.rs`) holds a
+    function's symbol, an earlier parameter, or a conditional of those. It has
+    no form for an application of an earlier binder.
   - `compile_callable_default` (`checker/declarations.rs`) reads `f[9]`
     as a function's specialization, and `callable_value_symbol` answers
     `None` for a binder.
-  - Lever: the default holds the `#kgen.bind_params` `ParamExpr` the
+  - Lever: the default holds the `#kgen.bind_params` `ParamKey` the
     check already builds for `f[9]` in a body, and the elaborator's
     `apply_defaults` (`native/mono/unify.rs`) folds it per instance.
   - Probe: the program above over `def twice[n: Int]() -> Int: return n
@@ -6408,7 +6366,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   pin quotes the declared clause, `Self.Ts.all_conforms_to[Deinitable]()`,
   as "expected 'TypeList.all_conforms_to[Deinitable]()'".
   - The cause: `violated_constraint_reason` (`checker/generics.rs`) prints
-    the `Display` of the folded `GenericConstraint` (a `Conforms` over a
+    the `Display` of the folded `ConstraintPayload` (a `Conforms` over a
     `Values` list here),
     which keeps no trace of the clause's source expression.
   - Upstream's note prints the clause's own expression, rendering `Self.Ts`
@@ -6868,30 +6826,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3341 At `-O0` a compile-time `String` built from `String(Int)`
-  binds a `StringSpan` to a `Bool` parameter**
-
-  With the pre-elaboration pipeline off, a compile-time application that
-  concatenates `String`s, one of them a `String(Int)`, stops both
-  elaborators with "in `StringSpan.__init__$ov$String`: unsupported
-  parameter expression 'parameter value' expects Bool, found
-  StringSpan[false]". At the default pipeline it runs, as at the pin.
-  - The refusal is `ParamExpr::constant_as`
-    (`crates/mojito-types/src/param_expr.rs`) given a `StringSpan` value
-    for a parameter declared `Bool`, likely `StringSpan`'s `mut`: the
-    unoptimized fragment binds a compile-time argument one place off.
-  - Probe: `MOJITO_PRE_ELABORATION=0 cargo run -- run
-    target/probes/R3256/ca/b.mojo` (`comptime s = String("size ") +
-    String(3)`, then `print(s)`; prints `size 3` without the variable).
-  - Probe: `MOJITO_PRE_ELABORATION=0 cargo run -- run
-    assets/type_error/comptime_assert_string_message.mojo` reports the
-    refusal, where the fixture's `# expect:` line wants "size 2 is too
-    small".
-  - No test runs `type_error` fixtures at `-O0`, so no gate sees it.
-  - Found while landing R3256 (2026-12-19).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2961 An out-of-range `Tuple` index types as an unresolved
   `Ts[i]` rather than failing `__getitem_param__`'s constraint**
 
@@ -6986,7 +6920,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     'c == true'" in Mojito; the pin accepts `where d == True` as evidence
     for `where d`.
   - The residual comes from `constraint_verdict`'s `Eq` arm
-    (`ParamContext::infix(Eq, …)`), where upstream folds `x == True` to
+    (`operator::infix`), where upstream folds `x == True` to
     `x` and `x == False` to `not x` for a `Bool` operand.
   - The fold reaches every residual `Eq` over a `Bool`, so it is a
     sites-first change (diagnostics, mangling).
@@ -7119,8 +7053,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     way. A concrete mutability (`ImmOrigin`) runs.
   - Cause: the captured type names `m`, and the scope `closure_uses`
     (`crates/mojito-checked/src/closure_uses.rs`) searches holds the
-    declaration's argument binders alone (`ParamDecl::argument_binders`), which
-    leave out an origin's `mut=` binder.
+    declaration's argument binders alone (`DeclaredParams::argument_view`),
+    which leave out an origin's `mut=` binder.
   - Upstream's `usesFromAbove` finds every parameter the closure names, of any
     kind.
   - Probes: `p/d1.mojo`, `p/d5.mojo`, `p/c6.mojo`, and `q/a1.mojo` in
@@ -7285,7 +7219,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `def first[t: StaticTuple[SIMDLength, 2]]()` stops with "not an
     associated comptime expression", where the pin prints `4`. As an
     application's argument the pack must be one parameter expression, and
-    `ParamContext::constant` refuses a tuple holding the `SIMDLength(4)`
+    `value::constant` refuses a tuple holding the `SIMDLength(4)`
     applications. The `Int` form and the forwarded `[*mask]` apply.
   - Found while planning R1671 (2026-10-30).
   - Depends on nothing.
@@ -7402,7 +7336,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The pin's default is the expression's own parameter expression
     (`apply @Noisy.__init__()`), uniqued by structure.
   - Record a default that is an application (`Checker::called_application`)
-    as that `ParamExpr` in a reshaped `CheckedConst`, keeping the lifted
+    as that `ParamKey` in a reshaped `CheckedConst`, keeping the lifted
     function only for an expression that must lift; carry it through
     a requirement's declaration (`TraitRequirement::defaults`), the trait
     wrapper default rewrite in the emitter, and package serialization.
@@ -7413,7 +7347,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 - [ ] **R522 Aliasing inside a frozen value is not preserved**
 
   Two pointer fields into one compile-time allocation freeze as independent copies.
-  - `CtValue::Pointer` retains contents and offsets without allocation identity.
+  - `PayloadValue::Pointer` retains contents and offsets without allocation
+    identity.
   - Preserve an allocation graph when supporting materializable shared storage;
     cyclic memory currently rejects explicitly.
   - Depends on nothing.
@@ -7460,7 +7395,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     proven clause.
   - Mojito proves the clauses at each read
     (`Checker::instantiate_constrained_constant`) but binds the name at its
-    declared type: `GeneratorTy` carries no `where` clause, and no
+    declared type: `GeneratorType` carries no `where` clause, and no
     zero-parameter generator converts to its result in a typed position.
   - Probe: `print(C)` prints `1`, where the pin rejects it ("'__generator_type
     Int where True' does not conform to trait 'Writable'").
@@ -7498,9 +7433,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 
   `#kgen.param.expr<variadic_ptrremove_map, L>` folds only over a known
   list of `!kgen.pointer` types or the tabulation `variadic_ptr_map`
-  builds (`ParamContext::list_pointer_remove`, `param_expr.rs`), and is an
-  error over any other open list, where KGEN keeps the expression and
-  folds it once the list is bound.
+  builds (`list::pointer_remove`), and is an error over any other open list,
+  where KGEN keeps the expression and folds it once the list is bound.
   - Probe: `struct Q[*Ts: AnyType]` declaring `comptime R =
     __mlir_attr[`#kgen.param.expr<variadic_ptrremove_map, `,
     rebind[_MLIR.KGENParamListType[__mlir_type.`!kgen.type`]](
@@ -7627,7 +7561,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   'type_sequence[Int, Float64][i]' does not conform to trait
   'Defaultable'", where the pin prints each field's default.
   - Source validation types the element of the closed list as a selection
-    (`ParamKind::Select`), and `Checker::opaque_element`
+    (`PayloadNode::Select`), and `Checker::opaque_element`
     (`checker/comptime_validation.rs`) gives the arm's proof only to a pack
     element or a reflection over a parameter.
   - Past that, the AST unroller left `types[0]()` naming a dropped
@@ -7737,7 +7671,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `var x = vs.values` is rejected ("a raw parameter list
   ('KGENParamList[Int]') read at run time is not supported"), where the pin
   materializes the list as a value of type `KGENParamList[Int]`.
-  - `TyKind::ParamList` has no layout, no VM value, and no native
+  - `ParamListType` has no layout, no VM value, and no native
     representation; the checker rejects every runtime read
     (`comptime_validation::raw_list_runtime_read`), and `ensure-no-parameters`
     rejects a value, slot, or signature that holds one.
@@ -7760,7 +7694,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Lever: delete `kgen_deferred_runtime_read`,
     `kgen_deferred_runtime_call`, and `deferred_result_bodies` (the
     checker), and make `!kgen.deferred` a
-    `trivially_register_passable_leaf` (`mojito-types/src/types.rs`) so
+    `trivially_register_passable_leaf` (`mojito-checked/src/ast_type.rs`) so
     `mem-2-reg` promotes `_ = attr()`'s slot.
   - A 2026-10-29 prototype of that lever ran the first four probes and
     rejected the sixth as the pin does.
@@ -7845,7 +7779,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   AnyType]` stop with "parameter constant names parameter `Ts` of `S` that
   no enclosing declaration binds", where the pin prints `3`.
   - `struct_member_at`'s `bind_declared` (`checker/constraints.rs`) binds a
-    forwarded pack slot (`TyArg::Ty(pack)`) as a type, never as the
+    forwarded pack slot (`PayloadTyArg::Ty(pack)`) as a type, never as the
     `Self.Ts` list the member reads, so the member keeps `S`'s binder.
   - `S[Int, Bool, Int].n` runs.
   - Probe: `struct S[*Ts: AnyType]` with `comptime n =
@@ -8099,7 +8033,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   no associated type 'Tr'".
   - The parser reads a `Self.X` bound as a value parameter typed by
     `Self.X`, and the checker's trait-parameter bound
-    (`ParamDecl::Type::trait_param`) names only a sibling of the same list.
+    (`DeclExtra::Type`'s `trait_param`) names only a sibling of the same list.
   - The use-site check already closes such a binder at the receiver's
     struct argument (`Checker::method_decls_at_receiver`), as the
     `Some[Self.Tr]` binder needs; only the declaration is missing.
@@ -8141,9 +8075,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   ("argument type 'NC' does not conform to trait 'Copyable'").
   - A binder bounded by `Tr & Copyable` keeps one bound set, Tr's declared
     traits merged with `Copyable`, beside `trait_param` naming `Tr`.
-  - `rewrite_trait_param` (`mojito-types/src/types.rs`) replaces that whole
-    set with the trait `Tr` receives, so the closed member is lost: it
-    cannot tell which bounds were Tr's.
+  - The dialects' replacement (`mojito-dialect/src/kgen/parameter_replacer.rs`)
+    replaces that whole set with the trait `Tr` receives, so the closed member
+    is lost: it cannot tell which bounds were Tr's.
   - Upstream's bound is the symbolic trait value `Tr & Copyable` itself,
     which substitution folds to `Writable & Copyable`.
   - Probe: the call above.
@@ -8171,7 +8105,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     body's scope: a struct type with open slots that an application fills.
   - The generator clones the struct's `StructInfo::source_params` into
     its own binders, the last reader keeping that syntax field alive;
-    binding the open slots from the checked `ParamDecl`s retires it, and
+    binding the open slots from the checked `DeclaredParam`s retires it, and
     the field goes.
   - Found while landing R296 (2026-10-29).
   - Depends on nothing.
@@ -8206,16 +8140,16 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `comptime h = twice[m]` inside `def k[m: Int]()`, then `h()`, reports
   "'twice[m]' is not a compile-time constant here", where the pin prints
   `6` for `k[3]()`.
-  - `ParamContext::constant` (`mojito-types/src/param_expr.rs`) rejects a
-    `CtValue::FuncSymbol` whose arguments are still symbolic, and no
-    `ParamKind` spells `#kgen.func.symbol<@twice<m>>` over a binder.
+  - `value::constant` (`mojito-dialect/src/kgen/param/value.rs`) rejects a
+    `PayloadValue::FuncSymbol` whose arguments are still symbolic, and no
+    `PayloadNode` spells `#kgen.func.symbol<@twice<m>>` over a binder.
   - `Checker::function_specialization_symbol` forms the reference; the
-    elaborator already names a dependent `FuncSymbolRef`'s instance
+    elaborator already names a dependent symbol's instance
     (`substitute_func_ref`).
   - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
     binding fails.
   - A value argument holds such a symbol as a constant node until then
-    (`ParamContext::placeholder`, R2768), which this entry replaces with
+    (`value::hole`, R2768), which this entry replaces with
     the symbol's own node.
   - Found while landing R452 (2026-11-12).
   - Depends on R2768 (a symbolic symbol becomes a parameter-expression
@@ -8229,7 +8163,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   reports "'S' value has no attribute 'f'", where the pin prints the
   result.
   - A member read is the associated-member path, which has no case for a
-    `CtValue::FuncSymbol` member: `var x = S.f` reports "cannot copy
+    `PayloadValue::FuncSymbol` member: `var x = S.f` reports "cannot copy
     non-Copyable type '_'".
   - A module or local binding of the same value works
     (`folded_function_callee`); the member path should fold to it too.
@@ -8296,7 +8230,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `comptime u = g` over `def g[n: Int](x: Int) -> Int` reports "unknown
   type 'g'", where the pin accepts it.
   - `function_symbol_value` (`checker/constraints.rs`) answers only a
-    `TyKind::Func`; a generic function's type falls to the alias path.
+    `FuncType`; a generic function's type falls to the alias path.
   - A plugin that sets a `PluginHooks` math hook (`unary_math_fn =
     my_exp`, typed `def[dtype: DType, width: SIMDLength, //](...)`) needs
     this, and a native layout for the hook's `OptionalReg` (R1706).
@@ -8338,7 +8272,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   where Mojito stops with "'type_of' of a type is not supported yet".
   - The pin types a non-struct type read as a value (a generator type) as
     `__mlir_type.`!kgen.non_struct_type``, whose own metatype is
-    `__TypeOfAllTypes`; Mojito has no such `TyKind`, and
+    `__TypeOfAllTypes`; Mojito has no such type, and
     `Checker::type_of_operand` (`checker/constraints.rs`) rejects every
     type operand.
   - Probe: `comptime GTG[From: type_of(AnyType), To: type_of(AnyType)] =
@@ -8445,7 +8379,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     Array[Int, 2]", where the pin names `Array[Int, Int(2)]` (found while
     landing R1728, 2026-11-29).
   - The application holds the MIR declaration's name and every argument in
-    one list (`ParamKind::Apply`, `param_expr.rs`), so the printer knows
+    one list (`PayloadNode::Apply`, `param_expr.rs`), so the printer knows
     neither the source name nor which arguments are compile-time ones, nor
     which one is a method's receiver.
   - Found while landing the callee shapes a signature applies (2026-10-06).
@@ -8475,7 +8409,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   ImplicitlyCopyable & Writable, //, v: T]() -> T` fail with "value
   parameter 'v' typed by 'T' cannot bind a 'String' value yet", where the
   pin solves `T = String` and prints `lit` and `s`.
-  - A compile-time string is a `CtValue::Str`, typed `StringLiteral`, so a
+  - A compile-time string is a `PayloadValue::Str`, typed `StringLiteral`, so a
     read of `v` at `T = String` would put a literal in a `String` register.
   - Mono must close the read as the literal followed by the conversion MIR
     already uses for a `[s: String]` read; the checker then accepts the
@@ -8557,9 +8491,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `def f[*Vs: AnyType](x: B[Vs.contains[Int]()]) -> Int` over
   `struct B[b: Bool]` fails with "not a compile-time Int constant: not an
   associated comptime expression", where the pin prints the result.
-  - The builder reads the proposition as a `ParamKind::PackQuery` (R1901),
-    but `ParamContext::replace_at` closes only `PackQuery::Length` against
-    a bound pack, so the call reports "expected
+  - The builder reads the proposition as a `PayloadNode::PackQuery` (R1901),
+    but `ParameterEvaluator::rebound_param` closes only `PackQuery::Length`
+    against a bound pack, so the call reports "expected
     B[TypeList[Vs.values]().contains[Int]()], found B[true]".
   - `all_conforms_to[Tr]()`, `all[P]()`, and `any[P]()` are the same
     shape.
@@ -8765,9 +8699,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   3]`, then `for x in materialize[it]():`, fails concrete verification with
   "parameter value constant `…(store_to_mem(…), 0)` is not a closed vector,
   struct, or tuple", where the pin prints `1`, `2`, `3`.
-  - The frozen iterator holds a `CtValue::StoreToMem`, which
-    `CtValue::is_closed_leaf` (`crates/mojito-types/src/ct.rs`) does not
-    accept, and `crossing::ct_to_vm` refuses.
+  - The frozen iterator holds a `PayloadValue::StoreToMem`, which
+    `PayloadValue::is_closed_leaf`
+    (`crates/mojito-dialect/src/kgen/argument.rs`) does
+    not accept, and `crossing::ct_to_vm` refuses.
   - Its run-time form is a reference to fresh storage holding the
     referent: the shared materializer images one as `Target::Comptime`,
     which the VM writes into compile-time memory and Pliron into a
@@ -8868,7 +8803,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: upstream's `FloatLiteral.nan`, `infinity`, `negative_infinity`,
   and `negative_zero` are not ported, because their attributes
   (`#pop.float_literal<nan>`, `<inf>`, `<neg_inf>`, `<neg_zero>`) have no
-  `CtValue::PopFloatLiteral`.
+  `PayloadValue::PopFloatLiteral`.
   - Cause: `mojito_common::literal::FloatLiteral` is an exact rational
     with a negative-zero flag, with no special values.
   - Probe: `print(FloatLiteral.nan.is_nan(),
@@ -9028,7 +8963,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Upstream's `slice`, `splat`, `map`, `filter_idx`, and `reduce` have no
     spelling in Mojito at all.
   - The lever: the checker builds the query over the computed list as its
-    `ParamKind::PackQuery` operand, which the elaborator already decides
+    `PayloadNode::PackQuery` operand, which the elaborator already decides
     (`proposition_constraint`'s `Expr` operand).
   - Depends on R1951, whose pack operand this generalizes to a computed
     list.
@@ -9119,7 +9054,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `var f = bump` over a `mut *xs: Int` function, then `f(a, b)`
     (`mutable.mojo` in `/home/bpr/claude/probes/r3474/fx`). The function
     type already holds the collector's convention
-    (`FuncTy::variadic_convention`).
+    (`call_contract::variadic_convention`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9141,7 +9076,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   elaborator with "unsupported comptime if condition ... the instance does
   not decide", where the pin prints `int`.
   - `Specializer::decide_proposition` (`mono/specializer.rs`) resolves the
-    leaf's applications only: the `ParamKind::TypeMember` read of `T.Get`
+    leaf's applications only: the `PayloadNode::TypeMember` read of `T.Get`
     over the bound subject is never folded to the type `S` declares for
     it before `constraint_holds` compares it.
   - Probe: a parameterized member, `T.Get[0] == Int` under `comptime
@@ -9163,8 +9098,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Both spell the stub application, since the variable is an alias of
     `paramfor_next_value` over the iterator.
   - The gap is the linked module prefixes, the dtype argument, and the
-    binder's `$`, all from the `Display` of `ParamExpr`
-    (`crates/mojito-types/src/param_expr.rs`).
+    binder's `$`, all from the printer of a parameter
+    (`crates/mojito-dialect/src/display.rs`).
   - Pinned by `assets/type_error/pack_element_missing_bound.mojo` and its
     row in `conformance/assets-mojo-errors.tsv`.
   - Found while landing R791 (2026-10-14).
@@ -9184,7 +9119,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `lib/MojoParser/IRValues.cpp`).
   - Mojito's iterator keeps the binding's origin, and `comptime_memory`
     (`mojito-emit/src/calls.rs`) types the `StoreToMem` handle
-    `Origin::Static`.
+    `OriginPayload::StaticRoot`.
   - The fix is an `Origin::Comptime { mutable }` variant the checker gives a
     borrow of a compile-time value, and the pin's diagnostic for a type
     that holds one.
@@ -9194,12 +9129,12 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     value"), and `comptime n = len(s)` prints `3`. Mojito prints `3` for
     both: the run-time read is this entry's crossing.
   - A `ref` parameter's compile-time argument (`ParamOp::StoreToMem`,
-    `ParamContext::store_to_mem`) is typed `Origin::Static` too, and so is
+    `memory::store_to_mem`) is typed `OriginPayload::StaticRoot` too, and so is
     the origin binder it binds (`f[Span(l)]()` over a `List[Int]` binder):
     move it with `comptime_memory`.
   - A compile-time position's borrow of a compile-time binding
     (`compile_time_memory_reference`, `checker/origins/actuals.rs`) is
-    `Origin::Static` too, and drops the path below it. Probe:
+    `OriginPayload::StaticRoot` too, and drops the path below it. Probe:
     `need[coefficients[:]]()` over `def need[c: Span[Float64,
     ImmStaticOrigin]]()` and a local `comptime coefficients =
     List([Float64(1.0), 2.0])` runs, where the pin rejects it ("value
@@ -9289,7 +9224,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   "expected 'DType.is_floating_point(dtype) == true'", where the pin's
   note says "expected 'dtype.is_floating_point()'".
   - `ConstraintFailure::reason` (`checker/generics.rs`) displays the
-    `GenericConstraint`, which keeps no source spelling: a `Bool` leaf
+    `ConstraintPayload`, which keeps no source spelling: a `Bool` leaf
     shows its folded parameter expression compared with `true`.
   - Upstream's note quotes the clause's source range.
   - Probe: the "lacking evidence" reason of
@@ -9490,9 +9425,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`checker/type_resolution.rs`) folds a closed argument through
     `fold_ct_expr` to a constant typed as its vector (the rejection
     renders it `[True] : SIMD[DType.bool, 1]`), and `Checker::ct_value_ty`
-    types a `CtValue::Simd` as its vector. The storage type the parameter
-    expression carried (`ParamContext::typed_constant`) is lost.
-  - Typing every `CtValue::Simd` at a storage slot as the storage is
+    types a `PayloadValue::Simd` as its vector. The storage type the parameter
+    expression carried (`value::typed_constant`) is lost.
+  - Typing every `PayloadValue::Simd` at a storage slot as the storage is
     wrong: the pin rejects `B[SIMD[DType.bool, 1](True)]()`, which must
     stay rejected.
   - Probe: `S[Int(3)._mlir_value]()` over `S[v:
@@ -9509,7 +9444,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 
   `Tag[b if c else b]` is not `Tag[b]`, where the pin folds the
   selection to `b`.
-  - Cause: `ParamContext::build_cond` (`param_expr.rs`) folds only a
+  - Cause: `boolean::cond` (`kgen/param/boolean.rs`) folds only a
     constant condition.
   - Lever: return the arm when both arms are the same node.
   - Probe: `def f[b: Bool, c: Bool](x: Tag[b if c else b]) -> Tag[b]:
@@ -9584,8 +9519,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     capacity.
   - Cause: the VM's compile-time freezer (`Freezer::freeze`,
     `crates/mojito-vm/src/machine/comptime.rs`) reads any stdlib String's
-    bytes back as `CtValue::Str`, its text.
-  - Cause: the shared materializer (`materialize.rs`, the `CtValue::Str`
+    bytes back as `PayloadValue::Str`, its text.
+  - Cause: the shared materializer (`materialize.rs`, the `PayloadValue::Str`
     at a String struct arm) and Pliron's constant path (`consts.rs`) then
     build the static form over interned bytes.
   - Fix: freeze a String as its fields, an owned buffer as frozen
@@ -9636,7 +9571,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   The pin binds `f[S]()` over `comptime S = {4, 5}` and `def f[s:
   Set[Int]]()`, and Mojito stops with "cannot use a dynamic value in a
   parameter list".
-  - The binding is a compile-time value (`CtValue::Set`/`CtValue::Dict`),
+  - The binding is a compile-time value (a frozen `Set` or `Dict`),
     but the parameter-argument resolution does not read it as one.
   - A display written in the bracket (`f[{1, 2}]()`) binds, and so
     does a `comptime` `List` binding.
@@ -9832,9 +9767,9 @@ Track: `divergences`.
 
   `need[i, i + 1]()` over `where i != j` runs from a generic body, where the
   pin says "lacking evidence to prove correctness".
-  - Cause: `build_comparison` (`crates/mojito-types/src/param_expr.rs`) decides
-    an integer `==` whose sides differ by a constant. The pin keeps it, and
-    folds only equal operands.
+  - Cause: `comparison` (`crates/mojito-dialect/src/kgen/param/comparison.rs`)
+    decides an integer `==` whose sides differ by a constant. The pin keeps it,
+    and folds only equal operands.
   - `Checker::any_proven_unequal` (`checker/origins/exclusivity.rs`) skips
     such a fold by hand, which this makes unnecessary.
   - Probe: `need[i, i]()` over `where i + 1 != j + 2`.
@@ -9851,7 +9786,7 @@ Track: `divergences`.
   uninitialized memory" on the VM and print `0` natively.
   - The other order has one gap: `2.5 ** 2` prints `6.25` at the pin, fails
     on the VM, and prints `0.0` natively. `//`, `%`, `<`, and `==` match.
-  - Cause: `fold_infix` (`crates/mojito-types/src/param_expr/fold.rs`)
+  - Cause: `fold_infix` (`crates/mojito-dialect/src/kgen/param/scalar.rs`)
     decides which mixed operations fold. At the pin the declared operators
     do: `IntLiteral` takes a `FloatLiteral` for `+`, `-`, `*`, and `/`
     alone. An operation `fold_infix` does not fold passes the check as a
@@ -9952,7 +9887,7 @@ Track: `divergences`.
   `Copyable`, or `Movable` binder for any `L`, `String` and `List[Int]`
   items or an open `AnyType` pack included. Mojito proves each only where
   every item does.
-  - Cause: `TyKind::Tuple` is both the pin's `!kgen.struct` and the
+  - Cause: `MetaTupleType` is both the pin's `!kgen.struct` and the
     compiler-private `__RuntimeTuple` storage, whose copy Mojito derives
     from its items. `mojito_dialect::conformance::leaf_conforms` (the
     lifecycle arm) and `modeled_declares` (the register-passable arms) ask
@@ -10456,7 +10391,7 @@ Track: `divergences`.
     nominal arm of the normalization.
   - `SIMD`'s declared accessors already reject a conformer
     (`assets/type_error/simd_subscript_indexer.mojo`), since the
-    normalization serves only a `TyKind::Struct` receiver.
+    normalization serves only a `StructType` receiver.
   - Found while landing R1561 (2026-10-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10485,10 +10420,10 @@ Track: `divergences`.
   - The `*` half is recorded already: the parser sets
     `TypeParam::keyword_only` after a bare `*` or a pack,
     `CompileTimeParam::keyword_only` enforces it for `BuiltinParam`
-    lists (`Pointer`'s `address_space`), and a declared list's
-    `ParamDecl` carries it (`ParamDecl::is_keyword_only`). What remains
-    is answering it from `ParamDecl`'s `CompileTimeParam::keyword_only`,
-    which still says `false`, plus the `/` boundary.
+    lists (`Pointer`'s `address_space`), and a declared list's binder carries
+    it. What remains is answering it from `DeclaredParam`'s
+    `CompileTimeParam::keyword_only`, which still says `false`, plus the `/`
+    boundary.
   - Found while landing R1673 (2026-10-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -10500,7 +10435,7 @@ Track: `divergences`.
   no `__iter__`, runs in Mojito, where the pin rejects it: "'C' does not
   implement the '__iter__' method".
   - The checker's generic iteration accepts a bound naming an `Element`
-    (`iteration_protocol`, the `TyKind::Param` arm), not only one that is
+    (`iteration_protocol`, the `ParamType` arm), not only one that is
     `Iterable`.
   - Pinned by `conformance/probes/for_over_element_only_bound.mojo`.
   - `abstract_element_copyability_derives_from_member_bounds` in
@@ -11616,7 +11551,7 @@ Track: `divergences`.
   compiles, where the pin rejects it: "cannot implicitly convert
   'Borrowed[origin_of(x)]' value to 'Borrowed[MutUnsafeAnyOrigin]'".
   - An `Untracked` slot accepts any bound origin too
-    (`Origin::coerces_to`): the pin rejects `var b: S[MutUntrackedOrigin]
+    (`origin::coerces_to`): the pin rejects `var b: S[MutUntrackedOrigin]
     = S[MutUnsafeAnyOrigin]()`, which Mojito accepts (R2209's p5).
   - The two `Borrowed` rebinding tests of `tests/drops_test.rs` rely on the
     conversion. Respelling them with an explicit `unsafe_origin_cast` needs
@@ -11668,8 +11603,8 @@ Track: `divergences`.
     message at both.
   - The lever: `Checker::passes_by_reference` (`checker/builtin_fold.rs`)
     judges the collector only. Extend `declared_collector` to the
-    callee's declared parameter types and conventions (`MethodSig`, the
-    bound `FuncTy`), rejecting a `read` one that `passes_in_register`
+    callee's declared parameter types and conventions (`MethodSig`, the bound
+    `FuncType`), rejecting a `read` one that `passes_in_register`
     refuses.
   - That rule misjudges the six `Bool(__mlir_attr[...] : i1)` bodies of
     `stdlib/std/builtin/float_literal.mojo` until R2047 lands: the call
@@ -11748,7 +11683,7 @@ Track: `divergences`.
   `KGEN_CompilerRT_fprintf` on a `fdopen`ed duplicate of the descriptor,
   and `std.io.io` bundles only `print`.
   - `external_call` has no `KGEN_CompilerRT_fprintf` row in
-    `mojito_types::ffi::CALLEES`: the VM needs a `printf` formatter for
+    `mojito_dialect::ffi::CALLEES`: the VM needs a `printf` formatter for
     the conversions upstream's callers spell (`%s`, `%llu`, `%d`), and the
     native backend declares the row as libc's `fprintf`, whose prototype
     it shares.
@@ -11913,9 +11848,9 @@ Track: `divergences`.
   Mojito accepts `Tag[b and c]` as `Tag[c and b]`, where the pin rejects
   it: upstream's `and`/`or` is `POC::Cond`, `c if b else b` and `b if b
   else c`, which neither commutes nor flattens.
-  - Cause: `ParamContext::infix` (`param_expr.rs`) builds `and`/`or` as
-    `ParamOp::BoolAnd`/`BoolOr` (`build_connective`), which flatten, sort,
-    and drop constants. `ParamContext::short_circuit` already builds the
+  - Cause: `operator::infix` (`kgen/param/operator.rs`) builds `and`/`or` as
+    `ParamOp::BoolAnd`/`BoolOr` (`boolean::connective`), which flatten, sort,
+    and drop constants. `boolean::short_circuit` already builds the
     pin's `Cond`.
   - The connective nodes also carry Mojito's own propositions: dtype
     predicates, `conforms_to` conjunctions, `conjuncts`
@@ -12022,9 +11957,9 @@ Track: `divergences`.
   `print(SIMD[DType.uint128, 1](7))` prints `7` at the pin, while Mojito
   reports "unsupported SIMD lanes of DType.uint128".
   - Cause: an integer lane is an `i128` (`CtLane::Int`, and
-    `mojito_types::mlir::Lane`), which holds every `int128` but not a `uint128` above
-    `i128::MAX`, and `mlir::binary_lane`'s wrapping relies on the lane being
-    wider than 64 bits.
+    `mojito_dialect::mlir::Lane`), which holds every `int128` but not a
+    `uint128` above `i128::MAX`, and `mlir::binary_lane`'s wrapping relies on
+    the lane being wider than 64 bits.
   - `Dtype::has_lane` admits neither. `lane_layout` (16/16) and
     `integer_dtype_bits` already answer them.
   - Probe: `SIMD[DType.bool, 128](fill=True).reduce_bit_count()` prints
@@ -12112,7 +12047,7 @@ Track: `divergences`.
   dtype has the code 200".
   - At run time the VM and Pliron pass the byte through, so the same
     call bound by `var` prints `<<unknown>>`, as at the pin.
-  - Cause: `CtValue::Dtype` holds an `ast::Dtype`, so the compile-time
+  - Cause: `PayloadValue::Dtype` holds an `ast::Dtype`, so the compile-time
     freezer (`Freezer::freeze`, `crates/mojito-vm/src/machine/comptime.rs`)
     and `fold_dtype_from_ui8` (`param_expr/fold.rs`) must decode the byte
     to a member.
@@ -12130,7 +12065,7 @@ Track: `divergences`.
   where the pin rejects it ("'AnyStruct[MutOrigin]' is not 'AnyType'"),
   since `_mlir_origin` is unbound.
   - A type annotation's unbound `_mlir_origin` slot is silently
-    `Origin::Unbound`; rejecting it outside a binder annotation needs
+    `OriginPayload::Unbound`; rejecting it outside a binder annotation needs
     R2816's implicit binder, or every `v: ImmOrigin` argument would be
     rejected too.
   - Probe: the line above.
@@ -12148,7 +12083,7 @@ Track: `divergences`.
   - Cause: `auto_parameterize` (`Declared::bind`) declares an origin binder
     for a struct or a parametric alias, but a partial alias's hole reaches
     the checker as `_`, which `bind_alias_origin_placeholders`
-    (`checker/type_resolution.rs`) reads as `Origin::UnsafeAny` at
+    (`checker/type_resolution.rs`) reads as `OriginPayload::Any` at
     the alias parameter's mutability.
   - `InstalledInterfaces::alias_application` respells the alias's binders
     as bare `_` holes, losing each hole's declared type (`origin:
@@ -12162,7 +12097,7 @@ Track: `divergences`.
     (`MutOrigin` as `Origin[mut=True]`), then retire the parameter-position
     arm of `bind_alias_origin_placeholders`.
   - `bind_alias_origin_placeholders` binds one `_` binder by two
-    substitutions, a struct slot to `Origin::Unbound` and then a
+    substitutions, a struct slot to `OriginPayload::Unbound` and then a
     pointer's origin to unsafe-any, where upstream's one parameter has
     one binding; a hole that is a binder needs neither.
   - Probe: `same(o, o)` over `def same(p: OpaquePointer[_], q:
@@ -12174,7 +12109,7 @@ Track: `divergences`.
     `checker/origins/binders.rs`); the pin runs it.
   - Probe: the same rejection meets an explicit `p: Pointer[Int,
     MutAnyOrigin]`, whose origin the pin reads as `MutAnyOrigin`: the
-    any-origin and the alias hole share `Origin::UnsafeAny`, so the
+    any-origin and the alias hole share `OriginPayload::Any`, so the
     rejection goes once the holes are binders.
   - Probe: `assets/type_error/pointer_placeholder_mutable_forward.mojo`
     reports "expected Pointer[Int, MutUnsafeAnyOrigin]", where the pin names
@@ -12343,14 +12278,11 @@ Track: `divergences`.
   - The pin puts operators first and constants last. Mojito puts constants
     first, and `+`'s constant last by a rule of its own.
   - The pin orders the other kinds by the attribute's name. Mojito orders
-    them by a fixed number (`ParamExpr::rank`).
+    them by a fixed number (`kgen/param/order.rs`).
   - The pin orders two operators by opcode name, then the one with more
     operands first. Mojito orders them by the operator's position in
     `ParamOp`, then operand by operand.
-  - The order is in two places that must change at once:
-    `mojito_types::param_expr::order` and
-    `mojito_dialect::kgen::param::order`. The test
-    `keys_order_as_their_expressions_do` holds them equal.
+  - The order is `mojito_dialect::kgen::param::order`.
   - Found while landing R3542 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12360,12 +12292,10 @@ Track: `divergences`.
 
   The pin's `simplifyRelationalCompare` rewrites `<=` against a constant to
   `<`, a constant on the left to a negation, and a comparison with the
-  largest value to `True`. Both of Mojito's folds keep each as it is written.
+  largest value to `True`. Mojito's fold keeps each as it is written.
   - A value of `S[n < 6]` is refused for `S[n <= 5]`, as is `S[4 < n]` for
     `S[5 <= n]`, and `S[True]` for `S[n <= 9223372036854775807]`.
-  - Change both copies: `build_comparison` in
-    `crates/mojito-types/src/param_expr.rs`, and `comparison` in
-    `crates/mojito-dialect/src/kgen/param/comparison.rs`.
+  - Change `comparison` in `crates/mojito-dialect/src/kgen/param/comparison.rs`.
   - An emitted module prints the rewritten comparison, so its goldens change.
   - Done when the pin and Mojito agree on the three.
   - Found while landing R3706 (2026-12-26).
@@ -12375,11 +12305,9 @@ Track: `divergences`.
 - [ ] **R3711 `a if c else a` in a type is not `a`**
 
   The pin's `simplifyCond` gives the arm when both arms are one parameter.
-  Both of Mojito's folds select an arm only by a constant condition.
+  Mojito's fold selects an arm only by a constant condition.
   - A value of `S[a]` is refused for `S[a if c else a]`.
-  - Change both copies: `build_cond` in
-    `crates/mojito-types/src/param_expr.rs`, and `cond` in
-    `crates/mojito-dialect/src/kgen/param/boolean.rs`.
+  - Change `cond` in `crates/mojito-dialect/src/kgen/param/boolean.rs`.
   - Done when the pin and Mojito agree on it.
   - Found while landing R3706 (2026-12-26).
   - Depends on nothing.
@@ -12389,16 +12317,14 @@ Track: `divergences`.
   elaboration**
 
   The pin's `getParamOperator` never folds `get_env`: the parameter stays
-  `(get_env "FOO")` until the elaborator reads the define. Both of Mojito's
-  folds read it as soon as the name is constant.
+  `(get_env "FOO")` until the elaborator reads the define. Mojito's fold reads
+  it as soon as the name is constant.
   - With no `FOO` defined, a `S[Bool(m)]`, where `m` is
     `` __mlir_attr[`#kgen.param.expr<get_env, `, "FOO".value, `> : i1`] ``, is
     taken for `S[False]`. The pin refuses it. `is_defined["FOO"]()` is
-    already refused by both.
-  - Change both copies: `build_get_env` in
-    `crates/mojito-types/src/param_expr.rs`, and `get_env` in
-    `crates/mojito-dialect/src/kgen/param/target.rs`. The elaborator then
-    reads the define, as the pin's `evaluateGetEnv` does, so
+    already refused by both compilers.
+  - Change `get_env` in `crates/mojito-dialect/src/kgen/param/target.rs`. The
+    elaborator then reads the define, as the pin's `evaluateGetEnv` does, so
     `comptime if is_defined["FOO"]()` still selects its arm.
   - Done when the pin and Mojito agree on it, and the
     `std.sys.defines` fixtures run as they do now.
@@ -12413,8 +12339,7 @@ Track: `divergences`.
   Mojito waits for the arguments.
   - Probe: a value of `S[False]` is refused for a parameter of the type
     `S[A[T] == B[T]]`, with `A` and `B` two structs. The pin takes it.
-  - Change both copies: the comparison of two types and `identical`, in
-    `crates/mojito-types/src/param_expr.rs` and in `comparison.rs` and
+  - Change the comparison of two types and `identical`, in `comparison.rs` and
     `proposition.rs` of `crates/mojito-dialect/src/kgen/param/`.
   - Done when the pin and Mojito agree on it.
   - Found while planning R3708 (2026-12-26).
@@ -12442,8 +12367,8 @@ Track: `divergences`.
   - Probe: `S[ParameterList.Of[10, 20]()[1]]` is `S[20]` at the pin. Mojito
     spells the member `of` (R3661).
   - Probe: `S[ParameterList.Of[10, 10]()[n]]` is `S[10]` at the pin, whose
-    fold gives the element when all are equal. `ParamContext::list_get_as` and
-    `kgen::param::list::list_get` do so for a list of types alone, so change
+    fold gives the element when all are equal. `kgen::param::list::list_get`
+    does so for a list of types alone, so change
     both.
   - Done when the pin and Mojito agree on the two.
   - Found while planning R3708 (2026-12-26).
@@ -12984,7 +12909,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the callee is still a run-time operand.
   - The elaborator erases the register once the call folds
     (`erase_folded_generic_callees`, `native/mono/specializer.rs`).
-  - Lever: a call whose callee is a compile-time attribute (a `ParamExpr`
+  - Lever: a call whose callee is a compile-time attribute (a `ParamKey`
     the elaborator closes to a symbol per instance), so no such register
     exists.
   - Size: every `CallIndirect { callee, .. }` reader in `mojito-emit`,
@@ -13236,7 +13161,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `Replacing::type_parts`'s `VariadicPack(*Ts)` to tuple arm
     (`kgen/parameter_replacer.rs`) goes once `call_defaults::collector_type` closes the
     pack binder itself and returns `bound_variadic_pack_type`.
-    `TyKind::VariadicPack` stays, as a value pack constant's type.
+    the `VariadicPack` application stays, as a value pack constant's type.
   - `pack_deaths`'s `owned_pack` parameter and reverse-order branch
     (`pack_deaths.rs`) go, with `mojito_dialect::slots::owned_pack_slot` and
     its callers in `value_set.rs` and the dialects'
@@ -13252,7 +13177,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     longer admits: with it gone, remove `mojito::slot::TupleMakeAttr`, and
     rewrite the `mojito.tuple_make` lines of the `inline-parametric` and
     `check-lifetimes` pass cases as `struct.create`.
-  - Audit the remaining owned-collector cases of `TyKind::VariadicPack`
+  - Audit the remaining owned-collector cases of the `VariadicPack` application
     (checker indexing and iteration, `mojito-emit/src/exprs.rs`'s `VariadicStorage`,
     `mono/spread.rs`, `mono/infer.rs`). If `VariadicStorage` loses its last
     producer, remove it.
@@ -13345,12 +13270,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2453 A `#lit.struct` of a generic struct application is
   rejected**
 
-  A frozen `CtValue::Struct` carries no struct arguments, so
+  A frozen `PayloadValue::Struct` carries no struct arguments, so
   `Checker::lit_struct_attribute` builds only a non-generic struct's value,
   where the pin builds any `!lit.struct` instance.
   - Probe: `__mlir_attr[`#lit.struct<{x = 1}> : `, Box[Int]]` with
     `struct Box[T: AnyType]` declaring `var x: __mlir_type.index`.
-  - Lever: type the constant with `ParamContext::constant_typed` at the
+  - Lever: type the constant with `value::typed_constant` at the
     applied struct, its field types through `substitute_at`.
   - Found while landing R2407 (2026-11-21).
   - Depends on nothing.
@@ -13423,7 +13348,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `Pointer[Int, origin_of(self, y)](to=y)` in a method body fails with "the
   origin … | origin_of(self), which names an origin binder or the receiver,
   as a pointer's union origin", where the pin prints `5`.
-  - `Origin::canonical_pointer_parts` (`crates/mojito-types/src/origin.rs`)
+  - `origin::pointer_parts` (`crates/mojito-dialect/src/lit/origin.rs`)
     holds a union only over concrete members (places, and static,
     untracked, and unsafe-any origins).
   - A binder or receiver member needs call-site substitution and rebasing
@@ -13499,11 +13424,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   Below the waist a pointer is the declared struct, but the checker,
   symbol, and comptime crates read it through the staging accessor
-  `TyKind::as_non_pointer_struct` (`mojito-types`), which answers `None`
+  `AstType::non_pointer_struct` (`mojito-checked`), which answers `None`
   for a decoded pointer.
-  - Retire `as_non_pointer_struct`: every caller in `mojito-checker`,
-    `mojito-types`, `mojito-symbol`, and `mojito-comptime` goes back to
-    `as_non_simd_struct`.
+  - Retire `AstType::non_pointer_struct`: every caller in `mojito-checked`,
+    `mojito-checker`, and `mojito-comptime` goes back to
+    `AstType::non_simd_struct`.
   - Checker guards to drop: `reconcile_origins` (`origins/solve.rs`),
     `defer_bound_mutability`, `conversion_instantiation`, and
     `direct_conversion_constructor` (`checker.rs`),
@@ -13511,10 +13436,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`declarations.rs`), the slice subscript (`indexing.rs`),
     `bind_unbound_tails` (`type_resolution.rs`), and the comptime lifting
     and `parameter_value_type` (`comptime_validation.rs`).
-  - Types guards: `coerces`'s struct arm, `builtin_copy_is_value_read`,
-    `closed_kind`, and `unqualified_type_name` (`types.rs`),
-    `MetaTy::is_unresolved_struct` (`param_expr.rs`), and `source_type`
-    (`ct.rs`).
+  - Type guards: the struct arm of `AstType::coerces`
+    (`ast_type/conversions.rs`), `unqualified_type_name`
+    (`reflected_names.rs`), and `domain::is_unresolved_struct`.
   - Elaborator sites that wait on the checker: `declared_operator_receiver`
     and `witness_operator_receiver` keep a pointer's `+`/comparisons as
     builtin operators, since the checker lowers pointer arithmetic over a
@@ -13540,7 +13464,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     plan the package bump if they do.
   - Probe: `Pointer`'s own `origin: Origin[mut=mut]` declares no implicit
     `_mlir_origin` binder (R2816), since `POINTER_PARAMS` and
-    `Ty::pointer_from_lit_ref` fix its four slots; the pin prints
+    `lit::application::pointer_over` fix its four slots; the pin prints
     `std.memory.pointer.Pointer[True, {}, SIMD[DType.int, 1], {}, 0]`.
   - The mut-to-imm coercion is `coerces`'s pointer arm today; the struct
     arm rejects it without the declared implicit `__init__` (R2443).
@@ -13569,26 +13493,20 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R2501.
   - Model: Opus, Planned.
 
-- [ ] **R2503 `types::bind_origin_params` binds a pointer's origin by an
-  arm of its own, not as the struct's origin and `mut` arguments**
+- [ ] **R2503 A pointer's `mut` follows its bound origin by a rule of the
+  replacer's own, not as the struct's origin and `mut` arguments**
 
-  `bind_origin_params` (`mojito-types/src/types.rs`) substitutes origin
-  binders into struct origin arguments, then rebinds each pointer's
-  provenance through a separate pointer arm that builds
-  `symbolic_cast_pointer` itself.
+  `pointer_mutability` (`mojito-dialect/src/kgen/parameter_replacer.rs`)
+  rewrites a pointer's `mut` argument after its origin argument is replaced, by
+  the struct's name.
   - The checker binds a pointer as any struct application:
-    `replace_struct_origins` substitutes each origin argument and each
-    `mut` argument reading a bound binder's `mut` at once, and
-    `Ty::new` refolds the pointer.
-  - Do the same here: substitute a pointer's `mut` binder read from the
-    bound origin's `static_mutability` (a symbolic cast's `m`) in the same
-    `map_origins` walk, then delete the pointer arm and
-    `symbolic_cast_pointer`.
-  - Callers: `generics.rs::substitute_assoc` and
-    `mojito-types/src/param_expr.rs`. The passes bind an origin with the other
-    parameters (`kgen::parameter_replacer`).
-  - The end state moves the checker's `OriginBindings` and its one pass
-    down to `mojito-types`, which both then call.
+    `replace_struct_origins` (`checker/origins/subst.rs`) substitutes each
+    origin argument and each `mut` argument reading a bound binder's `mut` at
+    once, and `lit::application::application` refolds the pointer.
+  - Do the same in the replacer: substitute a pointer's `mut` binder read from
+    the bound origin's `static_mutability` (a symbolic cast's `m`) as it
+    replaces the origins, then delete `pointer_mutability`.
+  - The end state has one pass, which the checker's `OriginBindings` calls too.
   - Found while landing R2487 (2026-11-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13596,10 +13514,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2504 The checked callable display drops a `ref` result, so a
   `ref`-result contract spells and keys as a value-result one**
 
-  `write_callable` (`mojito-types/types.rs`) prints the value's type
-  (`FuncTy::result_ty`) and ignores `FuncTy::returns_reference`, where
-  upstream's function type prints its result convention.
-  - `mojito_dialect::display` prints it alike from its handle.
+  `write_callable` (`mojito-dialect/src/display.rs`) prints the value's type and
+  ignores that the result is a reference, where upstream's function type prints
+  its result convention.
   - `type_key` (`mojito-symbol`) keys a callable bound through that display,
     so `def(ref a: Int) -> ref[a] Int` and `def(ref a: Int) -> Int` bounds
     key alike (`apply$ov$F$Callable$def$Int$$$$$Int…`).
@@ -13657,7 +13574,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `Variant`'s `isa[T]`, `unsafe_get`, `set`, `unwrap`, and
     `replace` key by `T_PARAMS`/`VARIANT_REPLACE_PARAMS`
     (`checker/inference.rs`), not the bundled methods' lists.
-  - The lever: key by the linked struct's `ParamDecl`s, keeping a table
+  - The lever: key by the linked struct's `DeclaredParam`s, keeping a table
     only for a seam program linked without the library.
   - Done when no table names a type the bundled library declares.
   - Probe: `scripts/check-stdlib-names --list
@@ -13751,7 +13668,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     trait's member requirements.
   - `ConformanceFacts::parameterized_associated` covers struct members
     only.
-  - The lever: record each declaration's `ParamDecl`s at a site and have
+  - The lever: record each declaration's `DeclaredParam`s at a site and have
     `CheckedStmtOp::Comptime`, `CheckedStructComptime`, and
     `CheckedTraitComptime` hold them.
   - Found while landing R630 (2026-10-13).
@@ -13829,8 +13746,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   arguments but no origin, which readers pair as an erased instance, where
   upstream's instance carries every parameter**
 
-  `ParamDecl::aligned_pairs` (`mojito-types/src/types.rs`) skips a
-  struct's origin binders when the arguments hold no origin
+  `DeclaredParams::aligned` (`mojito-dialect/src/kgen/declared_params.rs`) skips
+  a struct's origin binders when the arguments hold no origin
   (`skip_origin_binders`), so a spelling with no origin still reads as an
   instance whose origins are unbound.
   - `verify-parameters` refuses an instance that carries no origin
@@ -14013,8 +13930,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     expected origin 'origin_of(self.k)'", where the pin runs it.
   - Lever: `Checker::clause_place` (`origins/clause.rs`) gives a function type
     inside a method the
-    receiver origin at its depth, `Origin::Implicit { depth: 1, .. }`, and
-    `rebase_self_origin`'s callers substitute that one.
+    receiver origin at its depth, `OriginPayload::Implicit { depth: 1, .. }`,
+    and `rebase_self_origin`'s callers substitute that one.
   - Done when `Origin::SelfParam` is deleted.
   - Found while landing R589 (2026-12-28).
   - Depends on nothing.
@@ -14218,14 +14135,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: a `Tuple[*Ts]` local's type is `Tuple[*Ts.values]` at the pin
     and `Tuple[*Ts]` here, and `*args: *Ts` is `VariadicPack[False,
     *Ts.values]` there. A type pack's list binder (`Ts.values`, R1492) is
-    spelled as its pack, `Ts` and `*Ts` (`ParamDecl::binder`,
-    `ParamDecl::list_reference`), so the `TypeList` probe above reads
+    spelled as its pack, `Ts` and `*Ts`, so the `TypeList` probe above reads
     `TypeList[Movable, Ts]` where the pin's `Ts.values` is the list
     binder's own name.
   - The dialects' printer has upstream's rule for an infer-only parameter
     (`PrinterContext::eliding_infer_only`), which only some diagnostics ask
     for (`Checker::elided_type`). A struct over a pack keeps every argument
-    there, and so do the messages that print a `Ty`.
+    there, and so do the messages that print a type by its handle.
   - Found while landing R1169 (2026-10-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -14280,7 +14196,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `checker/comptime_validation.rs`).
   - Arithmetic over binders, and a `comptime for` variable's read, are
     rebuilt by the emitter through the same
-    `ParamContext` builder, so the two agree today.
+    `kgen::param` builder, so the two agree today.
   - A call's bracket argument builds nothing since R2327: its
     instantiated argument is the check's expression. The rebuilt sites
     left are a local `comptime` value (`comptime_binding`,
@@ -14315,7 +14231,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The lever: port upstream's `std/builtin/_format_float.mojo`, which is
     already Mojo, in place of the bundled module's staged `_write_float`
     leaf, and delete its `external_call` of the runtime's `mjrt_fmt_f64`
-    with that callee's `mojito_types::ffi` row.
+    with that callee's `mojito_dialect::ffi` row.
   - Its `float64` cache is `UInt128` tables, which need R2221's lane.
   - Probe: `Float64(-2.25).write_to(b)` into a writer that marks each
     `write_string` with `|` and wraps each `write` in `<`/`>` gives
@@ -14348,7 +14264,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `assets/ok/string_literal_generic_instances.mojo`).
   - Probe: letting the struct arm of `close_type` rename the type
     (`StringLiteral$mono$V$22boom$22`) breaks every reader that keys on the
-    `StringLiteral` name (`TyKind::string_literal_value`, the VM's
+    `StringLiteral` name (`domain::literal_slot`, the VM's
     `literal_text_argument`): `abort("boom")` reports "nominal String value
     is missing its byte buffer".
   - Lever: read a literal's text from its instance's bound `value` wherever
@@ -14433,7 +14349,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   A reached `llvm.memcpy`, `llvm.memmove`, or `llvm.prefetch` call fails
   its instance ("the LLVM intrinsic '…' is outside the subset"), where the
   pin copies the bytes or prefetches.
-  - Cause: `LlvmIntrinsic::signature_error` (`mojito_types::llvm_intrinsic`)
+  - Cause: `LlvmIntrinsic::signature_error` (`mojito_dialect::llvm_intrinsic`)
     types only `SIMD` lanes and a `Bool`, so no operand may be an
     `Pointer` (LLVM's `ptr`).
   - The VM's `runtime::llvm_intrinsic` reads only lanes. A pointer operand
@@ -14467,7 +14383,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     with a pass-through vector for the lanes a load leaves off.
   - `gather` and `scatter` pass their base pointers as a
     `!kgen.simd<size, address>` vector of addresses
-    (`TyKind::KgenAddressSimd`), loaded through R221's `unsafe_bitcast` of
+    (`SimdType`), loaded through R221's `unsafe_bitcast` of
     a `SIMD[.int, size]`.
   - Probe: upstream's `masked_load[4](ptr, mask, passthrough)` and
     `gather(base, mask, passthrough)` over a `float32` buffer.
@@ -14485,7 +14401,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `*.with.overflow` family, and `readcyclecounter`/`readsteadycounter`
   fail their instance, where the pin calls them.
   - Cause: the VM computes each intrinsic itself, so each needs a lane rule
-    in `mojito_types::llvm_intrinsic` before either backend admits it.
+    in `mojito_dialect::llvm_intrinsic` before either backend admits it.
   - `*.with.overflow` and `frexp` give LLVM's literal struct of a lane and
     a flag or exponent, `{iN, i1}`, where `vector.deinterleave2`'s is two
     equal vectors.
@@ -14539,14 +14455,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   a generator (R3743) without changing all of them at once.
   - Lever: one view in `mojito-dialect` that answers a function type's
     parameters and signature for both forms, and each reader moved onto it. The
-    view is the check's `FuncGeneratorTy` (`mojito-types/src/types.rs`) over a
-    handle.
+    check's is `AstType::generic_func`.
   - Sites: 162 lines name `FuncType`, in 46 files (2026-12-28).
   - Done when only the view, the type's own verifier, and its printer tell the
     two forms apart.
   - Found while landing R2144 (2026-12-28).
-  - Depends on R3586 (the check's second lattice goes first, with its 94 lines
-    that name `TyKind::Func`).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3743 The type of a function with no parameters is a bare function type,
@@ -14556,9 +14470,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   parameter list for `def() thin -> Int`. Mojito types that function by a bare
   `kgen.func`, and adds the empty generator only where another generator yields
   the function.
-  - `GeneratorTy::{body_of, yielded}` and `kgen::param::generator::{body_of,
-    yielded}` add and take off that empty generator. Both pairs go away with this
-    entry.
+  - `kgen::param::generator::{body_of, yielded}` add and take off that empty
+    generator. The pair goes away with this entry.
   - The artifact's text of every function type changes, so the format's minor
     version does too (`docs/artifact-format.md`).
   - No program's output should change.
@@ -14637,7 +14550,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Typing the read `i1` alone fails the MIR verifier ("argument 0 of
     'Bool.__init__$ov$$$mlir$type$i1' has type Bool"): the value still
     lowers as a `Bool` register. Build it as the `i1`
-    `cast_to_builtin` of the comparison (`ParamContext::i1_of_bool`).
+    `cast_to_builtin` of the comparison (`struct_value::i1_of_bool`).
   - The parameter domain's `index.cmp` has the same gap: it folds to the
     `Bool` comparison, not an `i1`, so `scalar_storage_expression`'s
     `Bool(value=…)` arm (`checker/constraints.rs`) keeps a fallback that
@@ -14718,7 +14631,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R1408 `__EnumStorage` is a compiler intrinsic with a `u32` tag,
   where upstream's is a library struct with an explicit tag**
 
-  An enum's storage is the intrinsic `TyKind::Variant` its operations select
+  An enum's storage is the intrinsic `VariantType` its operations select
   by case index (`__EnumStorage[...](payload, index=i)`, `storage[i]`,
   `get_discriminant()`). At the `ef5ce7a4dd` pin, a `__union`'s storage is
   `std/builtin/_enum.mojo`'s `__UnionStorage[case_types]`, a
@@ -14762,7 +14675,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `__VariantStorage`, where upstream's is the library
   `_DefaultVariantStorage`**
 
-  The bundled `Variant` holds `__VariantStorage[*Ts]`, a `TyKind::Variant`
+  The bundled `Variant` holds `__VariantStorage[*Ts]`, a `VariantType`
   register value that MIR's `variant.make`, `variant.is`, `variant.get`,
   `variant.take`, and `variant.copy` build and read. At the pin,
   `std/utils/variant.mojo`'s `_DefaultVariantStorage` is a library struct
@@ -14861,7 +14774,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The shared policy is one function today (`reflection_value`,
     `mojito_dialect::kgen::param::type_value`), so the answers agree; the shape does not.
   - Closing it means a bundled `Reflected` over intrinsics that lower to
-    `ParamKind::Reflect`, with the built-in rules deleted.
+    `PayloadNode::Reflect`, with the built-in rules deleted.
   - `std/reflection/__init__.mojo` exports the builtin from a
     docstring-only `reflect.mojo`; the rest of upstream's root
     (`Reflected`, `reflect_fn`, the locations) is not bundled.
@@ -14975,7 +14888,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     default-list> : list-type` (`mlir_bracket_attribute`). The elaborator
     answers it from the target's `opaque_plugin` payload, else the default
     list, so on every `NativeTarget` it is the default list.
-  - `KgenTarget` (`mojito-types/src/ct.rs`) gains an optional
+  - `KgenTarget` (`mojito-native-core/src/kgen_target.rs`) gains an optional
     `opaque_plugin`, a package format bump.
   - Probe: `assets/ok/std_plugin_hooks.mojo` keeps printing the pin's
     output.
@@ -15073,7 +14986,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   it, where upstream's ends with `if flush: _flush(file=file)`, which
   `fflush`es a `fdopen`ed `dup` of the descriptor.
   - Needs `std.sys._libc`'s `dup`, `fdopen`, `fflush`, and `fclose` in
-    `mojito_types::ffi::CALLEES`, the VM's libc shim (`vm/libc.rs`), and
+    `mojito_dialect::ffi::CALLEES`, the VM's libc shim (`vm/libc.rs`), and
     `io.mojo`'s `_fdopen` context manager.
   - Output is unchanged: nothing in Mojito writes through C stdio.
   - Probe: with `flush` unread, the elaborator removes the argument, which
@@ -15347,8 +15260,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   Problem: the checker, the ops, the VM, and the native backend keep paths for an element whose type is itself `ref[o] T`, though `List[ref[o] T]` and `Tuple[ref[o] T]` are now rejected at parse, as at the pin.
   - Sites: `infer_list_construction` and the `Tuple` arm of `infer_storage_value` in the checker, and the reference-element rules in `mojito-dialect/src/mojito/slot/verify.rs`.
   - Some of these served closure capture storage's `ref` fields until R2667. Delete only a branch whose sole trigger is a top-level reference element; the `ref`-field ones went with R2668.
-  - A bare `List[ref Int]` is a parse error too since R2537, so no source spelling forms a `Ty::Ref` element type.
-  - Probe: the checker's element peels over an aggregate element type (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm, `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref` merges into `TyKind::Ref` (R2511) they would read through a `!lit.ref` alias element.
+  - A bare `List[ref Int]` is a parse error too since R2537, so no source
+    spelling forms a reference element type.
+  - Probe: the checker's element peels over an aggregate element type
+    (`indexing.rs`'s element arms, `infer_reference_value`'s `Index` arm,
+    `statements.rs`'s element read) fire on no corpus fixture. Once `!lit.ref`
+    merges into `RefType` (R2511) they would read through a `!lit.ref` alias
+    element.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -15560,13 +15478,13 @@ follow-ups the landed producer stages filed come last.
   (`maybeEmitRefinementRebind`, `ExprNodes.cpp`), which converts back to
   `T` at no cost (`CastRemover`, `ExprConversions.cpp`). Mojito answers
   the refinement per query (`Checker::refined_bound`) and keeps `T`.
-  - The lever, checker half: a refined `TyKind::Param` carrying its
+  - The lever, checker half: a refined `ParamType` carrying its
     binder's merged bound, distinct from the binder yet coercing to it
     for free. A declref, field read, call result, or subscript of type `T`
     in a refined scope takes it, as upstream's rebinds do.
   - Member lookups then read the receiver's type, and
     `Checker::refined_bound` shrinks to building that type.
-  - Risk: `Ty` identity and digest, and conformance caches keyed on
+  - Risk: a type's identity, and conformance caches keyed on
     scope-dependent answers.
   - Probe: a diagnostic over a refined value. The pin's chained-comparison
     rejection under `where conforms_to(T, Comparable)` on `T: Copyable`
@@ -15588,7 +15506,7 @@ follow-ups the landed producer stages filed come last.
     types, so `CalleeSignature::resolve` reads the receiver type alone, and the
     `refined_bound` fields, `RefinedBound`, and
     `CheckedCallContract::refined_bound` go.
-  - A projection receiver (`TyKind::Assoc`) resolves through its declaring
+  - A projection receiver (`ParamType`) resolves through its declaring
     trait's bound the same way.
   - `TypeDeclInfo::copy_is_identity` then sees a refined
     `TrivialRegisterPassable` too.
@@ -15666,11 +15584,11 @@ follow-ups the landed producer stages filed come last.
   Upstream converts every origin (a struct's origin slot, a `!lit.ref`
   downcast, a reference return, a ref upcast) through one
   `OriginType::covers`; Mojito restates it three times.
-  - `Origin::coerces_to` (struct slots), `origin::provenance_coerces`
+  - `origin::coerces_to` (struct slots), `origin::provenance_coerces`
     (pointers and references), and the checker's `origin_is_declared`
     (returns and supplied origins) each carry their own mutability-cast
     and union policy; since R2928 they share only
-    `Origin::is_specialized_within`.
+    `origin::is_specialized_within`.
   - The body-side binder-to-place bridge (`clause_binders_in_body`,
     `clause_binders_at_parameters`) stands in for upstream's
     `binder.field` origins (R1213).
@@ -15837,13 +15755,13 @@ follow-ups the landed producer stages filed come last.
   `Origin` holds a mutability only for a cast, an untracked origin, and an
   unsafe-any origin, so the other `lit` origin nodes cross untyped
   (`crates/mojito-dialect/src/lit/origin.rs`).
-  - Probe: `TyArg::Origin(_, OriginKind::Origin)` keeps no mutability for
+  - Probe: `PayloadTyArg::Origin` keeps no mutability for
     its slot, where upstream's struct argument is `:origin<m> #lit…`, so
     `PayloadTyArg::Origin` holds only its kind.
   - Probe: a union member and a projection's base have no type of their
     own, where upstream's `#lit.origin.union` and projections type each
     operand.
-  - Probe: `Origin::Param` names its binder by number, where upstream's
+  - Probe: `OriginPayload::Binder` names its binder by number, where upstream's
     `#kgen.param.decl.ref<"o"> : !lit.origin<m>` names the declaration
     whose `Origin[mut=m]` gives the type.
   - Probe: `verify-parameters` looks at no origin's binder, since a number
@@ -15875,7 +15793,7 @@ follow-ups the landed producer stages filed come last.
   where upstream's function type holds the convention its signature
   resolves**
 
-  `FuncTy::conventions`, a declaration's `param_conventions`,
+  A function type's conventions, a declaration's `param_conventions`,
   `receiver_convention`, and collector conventions, and a trait
   requirement's are `Option<ArgConvention>` spellings. Upstream's
   `!kgen.func` holds one resolved `ArgConvention` per input
@@ -15893,7 +15811,7 @@ follow-ups the landed producer stages filed come last.
     (`Signatures.cpp:2376-2403`).
   - Probe: a `ref` argument whose clause is statically mutable is
     upstream's `mutref`, where MIR keeps `ref`.
-  - Lever: a convention type in `mojito-types` that is upstream's
+  - Lever: a convention type in `mojito-dialect` that is upstream's
     `ArgConvention`. The check resolves it where it builds a declaration
     and a function type, judging `RegisterPassableTrivial` as
     `TypeDeclInfo::copy_is_identity` does.
@@ -15965,8 +15883,8 @@ follow-ups the landed producer stages filed come last.
   and no collector's name, where upstream's pog holds both**
 
   Upstream's `#kgen.pog_metadata` holds each input's name and its default
-  value as a parameter attribute (`KGENAttrs.td:3008-3040`). `FuncTy`
-  keeps only a `required` flag per argument and no collector name. A
+  value as a parameter attribute (`KGENAttrs.td:3008-3040`). A function
+  type keeps only a `required` flag per argument and no collector name. A
   declaration keeps each default as MIR's `CheckedConst` and no collector
   name either.
   - Probe: a function type's optional argument crosses `kgen.func` as
@@ -15985,18 +15903,18 @@ follow-ups the landed producer stages filed come last.
   - Lever: once R2173 records a default as its parameter expression, the
     declaration's and the function type's argument lists hold it, and
     `required` derives from it.
-  - Lever: the declaration and `FuncTy` name each collector, as the
+  - Lever: the declaration and the function type name each collector, as the
     check's `MethodSig::variadic_name` already does for the positional one.
-  - Depends on R2173: a default is a `ParamExpr` first.
+  - Depends on R2173: a default is a `ParamKey` first.
   - Model: Opus, Not Planned.
 - [ ] **R3177 MIR's function type keeps an environment kind and a write
   flag per capture, where upstream's keeps only `captureOrigins`**
 
-  `FuncTy::environment` is `Default`, `Thin`, or `Capturing` over captures
-  that each carry a `CaptureAccess`. Upstream's `#lit.fn_origin_metadata`
-  holds one `captureOrigins` origin set (`LITAttrs.td:97-140`): a `thin`
-  function type's is empty, and a captured origin carries its own
-  mutability.
+  A function type's `PayloadEnvironment` is `Default`, `Thin`, or `Capturing`
+  over captures that each carry a `CaptureAccess`. Upstream's
+  `#lit.fn_origin_metadata` holds one `captureOrigins` origin set
+  (`LITAttrs.td:97-140`): a `thin` function type's is empty, and a captured
+  origin carries its own mutability.
   - Probe: `kgen.func` carries the kind and each capture's access as
     Mojito halves of `captureOrigins` (`PayloadEnvironment`,
     `crates/mojito-dialect/src/lit/signature.rs`).
@@ -16017,7 +15935,7 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3071 MIR's generator types are not upstream's one
   `!kgen.generator`**
 
-  `ParamDecl` keeps fields upstream's generator type has no room for, so
+  A declaration keeps fields upstream's generator type has no room for, so
   `kgen.generator` holds a Mojito `DeclExtra` per declaration
   (`crates/mojito-dialect/src/kgen/pog.rs`).
   - Probe: a binder's owner and slot, an origin binder's number, `lit`,
@@ -16028,12 +15946,11 @@ follow-ups the landed producer stages filed come last.
     `!kgen.param<…>` or function type itself.
   - Probe: a declared function's type names its parameters by the declaration
     that owns them. A spelled `def[...]` type and a generator type name theirs by
-    position, as upstream's types all do (`ParamId::signature_slot`,
-    `FuncGeneratorTy::declares_slots`).
+    position, as upstream's types all do (`ParamId::signature_slot`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3072 A `where` constraint is a structured `GenericConstraint`, not
+- [ ] **R3072 A `where` constraint is a structured `ConstraintPayload`, not
   upstream's `#kgen.constraint`**
 
   Upstream's `#kgen.constraint` holds an `i1` parameter expression, a
@@ -16058,18 +15975,17 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3073 A frozen pointer, a stored reference, a function symbol, and
   a removed argument do not carry their types**
 
-  Upstream types each of these constants, but `CtValue::Pointer`,
+  Upstream types each of these constants, but `PayloadValue::Pointer`,
   `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
-  `MetaTy::of_value` gives them `Value(Infer)` and their
-  `kgen.param_expr` attribute is typed by the gap type `mojito.infer`
-  (`crates/mojito-dialect/src/mojito.rs`).
+  `value::type_of` types their `kgen.param_expr` attribute by the gap type
+  `mojito.infer` (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
     pointer keeps its memory and offset, not its element type.
   - Probe: `#interp.store_to_mem<value>` is a `!lit.ref<T, …>`, but
     `StoreToMem` keeps only the referent's value.
   - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
     (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
-    `elaborate.mlir`), but `FuncSymbolRef` keeps no signature.
+    `elaborate.mlir`), but `PayloadValue::FuncSymbol` keeps no signature.
   - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
     `RemovedArg` stands in value and type slots alike.
   - Probe: `var g = f[Int]` then `g(1)`, in a function over `f: def[T:
@@ -16084,16 +16000,16 @@ follow-ups the landed producer stages filed come last.
   element, not as its library struct**
 
   Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
-  `List[T]`), but `MetaTy::Tuple` and `List` keep one meta-type per element,
-  so their `kgen.param_expr` attributes are typed by the gap types
+  `List[T]`), but `MetaTupleType` and the list's type keep one meta-type per
+  element, so their `kgen.param_expr` attributes are typed by the gap types
   `mojito.meta_tuple` and `mojito.meta_list`
   (`crates/mojito-dialect/src/mojito.rs`).
-  - Probe: `comptime xs = [1, 2]` is a `MetaTy::List` of two distinct
+  - Probe: `comptime xs = [1, 2]` is a list of two distinct
     `IntLiteral` types, where upstream's value is a `List[Int]`.
-  - Probe: `ParamContext::value_list` types a list literal whose elements
-    differ in meta-type as `MetaTy::Tuple`, a heterogeneous parameter list
+  - Probe: `list::value_list` types a list literal whose elements
+    differ in type as a `MetaTupleType`, a heterogeneous parameter list
     upstream's `!kgen.param_list<T>` cannot type.
-  - Probe: a `MetaTy::Tuple` element may be `Type`, where `Tuple[*Ts]`
+  - Probe: a `MetaTupleType` element may be `Type`, where `Tuple[*Ts]`
     holds values only.
   - Probe: `mojito.comptime_list`, a compile-time list's shape while it
     materializes, is the same gap. No elaborated body of the corpus and
@@ -16370,9 +16286,9 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3532 `Tuple`, `TString`, and `Variant` hold one argument per element
   of their pack, where upstream's hold the pack's one list**
 
-  `binds_pack_elementwise` (`mojito-types/src/types.rs`) names the three. Any
-  other struct with a pack holds its list as one argument, as upstream's
-  `!lit.struct` does.
+  `binds_pack_elementwise` (`mojito-dialect/src/library_names.rs`) names the
+  three. Any other struct with a pack holds its list as one argument, as
+  upstream's `!lit.struct` does.
   - `verify-parameters` cannot count the arguments of the three
     (`misplaced_argument`, `transforms/verify_parameters.rs`), so one with an
     argument too many is accepted.
@@ -16578,7 +16494,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: 585 `store_to_mem`s in 181 fixtures (`dialect_census
     --calls`).
   - Lever: when the stored register is a `const`, fold the pair into one
-    `const` of a `CtValue` spelling the stored value, and give the
+    `const` of a `PayloadValue` spelling the stored value, and give the
     dialect `#interp.store_to_mem`.
   - Found while landing R3053 (2026-12-11).
   - Depends on nothing.
@@ -17137,7 +17053,7 @@ follow-ups the landed producer stages filed come last.
   Upstream's callee takes a homogeneous `*args: T` as a `VariadicList`
   and a heterogeneous `*args: *Ts` as a `VariadicPack` of references, and
   each call builds that value. MIR types the collector's storage
-  `TyKind::VariadicPack` or `TyKind::RuntimePack`, and a call names the
+  the `VariadicPack` application or `RuntimePackType`, and a call names the
   operand its collector takes whole by position (`Call::spread`), which
   the elaborator spreads into a pack per instance.
   - The dialect carries the storage types as `mojito.variadic_pack` and
@@ -17150,7 +17066,7 @@ follow-ups the landed producer stages filed come last.
     register holds a `VariadicPack`.
   - Lever: build the callee's declared `VariadicList` or `VariadicPack`
     at the call, as upstream's call emission does, and pass it as one
-    operand. Then delete the two `TyKind`s, their gap types, and
+    operand. Then delete the two types, their gap types, and
     `spread`.
   - R548 (forwarding a homogeneous collector with `*xs`) and R2336 (a
     spread pack against its collector) touch the same operand.
@@ -17294,7 +17210,7 @@ follow-ups the landed producer stages filed come last.
 
   The dialect's origin attribute carries `Origin::Of` (`origin_of(o)` over
   an origin binder, compared apart from `o` only in an abstract associated
-  application) and `OriginSeg::AnyIndex` (an index outside the origin's
+  application) and `OriginPayload::AnyIndex` (an index outside the origin's
   identity) as payloads no upstream class names
   (`crates/mojito-dialect/src/lit/origin.rs`).
   - Probe: `docs/notes/hlcf-dialect.md` §Origin attributes marks both "no
@@ -17908,7 +17824,7 @@ residue found inside a task moves to the task that owns its fix.
 - [ ] **R197 Compile-time Dict/Set key identity ignores a user struct's
   non-fieldwise `__eq__`**
 
-  Problem: compile-time Dict/Set key identity is structural `CtValue`
+  Problem: compile-time Dict/Set key identity is structural `PayloadValue`
   equality, which diverges from upstream for a user-struct key with a
   non-fieldwise `__eq__`.
   - Structural equality is exact for every prelude key type.
@@ -18139,7 +18055,7 @@ residue found inside a task moves to the task that owns its fix.
   The checker types `pop.string.address` as `static_string_address_ty()`,
   where upstream's op gives an `si8` address that `StringLiteral.ptr`
   bitcasts to `Byte`.
-  - Retype it to `TyKind::KgenPointer` of `Int8`.
+  - Retype it to `PointerType` of `Int8`.
   - Respell `StringLiteral.ptr` and `StaticString(_kgen)` as upstream's
     `Pointer[_, ImmStaticOrigin](_mlir_value=…).unsafe_bitcast[Byte]()`
     (the notes in `stdlib/std/builtin/string_literal.mojo` and
@@ -18263,7 +18179,7 @@ residue found inside a task moves to the task that owns its fix.
   Problem: the I/O stage left `isatty` (`RawFileDescriptor.isatty` / `fchdir`)
   unported.
   - A small port: the `isatty` and `fchdir` rows of
-    `mojito_types::ffi::CALLEES`, their VM emulation, and the methods.
+    `mojito_dialect::ffi::CALLEES`, their VM emulation, and the methods.
   - `BorrowedFileDescriptor.isatty` forwards to the raw one.
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -18519,9 +18435,9 @@ residue found inside a task moves to the task that owns its fix.
   `Endian.native() == .little`.
   - Upstream's `Endian` declares the pin's `EnumLike` over `TypeList.splat`.
     The bundled `EnumLike` has no case types, so the port needs no `splat`.
-  - `KgenTarget::field` (`crates/mojito-types/src/ct.rs`) does not answer
-    `target_get_field`'s `endianness` field. Add it, read from the data
-    layout's leading `e`/`E`, together with `reads_field`.
+  - `KgenTarget::field` (`crates/mojito-native-core/src/kgen_target.rs`) does
+    not answer `target_get_field`'s `endianness` field. Add it, read from the
+    data layout's leading `e`/`E`, together with `reads_field`.
   - Restore the `std.sys` re-exports of all three.
   - Depends on nothing.
   - Model: Opus, Not Planned.

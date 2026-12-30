@@ -14,6 +14,7 @@
 //! and a package's are read from its declaration's form
 //! ([`crate::package_declarations::DeclarationForms`]).
 
+use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{ArgDefaultKey, ConstraintKey};
@@ -27,7 +28,6 @@ use mojito_symbol::symbol::{
     OverloadFamily, OverloadSets, SignatureKey, TRAIT_DISPATCH, method_symbol, overload_family,
     split_method_symbol,
 };
-use mojito_types::param_expr::{ParamId, ParamRef};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
@@ -149,7 +149,7 @@ pub struct StructTypes {
     /// instance, so elaborated ops carry none.
     pub parameterized: Vec<PayloadAssociatedType>,
     /// The struct's synthesized answer for each lifecycle trait and
-    /// `IsTrivially*` spelling (`mojito_types::conformance::LIFECYCLE_TRAITS`),
+    /// `IsTrivially*` spelling (`crate::conformance::LIFECYCLE_TRAITS`),
     /// sorted by trait: an instance conforms when its arguments satisfy any
     /// of the row's conditions. A concrete instance's rows are decided, so
     /// each holds `Bool(true)` or nothing.
@@ -157,7 +157,7 @@ pub struct StructTypes {
     /// The struct's declared conformances, in declaration order, each with
     /// its condition (`Bool(true)` when it states none). A conformance to
     /// any other trait is decided from them when a clause asks it, by
-    /// `mojito_types::conformance::struct_trait_rule`. A concrete
+    /// `crate::conformance::struct_trait_rule`. A concrete
     /// instance's are decided, likewise.
     pub declared: Vec<StructConformance>,
     /// The struct's compile-time value members (`K` of `comptime K = 7`),
@@ -407,7 +407,7 @@ impl ExplicitDestroyInfo {
     /// The message of a struct `name` that is not `Deinitable` without
     /// declaring `@explicit_destroy`.
     pub fn default_message(name: &str) -> String {
-        let shown = mojito_types::types::unqualified_struct_name(name);
+        let shown = mojito_symbol::symbol::unqualified_struct_name(name);
         format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
     }
 }
@@ -549,7 +549,7 @@ impl TraitDeclaration {
     /// The declaration upstream's `std.builtin` gives the compiler-known
     /// lifecycle trait `name` (`Copyable`, `ImplicitlyCopyable`, `Movable`,
     /// `Deinitable`), which no program or package declares here: its
-    /// parents (`mojito_types::conformance::compiler_trait_parents`) and
+    /// parents (`crate::conformance::compiler_trait_parents`) and
     /// the requirements a call through a bound on it selects, `Copyable`'s
     /// `__init__(out self, *, copy: Self)` and `copy(self) -> Self` with a
     /// `read` receiver, and `Deinitable`'s `__deinit__(deinit self, /)`.
@@ -559,7 +559,7 @@ impl TraitDeclaration {
                 .into_iter()
                 .map(|name| TraitDeclaration {
                     name: name.to_string(),
-                    refines: mojito_types::conformance::compiler_trait_parents(name)
+                    refines: crate::conformance::compiler_trait_parents(name)
                         .iter()
                         .map(ToString::to_string)
                         .collect(),

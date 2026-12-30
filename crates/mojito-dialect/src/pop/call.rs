@@ -33,10 +33,11 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ffi::{self, CType};
 
 use super::memory::{holds_reference, index_attr, pointer_struct};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::ffi;
+use crate::ffi::CType;
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, replace_constant};
 use crate::kgen::param::ParamAttr;

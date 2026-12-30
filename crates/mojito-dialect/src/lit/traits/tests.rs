@@ -3,13 +3,13 @@
 //! accepts and refuses is a case under `tests/dialect_verifier/lit/`.
 
 use mojito_ast::ast::ArgConvention;
-use mojito_types::param_expr::{ParamId, ParamRef};
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
 use super::*;
 use crate::declaration::ReceiverPassing;
 use crate::kgen::call::tests::first;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{ArgDefaultKey, ArgDefaultPayload};
 use crate::kgen::types::{ParamType, ParamTypeBody};

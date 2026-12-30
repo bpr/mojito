@@ -16,7 +16,7 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::types::VariantType;

@@ -22,7 +22,7 @@ the check
 struct construction, a static method, a method or subscript of a
 dictionary or set display, or an operator over a tuple display (`Tuple`'s
 dunder call), anywhere under a value root. The check binds
-the request as a parameter expression (`ParamKind::Apply`, or the
+the request as a parameter expression (`PayloadNode::Apply`, or the
 application of a function the check names, `$comptime$<owner>$c<k>`, and
 MIR lifts for an expression that is not a bare call; MIR names none of its
 own), and `native::mono` evaluates it on first demand
@@ -58,7 +58,7 @@ The elaborator above the check (`crates/mojito-comptime`) evaluates
 nothing (R1388): it normalizes declarations and keeps every compile-time
 construct as written. The check folds what is closed itself, with one
 parameter-expression builder (`compile_dependent_ct_expr`), the operator
-folder (`mojito_types::param_expr::fold`), and the builtin-body folds
+folder (`kgen::param::scalar`), and the builtin-body folds
 (`checker/builtin_fold.rs`, upstream's `foldInlineBuiltinFunction`), and
 binds everything else as a request. The AST route,
 `VmBackend::run_function_value`, the pending/forced constants, and the
@@ -103,7 +103,7 @@ evaluation, and layout alike.
 **A compile-time application is a parameter expression the elaborator
 evaluates by demanding a concrete instance and running it on the VM.**
 
-- `ParamKind::Apply { function: String, args: Vec<ParamExpr> }` is the one
+- `PayloadNode::Apply { function: String, args: Vec<ParamKey> }` is the one
   new node, specified with the register types over parameter expressions
   (2026-10-03). `function` is a callable symbol; `args` are its
   compile-time arguments, the binders in scope that the body reads.
@@ -157,7 +157,7 @@ evaluates by demanding a concrete instance and running it on the VM.**
   its `MonoError` so that a second demand reports the same error without
   running again. Elaboration still stops at the first failure; the state
   exists for the cache and for the cycle check.
-- The evaluation cache is `HashMap<InstanceKey, CtValue>` over thunk keys.
+- The evaluation cache is `HashMap<InstanceKey, PayloadValue>` over thunk keys.
   A `Failed` thunk is a failed evaluation.
 
 ## Edges and cycles
@@ -210,8 +210,8 @@ evaluates by demanding a concrete instance and running it on the VM.**
   function in comptime initializer"), since the checker types the thunk
   body. The probe that finds it today goes.
 - `mojito-vm` owns the crossing. `VmBackend::freeze` retains live pointer
-  allocations as `CtValue::Pointer`; typed `thaw` allocates fresh memory for
-  VM constants and CTFE call arguments. Nominal collections use this same
+  allocations as `PayloadValue::Pointer`; typed `thaw` allocates fresh memory
+  for VM constants and CTFE call arguments. Nominal collections use this same
   path as other pointer-owning structs, and Pliron materializes the frozen
   slots at their checked layouts. Dead or cyclic memory rejects; allocation
   aliasing remains R522. The checker retains the implicit-copyability gate.
@@ -254,7 +254,7 @@ Decided 2026-10-02: **match the pin.** The evidence
 
 The boundary:
 
-- A module constant is **folded by the check** when the `ParamExpr`
+- A module constant is **folded by the check** when the `ParamKey`
   folder closes its initializer: literals, other folded constants,
   operators, `DType` members, type names and applications, predicates.
   That is upstream's attribute folding, and it is what the checker's
@@ -287,7 +287,7 @@ The boundary:
 ## What each entry takes from this
 
 - The register types over parameter expressions (done 2026-10-03) specified
-  `ParamKind::Apply` and the symbolic type of an applied module constant.
+  `PayloadNode::Apply` and the symbolic type of an applied module constant.
 - **The `comptime if` entry landed the first code (2026-10-03)**: the
   `mojito-native → mojito-vm` edge, `InstanceState`, the demand stack and
   its cycle error, the evaluation cache (`Specializer::evaluations`, by

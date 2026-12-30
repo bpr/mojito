@@ -20,8 +20,6 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HSet;
 
-use mojito_types::types::binds_pack_elementwise;
-
 use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, computed_spread, declared_pack_arguments, lone_pack_arguments,
@@ -32,6 +30,7 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::pog::DeclExtra;
 use crate::kgen::types::{GeneratorType, ParamType};
 use crate::kgen::utils::{elements, is_parametric, positional_elements};
+use crate::library_names::binds_pack_elementwise;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::mojito::InferType;

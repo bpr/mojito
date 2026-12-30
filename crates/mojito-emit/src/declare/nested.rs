@@ -23,6 +23,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId};
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_common::owner::OwnerId;
 use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::declaration::{
     DeclaredCollector, DeclaredFunction, DeclaredStruct, FunctionDeclaration, FunctionProvenance,
@@ -40,8 +41,6 @@ use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mangling::contract_target;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use mojito_types::origin::OwnerId;
-use mojito_types::types::FuncTy;
 use pliron::r#type::TypeHandle;
 
 use super::{
@@ -584,7 +583,10 @@ fn closure_trait_witness_table(
             .kw_variadic
             .map(|ty| (ty, PayloadConvention::Unspelled)),
         positional_only: None,
-        keyword_only: FuncTy::keyword_only_start(declaration.keyword_only, types.parameters.len()),
+        keyword_only: FuncSignature::keyword_only_start(
+            declaration.keyword_only,
+            types.parameters.len(),
+        ),
         result: types.result,
         effects: FnEffects {
             throws: declaration.raises,

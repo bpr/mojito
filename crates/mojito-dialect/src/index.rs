@@ -14,6 +14,7 @@ use pliron::builtin::op_interfaces::{
 use pliron::builtin::types::{IntegerType, Signedness};
 
 use crate::effects::{Effects, MemoryEffectsInterface};
+use crate::mlir::CmpPredicate;
 use crate::mojito::IndexType;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
@@ -28,8 +29,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
-
-use mojito_types::mlir::CmpPredicate;
 
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::interfaces::op_name;

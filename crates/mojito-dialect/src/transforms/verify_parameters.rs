@@ -49,8 +49,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_symbol::symbol::is_inflated_function_name;
-use mojito_types::param_expr::{COMPTIME_FOR_OWNER, ParamId};
-use mojito_types::types::binds_pack_elementwise;
 
 use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::{body_removals, param_id};
@@ -62,6 +60,7 @@ use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_sprea
 use crate::kgen::module::Callee;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
+use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
 use crate::kgen::param::domain::{
     holds_value, is_list_of, is_trait_metatype, is_type, is_type_list, is_unresolved_struct,
     same_kind, spelled, vector,
@@ -81,6 +80,7 @@ use crate::kgen::types::{
     SimdDtypeSlot, SimdType, SimdWidthSlot, TypeType,
 };
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
+use crate::library_names::binds_pack_elementwise;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType};

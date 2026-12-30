@@ -8,8 +8,6 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::ParamError;
-
 use super::param::boolean::read_binder;
 use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list};
 use super::param::value::{PayloadValue, constant, type_of};
@@ -17,6 +15,7 @@ use super::param::{ParamKey, PayloadBinder, PayloadNode, list, type_value};
 use super::types::{DeferredType, FuncType, GeneratorType, ParamListType, TargetType, TypeType};
 use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
+use crate::kgen::param::error::ParamError;
 use crate::kgen::types::StringType;
 use crate::lit::origin::OriginKey;
 use crate::lit::types::{MetaType, TraitType};

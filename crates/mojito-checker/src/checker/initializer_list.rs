@@ -728,7 +728,7 @@ impl Checker<'_> {
         // The literal families' lang items (`List`, `Set`, `Dict`, `Tuple`)
         // name types the resolver applies itself, never a value.
         if param_args.is_empty()
-            || name == mojito_types::types::ENUM_STORAGE_TYPE_NAME
+            || name == mojito_dialect::library_names::ENUM_STORAGE_TYPE_NAME
             || LangItem::of_linked(name).is_some_and(|item| {
                 matches!(
                     item,

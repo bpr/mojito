@@ -7,6 +7,7 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_dialect::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, decl_ref};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::pog::PogDefault;
@@ -16,7 +17,6 @@ use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg};
-use mojito_types::param_expr::{ParamId, ParamRef};
 use pliron::context::Context;
 use pliron::parsable::{Parsable, parse_from_str};
 

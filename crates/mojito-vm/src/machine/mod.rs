@@ -34,12 +34,12 @@ use mojito_ast::ast::InfixOp;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::layout::StructFieldIndex;
 use mojito_dialect::materialize::{Image, Target};
+use mojito_dialect::mlir::{Lane, LaneFault};
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::value::Reg;
 use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
-use mojito_types::mlir::{Lane, LaneFault};
 use regions::{RegionCursor, RegisterFile, Transfer};
 use registers::Block;
 use std::collections::HashMap;
@@ -1150,7 +1150,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
             let width = a.shape.width.max(b.shape.width);
             let lanes = (0..width)
                 .map(|index| {
-                    mojito_types::mlir::binary_lane(
+                    mojito_dialect::mlir::binary_lane(
                         *op,
                         a.shape.dtype,
                         lane_at(registers, *a, index),
@@ -1171,7 +1171,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
             };
             let lanes = (0..a.shape.width)
                 .map(|index| {
-                    mojito_types::mlir::unary_lane(
+                    mojito_dialect::mlir::unary_lane(
                         *op,
                         a.shape.dtype,
                         lane_at(registers, *a, index),
@@ -1200,7 +1200,7 @@ fn execute(op: &Op, registers: &mut Block) -> Result<(), RuntimeError> {
 /// The lanes of the `pop` op `op` over `operands`, each lane by its
 /// dtype's evaluator.
 fn pop_lanes(
-    op: mojito_types::mlir::PopOp,
+    op: mojito_dialect::mlir::PopOp,
     operands: &[LaneSlot],
     registers: &Block,
 ) -> Result<Vec<Lane>, RuntimeError> {
@@ -1232,14 +1232,16 @@ fn pop_lanes(
                     })
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(mismatch)?;
-                mojito_types::mlir::pop_float_lane(op, dtype, &lanes)
+                mojito_dialect::mlir::pop_float_lane(op, dtype, &lanes)
                     .map(Lane::Float)
                     .ok_or_else(mismatch)
             } else if dtype == mojito_ast::ast::Dtype::Bool {
                 match lanes.as_slice() {
-                    [Lane::Bool(a), Lane::Bool(b)] => mojito_types::mlir::pop_bool_lane(op, *a, *b)
-                        .map(Lane::Bool)
-                        .ok_or_else(mismatch),
+                    [Lane::Bool(a), Lane::Bool(b)] => {
+                        mojito_dialect::mlir::pop_bool_lane(op, *a, *b)
+                            .map(Lane::Bool)
+                            .ok_or_else(mismatch)
+                    }
                     _ => Err(mismatch()),
                 }
             } else {
@@ -1252,10 +1254,10 @@ fn pop_lanes(
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(mismatch)?;
                 let lane =
-                    mojito_types::mlir::pop_int_lane(op, dtype, &lanes).ok_or_else(|| {
+                    mojito_dialect::mlir::pop_int_lane(op, dtype, &lanes).ok_or_else(|| {
                         if matches!(
                             op,
-                            mojito_types::mlir::PopOp::Div | mojito_types::mlir::PopOp::Rem
+                            mojito_dialect::mlir::PopOp::Div | mojito_dialect::mlir::PopOp::Rem
                         ) {
                             RuntimeError::TypeError(
                                 "integer division or modulo by zero".to_string(),
@@ -1335,7 +1337,7 @@ fn poisoned(op: &Op, registers: &mut Block) -> Result<bool, RuntimeError> {
             }
             if matches!(
                 pop,
-                mojito_types::mlir::PopOp::Div | mojito_types::mlir::PopOp::Rem
+                mojito_dialect::mlir::PopOp::Div | mojito_dialect::mlir::PopOp::Rem
             ) && operands
                 .get(1)
                 .is_some_and(|divisor| !held(divisor.lanes()))

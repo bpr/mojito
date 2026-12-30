@@ -1430,7 +1430,7 @@ impl Checker<'_> {
         {
             return TypeError::MatchPattern(format!(
                 "'{}' does not implement the '{method}' method",
-                mojito_types::types::KGEN_STRING_TYPE_SPELLING
+                mojito_dialect::display::KGEN_STRING_TYPE_SPELLING
             ));
         }
         TypeError::BadOperator {

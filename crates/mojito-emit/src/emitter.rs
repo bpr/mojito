@@ -37,6 +37,7 @@ use mojito_checked::checked::{
 };
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::lends_parameter_immutably;
@@ -61,7 +62,6 @@ use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
-use mojito_types::origin::OwnerId;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::AwaitedSetup;

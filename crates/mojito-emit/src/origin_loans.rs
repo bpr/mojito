@@ -11,6 +11,7 @@ use std::hash::BuildHasher;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedExpr, CheckedOp, CheckedTransferDest,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::order::compare_paths;
 use mojito_dialect::lit::origin::{
@@ -20,7 +21,6 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
 use mojito_dialect::type_facts::named_origins;
-use mojito_types::origin::OwnerId;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 

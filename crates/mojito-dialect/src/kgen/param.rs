@@ -18,10 +18,14 @@
 //! generator's application, [`proposition`] a proposition, [`type_value`] a
 //! type and what reads one, and [`target`] what reads the compilation.
 //! [`conversion`] types a constant by its declaration, and [`order`] compares
-//! two keys. A parameter is replaced by
+//! two keys. [`param_op`] lists the operators, [`arithmetic`] and [`lane`] are
+//! what a scalar fold computes, [`binder`] is a declared parameter's identity,
+//! and [`error`] why a fold has no value. A parameter is replaced by
 //! [`parameter_evaluator`](crate::kgen::parameter_evaluator), which asks a
 //! [`parameter_evaluation_context`](crate::kgen::parameter_evaluation_context)
 //! the queries the elaborator answers.
+
+use std::fmt;
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;
@@ -34,26 +38,29 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_types::param_expr::{
-    ParamId, ParamOp, ParamRef, ReflectQuery, TypeNameForm, UNBOUND_BINDER_PREFIX,
-};
-use mojito_types::types::TrivialLifecycle;
-
+use crate::conformance::TrivialLifecycle;
 use crate::display::source;
+use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
+use crate::kgen::param::param_op::ParamOp;
 use crate::lit::origin::OriginKey;
 use crate::spelled::spelled_leaf;
 
+pub mod arithmetic;
+pub mod binder;
 pub mod boolean;
 pub mod comparison;
 pub mod conversion;
 pub mod domain;
 pub mod dtype;
+pub mod error;
 pub mod generator;
+pub mod lane;
 pub mod list;
 pub mod literal;
 pub mod memory;
 pub mod operator;
 pub mod order;
+pub mod param_op;
 pub mod polynomial;
 pub mod proposition;
 pub mod renaming;
@@ -226,7 +233,7 @@ pub enum PayloadNode {
     /// No upstream attribute: upstream asks the trait conformance.
     #[format("`<` $lifecycle `, ` $subject `>`")]
     Trivial {
-        lifecycle: PayloadLifecycle,
+        lifecycle: TrivialLifecycle,
         subject: ParamKey,
     },
     /// `#kgen.type`.
@@ -372,34 +379,6 @@ spelled_leaf!(
     ParamOp::from_name
 );
 
-/// A [`TrivialLifecycle`].
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
-pub enum PayloadLifecycle {
-    Movable,
-    Copyable,
-    Deinitable,
-}
-
-impl PayloadLifecycle {
-    /// The lifecycle as the dialects hold it.
-    pub const fn from_lifecycle(lifecycle: TrivialLifecycle) -> Self {
-        match lifecycle {
-            TrivialLifecycle::Movable => Self::Movable,
-            TrivialLifecycle::Copyable => Self::Copyable,
-            TrivialLifecycle::Deinitable => Self::Deinitable,
-        }
-    }
-
-    pub const fn lifecycle(self) -> TrivialLifecycle {
-        match self {
-            Self::Movable => TrivialLifecycle::Movable,
-            Self::Copyable => TrivialLifecycle::Copyable,
-            Self::Deinitable => TrivialLifecycle::Deinitable,
-        }
-    }
-}
-
 /// What a reflection asks of a type.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -413,36 +392,43 @@ pub enum PayloadReflect {
     TypeName(PayloadTypeName),
 }
 
-impl PayloadReflect {
-    /// The query the check asks by this one.
-    pub fn query(&self) -> ReflectQuery {
+/// The call that asks it, as source spells it.
+impl fmt::Display for PayloadReflect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::IsStruct => ReflectQuery::IsStruct,
-            Self::FieldCount => ReflectQuery::FieldCount,
-            Self::FieldNames => ReflectQuery::FieldNames,
-            Self::FieldTypes => ReflectQuery::FieldTypes,
-            Self::FieldIndex(name) => ReflectQuery::FieldIndex(name.clone()),
-            Self::FieldNamed(name) => ReflectQuery::FieldNamed(name.clone()),
-            Self::TypeName(form) => ReflectQuery::TypeName(match form {
-                PayloadTypeName::Name { qualified_builtins } => TypeNameForm::Name {
-                    qualified_builtins: *qualified_builtins,
-                },
-                PayloadTypeName::Base => TypeNameForm::Base,
-                PayloadTypeName::Unqualified => TypeNameForm::Unqualified,
+            Self::IsStruct => f.write_str("is_struct()"),
+            Self::FieldCount => f.write_str("field_count()"),
+            Self::FieldNames => f.write_str("field_names()"),
+            Self::FieldTypes => f.write_str("field_types()"),
+            Self::FieldIndex(name) => write!(f, "field_index[{name:?}]()"),
+            Self::FieldNamed(name) => write!(f, "field[{name:?}].T"),
+            Self::TypeName(form) => f.write_str(match form {
+                PayloadTypeName::Name {
+                    qualified_builtins: false,
+                } => "name()",
+                PayloadTypeName::Name {
+                    qualified_builtins: true,
+                } => "name[qualified_builtins=True]()",
+                PayloadTypeName::Base => "base_name()",
+                PayloadTypeName::Unqualified => "unqualified_name()",
             }),
         }
     }
 }
 
-/// A [`TypeNameForm`].
+/// Which spelling of a type a type-name query asks for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadTypeName {
+    /// `name[qualified_builtins=…]()`: the module-qualified name with its
+    /// parameters, the library's most common types (`SIMD`, `Bool`,
+    /// `String`, `List`) bare unless `qualified_builtins`.
     #[format("`<` $qualified_builtins `>`")]
-    Name {
-        qualified_builtins: bool,
-    },
+    Name { qualified_builtins: bool },
+    /// `base_name()`: the unqualified name of the type's base type.
     Base,
+    /// `_unqualified_type_name[T]()`: the name with its parameters, each
+    /// struct unqualified by its module.
     Unqualified,
 }
 
@@ -461,11 +447,12 @@ pub enum PayloadPackQuery {
     IndexOf(ParamKey),
 }
 
-/// A [`PackPredicateRef`].
+/// What an `any` or `all` over a type pack asks of each element: a trivial
+/// lifecycle facet, or a declared predicate alias by name.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadPackPredicate {
-    Trivial(PayloadLifecycle),
+    Trivial(TrivialLifecycle),
     Alias(String),
 }
 

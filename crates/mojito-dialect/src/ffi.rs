@@ -15,8 +15,8 @@
 //! byte images written through pointer arguments — on top of Rust's standard
 //! library.
 
-use crate::types::struct_template;
 use mojito_ast::lang_items::LangItem;
+use mojito_symbol::symbol::struct_template;
 
 /// One C parameter or return kind.
 ///

@@ -58,12 +58,12 @@ use mojito_dialect::kgen::param::domain::is_struct;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::{SimdWidthSlot, StructType};
 use mojito_dialect::layout::lane_layout;
+use mojito_dialect::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::scalar::{Lanes, simd_lanes};
 use mojito_dialect::pop::simd::{ShuffleOp, known_lanes};
 use mojito_dialect::types::dyn_cast;
 use mojito_native::native::layout::Layout;
-use mojito_types::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
 use pliron::builtin::attributes::StringAttr;
 
 use super::super::constants::{scalar_constant, spelled_constant};

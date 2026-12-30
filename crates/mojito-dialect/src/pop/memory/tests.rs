@@ -4,13 +4,13 @@
 use std::fmt::Write as _;
 
 use expect_test::expect_file;
-use mojito_types::param_expr::ParamRef;
 
 use super::pointer_struct;
 use crate::display::source;
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::kgen::param::PayloadBinder;
+use crate::kgen::param::binder::ParamRef;
 use crate::lit::application::pointer_over;
 use crate::lit::origin::TypedOrigin;
 use crate::lit::types::{OriginMutSlot, RefType};

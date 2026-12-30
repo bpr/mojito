@@ -29,15 +29,8 @@ impl SymbolRef {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// The symbol's name, as an owned string.
-    pub fn into_string(self) -> String {
-        self.0
-    }
 }
 
-/// A reference hashes and compares as its name, so a table keyed by
-/// references is searched by a name.
 /// A lang item's linked identity.
 impl From<LangItem> for SymbolRef {
     fn from(item: LangItem) -> Self {
@@ -45,6 +38,8 @@ impl From<LangItem> for SymbolRef {
     }
 }
 
+/// A reference hashes and compares as its name, so a table keyed by
+/// references is searched by a name.
 impl std::borrow::Borrow<str> for SymbolRef {
     fn borrow(&self) -> &str {
         &self.0

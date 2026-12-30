@@ -8,9 +8,8 @@ use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
 };
 use super::param::{
-    ParamPayload, PayloadBinder, PayloadField, PayloadHole, PayloadLifecycle, PayloadNode,
-    PayloadOp, PayloadPackPredicate, PayloadPackQuery, PayloadReflect, PayloadSlot,
-    PayloadTypeName,
+    ParamPayload, PayloadBinder, PayloadField, PayloadHole, PayloadNode, PayloadOp,
+    PayloadPackPredicate, PayloadPackQuery, PayloadReflect, PayloadSlot, PayloadTypeName,
 };
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
@@ -23,6 +22,7 @@ use super::types::{
     StructType, TargetType, TypeType, VariantType,
 };
 use crate::bytecode::{Bytecode, Reader, Writer, attributes, bytecode, types};
+use crate::conformance::TrivialLifecycle;
 use crate::declaration::InlineLevel;
 
 types! {
@@ -145,7 +145,7 @@ bytecode! {
         21 Unsolved,
         22 Hole { kind, token },
     }
-    enum PayloadLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
+    enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadReflect {
         0 IsStruct,
         1 FieldCount,

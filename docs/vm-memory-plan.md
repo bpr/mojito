@@ -105,7 +105,7 @@ written in full.
   - `RegionCursor` (then `backend/vm/regions.rs`) moves a frame through its
     `hlcf`/`lit.try` regions without touching values.
   - The pure core ops' lane evaluators are shared
-    (`mojito_types::mlir::{binary_lane, unary_lane, cast_lane,
+    (`mojito_dialect::mlir::{binary_lane, unary_lane, cast_lane,
     splat_lane}`, G14).
   - Concrete verification admits only `mir/core.rs`'s ops (G15).
   - `pointer_address` already encodes an address as
@@ -391,7 +391,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 - A `bool` vector packs one bit per lane (`machine/lanes.rs`, F1), so
   `simd.bitcast` copies the operand's bits, its lanes' total width, and
   clears the rest of the result.
-- `llvm.intrinsic` runs through `mojito_types::llvm_intrinsic::evaluate`,
+- `llvm.intrinsic` runs through `mojito_dialect::llvm_intrinsic::evaluate`,
   the lane-level evaluator the VM's `runtime::llvm_intrinsic` now calls
   too; a literal struct result (`vector.deinterleave2`'s) is written
   element by element at its C offsets, and a `NoneType` one not at all.

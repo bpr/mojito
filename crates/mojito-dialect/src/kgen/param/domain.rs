@@ -12,25 +12,86 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{
-    ADDRESS_SPACE_VALUE_FIELD, is_stdlib_string_struct, laneless_simd_message, struct_template,
-};
+use mojito_common::literal::IntLiteral;
+use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 
+use super::error::ParamError;
+use super::param_op::ParamOp;
 use super::value::{PayloadValue, PayloadValueField};
 use super::{ParamKey, PayloadNode};
-use crate::display::{ParameterType, source};
+use crate::display::{ParameterType, laneless_simd_message, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdType, SimdWidthSlot, StringType, TypeType,
 };
 use crate::kgen::utils::mentions;
+use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, MLIR_VALUE_FIELD};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
+
+/// The integer domains the canonical polynomial ranges over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntDomain {
+    Int,
+    UInt,
+    /// `Int`'s `!kgen.scalar<index>` storage, its `_mlir_value`.
+    IntStorage,
+    /// `UInt`'s `!kgen.scalar<ui64>` storage.
+    UIntStorage,
+    /// The MLIR builtin `index` of the 64-bit host target.
+    Index,
+    Literal,
+}
+
+impl IntDomain {
+    /// The storage domain of a scalar domain, its `_mlir_value`'s.
+    pub const fn storage(self) -> Option<Self> {
+        match self {
+            Self::Int => Some(Self::IntStorage),
+            Self::UInt => Some(Self::UIntStorage),
+            _ => None,
+        }
+    }
+
+    /// Reduce a coefficient into the domain: machine domains wrap at 64 bits,
+    /// the literal domain is exact.
+    pub fn reduce(self, value: &IntLiteral) -> IntLiteral {
+        match self {
+            Self::Int | Self::IntStorage | Self::Index => value
+                .wrapping_signed(64)
+                .map_or_else(|| value.clone(), IntLiteral::from),
+            Self::UInt | Self::UIntStorage => value
+                .wrapping_unsigned(64)
+                .map_or_else(|| value.clone(), IntLiteral::from),
+            Self::Literal => value.clone(),
+        }
+    }
+}
+
+/// A `Bool` or its `!kgen.scalar<bool>` storage: the two domains of
+/// `Bool`'s operators.
+///
+/// The operators' builtin bodies apply `pop.simd.and`, `or`, and `xor` to
+/// the storages and create the `Bool` back. One canonical form serves both,
+/// and `struct.extract` and `struct.create` map it node by node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolDomain {
+    Bool,
+    Storage,
+}
+
+impl BoolDomain {
+    /// The other domain: a `Bool`'s storage, or the `Bool` a storage creates.
+    #[must_use]
+    pub const fn image(self) -> Self {
+        match self {
+            Self::Bool => Self::Storage,
+            Self::Storage => Self::Bool,
+        }
+    }
+}
 
 /// The kinds of literal whose type carries its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +138,7 @@ pub fn lane_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHan
     }
 }
 
-/// The integer domain of a value of the type `ty`, as [`IntDomain::of`]
-/// reads it off a meta-type.
+/// The integer domain of a value of the type `ty`.
 pub fn int_domain(ctx: &Context, ty: TypeHandle) -> Option<IntDomain> {
     if isa::<IndexType>(ctx, ty) {
         return Some(IntDomain::Index);
@@ -100,8 +160,7 @@ pub fn int_domain(ctx: &Context, ty: TypeHandle) -> Option<IntDomain> {
     int_literal_slot(ctx, ty).map(|_| IntDomain::Literal)
 }
 
-/// The `Bool` domain of a value of the type `ty`, as [`BoolDomain::of`]
-/// reads it off a meta-type.
+/// The `Bool` domain of a value of the type `ty`.
 pub fn bool_domain(ctx: &Context, ty: TypeHandle) -> Option<BoolDomain> {
     if is_struct(ctx, ty, LangItem::Bool) {
         return Some(BoolDomain::Bool);

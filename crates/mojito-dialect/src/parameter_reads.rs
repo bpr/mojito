@@ -28,13 +28,14 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HSet;
 
 use crate::declaration::SlotParameter;
+use crate::kgen::param::binder::ParamId;
+use crate::kgen::param::error::ParamError;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
     LiftedOwner, lifecycle_constructor, lifted_owner, owns_binder, removed_argument_generator,
     split_method_symbol,
 };
-use mojito_types::param_expr::{ParamError, ParamId};
 
 use crate::attr_type_walker::HeldPart;
 use crate::call_contract::CalleeResults;
@@ -343,7 +344,7 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     }
 
     /// The candidates whose read takes a slot
-    /// ([`mojito_types::types::binder_read_takes_slot`]), by the name a
+    /// (`AstType::binder_read_takes_slot` in the check), by the name a
     /// lowered body's allocation for it carries.
     pub fn slot_binders(&self) -> HashSet<String> {
         self.candidates
@@ -619,7 +620,7 @@ struct Candidate {
     /// The implicit list binder a pack's visible parameter is declared over.
     list: Option<ParamId>,
     /// Whether a read of it takes a slot
-    /// ([`mojito_types::types::binder_read_takes_slot`]).
+    /// (`AstType::binder_read_takes_slot` in the check).
     takes_slot: bool,
 }
 

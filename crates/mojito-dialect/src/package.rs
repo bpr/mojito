@@ -50,10 +50,10 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use crate::declarations::Declarations;
+use crate::kgen::param::binder::ParamId;
 use crate::package_declarations::{PackageDeclarations, ReachedFailures};
 use mojito_common::timing;
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
-use mojito_types::param_expr::ParamId;
 
 use crate::export::body_removals;
 use crate::header::GeneratorHeader;

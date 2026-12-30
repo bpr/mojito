@@ -68,7 +68,7 @@ impl SimdType {
 }
 
 /// A `!kgen.simd`'s size: a lane count, or the `SIMDLength`-valued
-/// expression a symbolic declaration holds (`SimdWidth::Expr`).
+/// expression a symbolic declaration holds.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum SimdWidthSlot {

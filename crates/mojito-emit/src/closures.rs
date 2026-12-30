@@ -33,12 +33,12 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmtId, CheckedStmtOp,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::attr_type_replacer::replace_generator;
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::OwnerId;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};

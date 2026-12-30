@@ -1,13 +1,13 @@
 //! ``__mlir_op.`pop.call_llvm_intrinsic` ``: a call of an LLVM intrinsic by
 //! name, the op upstream's `std.sys.intrinsics.llvm_intrinsic` spells, typed
 //! as its verifier types it. The intrinsics Mojito computes are
-//! `mojito_types::llvm_intrinsic::LlvmIntrinsic`.
+//! `mojito_dialect::llvm_intrinsic::LlvmIntrinsic`.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::llvm_intrinsic::LlvmIntrinsic;
 use mojito_dialect::type_facts::signature_type;
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,

@@ -28,10 +28,10 @@ use mojito_checked::checked::{
     CheckedTables, ImplicitOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_common::owner::OwnerId;
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_hir::hir::Cfg;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
-use mojito_types::origin::OwnerId;
-use mojito_types::param_expr::ParamOp;
 
 use crate::binders::{EnclosingBinders, comptime_binding_value};
 use crate::declare::LiftedThunk;

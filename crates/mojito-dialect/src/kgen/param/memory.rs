@@ -4,11 +4,11 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::{ParamError, ParamOp};
-
 use super::ParamKey;
 use super::domain::{holds_value, spelled, value_type};
+use super::error::ParamError;
 use super::operator::{cast_operand, node};
+use super::param_op::ParamOp;
 use super::value::{PayloadValue, constant_of};
 use crate::lit::origin::static_at;
 use crate::lit::types::RefType;

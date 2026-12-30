@@ -9,10 +9,10 @@ use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ffi::CType;
 
 use super::{CallLlvmIntrinsicOp, ExternalCallOp, accepts_arg, accepts_ret};
 use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
+use crate::ffi::CType;
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::Constant;
 use crate::kgen::param::ParamAttr;

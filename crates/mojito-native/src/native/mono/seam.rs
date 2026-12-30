@@ -24,6 +24,7 @@ use super::specializer::declared_operator_receiver;
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_contract::owned_register;
+use mojito_dialect::conformance::TrivialLifecycle;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use mojito_dialect::hlcf::ops::ComptimeForSequence;
@@ -37,6 +38,9 @@ use mojito_dialect::kgen::param::value::spelled_value;
 use mojito_dialect::kgen::param::{PayloadNode, PayloadPackQuery};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
+use mojito_dialect::library_names::{
+    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM,
+};
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::peeled;
@@ -45,12 +49,8 @@ use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_symbol::symbol::is_list_literal_constructor;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TrivialLifecycle,
-    is_nominal_instance,
-};
+use mojito_symbol::symbol::{is_list_literal_constructor, is_nominal_instance};
+use mojito_symbol::symbol_ref::SymbolRef;
 
 /// The struct instances whose lifecycle `member` an instance runs without
 /// naming it, and whether it runs one of a type no walk of its types resolves.

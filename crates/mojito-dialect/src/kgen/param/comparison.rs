@@ -6,19 +6,19 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::mlir::{CmpPredicate, SimdReduction};
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{ParamError, ParamOp};
 
 use super::boolean::{bool_constant, domain_type, image, not};
-use super::domain::{is_type, known_dtype, same_kind, spelled, storage};
+use super::domain::{BoolDomain, is_type, known_dtype, same_kind, spelled, storage};
+use super::error::ParamError;
 use super::literal::literal_at;
 use super::operator::{arithmetic_domain, node, polynomial_node};
+use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms, is_total};
 use super::struct_value::storage_owner;
 use super::value::{PayloadLane, PayloadValue, constant_of, typed_constant};
 use super::{ParamKey, PayloadNode, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::types::PayloadDtype;
 
 /// `op`, one of `==`, `<`, and `<=`, over two values. Constants fold, one

@@ -44,6 +44,7 @@ use mojito_dialect::lit::ops::{
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::location::SourcePoint;
+use mojito_dialect::mlir::{AtomicOp, SimdReduction};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -77,7 +78,6 @@ use mojito_dialect::pop::simd::{
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::value::Reg;
-use mojito_types::mlir::{AtomicOp, SimdReduction};
 
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;

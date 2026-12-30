@@ -1,6 +1,6 @@
 # Compile-time `//` and `%` floor toward the divisor's sign on machine `Int`
 # as on exact literals. Every evaluator shares one folder
-# (`mojito_types::param_expr::fold`).
+# (`mojito_dialect::kgen::param::arithmetic`).
 def main():
     comptime a = -7 // 3
     comptime b = 7 // -3

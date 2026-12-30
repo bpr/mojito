@@ -25,8 +25,8 @@ use mojito_checked::checked::{
     CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, GepIndex, ImplicitOp, MatchEmission,
     ResidualCase,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
-use mojito_types::origin::OwnerId;
 use petgraph::stable_graph::{NodeIndex, StableGraph};
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
@@ -48,7 +48,7 @@ pub struct HirExpr {
 
 #[derive(Debug, Clone)]
 pub struct HirPlace {
-    pub owner: mojito_types::origin::OwnerId,
+    pub owner: mojito_common::owner::OwnerId,
     pub root_ty: AstType,
     pub projections: Vec<HirPlaceProjection>,
     pub ty: AstType,
@@ -92,7 +92,7 @@ pub enum HirInstr {
     Declare {
         dest: VarId,
         ty: AstType,
-        binding: Option<mojito_types::origin::OwnerId>,
+        binding: Option<mojito_common::owner::OwnerId>,
     },
     /// A variable definition (`var x = e`, or a reassignment): a dataflow *def*.
     /// `binding_ty` is the resolved checked type for an initializing binding.
@@ -103,7 +103,7 @@ pub enum HirInstr {
         binding_ty: Option<AstType>,
         /// Stable checker identity introduced by this binding, when this is a
         /// declaration rather than a write to an existing slot.
-        binding: Option<mojito_types::origin::OwnerId>,
+        binding: Option<mojito_common::owner::OwnerId>,
         /// The write effects of an assignment's store
         /// ([`CheckedStmtOp::Assign`]), applied after `expr` is evaluated.
         invalidations: Vec<mojito_checked::checked::InteriorInvalidation>,
@@ -168,7 +168,7 @@ pub enum HirInstr {
         dest: VarId,
         iter: VarId,
         plan: mojito_checked::checked::CheckedIterationBinding,
-        binding: mojito_types::origin::OwnerId,
+        binding: mojito_common::owner::OwnerId,
     },
     /// `lit.try`: `body`, then the `except` handler a raise names when it
     /// raises, `orelse` when it completes, and `finalbody` on every exit.
@@ -237,7 +237,7 @@ pub enum HirInstr {
         iter: HirExpr,
         iteration: Option<Box<mojito_checked::checked::ComptimeIteration>>,
         var: String,
-        binding: Option<mojito_types::origin::OwnerId>,
+        binding: Option<mojito_common::owner::OwnerId>,
         body: HirRegion,
         orelse: HirRegion,
     },

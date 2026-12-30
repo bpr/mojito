@@ -15,14 +15,12 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::param_expr::domain::IntDomain;
-
 use super::{DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::FuncOp;
-use crate::kgen::param::domain::{int_domain, spelled_type};
+use crate::kgen::param::domain::{IntDomain, int_domain, spelled_type};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::{NoneType, PointerType, VariantType};
 use crate::kgen::utils::is_parametric;

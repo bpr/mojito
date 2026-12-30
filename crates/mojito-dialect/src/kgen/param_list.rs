@@ -13,7 +13,6 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::{ParamError, ParamId, ParamRef};
 
 use super::declared_params::{Clauses, DeclaredParam, DeclaredParams};
 use super::param::generator::{closed, declared_type, retaining, signature_of};
@@ -23,6 +22,8 @@ use super::pog::{
     OptionalType, PassingKind, PogDefault, PogList, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, NoneType, ParamListType};
+use crate::kgen::param::binder::{ParamId, ParamRef};
+use crate::kgen::param::error::ParamError;
 use crate::lit::application::application;
 use crate::lit::types::TraitType;
 use crate::types::PayloadTyArg;

@@ -45,7 +45,6 @@ use pliron::value::Value;
 
 use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_common::timing;
-use mojito_types::ct::MLIR_VALUE_FIELD;
 
 use crate::call_contract::no_binders;
 use crate::consumes::{
@@ -62,6 +61,7 @@ use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::types::RefType;

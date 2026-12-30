@@ -32,7 +32,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_types::param_expr::domain::IntDomain;
 
 use super::{
     ATTR_KEY_MOJITO_SLOTS, PayloadIntrinsic, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp,
@@ -45,7 +44,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
-use crate::kgen::param::domain::{declared_struct, int_domain, spelled_type};
+use crate::kgen::param::domain::{IntDomain, declared_struct, int_domain, spelled_type};
 use crate::kgen::param::order::same_type;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{ParamType, ParamTypeBody, StructType, VariantType};

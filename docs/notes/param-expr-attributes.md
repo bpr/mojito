@@ -1,18 +1,33 @@
 # Parameter expressions as typed canonical attributes
 
 A value argument such as the `n + 1` of `Buf[n + 1]` is a **parameter
-expression**. The front end represents one as a typed, immutable, canonical
-node — `mojito_types::param_expr::ParamExpr` — so two expressions it can prove
-equal are the same node, and `Buf[n + 1]` is the type `Buf[1 + n]` before any
-value is supplied. This note records the representation, the pin evidence
-behind each rule, and how the payload re-homes into a parametric dialect.
+expression**. Every phase holds one as a typed, immutable, canonical node, the
+`kgen.param_expr` attribute (`mojito_dialect::kgen::param::ParamAttr` over a
+`ParamKey`), so two expressions it can prove equal are the same node, and
+`Buf[n + 1]` is the type `Buf[1 + n]` before any value is supplied. This note
+records the representation, the pin evidence behind each rule, and how the
+payload re-homed into the dialects.
 
-Code anchors: `crates/mojito-types/src/param_expr.rs` (`ParamContext`,
-`ParamExpr`, `ParamKind`, `ParamOp`, `MetaTy`, `ParamId`, `ParamBindings`,
-`ParamEval`, `ParamError`, `ConstraintVerdict`, `ParamConstraint`),
-`param_expr/fold.rs` (`fold_infix`, `fold_neg`, `compare`), and
-`types.rs` (`DependentType::Parameter`, `TyRewrite`, `rewrite_ty`,
-`replace_parameters`, `referenced_parameters`).
+**The Rust form this note was written about is gone** (R3586, 2026-12-29). The
+rules and the pin evidence below still hold, and the attribute's constructors
+keep them. The sections spell the types as they were when each was written:
+
+| In this note | Now, in `mojito-dialect` |
+|---|---|
+| `ParamExpr`, `ParamKind` | `kgen::param::{ParamKey, PayloadNode}` |
+| `ParamContext`'s constructors | The module of `kgen::param` for each kind: `operator`, `boolean`, `comparison`, `list`, `generator`, `struct_value`, `proposition`, `target`, `type_value`, `memory`, `value` |
+| `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |
+| `ParamBindings`, `ParamContext::{replace, evaluate}` | `kgen::parameter_evaluator::ParameterEvaluator` |
+| `MetaTy` | The attribute's own type, a `TypeHandle` |
+| `CtValue` | `kgen::param::value::PayloadValue` |
+| `Ty`, `TyKind`, `TyArg` | `TypeHandle` over a dialect's type, `PayloadTyArg` |
+| `SimdDtype`, `SimdWidth` | `SimdDtypeSlot`, `SimdWidthSlot` |
+| `GenericConstraint`, `ParamConstraint`, `ConstraintVerdict` | `ConstraintKey`, with `kgen::constraint::Verdict` |
+
+Code anchors: `crates/mojito-dialect/src/kgen/param.rs` and its modules
+(`ParamOp` in `param_op.rs`, `ParamId` and `ParamRef` in `binder.rs`,
+`ParamError` in `error.rs`, the order of operands in `order.rs`),
+`kgen/parameter_replacer.rs`, and `kgen/parameter_evaluator.rs`.
 
 ## What a node is
 
@@ -402,7 +417,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and every other node in the constructor of its kind (`kgen::param::{generator, list, proposition, struct_value, target, type_value}`, R3545, R3706, R3708). The check compiles an expression to the attribute (R3777) and applies a callable to attributes (R3778). Its facts hold the attribute too (R3585). |
 | replacement | `kgen::parameter_replacer`, the walk, and `kgen::parameter_evaluator`, the bindings (R3545). The passes replace through both (R3717). |
 | queries | `kgen::parameter_evaluation_context`, which the evaluator asks once a parameter's parts are replaced (R3718). The elaborator answers from the declaration ops (R3558), and the `Checker` from its declaration tables (R3776). |
-| `CtValue`, `CtLane`, transfer facts | `CtValue` is no longer the compiler/VM boundary: a compile-time result returns as an attribute (R3562, W6.25). R3586 (W7.21) deletes `CtValue`. |
+| `CtValue`, `CtLane`, transfer facts | `CtValue` is no longer the compiler/VM boundary: a compile-time result returns as an attribute (R3562, W6.25). R3586 (W7.21) deleted `CtValue`. |
 
 A `UniquedKey` is an untagged index, so raw keys from two contexts are never
 compared; cross-context clone re-interns. No upstream Pliron addition is a

@@ -40,7 +40,7 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VectorType, VectorTypeKind};
 
 use mojito_ast::ast::{Dtype, InfixOp};
-use mojito_types::mlir::{CmpPredicate, PopOp};
+use mojito_dialect::mlir::{CmpPredicate, PopOp};
 
 use super::{Site, i1};
 use crate::TrapCategory;

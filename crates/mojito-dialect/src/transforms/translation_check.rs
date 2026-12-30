@@ -25,10 +25,9 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
 
-use mojito_types::mlir::AtomicOp;
-
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use crate::llvm_intrinsic::LlvmIntrinsic;
+use crate::mlir::AtomicOp;
 
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};

@@ -1775,7 +1775,7 @@ mod tests {
     fn an_operands_implicit_operations_wrap_it_innermost_first() {
         let ctx = &Context::new();
         let temporary = crate::checked::MaterializedTemporary {
-            owner: mojito_types::origin::OwnerId(7),
+            owner: mojito_common::owner::OwnerId(7),
             mutable: false,
         };
         let mut syntax = Syntax::default();
@@ -1874,7 +1874,7 @@ mod tests {
                     target: AstType::int(ctx),
                 })),
                 materialized_temporary: Some(crate::checked::MaterializedTemporary {
-                    owner: mojito_types::origin::OwnerId(7),
+                    owner: mojito_common::owner::OwnerId(7),
                     mutable: true,
                 }),
                 ..NodeFacts::default()

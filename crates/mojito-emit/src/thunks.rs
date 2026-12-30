@@ -20,6 +20,7 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedStmtId, bracket_arguments,
 };
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::param::ParamKey;
@@ -32,7 +33,6 @@ use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::Place;
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::{Cfg, HirExpr};
-use mojito_types::origin::OwnerId;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::child;

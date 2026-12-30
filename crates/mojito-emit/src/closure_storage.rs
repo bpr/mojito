@@ -28,6 +28,7 @@ use pliron::value::Value;
 
 use mojito_ast::ast::CaptureKind;
 use mojito_checked::checked::{CheckedExpr, CheckedOp, CheckedStmtId};
+use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::var::RefLoadOp;
@@ -35,7 +36,6 @@ use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::BINDING_SLOT_TAG;
-use mojito_types::origin::OwnerId;
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{

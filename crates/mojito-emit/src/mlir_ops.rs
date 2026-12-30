@@ -33,6 +33,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lit::ownership::{MarkDestroyedOp, MarkInitializedOp};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
+use mojito_dialect::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::constant::SourceSitesAttr;
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
@@ -48,7 +49,6 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
 
 use crate::emitter::{EmitError, Emitter};
 

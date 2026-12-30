@@ -20,9 +20,6 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::{ParamError, ParamOp, signature_depth, signature_owner};
-use mojito_types::types::trait_set;
-
 use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
 use super::param::domain::{
@@ -40,6 +37,10 @@ use super::param::{
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::conformance::trait_set;
+use crate::kgen::param::binder::{signature_depth, signature_owner};
+use crate::kgen::param::error::ParamError;
+use crate::kgen::param::param_op::ParamOp;
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::RuntimePackType;

@@ -162,7 +162,7 @@ impl Declarations {
     /// Whether the declared trait `candidate` refines `required`, directly
     /// or through its parents (`Comparable` refines `Equatable`).
     pub fn trait_refines(&self, candidate: &str, required: &str) -> bool {
-        mojito_types::conformance::refines(
+        crate::conformance::refines(
             &|name| {
                 self.trait_declaration(name)
                     .map(|declaration| Cow::Borrowed(declaration.refines.as_slice()))

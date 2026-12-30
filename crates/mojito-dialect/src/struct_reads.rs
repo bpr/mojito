@@ -566,8 +566,8 @@ fn type_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kgen::param::binder::ParamId;
     use mojito_ast::ast::Dtype;
-    use mojito_types::param_expr::ParamId;
 
     use crate::declaration::DeclaredStruct;
     use crate::declarations::Declarations;

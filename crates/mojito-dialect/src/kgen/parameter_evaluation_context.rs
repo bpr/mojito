@@ -19,9 +19,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::LIST_LENGTH_FUNCTION;
-use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::struct_template;
+use mojito_symbol::symbol::struct_template;
 
 use super::module::KgenModule;
 use super::param::boolean::bool_constant;
@@ -34,6 +32,8 @@ use super::param::{
 };
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
+use crate::kgen::param::domain::BoolDomain;
+use crate::kgen::param::list::LIST_LENGTH_FUNCTION;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::types::StructType;
 use crate::types::dyn_cast;

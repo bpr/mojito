@@ -6,25 +6,25 @@ use mojito_ast::ast::{
     PrefixOp,
 };
 use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_common::owner::OwnerId;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
 use mojito_dialect::kgen::declared_params::DeclaredParam;
 pub use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::types::NeverType;
 use mojito_dialect::lit::application::application;
 pub use mojito_dialect::lit::origin::OriginKey;
-use mojito_dialect::lit::origin::PayloadSeg;
+use mojito_dialect::lit::origin::{OriginParamId, PayloadSeg};
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::mojito::{PayloadAssociatedType, PayloadAssociatedValue};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
-use mojito_types::origin::{OriginParamId, OwnerId};
-use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
+use mojito_symbol::symbol_ref::SymbolRef;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -584,7 +584,7 @@ impl IterationProtocol {
 pub struct InteriorInvalidation {
     #[serde(with = "mojito_dialect::bytecode::recorded")]
     pub base: OriginKey,
-    pub except: Option<mojito_types::origin::OwnerId>,
+    pub except: Option<mojito_common::owner::OwnerId>,
     pub include_base_generation: bool,
 }
 
@@ -602,7 +602,7 @@ pub struct InteriorInvalidation {
 /// `native::mono` unrolls it under each instance's bindings.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ComptimeIteration {
-    pub binder: mojito_types::param_expr::ParamRef,
+    pub binder: mojito_dialect::kgen::param::binder::ParamRef,
     pub initial: TableParam,
     pub has_next: TableParam,
     pub next_iter: TableParam,
@@ -834,7 +834,7 @@ impl ImplicitOp {
 /// borrowers need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MaterializedTemporary {
-    pub owner: mojito_types::origin::OwnerId,
+    pub owner: mojito_common::owner::OwnerId,
     /// Whether the slot is lent mutably. Materializing does not change what
     /// a loan permits: a read receiver (`String("a").codepoints()`) lends
     /// the slot immutably, so a second view of the same temporary coexists
@@ -1212,11 +1212,11 @@ impl VariantOp {
 pub enum MlirOpKind {
     /// A `pop` or `index` op over `!kgen.simd` storage or `index` values
     /// (``__mlir_op.`pop.add`(a, b)``). The emitter lowers it to the op
-    /// [`mojito_types::mlir::MlirOp::lowering`] names. `fastmath` is its
+    /// [`mojito_dialect::mlir::MlirOp::lowering`] names. `fastmath` is its
     /// `fastmathFlags` attribute, which only
-    /// [`mojito_types::mlir::MlirOp::takes_fastmath_flags`] ops carry.
+    /// [`mojito_dialect::mlir::MlirOp::takes_fastmath_flags`] ops carry.
     Pop {
-        op: mojito_types::mlir::MlirOp,
+        op: mojito_dialect::mlir::MlirOp,
         fastmath: Option<TableParam>,
     },
     /// An op over a `!kgen.pointer` or a `!lit.ref`
@@ -1227,14 +1227,14 @@ pub enum MlirOpKind {
     /// offset to `pop.offset`, the address to `pop.pointer_to_index`, and the
     /// load and store to a `lit.ref_load` and a `lit.ref_store` through the
     /// address.
-    Pointer(mojito_types::mlir::PointerOp),
+    Pointer(mojito_dialect::mlir::PointerOp),
     /// An atomic op (``__mlir_op.`pop.atomic.rmw`[…](p, v)``, or a `pop.load`
     /// or `pop.store` carrying an `ordering`), as `std.atomic` spells them.
     /// `ordering` is the op's `ordering` (a cmpxchg's `success_ordering`),
     /// `failure_ordering` a cmpxchg's, and `syncscope` the `!kgen.string`
     /// scope. The emitter emits it as its `pop` atomic op through the address.
     Atomic {
-        op: mojito_types::mlir::AtomicOp,
+        op: mojito_dialect::mlir::AtomicOp,
         ordering: TableParam,
         failure_ordering: Option<TableParam>,
         syncscope: Option<TableParam>,
@@ -1296,7 +1296,7 @@ pub enum MlirOpKind {
     /// `external_call[callee, return_type, ...](args)`: upstream's
     /// `pop.external_call[func = callee]` over the loaded arguments, which its
     /// `external_call` body emits. `symbol` is the callee, a row of the closed
-    /// libc table (`mojito_types::ffi`); the result is the declared return
+    /// libc table (`mojito_dialect::ffi`); the result is the declared return
     /// type. The emitter emits it as `pop.external_call`.
     ExternalCall { symbol: String },
     /// ``__mlir_op.`pop.global_constant`[value=v]()``: the static, read-only
@@ -1503,7 +1503,7 @@ pub struct CheckedTupleUnpackElement {
     pub instantiated_args: Vec<PayloadTyArg>,
     /// The owner of the hidden slot an unpacked temporary lives in while
     /// its elements are read through references into it.
-    pub temporary: Option<mojito_types::origin::OwnerId>,
+    pub temporary: Option<mojito_common::owner::OwnerId>,
     #[serde(with = "mojito_dialect::bytecode::recorded")]
     pub reference: Option<RefType>,
     /// The element's storage carries owner loans (a view or other
@@ -1528,7 +1528,7 @@ pub struct CheckedTupleUnpackElement {
 /// attributes.
 #[derive(Debug, Clone)]
 pub struct DeclaredLeaf {
-    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub binding: Option<mojito_common::owner::OwnerId>,
     pub binding_ty: Option<AstType>,
 }
 
@@ -1557,7 +1557,7 @@ pub struct CheckedExpr {
     /// or inferred binding. Lowering must not re-resolve its source annotation.
     pub binding_ty: Option<AstType>,
     pub category: ValueCategory,
-    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub binding: Option<mojito_common::owner::OwnerId>,
     pub effects: EffectFacts,
     /// Stable identities and storage types for generator binders introduced by
     /// a collection comprehension. Entries are in source `for`-clause order.
@@ -3044,7 +3044,7 @@ pub struct CheckedStmt {
     pub syntax_id: SyntaxId,
     /// The binding the statement introduces, or the one an assignment to a
     /// name writes.
-    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub binding: Option<mojito_common::owner::OwnerId>,
     /// The checked type of a binding the statement introduces.
     pub binding_ty: Option<AstType>,
 }
@@ -4110,7 +4110,7 @@ pub struct CheckedTraitComptime {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedExcept {
     pub name: Option<String>,
-    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub binding: Option<mojito_common::owner::OwnerId>,
     pub error_ty: Option<AstType>,
     pub body: Vec<CheckedStmtId>,
 }
@@ -4140,7 +4140,7 @@ pub struct TryHandling {
 #[derive(Debug, Clone)]
 pub struct HandlerFacts {
     pub name: Option<String>,
-    pub binding: Option<mojito_types::origin::OwnerId>,
+    pub binding: Option<mojito_common::owner::OwnerId>,
     pub error_ty: AstType,
 }
 
@@ -4950,7 +4950,7 @@ pub enum CheckedTargetKind {
     Declare {
         name: String,
         mode: BindingMode,
-        binding: Option<mojito_types::origin::OwnerId>,
+        binding: Option<mojito_common::owner::OwnerId>,
         binding_ty: Option<AstType>,
     },
     Place(CheckedNodeId),
@@ -4968,7 +4968,7 @@ pub enum CheckedSequenceTarget {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedComprehensionBinding {
     pub name: String,
-    pub owner: mojito_types::origin::OwnerId,
+    pub owner: mojito_common::owner::OwnerId,
     pub ty: AstType,
     pub plan: CheckedIterationBinding,
     /// Whether this binding's storage is droppable in the checked constraint
@@ -5126,7 +5126,7 @@ pub struct StorageReference {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCapture {
     pub name: String,
-    pub binding: mojito_types::origin::OwnerId,
+    pub binding: mojito_common::owner::OwnerId,
     /// Exact storage type at the captured binding. This is retained even when
     /// the capture is explicit but unused by the closure body, so forwarding
     /// through an intermediate lifted function remains fully typed.
@@ -5978,7 +5978,7 @@ pub enum CheckedTransferDest {
     /// it through its owner-variable map, skipping owners that live in an
     /// ancestor frame — the verbatim-propagated effect installs those where
     /// the storage lives.
-    Owner(mojito_types::origin::OwnerId),
+    Owner(mojito_common::owner::OwnerId),
 }
 
 /// What a callable's signature says beyond its declared types. Recorded per
@@ -7149,9 +7149,9 @@ node_facts! {
         /// its context propagates.
         raise_conversion: Box<ConversionMaterialization>,
         ty: AstType,
-        binding: mojito_types::origin::OwnerId,
+        binding: mojito_common::owner::OwnerId,
         /// The binding a declaring statement introduces.
-        statement_binding: mojito_types::origin::OwnerId,
+        statement_binding: mojito_common::owner::OwnerId,
         /// The application a local `comptime` binding denotes, which each
         /// of its reads materializes, or the parameter expression a
         /// `comptime assert` message denotes.
@@ -7372,7 +7372,7 @@ node_facts! {
 impl NodeFacts {
     /// The anonymous owner the occurrence's temporary materializes as
     /// ([`Self::materialized_temporary`]).
-    pub fn materialized_owner(&self) -> Option<mojito_types::origin::OwnerId> {
+    pub fn materialized_owner(&self) -> Option<mojito_common::owner::OwnerId> {
         self.materialized_temporary
             .as_ref()
             .map(|temporary| temporary.owner)

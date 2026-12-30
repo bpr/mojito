@@ -1,5 +1,5 @@
 //! Typing of the `external_call` builtin over the closed libc callee table
-//! (`mojito_types::ffi`): upstream's spelling
+//! (`mojito_dialect::ffi`): upstream's spelling
 //! `external_call[callee, return_type, num_fixed_args=](*args)` for the
 //! allowlisted callees only.
 
@@ -7,8 +7,8 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_checked::checked::MlirOpKind;
+use mojito_dialect::ffi;
 use mojito_dialect::pop::call::{accepts_arg, accepts_ret};
-use mojito_types::ffi;
 
 impl Checker<'_> {
     /// Type `external_call["callee", ReturnType, num_fixed_args=n](args...)`.

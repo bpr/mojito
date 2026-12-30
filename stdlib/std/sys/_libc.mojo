@@ -1,6 +1,6 @@
 # Omitted: upstream's other libc functions, among them `mmap`, `msync`,
 # `munmap`, `eventfd`, and the `timerfd` calls, whose callees the
-# `external_call` table (`mojito_types::ffi`) does not list.
+# `external_call` table (`mojito_dialect::ffi`) does not list.
 # The bundle has no `platform_map`
 # (R1758), so each constant upstream maps per platform takes its Linux
 # value.

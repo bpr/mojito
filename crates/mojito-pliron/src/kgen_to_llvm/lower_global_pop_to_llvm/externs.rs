@@ -1,5 +1,5 @@
 //! `pop.external_call` in `lower-global-pop-to-llvm`: a C call of the op's
-//! libc callee (`mojito_types::ffi::CALLEES`).
+//! libc callee (`mojito_dialect::ffi::CALLEES`).
 //!
 //! The callee is an `llvm.func` the pass declares once in the module, as
 //! upstream's `ConvertPOPExternalCall` does, by the runtime contract's row
@@ -21,12 +21,13 @@ use pliron_llvm::types::PointerType;
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::display::{known_space, source};
+use mojito_dialect::ffi;
+use mojito_dialect::ffi::CType;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal, known, vector};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::{address_space, pointer_layout};
 use mojito_dialect::types::isa;
 use mojito_native::native::rt_abi;
-use mojito_types::ffi::{self, CType};
 
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, insert, pointer, resized, runtime_type,

@@ -769,8 +769,8 @@ fn index_parameter(
 mod tests {
     use super::*;
     use mojito_dialect::kgen::param::PayloadBinder;
+    use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
     use mojito_dialect::kgen::param::value::{PayloadValue, decl_ref};
-    use mojito_types::param_expr::{ParamId, ParamRef};
 
     /// A read of the `Int` parameter `i` of the function `f`.
     fn residual(ctx: &Context) -> ParamKey {
