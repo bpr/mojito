@@ -16,10 +16,6 @@ use mojito_ast::ast::InfixOp;
 pub enum ParamOp {
     Add = 0,
     Mul = 1,
-    /// Unary `-` on a symbolic operand; an opaque atom, as the pin keeps it.
-    Neg = 2,
-    /// Subtraction outside the integer domains, where no rewrite applies.
-    Sub = 3,
     Div = 4,
     FloorDiv = 5,
     Mod = 6,
@@ -63,14 +59,6 @@ pub enum ParamOp {
     /// reference result where a value stands (`load_from_mem l[0]`). Over
     /// a frozen reference it is the referent.
     LoadFromMem = 34,
-    /// `#pop<int_to_float_literal>`: a `!pop.int_literal` as the
-    /// `!pop.float_literal` of the same value (upstream's implicit
-    /// `FloatLiteral` initializer from an `IntLiteral`).
-    IntToFloatLiteral = 37,
-    /// `#pop<float_to_int_literal>`: a `!pop.float_literal` truncated toward
-    /// zero to a `!pop.int_literal` (upstream's
-    /// `FloatLiteral.__int_literal__`).
-    FloatToIntLiteral = 38,
     /// `pop.cmp` at `#kgen.cmp_pred<eq>`: the `bool` `!kgen.simd` mask of
     /// two storages of one `!kgen.simd` type, compared lane by lane
     /// (upstream's `SIMD.eq` body). Its operands are ordered, as equality
@@ -110,8 +98,6 @@ impl ParamOp {
         match self {
             Self::Add => "add",
             Self::Mul => "mul",
-            Self::Neg => "neg",
-            Self::Sub => "sub",
             Self::Div => "div",
             Self::FloorDiv => "floordiv",
             Self::Mod => "mod",
@@ -134,8 +120,6 @@ impl ParamOp {
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
             Self::LoadFromMem => "load_from_mem",
-            Self::IntToFloatLiteral => "int_to_float_literal",
-            Self::FloatToIntLiteral => "float_to_int_literal",
             Self::SimdCmpEq => "simd_cmp_eq",
             Self::SimdCmpNe => "simd_cmp_ne",
             Self::SimdCmpLt => "simd_cmp_lt",
@@ -153,35 +137,11 @@ impl ParamOp {
     pub const fn precedence(self) -> u8 {
         match self {
             Self::Cond => 1,
-            Self::BoolOr => 2,
-            Self::BoolAnd => 3,
             Self::BoolXor => 4,
-            Self::Eq | Self::Lt | Self::Le => 5,
-            Self::BitOr => 6,
-            Self::BitXor => 7,
-            Self::BitAnd => 8,
-            Self::Shl | Self::Shr => 9,
-            Self::Add | Self::Sub => 10,
-            Self::Mul | Self::Div | Self::FloorDiv | Self::Mod => 11,
-            Self::Neg => 12,
-            Self::Pow => 13,
-            Self::DataToStr
-            | Self::StringAddress
-            | Self::TargetGetField
-            | Self::TargetHasFeature
-            | Self::GetEnv
-            | Self::LoadFromMem
-            | Self::IntToFloatLiteral
-            | Self::FloatToIntLiteral
-            | Self::SimdCmpEq
-            | Self::SimdCmpNe
-            | Self::SimdCmpLt
-            | Self::SimdCmpLe
-            | Self::Rebind
-            | Self::Apply
-            | Self::CurrentTarget
-            | Self::GetSizeOf
-            | Self::GetAlignOf => CALL_PRECEDENCE,
+            _ => match self.infix() {
+                Some(op) => infix_precedence(op),
+                None => CALL_PRECEDENCE,
+            },
         }
     }
 
@@ -189,7 +149,6 @@ impl ParamOp {
     pub const fn source_operator(self) -> &'static str {
         match self {
             Self::Add => "+",
-            Self::Sub => "-",
             Self::Mul => "*",
             Self::Div => "/",
             Self::FloorDiv => "//",
@@ -205,7 +164,6 @@ impl ParamOp {
             Self::Le => "<=",
             Self::BoolAnd => "and",
             Self::BoolOr => "or",
-            Self::Neg => "-",
             Self::Cond => "if",
             Self::DataToStr => "data_to_str",
             Self::StringAddress => "pop.string.address",
@@ -213,8 +171,6 @@ impl ParamOp {
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
             Self::LoadFromMem => "load_from_mem",
-            Self::IntToFloatLiteral => "pop.int_to_float_literal",
-            Self::FloatToIntLiteral => "pop.float_to_int_literal",
             Self::SimdCmpEq => "eq",
             Self::SimdCmpNe => "ne",
             Self::SimdCmpLt => "lt",
@@ -237,9 +193,7 @@ impl ParamOp {
     pub const fn is_atom(self) -> bool {
         matches!(
             self,
-            Self::Neg
-                | Self::Sub
-                | Self::Div
+            Self::Div
                 | Self::FloorDiv
                 | Self::Mod
                 | Self::Pow
@@ -261,7 +215,7 @@ impl ParamOp {
     }
 
     /// Whether this is a lane-wise arithmetic `pop` op (`pop.add`,
-    /// `pop.neg`, `pop.and`, …), which also takes a `SIMD`'s
+    /// `pop.and`, …), which also takes a `SIMD`'s
     /// `!kgen.simd` storage and computes what the operator over the
     /// vectors does. A comparison is not one: `pop.cmp` gives a lane mask
     /// ([`Self::SimdCmpLt`]).
@@ -270,8 +224,6 @@ impl ParamOp {
             self,
             Self::Add
                 | Self::Mul
-                | Self::Sub
-                | Self::Neg
                 | Self::Div
                 | Self::FloorDiv
                 | Self::Mod
@@ -307,11 +259,9 @@ impl ParamOp {
     }
 
     /// Every operator.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 33] = [
         Self::Add,
         Self::Mul,
-        Self::Neg,
-        Self::Sub,
         Self::Div,
         Self::FloorDiv,
         Self::Mod,
@@ -334,8 +284,6 @@ impl ParamOp {
         Self::TargetHasFeature,
         Self::GetEnv,
         Self::LoadFromMem,
-        Self::IntToFloatLiteral,
-        Self::FloatToIntLiteral,
         Self::SimdCmpEq,
         Self::SimdCmpNe,
         Self::SimdCmpLt,
@@ -350,13 +298,7 @@ impl ParamOp {
     /// Whether the operator takes `arity` operands.
     pub const fn accepts_arity(self, arity: usize) -> bool {
         match self {
-            Self::Neg
-            | Self::StringAddress
-            | Self::LoadFromMem
-            | Self::IntToFloatLiteral
-            | Self::FloatToIntLiteral
-            | Self::Rebind
-            | Self::GetEnv => arity == 1,
+            Self::StringAddress | Self::LoadFromMem | Self::Rebind | Self::GetEnv => arity == 1,
             Self::CurrentTarget => arity == 0,
             Self::Apply => arity >= 1,
             Self::Cond => arity == 3,
@@ -376,7 +318,6 @@ impl ParamOp {
         Some(match self {
             Self::Add => InfixOp::Add,
             Self::Mul => InfixOp::Mul,
-            Self::Sub => InfixOp::Sub,
             Self::Div => InfixOp::Div,
             Self::FloorDiv => InfixOp::FloorDiv,
             Self::Mod => InfixOp::Mod,
@@ -391,16 +332,13 @@ impl ParamOp {
             Self::Le => InfixOp::Le,
             Self::BoolAnd => InfixOp::And,
             Self::BoolOr => InfixOp::Or,
-            Self::Neg
-            | Self::Cond
+            Self::Cond
             | Self::DataToStr
             | Self::StringAddress
             | Self::TargetGetField
             | Self::TargetHasFeature
             | Self::GetEnv
             | Self::LoadFromMem
-            | Self::IntToFloatLiteral
-            | Self::FloatToIntLiteral
             | Self::SimdCmpEq
             | Self::SimdCmpNe
             | Self::SimdCmpLt
@@ -420,6 +358,9 @@ impl ParamOp {
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationPlace {
+    SimdNeg = 2,
+    /// The place of a difference of any class.
+    SimdSub = 3,
     CastToBuiltin = 20,
     CastFromBuiltin = 21,
     StringConcat = 23,
@@ -431,13 +372,46 @@ pub enum OperationPlace {
     StoreToMem = 33,
     IntLiteralConvert = 35,
     FloatLiteralConvert = 36,
+    IntToFloatLiteral = 37,
+    FloatToIntLiteral = 38,
     FloatLiteralIsNan = 39,
     FloatLiteralIsNegZero = 40,
     FloatLiteralIsNormal = 41,
     SimdReduceAnd = 46,
     SimdReduceOr = 47,
     VariadicToArray = 49,
+    LiteralNe = 54,
+    LiteralGt = 55,
+    LiteralGe = 56,
 }
+
+/// How tightly source binds the infix operator `op`.
+pub const fn infix_precedence(op: InfixOp) -> u8 {
+    match op {
+        InfixOp::Or => 2,
+        InfixOp::And => 3,
+        InfixOp::Eq
+        | InfixOp::Ne
+        | InfixOp::Lt
+        | InfixOp::Gt
+        | InfixOp::Le
+        | InfixOp::Ge
+        | InfixOp::In
+        | InfixOp::NotIn
+        | InfixOp::Is
+        | InfixOp::IsNot => 5,
+        InfixOp::BitOr => 6,
+        InfixOp::BitXor => 7,
+        InfixOp::BitAnd => 8,
+        InfixOp::Shl | InfixOp::Shr => 9,
+        InfixOp::Add | InfixOp::Sub => 10,
+        InfixOp::Mul | InfixOp::Div | InfixOp::FloorDiv | InfixOp::Mod | InfixOp::MatMul => 11,
+        InfixOp::Pow => 13,
+    }
+}
+
+/// How tightly source binds a prefix `-` or `~`.
+pub const PREFIX_PRECEDENCE: u8 = 12;
 
 /// How tightly source binds a call, a member read, or a subscript: tighter
 /// than any operator.

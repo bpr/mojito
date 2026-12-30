@@ -29,7 +29,7 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
-use crate::kgen::param::param_op::{CALL_PRECEDENCE, ParamOp};
+use crate::kgen::param::param_op::{CALL_PRECEDENCE, PREFIX_PRECEDENCE, ParamOp, infix_precedence};
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
@@ -170,6 +170,14 @@ pub(crate) fn print_node(
             write!(f, "{}.{name}", show(subject))?;
             write_brackets(f, args.iter().map(show))
         }
+        // A numeric literal of no field is its type's `value`.
+        PayloadNode::StructValue { fields, .. }
+            if fields.is_empty()
+                && let Some((LiteralKind::Int | LiteralKind::Float, slot)) =
+                    literal_slot(ctx, key.ty(ctx)) =>
+        {
+            write_parameter(f, printer, slot, parent)
+        }
         // A scalar created from a storage atom shows as the `__init__` that
         // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
         PayloadNode::StructValue { fields, spelling } => {
@@ -229,12 +237,37 @@ pub(crate) fn print_call<'f>(
     parent: u8,
     write: impl FnOnce(&mut Formatter<'f>) -> fmt::Result,
 ) -> fmt::Result {
-    if CALL_PRECEDENCE >= parent {
-        return write(f);
-    }
-    f.write_str("(")?;
-    write(f)?;
-    f.write_str(")")
+    print_at(f, (CALL_PRECEDENCE, parent), write)
+}
+
+/// The infix operator `op` over two operands, where an operator of precedence
+/// `parent` holds it.
+pub(crate) fn print_infix(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    (left, op, right): (ParamKey, InfixOp, ParamKey),
+    parent: u8,
+) -> fmt::Result {
+    let level = infix_precedence(op);
+    print_at(f, (level, parent), |f| {
+        write_parameter(f, printer, left, level)?;
+        write!(f, " {} ", op.symbol())?;
+        write_parameter(f, printer, right, level + 1)
+    })
+}
+
+/// The negation of `operand`, where an operator of precedence `parent` holds
+/// it.
+pub(crate) fn print_negation(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    operand: ParamKey,
+    parent: u8,
+) -> fmt::Result {
+    print_at(f, (PREFIX_PRECEDENCE, parent), |f| {
+        f.write_str(PrefixOp::Neg.symbol())?;
+        write_parameter(f, printer, operand, PREFIX_PRECEDENCE)
+    })
 }
 
 /// The operation `name` that gives the operand a value of the type `ty`, which
@@ -1615,6 +1648,21 @@ fn owner(ctx: &Context, key: ParamKey) -> ParamKey {
     stored(ctx, key).unwrap_or(key)
 }
 
+/// What `write` writes, an operator of the precedence `level`, in parentheses
+/// where one of precedence `parent` binds its operand tighter.
+fn print_at<'f>(
+    f: &mut Formatter<'f>,
+    (level, parent): (u8, u8),
+    write: impl FnOnce(&mut Formatter<'f>) -> fmt::Result,
+) -> fmt::Result {
+    if level >= parent {
+        return write(f);
+    }
+    f.write_str("(")?;
+    write(f)?;
+    f.write_str(")")
+}
+
 /// The operator `op` over `operands`, which `key` is.
 fn write_operator(
     f: &mut Formatter<'_>,
@@ -1669,10 +1717,6 @@ fn write_operands(
     let show = |key: ParamKey| printer.source(key);
     let ty = |key: ParamKey| key.ty(ctx);
     match (op, operands) {
-        (ParamOp::Neg, [operand]) => {
-            f.write_str("-")?;
-            write_parameter(f, printer, *operand, level)
-        }
         (ParamOp::LoadFromMem, [operand]) => write!(f, "(load_from_mem {})", show(*operand)),
         // An `index` sum or product of casts shows the cast pulled outward, as
         // the pin does: `(k + 1).__mlir_index__()`.
@@ -1850,7 +1894,7 @@ fn write_operator_application(
                 return Ok(false);
             };
             f.write_str(op.symbol())?;
-            write_parameter(f, printer, *operand, ParamOp::Neg.precedence())?;
+            write_parameter(f, printer, *operand, PREFIX_PRECEDENCE)?;
             Ok(true)
         }
         _ => Ok(false),

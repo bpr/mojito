@@ -2,9 +2,15 @@
 //! fields, in the order they are written.
 
 use super::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
-    FloatLiteralSpecialValues, IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr,
-    StringConcatAttr, StringSizeAttr, VariadicToArrayAttr,
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
+    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
+    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
+    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
+    VariadicToArrayAttr,
+};
+use super::enums::{
+    FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
+    IntLiteralCmpPred,
 };
 use super::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::bytecode::{bytecode, expressions, types};
@@ -27,9 +33,33 @@ expressions! {
     0x88 SIMDReduceAndAttr { vector, ty },
     0x89 SIMDReduceOrAttr { vector, ty },
     0x8a VariadicToArrayAttr { variadic, ty },
+    0x8b IntLiteralBinAttr { lhs, rhs, oper },
+    0x8c IntLiteralCmpAttr { pred, lhs, rhs },
+    0x8d FloatLiteralBinAttr { lhs, rhs, oper },
+    0x8e FloatLiteralCmpAttr { pred, lhs, rhs },
+    0x8f IntToFloatLiteralAttr { input },
+    0x90 FloatToIntLiteralAttr { input },
+    0x91 SIMDNegAttr { operand },
+    0x92 SIMDSubAttr { lhs, rhs },
 }
 
 bytecode! {
     enum ArraySizeSlot { 0 Known(size), 1 Expr(size) }
     enum FloatLiteralSpecialValues { 0 Normal, 1 NegZero, 4 Nan }
+    enum IntLiteralBinKind {
+        0 Add,
+        1 Sub,
+        2 Mul,
+        3 FloorDiv,
+        4 Mod,
+        5 Lshift,
+        6 Rshift,
+        7 And,
+        8 Or,
+        9 Xor,
+        10 Pow,
+    }
+    enum IntLiteralCmpPred { 0 Eq, 1 Ne, 2 Lt, 3 Le, 4 Gt, 5 Ge }
+    enum FloatLiteralBinKind { 0 Add, 1 Sub, 2 Mul, 3 TrueDiv, 4 FloorDiv }
+    enum FloatLiteralCmpPred { 0 Eq, 1 Ne, 2 Lt, 3 Le, 4 Gt, 5 Ge }
 }

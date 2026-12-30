@@ -2426,8 +2426,13 @@ type. A compile-time application is its opcode `apply`, whose first operand is
 the callee's symbol, typed as the function applied. The equality of two types or
 values is a `ParamIdenticalAttr`. A cast to or from an MLIR builtin type, a
 splat, a stored compile-time value (`interp::StoreToMemAttr`), and the `pop`
-attributes of a string, a dtype, a literal, a reduction, and an array
-(`pop::attrs`) have a class each, as upstream does. One given its type apart from
+attributes of a string, a dtype, a literal, a negation, a difference, a
+reduction, and an array (`pop::attrs`) have a class each, as upstream does. The
+arithmetic and the comparisons of two `!pop` literals are four classes, each with
+a kind of `pop::enums`, so no `ParamOperatorAttr` has a literal operand: an
+operator over a literal of any value applies its struct's dunder, whose body is
+one of the four. The difference of two signed integers is the sum
+`lhs + rhs * -1`, and any other is a `SIMDSubAttr`. One given its type apart from
 its operands, such as a cast, holds it as its own type. Every other kind is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two

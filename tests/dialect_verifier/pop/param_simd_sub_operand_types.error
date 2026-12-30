@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operands of `pop.simd_sub` have types `__mlir_type.`!kgen.scalar<uindex>`` and `__mlir_type.`!kgen.simd<4, f32>``, not one

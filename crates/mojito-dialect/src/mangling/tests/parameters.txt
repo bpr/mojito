@@ -118,6 +118,30 @@ W$mono$Ha48bd5a35717b6d68fbbdc189d7b1136
 # __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
 W$mono$V$5f$5fmlir$5ftype$2e$60$21kgen$2escalar$3cf32$3e$60$20pop$2efloat$5fliteral$5fconvert$20x
 W$mono$H6c8bad236e009d8209734790ce5e8d71
+# l + l
+W$mono$Vl$20$2b$20l
+W$mono$TAssoc$Int$Element$Vl$20$2b$20l
+# l > l
+W$mono$Vl$20$3e$20l
+W$mono$TAssoc$Int$Element$Vl$20$3e$20l
+# x / x
+W$mono$Vx$20$2f$20x
+W$mono$TAssoc$Int$Element$Vx$20$2f$20x
+# x <= x
+W$mono$Vx$20$3c$3d$20x
+W$mono$TAssoc$Int$Element$Vx$20$3c$3d$20x
+# l
+W$mono$Vl
+W$mono$TAssoc$Int$Element$Vl
+# x
+W$mono$Vx
+W$mono$TAssoc$Int$Element$Vx
+# -raw
+W$mono$V$2draw
+W$mono$TAssoc$Int$Element$V$2draw
+# raw - raw
+W$mono$Vraw$20$2d$20raw
+W$mono$TAssoc$Int$Element$Vraw$20$2d$20raw
 # reduce_and(mask)
 W$mono$Vreduce$5fand$28mask$29
 W$mono$TAssoc$Int$Element$Vreduce$5fand$28mask$29

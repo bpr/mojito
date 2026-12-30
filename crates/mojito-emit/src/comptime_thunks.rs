@@ -29,7 +29,6 @@ use mojito_checked::checked::{
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::owner::OwnerId;
-use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_hir::hir::Cfg;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 
@@ -588,7 +587,7 @@ impl ComptimeThunks {
                 binders.value(ctx, field, true)
             }
             CheckedOp::Prefix(PrefixOp::Neg, value, ..) => {
-                operator::get(ctx, ParamOp::Neg, &[operand(*value)?]).ok()
+                operator::negation(ctx, operand(*value)?).ok()
             }
             CheckedOp::Infix(
                 op @ (InfixOp::Add

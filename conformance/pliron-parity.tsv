@@ -804,6 +804,7 @@ assets/ok/lit_ref_struct_field_initializer.mojo	main	exe-differential	sanitized
 assets/ok/literal_declared_conformance.mojo	main	exe-differential	sanitized
 assets/ok/literal_dunder_instances.mojo	main	exe-differential	sanitized
 assets/ok/literal_operator_dunders.mojo	main	exe-differential	sanitized
+assets/ok/literal_parameter_operators.mojo	main	exe-differential	sanitized
 assets/ok/literal_rule_value_type.mojo	main	exe-differential	sanitized
 assets/ok/literal_to_ref_parameter.mojo	main	exe-differential	sanitized
 assets/ok/literal_unary_dunders.mojo	main	exe-differential	sanitized

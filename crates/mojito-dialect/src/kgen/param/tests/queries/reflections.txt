@@ -1,4 +1,5 @@
 reflect[T].field_count() = 2 : Int
+raw - raw = 0 : __mlir_type.`!kgen.scalar<index>`
 reflect[conforms_to(T, Copyable)].field_count() = 2 : Int
 reflect[IsTriviallyCopyable[T]].field_count() = 2 : Int
 reflect[T].field_count() + 3 = 5 : Int

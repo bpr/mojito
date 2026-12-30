@@ -9,16 +9,17 @@ use pliron::r#type::TypeHandle;
 use super::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr};
 use super::boolean::{domain_type, image};
 use super::domain::{
-    BoolDomain, IntDomain, LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector,
+    BoolDomain, IntDomain, bool_domain, int_domain, literal_slot, spelled, vector,
 };
 use super::error::ParamError;
-use super::operator::{arithmetic, closed_value, domain_name, machine_type, map_polynomial, node};
+use super::operator::{closed_value, domain_name, machine_type, map_polynomial, node};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
     PayloadValue, PayloadValueField, constant, constant_of, spelled_value, typed_constant,
 };
 use super::{ParamKey, PayloadField, PayloadNode, order, spelled_param};
+use crate::kgen::attr_interfaces::OperationAttr;
 use crate::kgen::func::{FnEffects, FnMetadata, PayloadConvention};
 use crate::kgen::pog::PogList;
 use crate::kgen::types::{FuncType, GeneratorType};
@@ -26,6 +27,7 @@ use crate::library_names::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::StructType;
 use crate::mojito::param::ParamNodeAttr;
+use crate::pop::attrs::{SIMDNegAttr, SIMDSubAttr};
 use crate::types::dyn_cast;
 
 /// The callable symbol spelling a scalar created from a storage atom.
@@ -120,16 +122,17 @@ pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) 
         .or_else(|| {
             own_fields_base(ctx, fields).filter(|base| order::same_type(ctx, base.ty(ctx), ty))
         })
-        .or_else(|| match literal_slot(ctx, ty) {
-            // A field-less value of a string literal of known text is that
-            // text: its type carries everything its value holds.
-            Some((LiteralKind::String, slot)) if fields.is_empty() => match slot.value(ctx) {
-                Some(PayloadValue::KgenString(text)) => {
-                    constant_of(ctx, PayloadValue::Str(text.clone())).ok()
-                }
-                _ => None,
-            },
-            _ => None,
+        .or_else(|| {
+            // A field-less value of a literal whose slot is known is that
+            // literal: its type carries everything its value holds.
+            let (_, slot) = literal_slot(ctx, ty).filter(|_| fields.is_empty())?;
+            let literal = match slot.value(ctx)? {
+                PayloadValue::KgenString(text) => PayloadValue::Str(text.clone()),
+                PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
+                PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
+                _ => return None,
+            };
+            constant_of(ctx, literal).ok()
         })
         .unwrap_or_else(|| construction(ctx, fields.to_vec(), spelling))
 }
@@ -173,6 +176,9 @@ pub fn create(
         {
             *base
         }
+        _ if let Some(difference) = difference(ctx, atom, |side| storage_owner(ctx, side)) => {
+            difference
+        }
         _ => {
             let spelling = spelling
                 .unwrap_or_else(|| apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![atom], ty));
@@ -191,7 +197,11 @@ pub fn extract(ctx: &Context, scalar: IntDomain, base: ParamKey) -> Result<Param
         found: spelled(ctx, base.ty(ctx)),
     })?;
     let ty = machine_type(ctx, storage);
+    let field = |value| extract(ctx, scalar, value).ok();
     map_polynomial(ctx, scalar, storage, base, |atom| {
+        if let Some(difference) = difference(ctx, atom, field) {
+            return difference;
+        }
         match atom.node(ctx) {
             Some(PayloadNode::StructValue { fields, .. }) => one_field(fields),
             _ => None,
@@ -376,24 +386,44 @@ fn created(ctx: &Context, storage: ParamKey, spelling: ParamKey) -> Option<Param
         return Some(created);
     }
     vector(ctx, ty)?;
-    if let Some((op, operands)) = storage.operator(ctx) {
-        return lane_operator(ctx, op, operands)
+    if let Some(operation) = storage.operation(ctx) {
+        return lane_operation(ctx, storage, operation)
             .filter(|vector| order::same_type(ctx, vector.ty(ctx), ty));
     }
     constant_of(ctx, storage.value(ctx)?.clone()).ok()
 }
 
-/// The lane-wise operator `op` over the vectors owning the storages
-/// `operands`.
-fn lane_operator(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<ParamKey> {
-    if !op.is_lane_arithmetic() {
+/// The lane-wise `operation` the storage `stored` is, over the vectors owning
+/// the storages it is over.
+fn lane_operation(
+    ctx: &Context,
+    stored: ParamKey,
+    operation: &dyn OperationAttr,
+) -> Option<ParamKey> {
+    let lane_wise = stored.isa::<SIMDNegAttr>(ctx)
+        || stored.isa::<SIMDSubAttr>(ctx)
+        || (stored.operator(ctx)).is_some_and(|(op, _)| op.is_lane_arithmetic());
+    if !lane_wise {
         return None;
     }
-    let owners = operands
-        .iter()
-        .map(|operand| storage_owner(ctx, *operand))
+    let owners = operation
+        .operands(ctx)
+        .into_iter()
+        .map(|operand| storage_owner(ctx, operand))
         .collect::<Option<Vec<_>>>()?;
-    arithmetic(ctx, op, &owners).ok()
+    let ty = owners.first()?.ty(ctx);
+    operation.fold_over(ctx, &owners, ty).ok()
+}
+
+/// The difference of the images of the two sides `key` is the difference of, for
+/// an `Int` or a `UInt` whose storage's lane is subtracted as it is.
+fn difference(
+    ctx: &Context,
+    key: ParamKey,
+    image: impl Fn(ParamKey) -> Option<ParamKey>,
+) -> Option<ParamKey> {
+    let difference = key.dyn_cast::<SIMDSubAttr>(ctx)?;
+    SIMDSubAttr::get(ctx, image(difference.lhs)?, image(difference.rhs)?).ok()
 }
 
 /// The one value every field of a construction reads its own field of, in

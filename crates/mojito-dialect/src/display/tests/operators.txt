@@ -66,41 +66,6 @@ True * n.__mlir_index__() * n.__mlir_index__() | True * (True * n.__mlir_index__
 -3 * n._mlir_value | -3 * (-3 * n._mlir_value)
 n._mlir_value * -3 | -3 * (n._mlir_value * -3)
 -3 * n._mlir_value * n._mlir_value | -3 * (-3 * n._mlir_value * n._mlir_value)
-# Neg
--b._mlir_value | b._mlir_value * -b._mlir_value
--n.__mlir_index__() | n.__mlir_index__() * -n.__mlir_index__()
--n._mlir_value | n._mlir_value * -n._mlir_value
--n | n * -n
--b | b * -b
--i | i * -i
--bit | bit * -bit
--byte | byte * -byte
--s | s * -s
--True | True * -True
---3 | -3 * --3
-# Sub
-b._mlir_value - n | b._mlir_value * (b._mlir_value - n)
-n - b._mlir_value | b._mlir_value * (n - b._mlir_value)
-n.__mlir_index__() - b | n.__mlir_index__() * (n.__mlir_index__() - b)
-b - n.__mlir_index__() | n.__mlir_index__() * (b - n.__mlir_index__())
-n._mlir_value - i | n._mlir_value * (n._mlir_value - i)
-i - n._mlir_value | n._mlir_value * (i - n._mlir_value)
-n - bit | n * (n - bit)
-bit - n | n * (bit - n)
-b - byte | b * (b - byte)
-byte - b | b * (byte - b)
-i - s | i * (i - s)
-s - i | i * (s - i)
-bit - True | bit * (bit - True)
-True - bit | bit * (True - bit)
-byte - -3 | byte * (byte - -3)
--3 - byte | byte * (-3 - byte)
-s - b._mlir_value | s * (s - b._mlir_value)
-b._mlir_value - s | s * (b._mlir_value - s)
-True - n.__mlir_index__() | True * (True - n.__mlir_index__())
-n.__mlir_index__() - True | True * (n.__mlir_index__() - True)
--3 - n._mlir_value | -3 * (-3 - n._mlir_value)
-n._mlir_value - -3 | -3 * (n._mlir_value - -3)
 # Div
 b._mlir_value / n | b._mlir_value * (b._mlir_value / n)
 n / b._mlir_value | b._mlir_value * (n / b._mlir_value)
@@ -618,30 +583,6 @@ get_env[Int](-3) | -3 * get_env[Int](-3)
 (load_from_mem s) | s * (load_from_mem s)
 (load_from_mem True) | True * (load_from_mem True)
 (load_from_mem -3) | -3 * (load_from_mem -3)
-# IntToFloatLiteral
-b._mlir_value | b._mlir_value * b._mlir_value
-n.__mlir_index__() | n.__mlir_index__() * n.__mlir_index__()
-n._mlir_value | n._mlir_value * n._mlir_value
-n | n * n
-b | b * b
-i | i * i
-bit | bit * bit
-byte | byte * byte
-s | s * s
-True | True * True
--3 | -3 * -3
-# FloatToIntLiteral
-b._mlir_value | b._mlir_value * b._mlir_value
-n.__mlir_index__() | n.__mlir_index__() * n.__mlir_index__()
-n._mlir_value | n._mlir_value * n._mlir_value
-n | n * n
-b | b * b
-i | i * i
-bit | bit * bit
-byte | byte * byte
-s | s * s
-True | True * True
--3 | -3 * -3
 # SimdCmpEq
 b.eq(n) | b._mlir_value * b.eq(n)
 n.eq(b) | b._mlir_value * n.eq(b)

@@ -98,7 +98,12 @@ DeclRef: n
 DeclRef: m
 IndexRef: $0.1
 Operator: n + 1
+IntLiteralBin: l + l
+SIMDNeg: -raw
+SIMDSub: raw - raw
+FloatLiteralBin: x / x
 Operator: n // k
+FloatLiteralCmp: x <= x
 CastToBuiltin: raw.__mlir_index__()
 CastFromBuiltin: Int(mlir_value=i)._mlir_value
 StringConcat: s pop.string_concat s
@@ -110,10 +115,13 @@ DTypeFromUI8: DType._from_ui8(byte)
 StoreToMem: n
 IntLiteralConvert: __mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
 FloatLiteralConvert: __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+IntToFloatLiteral: l
+FloatToIntLiteral: x
 FloatLiteralIsa: x
 SIMDReduceAnd: reduce_and(mask)
 SIMDReduceOr: reduce_or(mask)
 VariadicToArray: Int pop.variadic_to_array vs
+IntLiteralCmp: l > l
 Identical: n == k
 Conforms: conforms_to(T, Copyable)
 Conforms: conforms_to(Ts.values, Copyable)

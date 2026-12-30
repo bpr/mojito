@@ -18,12 +18,16 @@ use crate::lit::origin::static_at;
 use crate::lit::types::OriginMutSlot;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
-use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr};
+use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr, SIMDNegAttr, SIMDSubAttr};
 use crate::samples::{list_type, storage, traits};
 use crate::types::{PayloadAddressSpace, PayloadDtype};
 
 fn param(ctx: &Context, slot: usize, name: &str, ty: TypeHandle) -> ParamKey {
     read(ctx, &binder("f", slot, name), ty)
+}
+
+fn negated_by(ctx: &Context, operand: ParamKey) -> ParamKey {
+    SIMDNegAttr::get(ctx, operand).expect("a negation")
 }
 
 fn int_param(ctx: &Context, slot: usize, name: &str) -> ParamKey {
@@ -103,16 +107,32 @@ fn a_sum_has_one_form() {
     assert_eq!(op(Shl, n, lit(1)), op(Mul, lit(2), n));
 
     // Negation, `//`, and `**` are atoms of the sum.
-    let negated = get(ctx, ParamOp::Neg, &[n]);
+    let negated = negated_by(ctx, n);
     assert_ne!(op(Add, negated, n), lit(0));
     assert_ne!(op(Sub, lit(0), n), negated);
     assert_ne!(negated, op(Mul, lit(-1), n));
-    assert_ne!(get(ctx, ParamOp::Neg, &[negated]), n);
+    assert_ne!(negated_by(ctx, negated), n);
     assert_ne!(op(FloorDiv, n, lit(1)), n);
     assert_ne!(op(Pow, n, lit(2)), op(Mul, n, n));
 
     let other = read(ctx, &binder("g", 0, "n"), named_types::int(ctx));
     assert_ne!(op(Add, n, lit(1)), op(Add, other, lit(1)));
+}
+
+/// The difference of two `UInt`s is no sum, as upstream keeps `pop.simd_sub`
+/// for a dtype that is not signed, and a scalar and its storage agree on it.
+#[test]
+fn an_unsigned_difference_is_an_atom() {
+    let ctx = &registered_context();
+    let ty = named_types::uint(ctx);
+    let [n, m] = [(0, "n"), (1, "m")].map(|(slot, name)| param(ctx, slot, name, ty));
+    let difference = infix(ctx, InfixOp::Sub, n, m);
+    assert!(difference.isa::<SIMDSubAttr>(ctx));
+    assert_ne!(infix(ctx, InfixOp::Add, difference, m), n);
+    let stored = |value| extract(ctx, value, storage(ctx, Dtype::UInt, 1));
+    let storages = SIMDSubAttr::get(ctx, stored(n), stored(m)).expect("a difference");
+    assert_eq!(create(ctx, storages, ty), difference);
+    assert_eq!(stored(difference), storages);
 }
 
 /// A product that would expand past the budget is refused: the square of a
@@ -309,12 +329,14 @@ fn lane_arithmetic_over_storages_is_the_vectors_operator() {
     for width in [1, 4] {
         let [(v, x), (w, y)] = vectors(ctx, width);
         let ty = simd(ctx, Dtype::Int32, width);
-        for op in [ParamOp::Add, ParamOp::Mul, ParamOp::Sub, ParamOp::BitAnd] {
+        for op in [ParamOp::Add, ParamOp::Mul, ParamOp::BitAnd] {
             let stored = get(ctx, op, &[x, y]);
             assert_eq!(create(ctx, stored, ty), get(ctx, op, &[v, w]));
         }
-        let negated = get(ctx, ParamOp::Neg, &[x]);
-        assert_eq!(create(ctx, negated, ty), get(ctx, ParamOp::Neg, &[v]));
+        let difference = SIMDSubAttr::get(ctx, x, y).expect("a difference");
+        assert_eq!(create(ctx, difference, ty), infix(ctx, InfixOp::Sub, v, w));
+        let negated = negated_by(ctx, x);
+        assert_eq!(create(ctx, negated, ty), negated_by(ctx, v));
         let sum = create(ctx, get(ctx, ParamOp::Add, &[x, y]), ty);
         let stored = extract(ctx, sum, storage(ctx, Dtype::Int32, width));
         assert_eq!(
@@ -348,7 +370,7 @@ fn a_replaced_atom_folds_when_it_is_evaluated() {
     for (expr, value) in [
         (infix(ctx, InfixOp::Add, n, int(ctx, 1)), 9),
         (infix(ctx, InfixOp::Div, n, int(ctx, 3)), 2),
-        (get(ctx, ParamOp::Neg, &[n]), -8),
+        (negated_by(ctx, n), -8),
     ] {
         assert_eq!(bound.rebound_param(ctx, expr), Ok(int(ctx, value)));
     }

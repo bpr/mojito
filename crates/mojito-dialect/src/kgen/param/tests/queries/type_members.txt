@@ -1,5 +1,6 @@
 # 7
 T.K[n] = 7 : Int
+raw - raw = 0 : __mlir_type.`!kgen.scalar<index>`
 T.K[n] + 3 = 10 : Int
 T.K[n] // 3 = 2 : Int
 S() = S() : S[7]
@@ -36,6 +37,7 @@ S[4 ** 0] = S[1] : Type
 0 * n ** 2 = 0 : Int
 # "a"
 T.K[n] = "a" : StringLiteral["a"]
+raw - raw = 0 : __mlir_type.`!kgen.scalar<index>`
 T.K[n] + 3 = error: parameter expression 'add' expects StringLiteral["a"], found Int
 T.K[n] // 3 = error: parameter expression 'floordiv' expects StringLiteral["a"], found Int
 S() = S() : S["a"]
@@ -72,6 +74,7 @@ S[4 ** 0] = S[1] : Type
 0 * n ** 2 = 0 : Int
 # P(), unevaluated
 T.K[n] = P() : Int
+raw - raw = 0 : __mlir_type.`!kgen.scalar<index>`
 T.K[n] + 3 = P() + 3 : Int
 T.K[n] // 3 = P() // 3 : Int
 S() = S() : S[P()]

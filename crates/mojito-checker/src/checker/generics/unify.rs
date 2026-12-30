@@ -14,7 +14,7 @@ use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::LiteralKind;
 use mojito_dialect::kgen::param::list::{known_types, type_list};
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, operator};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::types::{
     FuncType, NeverType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
     SimdType, SimdWidthSlot, VariantType,
@@ -22,6 +22,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lit::application::{address_space_key, dtype_key, width_key};
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mojito::InferType;
+use mojito_dialect::pop::attrs::IntToFloatLiteralAttr;
 use mojito_dialect::type_facts::environment_coerces;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use pliron::printable::Printable;
@@ -304,7 +305,7 @@ impl ValueSolver<'_, '_> {
             && let Some(literal) = actual.literal_slot(ctx, LiteralKind::Int)
         {
             if let Some(binder) = read_binder(ctx, slot)
-                && let Ok(value) = operator::get(ctx, ParamOp::IntToFloatLiteral, &[literal])
+                && let Ok(value) = IntToFloatLiteralAttr::get(ctx, literal)
             {
                 self.bind(binder, value);
             }

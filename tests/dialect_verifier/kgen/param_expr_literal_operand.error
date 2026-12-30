@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+operand 0 of `mul` has type `__mlir_type.`!pop.int_literal``, not a machine value's

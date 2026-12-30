@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1633
+# swept-count	1635
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -99,6 +99,7 @@ assets/type_error/interior_tag_unqualified_struct_parameter.mojo	compile-reject	
 assets/type_error/list_display_hole_first_element_deduces.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/list_slice_returned_at_list_origin.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/type_error/lit_origin_rejects_non_bool_mutability.mojo	compile-reject	agree	error: invalid MLIR type: !lit.origin<#lit.struct.extract<:!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype index}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>> n, "_mlir_value"> : !kgen.scalar<index>>
+assets/type_error/literal_comparison_swapped.mojo	compile-reject	agree	error: invalid call to 'need': lacking evidence to prove correctness
 assets/type_error/local_comptime_param_list_annotation_mismatch.mojo	compile-reject	agree	error: can not convert 'KGENParamList[AnyType]' to 'KGENParamList[Copyable]'
 assets/type_error/local_comptime_param_list_call_element_mismatch.mojo	compile-reject	agree	error: 'TypeList' parameter 'values' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
 assets/type_error/match_enum_case_missing_payload.mojo	compile-reject	agree	error: enum case 'some' requires a payload pattern inside the parentheses
@@ -1599,6 +1600,7 @@ assets/type_error/unmovable_result_over_pointee.mojo	compile-reject	agree	error:
 assets/type_error/unmovable_result_over_read_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' call
 assets/type_error/unmovable_walrus_over_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' call
 assets/type_error/unsafe_pointer_unknown.mojo	compile-reject	agree	error: use of unknown declaration 'UnsafePointer'
+assets/type_error/unsigned_difference_not_sum.mojo	compile-reject	agree	error: cannot implicitly convert 'Box[((a - b) + b)]' value to 'Box[a]': no implicit constructor found
 assets/type_error/untaken_comptime_for_reflection_body.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["oops"]' value to 'Int'
 assets/type_error/untaken_comptime_if_fieldwise_pack_construction.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/untaken_comptime_if_generic_member.mojo	compile-reject	agree	error: 'T' value has no attribute 'nonexistent'

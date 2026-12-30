@@ -27,9 +27,7 @@ use crate::types::PayloadDtype;
 /// Fold `left op right` over two constants.
 ///
 /// A literal beside a machine scalar takes its type, and beside a vector it
-/// splats. A comparison is a `Bool`, or the mask of its lanes. Two `#pop`
-/// literal attributes fold as `#pop<int_literal_bin>` does, a zero divisor
-/// of `floordiv` and `mod` giving `0`.
+/// splats. A comparison is a `Bool`, or the mask of its lanes.
 pub fn fold_infix(
     ctx: &Context,
     op: InfixOp,
@@ -37,11 +35,7 @@ pub fn fold_infix(
     right: &PayloadValue,
 ) -> Result<PayloadValue, ParamError> {
     use InfixOp::{Eq, Ge, Gt, Le, Lt, Ne};
-    use PayloadValue::{
-        Bool, Float, Index, Int, KgenString, MlirAttr, PopFloatLiteral, PopIntLiteral, Simd, Str,
-        Type, UInt,
-    };
-    let folds_to_zero = matches!(op, InfixOp::FloorDiv | InfixOp::Mod);
+    use PayloadValue::{Bool, Float, Index, Int, KgenString, MlirAttr, Simd, Str, Type, UInt};
     match (left, right) {
         (KgenString(_), _) | (_, KgenString(_)) => {
             return Err(unimplemented_by(KGEN_STRING_TYPE_SPELLING, op));
@@ -77,19 +71,6 @@ pub fn fold_infix(
             };
         }
         (Simd { .. }, _) | (_, Simd { .. }) => return fold_lanes(op, left, right),
-        (PopIntLiteral(_), PopIntLiteral(b)) if folds_to_zero && literal(b)?.is_zero() => {
-            return Ok(PopIntLiteral("0".to_string()));
-        }
-        (PopIntLiteral(a), PopIntLiteral(b)) => {
-            let (a, b) = (a.clone(), b.clone());
-            let (a, b) = (PayloadValue::IntLiteral(a), PayloadValue::IntLiteral(b));
-            return fold_infix(ctx, op, &a, &b).map(literal_attribute);
-        }
-        (PopFloatLiteral(a), PopFloatLiteral(b)) => {
-            let (a, b) = (a.clone(), b.clone());
-            let (a, b) = (PayloadValue::FloatLiteral(a), PayloadValue::FloatLiteral(b));
-            return fold_infix(ctx, op, &a, &b).map(literal_attribute);
-        }
         _ => {}
     }
     if matches!(op, Eq | Ne | Lt | Gt | Le | Ge) {
@@ -587,13 +568,4 @@ fn splat_lane(lane: CtLane, dtype: Dtype, width: i64) -> Option<PayloadValue> {
     let hosted = (width == 1).then(|| host_scalar(dtype, &lane)).flatten();
     let width = usize::try_from(width).ok()?;
     Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
-}
-
-/// A literal as its `#pop` attribute; any other value itself.
-fn literal_attribute(value: PayloadValue) -> PayloadValue {
-    match value {
-        PayloadValue::IntLiteral(digits) => PayloadValue::PopIntLiteral(digits),
-        PayloadValue::FloatLiteral(text) => PayloadValue::PopFloatLiteral(text),
-        value => value,
-    }
 }

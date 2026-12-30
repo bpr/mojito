@@ -89,6 +89,14 @@ DType._from_ui8(byte)
 x
 __mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
 __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+l + l
+l > l
+x / x
+x <= x
+l
+x
+-raw
+raw - raw
 reduce_and(mask)
 reduce_or(mask)
 Int pop.variadic_to_array vs

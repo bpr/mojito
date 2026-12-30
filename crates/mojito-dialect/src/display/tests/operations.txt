@@ -178,6 +178,126 @@ reduce_or(byte) | byte * reduce_or(byte)
 reduce_or(s) | s * reduce_or(s)
 reduce_or(True) | True * reduce_or(True)
 reduce_or(-3) | -3 * reduce_or(-3)
+# int_literal_bin_add
+b._mlir_value + n | b._mlir_value * (b._mlir_value + n)
+n.__mlir_index__() + n | n.__mlir_index__() * (n.__mlir_index__() + n)
+n._mlir_value + n | n._mlir_value * (n._mlir_value + n)
+n + n | n * (n + n)
+b + n | b * (b + n)
+i + n | i * (i + n)
+bit + n | bit * (bit + n)
+byte + n | byte * (byte + n)
+s + n | s * (s + n)
+True + n | True * (True + n)
+-3 + n | -3 * (-3 + n)
+# int_literal_bin_mul
+b._mlir_value * n | b._mlir_value * (b._mlir_value * n)
+n.__mlir_index__() * n | n.__mlir_index__() * (n.__mlir_index__() * n)
+n._mlir_value * n | n._mlir_value * (n._mlir_value * n)
+n * n | n * (n * n)
+b * n | b * (b * n)
+i * n | i * (i * n)
+bit * n | bit * (bit * n)
+byte * n | byte * (byte * n)
+s * n | s * (s * n)
+True * n | True * (True * n)
+-3 * n | -3 * (-3 * n)
+# int_literal_bin_rshift
+b._mlir_value >> n | b._mlir_value * (b._mlir_value >> n)
+n.__mlir_index__() >> n | n.__mlir_index__() * (n.__mlir_index__() >> n)
+n._mlir_value >> n | n._mlir_value * (n._mlir_value >> n)
+n >> n | n * (n >> n)
+b >> n | b * (b >> n)
+i >> n | i * (i >> n)
+bit >> n | bit * (bit >> n)
+byte >> n | byte * (byte >> n)
+s >> n | s * (s >> n)
+True >> n | True * (True >> n)
+-3 >> n | -3 * (-3 >> n)
+# int_literal_cmp_gt
+b._mlir_value > n | b._mlir_value * (b._mlir_value > n)
+n.__mlir_index__() > n | n.__mlir_index__() * (n.__mlir_index__() > n)
+n._mlir_value > n | n._mlir_value * (n._mlir_value > n)
+n > n | n * (n > n)
+b > n | b * (b > n)
+i > n | i * (i > n)
+bit > n | bit * (bit > n)
+byte > n | byte * (byte > n)
+s > n | s * (s > n)
+True > n | True * (True > n)
+-3 > n | -3 * (-3 > n)
+# float_literal_bin_truediv
+b._mlir_value / n | b._mlir_value * (b._mlir_value / n)
+n.__mlir_index__() / n | n.__mlir_index__() * (n.__mlir_index__() / n)
+n._mlir_value / n | n._mlir_value * (n._mlir_value / n)
+n / n | n * (n / n)
+b / n | b * (b / n)
+i / n | i * (i / n)
+bit / n | bit * (bit / n)
+byte / n | byte * (byte / n)
+s / n | s * (s / n)
+True / n | True * (True / n)
+-3 / n | -3 * (-3 / n)
+# float_literal_cmp_ne
+b._mlir_value != n | b._mlir_value * (b._mlir_value != n)
+n.__mlir_index__() != n | n.__mlir_index__() * (n.__mlir_index__() != n)
+n._mlir_value != n | n._mlir_value * (n._mlir_value != n)
+n != n | n * (n != n)
+b != n | b * (b != n)
+i != n | i * (i != n)
+bit != n | bit * (bit != n)
+byte != n | byte * (byte != n)
+s != n | s * (s != n)
+True != n | True * (True != n)
+-3 != n | -3 * (-3 != n)
+# int_to_float_literal
+b._mlir_value | b._mlir_value * b._mlir_value
+n.__mlir_index__() | n.__mlir_index__() * n.__mlir_index__()
+n._mlir_value | n._mlir_value * n._mlir_value
+n | n * n
+b | b * b
+i | i * i
+bit | bit * bit
+byte | byte * byte
+s | s * s
+True | True * True
+-3 | -3 * -3
+# float_to_int_literal
+b._mlir_value | b._mlir_value * b._mlir_value
+n.__mlir_index__() | n.__mlir_index__() * n.__mlir_index__()
+n._mlir_value | n._mlir_value * n._mlir_value
+n | n * n
+b | b * b
+i | i * i
+bit | bit * bit
+byte | byte * byte
+s | s * s
+True | True * True
+-3 | -3 * -3
+# simd_neg
+-b._mlir_value | b._mlir_value * -b._mlir_value
+-n.__mlir_index__() | n.__mlir_index__() * -n.__mlir_index__()
+-n._mlir_value | n._mlir_value * -n._mlir_value
+-n | n * -n
+-b | b * -b
+-i | i * -i
+-bit | bit * -bit
+-byte | byte * -byte
+-s | s * -s
+-True | True * -True
+--3 | -3 * --3
+# simd_sub
+b._mlir_value - n | b._mlir_value * (b._mlir_value - n)
+n.__mlir_index__() - n | n.__mlir_index__() * (n.__mlir_index__() - n)
+n._mlir_value - n | n._mlir_value * (n._mlir_value - n)
+n - n | n * (n - n)
+b - n | b * (b - n)
+i - n | i * (i - n)
+bit - n | bit * (bit - n)
+byte - n | byte * (byte - n)
+s - n | s * (s - n)
+True - n | True * (True - n)
+-3 - n | -3 * (-3 - n)
 # variadic_to_array
 __mlir_type.`!kgen.scalar<index>` pop.variadic_to_array b._mlir_value | b._mlir_value * __mlir_type.`!kgen.scalar<index>` pop.variadic_to_array b._mlir_value
 __mlir_type.`!kgen.scalar<index>` pop.variadic_to_array (n.__mlir_index__()) | n.__mlir_index__() * __mlir_type.`!kgen.scalar<index>` pop.variadic_to_array (n.__mlir_index__())

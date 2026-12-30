@@ -55,8 +55,13 @@ use mojito_dialect::mojito::param::{
 };
 use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::attrs::{
-    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatLiteralSpecialValues, IntLiteralConvertAttr,
-    StringConcatAttr, VariadicToArrayAttr,
+    FloatLiteralBinAttr, FloatLiteralCmpAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
+    FloatToIntLiteralAttr, IntLiteralBinAttr, IntLiteralCmpAttr, IntLiteralConvertAttr,
+    IntToFloatLiteralAttr, StringConcatAttr, VariadicToArrayAttr,
+};
+use mojito_dialect::pop::enums::{
+    FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
+    IntLiteralCmpPred,
 };
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -1878,7 +1883,7 @@ impl Checker<'_> {
                 .or_else(|| self.comptime_applied.get(name).map(|applied| applied.key())),
             ExprKind::Prefix(PrefixOp::Neg, operand) => {
                 let operand = self.applied_constant_expr(operand)?;
-                operator::get(self.ctx, ParamOp::Neg, &[operand]).ok()
+                operator::negation(self.ctx, operand).ok()
             }
             ExprKind::Prefix(PrefixOp::Pos, operand) => self.applied_constant_expr(operand),
             ExprKind::Infix(op, left, right) => operator::infix(
@@ -2587,7 +2592,7 @@ impl Checker<'_> {
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
         let built = self.build_ct(operand, recording)?;
-        if self.struct_valued(built) {
+        if self.struct_valued(built) || self.open_literal(built) {
             return self.struct_operator_value(
                 expr,
                 PrefixOp::Neg.symbol(),
@@ -2595,12 +2600,7 @@ impl Checker<'_> {
                 self.bound_operator(expr).is_some(),
             );
         }
-        match self.constant(built) {
-            Some(value) => scalar::fold_neg(value)
-                .map_err(param_error)
-                .and_then(|value| self.ct_param(value)),
-            None => operator::get(self.ctx, ParamOp::Neg, &[built]).map_err(param_error),
-        }
+        operator::negation(self.ctx, built).map_err(param_error)
     }
 
     /// The parameter expression of `~operand`, the inversion `expr` spells:
@@ -2615,7 +2615,7 @@ impl Checker<'_> {
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
         let built = self.build_ct(operand, recording)?;
-        if self.struct_valued(built) {
+        if self.struct_valued(built) || self.open_literal(built) {
             return self.struct_operator_value(
                 expr,
                 PrefixOp::Invert.symbol(),
@@ -2679,7 +2679,7 @@ impl Checker<'_> {
             right_built
         };
         let struct_operand =
-            |built: ParamKey| self.struct_valued(built) || self.literal_construction(built);
+            |built: ParamKey| self.struct_valued(built) || self.open_literal(built);
         // A `SIMD` or `Bool` operand applies its dunder too, as the pin
         // spells `v < w` as `v.__lt__(w)` and `b & c` as `b.__and__(c)`. Closed operands fold through the shared folder,
         // the value the dunder's application evaluates to; a converted
@@ -2907,7 +2907,7 @@ impl Checker<'_> {
         let _lifting = self.lifting_position();
         let struct_operand = |operand: &Expr| {
             self.compile_dependent_ct_expr(operand)
-                .is_ok_and(|built| self.struct_valued(built) || self.literal_construction(built))
+                .is_ok_and(|built| self.struct_valued(built) || self.open_literal(built))
         };
         if !struct_operand(left) && !struct_operand(right) {
             return None;
@@ -4356,19 +4356,15 @@ impl Checker<'_> {
             }
             (shape, [literal]) if let Some(attribute) = literal_attribute(shape) => {
                 let literal = self.bracket_operand(literal, recording)?;
-                match attribute {
-                    LiteralAttribute::KindChange(op) => operator::get(ctx, op, &[literal]),
-                    LiteralAttribute::Isa(kind) => FloatLiteralIsaAttr::get(ctx, kind, literal),
-                }
-                .map_err(param_error)
+                attribute.over(ctx, literal).map_err(param_error)
             }
             // Upstream's literal operator dunders (`IntLiteral.__add__`,
             // `FloatLiteral.__lt__`): an arithmetic operator or a
             // comparison over two literal attributes of one kind.
-            (shape, [left, right]) if let Some(op) = literal_binary_attribute_op(shape) => {
+            (shape, [left, right]) if let Some(attribute) = literal_binary_attribute(shape) => {
                 let left = self.bracket_operand(left, recording)?;
                 let right = self.bracket_operand(right, recording)?;
-                operator::infix(ctx, op, left, right).map_err(param_error)
+                attribute.over(ctx, left, right).map_err(param_error)
             }
             _ => Err(TypeError::Unsupported(format!(
                 "the attribute '__mlir_attr[`{text}`]' is outside the subset; only a closed \
@@ -7459,12 +7455,9 @@ impl Checker<'_> {
 
     /// Whether `value` is a compile-time value whose operators fold as its
     /// struct's dunder calls. A `Bool`'s do not: its compile-time value is the
-    /// scalar its storage holds. Nor do a numeric literal's: its value is its
-    /// `#pop.int_literal`/`#pop.float_literal` attribute, and every operator
-    /// `IntLiteral` and `FloatLiteral` declare is an `@always_inline("builtin")`
-    /// body over `pop.int_literal_bin`/`pop.float_literal_bin`, the fold the
-    /// shared folder computes over that attribute. A literal construction
-    /// ([`Self::literal_construction`]) still applies its dunder.
+    /// scalar its storage holds. Nor do a numeric literal constant's, which the
+    /// shared folder computes exactly; one that is open
+    /// ([`Self::open_literal`]) applies its dunder.
     fn struct_valued(&self, value: ParamKey) -> bool {
         self.value_type(value)
             .is_some_and(|ty| self.compares_by_method(ty))
@@ -7485,11 +7478,13 @@ impl Checker<'_> {
             if self.compares_by_method(AstType(value.ty(self.ctx))))
     }
 
-    /// Whether `value` constructs a numeric literal (`type_of(exp)()` over
-    /// `exp: IntLiteral[_]`), which compares through the literal's operator
-    /// dunder, as any struct value does.
-    fn literal_construction(&self, value: ParamKey) -> bool {
-        is_construction(self.ctx, value)
+    /// Whether `value` is a numeric literal that is no constant (`x` over
+    /// `x: IntLiteral[_]`, or `type_of(x)()`).
+    ///
+    /// Its operators are its struct's dunder calls, whose builtin bodies are
+    /// `pop.int_literal_bin` or `pop.float_literal_bin` over its type's `value`.
+    fn open_literal(&self, value: ParamKey) -> bool {
+        self.constant(value).is_none()
             && self
                 .value_type(value)
                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
@@ -8276,22 +8271,53 @@ impl mojito_ast::visit::Visitor for NamesSpelled {
 
 /// A literal attribute over one operand.
 enum LiteralAttribute {
-    /// A kind change between `!pop.int_literal` and `!pop.float_literal`.
-    KindChange(ParamOp),
+    /// `!pop.int_literal` to `!pop.float_literal`.
+    ToFloat,
+    /// `!pop.float_literal` to `!pop.int_literal`.
+    ToInt,
     /// A `float_literal_isa` predicate.
     Isa(FloatLiteralSpecialValues),
+}
+
+impl LiteralAttribute {
+    /// The attribute over `literal`.
+    fn over(self, ctx: &Context, literal: ParamKey) -> Result<ParamKey, ParamError> {
+        match self {
+            Self::ToFloat => IntToFloatLiteralAttr::get(ctx, literal),
+            Self::ToInt => FloatToIntLiteralAttr::get(ctx, literal),
+            Self::Isa(kind) => FloatLiteralIsaAttr::get(ctx, kind, literal),
+        }
+    }
+}
+
+/// A literal attribute over two operands.
+enum LiteralBinaryAttribute {
+    IntBin(IntLiteralBinKind),
+    IntCmp(IntLiteralCmpPred),
+    FloatBin(FloatLiteralBinKind),
+    FloatCmp(FloatLiteralCmpPred),
+}
+
+impl LiteralBinaryAttribute {
+    /// The attribute over `lhs` and `rhs`.
+    fn over(self, ctx: &Context, lhs: ParamKey, rhs: ParamKey) -> Result<ParamKey, ParamError> {
+        match self {
+            Self::IntBin(oper) => IntLiteralBinAttr::get(ctx, lhs, rhs, oper),
+            Self::IntCmp(pred) => IntLiteralCmpAttr::get(ctx, pred, lhs, rhs),
+            Self::FloatBin(oper) => FloatLiteralBinAttr::get(ctx, lhs, rhs, oper),
+            Self::FloatCmp(pred) => FloatLiteralCmpAttr::get(ctx, pred, lhs, rhs),
+        }
+    }
 }
 
 /// The literal attribute a whitespace-free `#pop<…>` shape over one
 /// operand applies.
 fn literal_attribute(shape: &str) -> Option<LiteralAttribute> {
     use FloatLiteralSpecialValues::{Nan, NegZero, Normal};
-    use LiteralAttribute::{Isa, KindChange};
+    use LiteralAttribute::{Isa, ToFloat, ToInt};
     Some(match shape {
-        "#pop<int_to_float_literal<{}>>:!pop.float_literal" => {
-            KindChange(ParamOp::IntToFloatLiteral)
-        }
-        "#pop<float_to_int_literal<{}>>:!pop.int_literal" => KindChange(ParamOp::FloatToIntLiteral),
+        "#pop<int_to_float_literal<{}>>:!pop.float_literal" => ToFloat,
+        "#pop<float_to_int_literal<{}>>:!pop.int_literal" => ToInt,
         "#pop<float_literal_isa<nan{}>>:i1" => Isa(Nan),
         "#pop<float_literal_isa<neg_zero{}>>:i1" => Isa(NegZero),
         "#pop<float_literal_isa<normal{}>>:i1" => Isa(Normal),
@@ -8299,55 +8325,42 @@ fn literal_attribute(shape: &str) -> Option<LiteralAttribute> {
     })
 }
 
-/// The operator a whitespace-free `#pop<…_literal_bin<op{},{}>>` or
-/// `#pop<…_literal_cmp<pred{},{}>>` shape applies to its two literal
-/// operands. `int_literal_cmp` is spelled at `!pop.int_literal` upstream
+/// The attribute a whitespace-free `#pop<…_literal_bin<op{},{}>>` or
+/// `#pop<…_literal_cmp<pred{},{}>>` shape spells over its two literal
+/// operands.
+///
+/// `int_literal_cmp` is spelled at `!pop.int_literal` upstream
 /// (`IntLiteral.__lt__`) yet returned as a `Bool`, which the pin runs, so
 /// both comparison attributes are read as `i1`.
-fn literal_binary_attribute_op(shape: &str) -> Option<InfixOp> {
-    let (body, int) = if let Some(body) = shape
-        .strip_prefix("#pop<int_literal_bin<")
-        .and_then(|body| body.strip_suffix("{},{}>>:!pop.int_literal"))
-    {
-        (body, true)
-    } else if let Some(body) = shape
-        .strip_prefix("#pop<float_literal_bin<")
-        .and_then(|body| body.strip_suffix("{},{}>>:!pop.float_literal"))
-    {
-        (body, false)
-    } else {
-        let predicate = shape
-            .strip_prefix("#pop<int_literal_cmp<")
-            .and_then(|body| body.strip_suffix("{},{}>>:!pop.int_literal"))
-            .or_else(|| {
-                shape
-                    .strip_prefix("#pop<float_literal_cmp<")
-                    .and_then(|body| body.strip_suffix("{},{}>>:i1"))
-            })?;
-        return Some(match predicate {
-            "lt" => InfixOp::Lt,
-            "le" => InfixOp::Le,
-            "eq" => InfixOp::Eq,
-            "ne" => InfixOp::Ne,
-            "gt" => InfixOp::Gt,
-            "ge" => InfixOp::Ge,
-            _ => return None,
-        });
+fn literal_binary_attribute(shape: &str) -> Option<LiteralBinaryAttribute> {
+    use LiteralBinaryAttribute::{FloatBin, FloatCmp, IntBin, IntCmp};
+    let kind = |attribute: &str, ty: &str| {
+        shape
+            .strip_prefix("#pop<")?
+            .strip_prefix(attribute)?
+            .strip_prefix('<')?
+            .strip_suffix(ty)?
+            .strip_suffix("{},{}>>:")
     };
-    Some(match (body, int) {
-        ("add", _) => InfixOp::Add,
-        ("sub", _) => InfixOp::Sub,
-        ("mul", _) => InfixOp::Mul,
-        ("floordiv", _) => InfixOp::FloorDiv,
-        ("truediv", false) => InfixOp::Div,
-        ("mod", true) => InfixOp::Mod,
-        ("pow", true) => InfixOp::Pow,
-        ("lshift", true) => InfixOp::Shl,
-        ("rshift", true) => InfixOp::Shr,
-        ("and", true) => InfixOp::BitAnd,
-        ("xor", true) => InfixOp::BitXor,
-        ("or", true) => InfixOp::BitOr,
-        _ => return None,
+    None.or_else(|| {
+        kind("int_literal_bin", "!pop.int_literal")
+            .and_then(IntLiteralBinKind::from_mnemonic)
+            .map(IntBin)
+    })
+    .or_else(|| {
+        kind("float_literal_bin", "!pop.float_literal")
+            .and_then(FloatLiteralBinKind::from_mnemonic)
+            .map(FloatBin)
+    })
+    .or_else(|| {
+        kind("int_literal_cmp", "!pop.int_literal")
+            .and_then(IntLiteralCmpPred::from_mnemonic)
+            .map(IntCmp)
+    })
+    .or_else(|| {
+        kind("float_literal_cmp", "i1")
+            .and_then(FloatLiteralCmpPred::from_mnemonic)
+            .map(FloatCmp)
     })
 }
 

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.float_literal_cmp` has type `Int`, not a `!pop.float_literal`'s

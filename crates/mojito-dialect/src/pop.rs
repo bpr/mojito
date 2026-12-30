@@ -4,6 +4,7 @@
 //! - [`types`] (`POPTypes.td`): arrays and the literal types.
 //! - [`attrs`] (`POPAttrs.td`): the parameter expressions over strings, dtypes,
 //!   literals, and lanes.
+//! - [`enums`] (`POPEnums.td`): the kinds the literal attributes are of.
 //! - [`array`]: an array's creation, repetition, element read, and element
 //!   replacement.
 //! - [`memory`]: the stack allocation, the load and store, the array
@@ -22,6 +23,7 @@ pub mod atomic;
 pub mod attrs;
 pub(crate) mod bytecode;
 pub mod call;
+pub mod enums;
 pub mod memory;
 pub mod scalar;
 pub mod simd;

@@ -39,9 +39,15 @@ use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
-    FloatLiteralSpecialValues, IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr,
-    StringConcatAttr, StringSizeAttr, VariadicToArrayAttr,
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
+    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
+    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
+    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
+    VariadicToArrayAttr,
+};
+use crate::pop::enums::{
+    FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
+    IntLiteralCmpPred,
 };
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::registered_context;
@@ -59,6 +65,8 @@ type Operation = (&'static str, fn(&Context, ParamKey) -> Fold);
 
 const TO_BUILTIN: Operation = ("cast_to_builtin", CastToBuiltinAttr::get);
 const FROM_BUILTIN: Operation = ("cast_from_builtin", CastFromBuiltinAttr::get);
+const NEGATION: Operation = ("simd_neg", SIMDNegAttr::get);
+const DIFFERENCE: (&str, fn(&Context, ParamKey, ParamKey) -> Fold) = ("simd_sub", SIMDSubAttr::get);
 const REDUCTIONS: [Operation; 2] = [
     ("simd_reduce_and", SIMDReduceAndAttr::get),
     ("simd_reduce_or", SIMDReduceOrAttr::get),
@@ -117,6 +125,21 @@ impl<'c> Table<'c> {
         }
     }
 
+    /// The operation `name`, which `get` builds, over every pair of `operands`.
+    fn pairs(
+        &mut self,
+        (name, get): (&str, impl Fn(&Context, ParamKey, ParamKey) -> Fold),
+        operands: &[ParamKey],
+    ) {
+        let ctx = self.ctx;
+        for left in operands {
+            for right in operands {
+                let what = format!("{name}({}, {})", source(ctx, *left), source(ctx, *right));
+                self.line(&what, &get(ctx, *left, *right));
+            }
+        }
+    }
+
     /// The operation `name` that gives `operand` the type `ty`, which `get`
     /// builds.
     fn conversion(
@@ -158,7 +181,8 @@ impl<'c> Table<'c> {
     /// each of them to a builtin value.
     fn ring(&mut self, title: &str, operands: &[ParamKey]) {
         self.operators(title, &RING, operands);
-        self.classes(&[TO_BUILTIN], operands);
+        self.pairs(DIFFERENCE, operands);
+        self.classes(&[NEGATION, TO_BUILTIN], operands);
     }
 
     fn assert(&self, expected: &ExpectFile) {
@@ -276,11 +300,9 @@ fn types_value(ctx: &Context) -> PayloadValue {
     ])
 }
 
-const RING: [ParamOp; 13] = [
+const RING: [ParamOp; 11] = [
     ParamOp::Add,
     ParamOp::Mul,
-    ParamOp::Neg,
-    ParamOp::Sub,
     ParamOp::Div,
     ParamOp::FloorDiv,
     ParamOp::Mod,
@@ -315,8 +337,6 @@ fn integer_operators() {
     table.operators("index", &[ParamOp::Add, ParamOp::Mul], &indexes);
     table.classes(&[FROM_BUILTIN], &indexes);
     let slot = param(ctx, 3, "v", IntLiteralType::get(ctx).into());
-    let two = held(ctx, PayloadValue::PopIntLiteral("2".to_string()));
-    table.ring("!pop.int_literal", &[slot, two]);
     let open = applied(
         ctx,
         LangItem::IntLiteral.linked(),
@@ -340,14 +360,9 @@ fn integer_operators() {
         int(ctx, 1),
         int(ctx, 63),
     ];
-    let ends = [
-        ParamOp::Add,
-        ParamOp::Mul,
-        ParamOp::Sub,
-        ParamOp::Shl,
-        ParamOp::Pow,
-    ];
+    let ends = [ParamOp::Add, ParamOp::Mul, ParamOp::Shl, ParamOp::Pow];
     table.operators("at the ends of an Int", &ends, &wide);
+    table.pairs(DIFFERENCE, &wide);
     table.assert(&expect_file!["folds/integer_operators.txt"]);
 }
 
@@ -642,8 +657,9 @@ fn literal_conversions() {
         let n = param(ctx, 2, "n", named_types::int(ctx));
         table.conversion((name, convert), types[0], n);
     }
-    let kind_changes = [ParamOp::IntToFloatLiteral, ParamOp::FloatToIntLiteral];
-    let predicates: [Operation; 3] = [
+    let predicates: [Operation; 5] = [
+        ("int_to_float_literal", IntToFloatLiteralAttr::get),
+        ("float_to_int_literal", FloatToIntLiteralAttr::get),
         ("float_literal_isa_nan", |ctx, input| {
             FloatLiteralIsaAttr::get(ctx, FloatLiteralSpecialValues::Nan, input)
         }),
@@ -656,9 +672,54 @@ fn literal_conversions() {
     ];
     let zero = held(ctx, PayloadValue::PopFloatLiteral("-0.0".to_string()));
     let operands = [ints[0], ints[1], floats[0], floats[1], zero];
-    table.operators("literal attributes", &kind_changes, &operands);
+    table.section("literal attributes");
     table.classes(&predicates, &operands);
     table.assert(&expect_file!["folds/literal_conversions.txt"]);
+}
+
+/// Every kind of the arithmetic and the comparisons of `!pop` literals.
+#[test]
+fn literal_operators() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let constant = |digits: &str| held(ctx, PayloadValue::PopIntLiteral(digits.to_string()));
+    let ints = [
+        param(ctx, 0, "i", IntLiteralType::get(ctx).into()),
+        constant("-7"),
+        constant("0"),
+        constant("123456789012345678901234567890"),
+    ];
+    let constant = |text: &str| held(ctx, PayloadValue::PopFloatLiteral(text.to_string()));
+    let floats = [
+        param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
+        constant("5/2"),
+        constant("0.0"),
+    ];
+    table.section("int_literal_bin");
+    for kind in IntLiteralBinKind::ALL {
+        let get = |ctx: &Context, lhs, rhs| IntLiteralBinAttr::get(ctx, lhs, rhs, *kind);
+        table.pairs((kind.mnemonic(), get), &ints);
+    }
+    table.section("int_literal_cmp");
+    for pred in IntLiteralCmpPred::ALL {
+        let get = |ctx: &Context, lhs, rhs| IntLiteralCmpAttr::get(ctx, *pred, lhs, rhs);
+        table.pairs((pred.mnemonic(), get), &ints);
+    }
+    table.section("float_literal_bin");
+    for kind in FloatLiteralBinKind::ALL {
+        let get = |ctx: &Context, lhs, rhs| FloatLiteralBinAttr::get(ctx, lhs, rhs, *kind);
+        table.pairs((kind.mnemonic(), get), &floats);
+    }
+    table.section("float_literal_cmp");
+    for pred in FloatLiteralCmpPred::ALL {
+        let get = |ctx: &Context, lhs, rhs| FloatLiteralCmpAttr::get(ctx, *pred, lhs, rhs);
+        table.pairs((pred.mnemonic(), get), &floats);
+    }
+    table.section("two kinds");
+    let of_ints =
+        |ctx: &Context, lhs, rhs| IntLiteralBinAttr::get(ctx, lhs, rhs, IntLiteralBinKind::Add);
+    table.pairs(("add", of_ints), &[ints[1], floats[1]]);
+    table.assert(&expect_file!["folds/literal_operators.txt"]);
 }
 
 /// A frozen `UInt8` vector of one lane.

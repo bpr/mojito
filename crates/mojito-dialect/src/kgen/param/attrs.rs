@@ -53,6 +53,7 @@ use crate::lit::types::RefType;
 use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::memory::pointer_struct;
+use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{dyn_cast, isa};
 
 /// `#kgen.param.decl.ref`: a reference to a declared parameter.
@@ -329,6 +330,19 @@ impl ParamOperatorAttr {
         )
     }
 
+    /// Refuse an operand that is a numeric literal, whose operators are the
+    /// `pop` classes over its `!pop.int_literal` or `!pop.float_literal`.
+    fn verify_no_literal(&self, ctx: &Context) -> Result<()> {
+        let literal = |ty| {
+            is_numeric_literal(ctx, ty)
+                || isa::<IntLiteralType>(ctx, ty)
+                || isa::<FloatLiteralType>(ctx, ty)
+        };
+        (0..self.operands.len()).try_for_each(|position| {
+            self.verify_operand(ctx, position, "a machine value's", |ty| !literal(ty))
+        })
+    }
+
     /// Refuse an operand at `position` whose type is not `expected`, which
     /// `holds` answers.
     fn verify_operand(
@@ -406,8 +420,6 @@ impl Verify for ParamOperatorAttr {
         match op {
             ParamOp::Add
             | ParamOp::Mul
-            | ParamOp::Neg
-            | ParamOp::Sub
             | ParamOp::Div
             | ParamOp::FloorDiv
             | ParamOp::Mod
@@ -420,19 +432,13 @@ impl Verify for ParamOperatorAttr {
             | ParamOp::BoolAnd
             | ParamOp::BoolOr
             | ParamOp::BoolXor => {
-                // Each value of a literal type is of a type of its own.
-                let literal = |ty| is_numeric_literal(ctx, ty);
-                if literal(self.ty) && operands.iter().all(|operand| literal(operand.ty(ctx))) {
-                    return Ok(());
-                }
+                self.verify_no_literal(ctx)?;
                 verify_one_type(ctx, op.name(), operands)?;
                 self.verify_result(ctx, operands[0].ty(ctx))
             }
             ParamOp::Eq | ParamOp::Lt | ParamOp::Le => {
-                let literal = |operand: &ParamKey| is_numeric_literal(ctx, operand.ty(ctx));
-                if !operands.iter().all(literal) {
-                    verify_one_type(ctx, op.name(), operands)?;
-                }
+                self.verify_no_literal(ctx)?;
+                verify_one_type(ctx, op.name(), operands)?;
                 self.verify_result(ctx, named_types::bool(ctx))
             }
             ParamOp::Cond => {
@@ -599,6 +605,10 @@ impl OperationAttr for ParamOperatorAttr {
 
     fn is_typed_apart(&self) -> bool {
         self.opcode.0.is_typed_apart()
+    }
+
+    fn is_partial(&self) -> bool {
+        self.opcode.0.is_partial()
     }
 
     fn fold_over(
@@ -1460,7 +1470,7 @@ fn replaced_each(
 
 /// Refuse `operands` of `operation` that are not of one type, whatever trait
 /// types a type value among them.
-fn verify_one_type(ctx: &Context, operation: &str, operands: &[ParamKey]) -> Result<()> {
+pub(crate) fn verify_one_type(ctx: &Context, operation: &str, operands: &[ParamKey]) -> Result<()> {
     let [first, rest @ ..] = operands else {
         return Ok(());
     };

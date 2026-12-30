@@ -54,6 +54,11 @@ impl IntDomain {
         }
     }
 
+    /// Whether the domain's values are unsigned.
+    pub const fn is_unsigned(self) -> bool {
+        matches!(self, Self::UInt | Self::UIntStorage)
+    }
+
     /// Reduce a coefficient into the domain: machine domains wrap at 64 bits,
     /// the literal domain is exact.
     pub fn reduce(self, value: &IntLiteral) -> IntLiteral {

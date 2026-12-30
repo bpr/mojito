@@ -51,6 +51,7 @@ use crate::spelled::spelled_leaf;
 
 pub mod arithmetic;
 pub mod attrs;
+pub mod binary;
 pub mod binder;
 pub mod boolean;
 pub mod builtin_cast;

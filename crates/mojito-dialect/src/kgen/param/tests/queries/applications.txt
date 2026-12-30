@@ -1,5 +1,6 @@
 f(n, n + 1) = 5 : Int
 L(n, 0) = 5 : Int
+raw - raw = 0 : __mlir_type.`!kgen.scalar<index>`
 g() = 5 : Int
 f(conforms_to(T, Copyable)) = 5 : Int
 g() = 5 : Int

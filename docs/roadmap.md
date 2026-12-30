@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3805**.
+Next free ID: **R3806**.
 
 ## Ordered Work
 
@@ -1448,35 +1448,11 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   parameter and an unknown value have their classes, and so do the expressions
   over a parameter list since R3786 (2026-12-29), and an operator, an
   application, and an identity since R3787 (2026-12-29), and 15 operations
-  upstream has a class for since R3788 (2026-12-29). Every other kind is still a
-  variant of `PayloadNode` in one class, `ParamNodeAttr`.
+  upstream has a class for since R3788 (2026-12-29), and the operators over
+  literals, a negation, and a difference since R3802 (2026-12-29). Every other
+  kind is still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3802 An operator over literals, a negation, or a difference is an opcode,
-  where upstream has a class for each**
-
-  Slice W7.22l of `docs/pliron-backend-pivot-plan.md`. `Add` over two
-  `!pop.int_literal`s and `Add` over two storages are one opcode, and only the
-  second is `POC`'s `add`.
-  - The classes are `IntLiteralBinAttr`, `IntLiteralCmpAttr`,
-    `FloatLiteralBinAttr`, `FloatLiteralCmpAttr`, `IntToFloatLiteralAttr`, and
-    `FloatToIntLiteralAttr`, with a kind for each operation, and `SIMDNegAttr` and
-    `SIMDSubAttr`. They go in `pop::attrs`, over `OperationAttr`.
-  - Probe: `is_pop_literal_operation` and `pop_literal` (`kgen/param/operator.rs`)
-    choose by the operand's type, `Polynomial` (`polynomial.rs`) computes over the
-    partial kinds, and `operator::rebuild` must keep both classes as atoms.
-  - Probe: `created` and `lane_operator` (`struct_value.rs`), `fold_neg`
-    (`scalar.rs`), the literal arms of `checker/constraints.rs`, and
-    `mojito-emit/src/comptime_thunks.rs` read the opcodes.
-  - Upstream writes `x - y` over signed lanes as `add(x, mul(y, -1))`, which
-    `difference` does, and keeps `pop.simd_sub` for the other dtypes.
-  - The comparisons stay typed `Bool`, where upstream's are `i1` (R3079).
-  - Done when no `ParamOperatorAttr` has a literal-typed operand, `Neg` and `Sub`
-    are gone, each class has a verifier with refused cases, and no program's
-    output changes.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3803 An exclusive-or or a lane comparison over parameters has an opcode of
   its own, where upstream has `xor`, `eq`, `lt`, and `le`**
@@ -7770,42 +7746,18 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R1529.
   - Model: Opus, Not Planned.
 
-- [ ] **R1970 A local `comptime` value of a literal-typed call is lifted at
-  `Int`, while its function returns the literal unconverted**
+- [ ] **R1970 A run-time call of a builtin over compile-time operands stays a
+  call when its value is a literal**
 
-  `comptime y = (2).__add__(3); print(y)` fails "invalid checked program:
-  MIR function '$comptime$main$c0' block 0: return of IntLiteral[5] from a
-  function returning Int", where the pin prints `5`.
-  - A literal dunder's application has no folded value (its body returns
-    `{}` at an attribute-typed result), so the check lifts it
-    (`Checker::lifted_application`, `checker/comptime_validation.rs`).
-  - The emitter's `request_applications` (`comptime_thunks.rs`) declares
-    the thunk at the
-    application's type, a materialized `Int`, but lowers the call's
-    `IntLiteral[5]` result as the return value with no conversion.
-  - Upstream keeps the binding at the literal's own type and
-    materializes it where it is used.
-  - Probe: `comptime y = (2).__pow__(3); print(y)` fails the same way,
-    where the pin prints `8`.
-  - Probe: `comptime y = IntLiteral[(5).value](); print(y)` fails
-    elaboration ("keeps the parameter constant `$comptime$main$c0()`"),
-    where the pin prints `5`.
-  - Probe: `comptime a = (7.5).__mod__(2.0); print(a)` fails the same
-    way at `Float64` ("return of FloatLiteral[1.5]"), where the pin prints
-    `1.5`; so do `(7.5).__ceildiv__(2.0)`, `(7).__ceildiv__(2)`,
-    `(7.5).__neg__()`, and the reflected `(2.5).__radd__(1.0)`.
-  - Probe: since R2743 lists `IntLiteral`'s dunders whose result is a
-    `type_of(…)` (`__neg__`, `__ceildiv__`, `__invert__`), `comptime a =
-    (7).__ceildiv__(2); print(a)` and `comptime b = (7).__neg__()` fail
-    elaboration ("keeps the parameter constant `$comptime$main$c0()`"):
-    the binding is their unfolded application, of the literal type. The
-    float ones, whose bodies fold, print as at the pin.
-  - Probe: a run-time call of such a builtin over compile-time operands
-    (`print((12).__neg__())`) is not folded to its value
-    (`Checker::record_folded_builtin_call` keeps a literal-typed one a
-    call), since MIR does not materialize a literal-typed parameter value
-    recorded at a call; the pin folds it and prints `-12` either way.
-  - Found while landing R1855 (2026-11-06).
+  `print((12).__neg__())` calls the instance, where the pin's parser folds the call
+  to the constant. Both print `-12`.
+  - `Checker::record_folded_builtin_call` (`checker/builtin_fold.rs`) leaves out a
+    value of a numeric literal type, since the emitter does not materialize a
+    literal-typed parameter value recorded at a call.
+  - Upstream materializes the folded literal where the call is used.
+  - Done when the exception is gone and no program's output changes.
+  - Found while landing R1855 (2026-11-06). The rest of the entry, a local
+    `comptime` binding of such a call, runs since.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -8976,23 +8928,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1963 A value parameter typed `IntLiteral[_]` stays its binder
-  after monomorphization**
-
-  `def g[x: IntLiteral[_]](): print(x)` with `g[3]()` fails elaboration
-  with "keeps the parameter constant `x`", where the pin prints `3`.
-  - The instance `g$mono$V3$V3` binds both `x` and its hidden
-    `$value_x`, yet a run-time read of `x` (a `const` of the parameter)
-    is not substituted, while `[x: Int]` is.
-  - Look at `native::mono`'s substitution of a `Const::Param` whose
-    binder's type is a literal over another binder of the same signature.
-  - Probe: `def g[x: IntLiteral[_]](): comptime y = x * 2 + 1;
-    print(type_of(y)(), y)` with `g[3]()` prints `7 7` at the pin; today
-    `type_of(y)()` alone prints `7`, and reading `y` fails the same way.
-  - Found while landing R1849 (2026-11-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2063 An explicit numeric literal type argument of a function's
   type parameter binds the literal, where the pin binds its materialized
   `Int` or `Float64`**
@@ -9778,6 +9713,26 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3805 A sum over signed lanes other than `Int`'s has no canonical form**
+
+  `Box[a - b + b]` over `a, b: Int32` is not `Box[a]`, where the pin takes one for
+  the other.
+  - `domain::int_domain` (`crates/mojito-dialect/src/kgen/param/domain.rs`) names
+    the integer domains of `Int`, `UInt`, their storages, and `index`. A
+    `Polynomial` is over one of them, so an `Int32`, an `Int8`, or a vector of
+    lanes is added and multiplied by `opaque`, which collects no terms.
+  - Upstream's `SIMDSubAttr::get` (`POPAttrs.cpp`) writes a difference over any
+    signed dtype as `lhs + rhs * -1`, whose terms `ParamOperatorAttr::get`
+    collects.
+  - The coefficients wrap at the dtype's width, and a vector's constant is one
+    value per lane.
+  - Probe: `def f[a: Int32, b: Int32](var x: Box[a - b + b]) -> Box[a]: return
+    x^`.
+    With `UInt` for `Int32` both reject it.
+  - Found while landing R3802 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3796 An unknown compile-time value carries a token, where upstream's
   `#kgen.unknown` carries none**

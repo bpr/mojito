@@ -997,8 +997,10 @@ it an interface over a class per kind
      `interp.store_to_mem`, and in `pop` `string_size`, `string_concat`,
      `dtype_to_ui8`, `dtype_from_ui8`, `float_literal_isa`, `cast`,
      `int_literal_convert`, `float_literal_convert`, `simd_reduce_and`,
-     `simd_reduce_or`, and `variadic_to_array`. The operators over literals are
-     still opcodes (R3802).
+     `simd_reduce_or`, and `variadic_to_array`. So are the operators over
+     literals, a negation, and a difference (R3802): `int_literal_bin`,
+     `int_literal_cmp`, `float_literal_bin`, `float_literal_cmp`,
+     `int_to_float_literal`, `float_to_int_literal`, `simd_neg`, and `simd_sub`.
    - Every other kind is a `PayloadNode` variant in one class,
      `mojito.param`, whose documentation names the class it stands for. R3789
      to R3795 give each its own.

@@ -14,6 +14,22 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An operator over literals is an attribute class of its own (R3802), as
+  upstream's are: `pop.int_literal_bin`, `pop.int_literal_cmp`,
+  `pop.float_literal_bin`, and `pop.float_literal_cmp`, with a kind each, and
+  `pop.int_to_float_literal` and `pop.float_to_int_literal`. A negation is
+  `pop.simd_neg` and a difference `pop.simd_sub`. All were opcodes of
+  `kgen.param_expr`, which now refuses a literal operand. The artifact format is
+  12.0 and the package format 392, so an older artifact must be written again.
+  Four programs' verdicts change, each to the pin's:
+  - `Box[-v]` over `v: IntLiteral[_]` is `Box[-4]` once `v` is `4`, where it was
+    typed `Box[4]`. An operator over a literal of any value applies the literal's
+    declared dunder.
+  - A shift of a literal by a negative amount is `0`, where it was rejected.
+  - `a - b + b` over `UInt` parameters is not `a`: a difference of a dtype that is
+    not signed is no sum.
+  - `a > b` over literals of any value does not prove `b < a`.
+
 - Fifteen operations over parameters are attribute classes of their own (R3788),
   as upstream's are, where they were opcodes of `kgen.param_expr`:
   `kgen.cast_to_builtin`, `kgen.cast_from_builtin`, `kgen.simd_splat`,

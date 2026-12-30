@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.simd_sub` has type `__mlir_type.`!pop.int_literal``, not a vector's or its storage's

@@ -19,24 +19,20 @@ use mojito_common::literal::IntLiteral;
 
 use super::attrs::ParamOperatorAttr;
 use super::domain::{
-    IntDomain, int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar,
-    is_type_list, spelled, storage, value_type,
+    IntDomain, held_vector, int_domain, is_list_of, is_numeric_literal, is_scalar, is_type_list,
+    spelled, storage, value_type,
 };
 use super::error::ParamError;
 use super::literal::literal_at;
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::struct_value::{apply, function_symbol};
-use super::value::{PayloadValue, constant, constant_of, int_literal, type_of, typed_constant};
-use super::{
-    ParamKey, PayloadOp, boolean, comparison, literal, memory, order, scalar, string, target,
-};
+use super::value::{PayloadValue, constant, constant_of, int_literal, typed_constant};
+use super::{ParamKey, PayloadOp, boolean, comparison, memory, order, scalar, string, target};
 use crate::kgen::types::SimdType;
-use crate::lit::types::StructType;
 use crate::mojito::IndexType;
 use crate::named_types;
-use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadTyArg, isa};
+use crate::pop::attrs::{SIMDNegAttr, SIMDSubAttr};
 
 /// The canonical `op` over `operands`, whose types decide its own.
 ///
@@ -46,9 +42,6 @@ use crate::types::{PayloadTyArg, isa};
 /// [`get_typed`] takes the type, and a fold that has no value.
 pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
     check_arity(op, operands)?;
-    if is_pop_literal_operation(ctx, op, operands) {
-        return pop_literal(ctx, op, operands);
-    }
     match (op, operands) {
         (ParamOp::BoolAnd | ParamOp::BoolOr, _) => boolean::connective(ctx, op, operands),
         (ParamOp::BoolXor, _) => boolean::xor(ctx, operands),
@@ -65,8 +58,6 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
         (
             ParamOp::Add
             | ParamOp::Mul
-            | ParamOp::Sub
-            | ParamOp::Neg
             | ParamOp::Div
             | ParamOp::FloorDiv
             | ParamOp::Mod
@@ -84,9 +75,6 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
             target::target_read(ctx, op, *target, *name)
         }
         (ParamOp::LoadFromMem, [reference]) => memory::load_from_mem(ctx, *reference),
-        (ParamOp::IntToFloatLiteral | ParamOp::FloatToIntLiteral, [literal]) => {
-            literal::literal_kind_change(ctx, op, *literal)
-        }
         _ => Err(arity(op, operands)),
     }
 }
@@ -130,7 +118,7 @@ pub fn infix(
 ) -> Result<ParamKey, ParamError> {
     let op = match op {
         InfixOp::Add => ParamOp::Add,
-        InfixOp::Sub => ParamOp::Sub,
+        InfixOp::Sub => return SIMDSubAttr::get(ctx, left, right),
         InfixOp::Mul => ParamOp::Mul,
         InfixOp::Div => ParamOp::Div,
         InfixOp::FloorDiv => ParamOp::FloorDiv,
@@ -158,6 +146,72 @@ pub fn infix(
     get(ctx, op, &[left, right])
 }
 
+/// `-operand` as source spells it: the exact negation of a numeric literal
+/// constant, and otherwise the negation of each lane ([`SIMDNegAttr`]).
+///
+/// # Errors
+///
+/// An operand that is no vector and no literal constant.
+pub fn negation(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
+    match operand.value(ctx) {
+        Some(value) if is_numeric_literal(ctx, operand.ty(ctx)) => {
+            scalar::fold_neg(value).and_then(|value| constant_of(ctx, value))
+        }
+        _ => SIMDNegAttr::get(ctx, operand),
+    }
+}
+
+impl SIMDNegAttr {
+    /// The negation of each lane of `operand`: the constant once it is closed,
+    /// and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// An `operand` that is no vector and no vector's storage.
+    pub fn get(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
+        let ty = operand.ty(ctx);
+        if held_vector(ctx, ty).is_none() {
+            return Err(ParamError::TypeMismatch {
+                operation: "neg".to_string(),
+                expected: "a scalar compile-time value".to_string(),
+                found: spelled(ctx, ty),
+            });
+        }
+        let folded = folded_at(ctx, ty, &[operand], |constants| {
+            scalar::fold_neg(constants[0])
+        })?;
+        Ok(folded.unwrap_or_else(|| ParamKey::new(ctx, Self { operand })))
+    }
+}
+
+impl SIMDSubAttr {
+    /// `lhs - rhs`, where a numeric literal constant takes the other's type.
+    ///
+    /// Over a signed integer domain it is the sum `lhs + rhs * -1`, upstream's
+    /// `getSub`, and over an unsigned one or any other vector the constant once
+    /// both are closed, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// Operands of two types, and any that is no vector and no vector's storage.
+    pub fn get(ctx: &Context, lhs: ParamKey, rhs: ParamKey) -> Result<ParamKey, ParamError> {
+        let domain = arithmetic_domain(ctx, ParamOp::Add, &[lhs, rhs])?;
+        if let Some(domain) = domain.filter(|domain| !domain.is_unsigned()) {
+            let minus_one = integer(ctx, domain, &IntLiteral::from(-1_i64));
+            let negated = ring(ctx, ParamOp::Mul, &[minus_one, rhs], ZeroTerms::Drop)?;
+            return ring(ctx, ParamOp::Add, &[lhs, negated], ZeroTerms::Drop);
+        }
+        let operands = [lhs, rhs];
+        let ty = result_type(ctx, ("sub", true), &operands)?;
+        let operands = converted(ctx, &operands, ty);
+        let folded = folded_at(ctx, ty, &operands, |constants| {
+            scalar::fold_infix(ctx, InfixOp::Sub, constants[0], constants[1])
+        })?;
+        let (lhs, rhs) = (operands[0], operands[1]);
+        Ok(folded.unwrap_or_else(|| ParamKey::new(ctx, Self { lhs, rhs })))
+    }
+}
+
 /// Rebuild `op` over `operands` as the canonical constructors kept it, of the
 /// type `ty` where they do not decide it.
 ///
@@ -173,11 +227,10 @@ pub fn rebuild(
 ) -> Result<ParamKey, ParamError> {
     check_arity(op, operands)?;
     match op {
-        _ if is_pop_literal_operation(ctx, op, operands) => pop_literal(ctx, op, operands),
         ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Keep),
         _ if op.is_unfolded_call() => {
-            let ty = result_type(ctx, op, operands)?;
-            Ok(node(ctx, ty, op, converted(ctx, operands, ty)))
+            let (ty, operands) = same_typed(ctx, op, operands)?;
+            Ok(node(ctx, ty, op, operands))
         }
         _ => get_typed(ctx, op, operands, ty),
     }
@@ -214,7 +267,6 @@ pub(super) fn arithmetic(
 ) -> Result<ParamKey, ParamError> {
     match (op, operands) {
         (ParamOp::Add | ParamOp::Mul, _) => ring(ctx, op, operands, ZeroTerms::Drop),
-        (ParamOp::Sub, [left, right]) => difference(ctx, *left, *right),
         (ParamOp::Shl, [base, amount]) => shift(ctx, *base, *amount),
         (ParamOp::BitAnd | ParamOp::BitOr | ParamOp::BitXor, _) => {
             match boolean::shared_domain(ctx, operands) {
@@ -273,11 +325,16 @@ pub(super) fn domain_name(ctx: &Context, domain: IntDomain) -> String {
 
 /// The integer domain `op`'s operands share, after converting literal
 /// constants to a machine operand's type; `None` outside the integers.
+///
+/// # Errors
+///
+/// Operands of two domains, and open literals ([`refuse_open_literals`]).
 pub(super) fn arithmetic_domain(
     ctx: &Context,
     op: ParamOp,
     operands: &[ParamKey],
 ) -> Result<Option<IntDomain>, ParamError> {
+    refuse_open_literals(ctx, op.name(), operands)?;
     let Some(domains) = operands
         .iter()
         .map(|operand| domain_of(ctx, *operand))
@@ -422,16 +479,6 @@ fn shift(ctx: &Context, base: ParamKey, amount: ParamKey) -> Result<ParamKey, Pa
     }
 }
 
-/// `a - b`: over one integer domain the sum `a + (-1) * b`.
-fn difference(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<ParamKey, ParamError> {
-    let Some(domain) = arithmetic_domain(ctx, ParamOp::Add, &[left, right])? else {
-        return opaque(ctx, ParamOp::Sub, &[left, right]);
-    };
-    let minus_one = integer(ctx, domain, &IntLiteral::from(-1_i64));
-    let negated = ring(ctx, ParamOp::Mul, &[minus_one, right], ZeroTerms::Drop)?;
-    ring(ctx, ParamOp::Add, &[left, negated], ZeroTerms::Drop)
-}
-
 /// `kgen.rebind` of `operand` to the type `ty`: the operand once it is a value
 /// of that type, as upstream's `simplifyRebind` folds it, and otherwise the
 /// node at that type. A closed mismatch stays a node too, for the instance
@@ -450,107 +497,33 @@ fn rebind(ctx: &Context, operand: ParamKey, ty: TypeHandle) -> ParamKey {
     node(ctx, ty, ParamOp::Rebind, vec![operand])
 }
 
-/// `op` over the canonical `operands` of `domain`, or the one operand
-/// itself. A machine domain has one type; a literal's is
-/// [`literal_type`]'s.
+/// `op` over the canonical `operands` of the machine domain `domain`, or the
+/// one operand itself. A polynomial over the literal domain is a constant.
 fn joined(ctx: &Context, domain: IntDomain, op: ParamOp, operands: Vec<ParamKey>) -> ParamKey {
     if let [operand] = operands.as_slice() {
         return *operand;
     }
-    let ty = domain_type(ctx, domain).unwrap_or_else(|| literal_type(ctx, op, &operands));
-    node(ctx, ty, op, operands)
+    node(ctx, machine_type(ctx, domain), op, operands)
 }
 
-/// The type of a literal-domain node `op` over `operands`: the
-/// `IntLiteral` whose slot is the node's `!pop.int_literal` image, the
-/// operands' slots joined left to right by `#pop<int_literal_bin<…>>`.
-fn literal_type(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> TypeHandle {
-    let slot = |operand: &ParamKey| match operand.value(ctx) {
-        Some(PayloadValue::IntLiteral(digits)) => Some(constant(
-            ctx,
-            IntLiteralType::get(ctx).into(),
-            PayloadValue::PopIntLiteral(digits.clone()),
-        )),
-        _ => int_literal_slot(ctx, operand.ty(ctx)),
-    };
-    operands
-        .iter()
-        .map(slot)
-        .collect::<Option<Vec<_>>>()
-        .and_then(|slots| {
-            slots
-                .into_iter()
-                .map(Some)
-                .reduce(|joined, slot| pop_literal(ctx, op, &[joined?, slot?]).ok())
-                .flatten()
-        })
-        .map_or_else(
-            || named_types::int(ctx),
-            |image| {
-                let symbol = LangItem::IntLiteral.linked().to_string();
-                StructType::get(ctx, symbol, vec![PayloadTyArg::Val(image)]).into()
-            },
-        )
-}
-
-/// Whether `op` applies to `!pop.int_literal` or `!pop.float_literal`
-/// operands, a `#pop<…_literal_bin>` or `…_cmp` attribute.
-fn is_pop_literal_operation(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> bool {
-    op.infix().is_some()
-        && operands.first().is_some_and(|operand| {
-            let ty = operand.ty(ctx);
-            isa::<IntLiteralType>(ctx, ty) || isa::<FloatLiteralType>(ctx, ty)
-        })
-}
-
-/// A `#pop<int_literal_bin>`, `#pop<float_literal_bin>`, or `…_cmp`
-/// attribute: an arithmetic operator or a comparison over two literal
-/// attributes of one type, folded exactly once both are constant. A closed
-/// operator whose fold fails (a zero divisor) stays a node, and so does one
-/// whose fold leaves the operands' kind (an integer power with a negative
-/// exponent).
-fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
-    let literal = operands[0].ty(ctx);
-    if let Some(other) = operands.iter().find(|operand| operand.ty(ctx) != literal) {
-        return Err(ParamError::TypeMismatch {
-            operation: op.name().to_string(),
-            expected: spelled(ctx, literal),
-            found: spelled(ctx, other.ty(ctx)),
-        });
+/// Refuse numeric literals of which one is open.
+///
+/// Its operator is its struct's dunder, whose body is `pop.int_literal_bin` or
+/// another class over its type's `value`.
+fn refuse_open_literals(
+    ctx: &Context,
+    operation: &str,
+    operands: &[ParamKey],
+) -> Result<(), ParamError> {
+    let is_literal = |operand: &ParamKey| is_numeric_literal(ctx, operand.ty(ctx));
+    match operands.iter().find(|operand| operand.value(ctx).is_none()) {
+        Some(open) if operands.iter().all(is_literal) => Err(ParamError::TypeMismatch {
+            operation: operation.to_string(),
+            expected: "a machine value".to_string(),
+            found: spelled(ctx, open.ty(ctx)),
+        }),
+        _ => Ok(()),
     }
-    let float = isa::<FloatLiteralType>(ctx, literal);
-    let compares = matches!(op, ParamOp::Eq | ParamOp::Lt | ParamOp::Le);
-    let accepted = match op {
-        ParamOp::Add | ParamOp::Sub | ParamOp::Mul | ParamOp::FloorDiv => true,
-        ParamOp::Div => float,
-        ParamOp::Mod
-        | ParamOp::Pow
-        | ParamOp::Shl
-        | ParamOp::Shr
-        | ParamOp::BitAnd
-        | ParamOp::BitXor
-        | ParamOp::BitOr => !float,
-        _ => compares,
-    };
-    let (true, [left, right], Some(infix)) = (accepted, operands, op.infix()) else {
-        return Err(ParamError::Unsupported(format!(
-            "'{}' is not an operator of '{}'",
-            op.name(),
-            spelled(ctx, literal)
-        )));
-    };
-    let ty = if compares {
-        named_types::bool(ctx)
-    } else {
-        literal
-    };
-    if let (Some(left), Some(right)) = (left.value(ctx), right.value(ctx))
-        && let Ok(value) = scalar::fold_infix(ctx, infix, left, right)
-        && type_of(ctx, &value).is_ok_and(|held| held == ty)
-    {
-        return Ok(constant(ctx, ty, value));
-    }
-    Ok(node(ctx, ty, op, operands.to_vec()))
 }
 
 /// An operator with no algebra: folded when every operand is constant and
@@ -558,22 +531,40 @@ fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
 /// fails (a division by zero) stays a node too, so an untaken branch retains
 /// it unevaluated.
 fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
-    let ty = result_type(ctx, op, operands)?;
-    let operands = converted(ctx, operands, ty);
-    if let Some(constants) = operands
-        .iter()
-        .map(|operand| operand.value(ctx))
-        .collect::<Option<Vec<_>>>()
-        && let Ok(value) = fold(ctx, op, &constants)
-    {
-        // A `pop` op over `!kgen.simd` storage yields that storage.
-        return if storage(ctx, ty).is_some() {
-            typed_constant(ctx, value, ty)
-        } else {
-            constant_of(ctx, value)
-        };
+    let (ty, operands) = same_typed(ctx, op, operands)?;
+    let folded = folded_at(ctx, ty, &operands, |constants| fold(ctx, op, constants))?;
+    Ok(folded.unwrap_or_else(|| node(ctx, ty, op, operands)))
+}
+
+/// The type `ty` of an operator with no algebra, and its operands at that type.
+fn same_typed(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[ParamKey],
+) -> Result<(TypeHandle, Vec<ParamKey>), ParamError> {
+    let ty = result_type(ctx, (op.name(), op.is_lane_arithmetic()), operands)?;
+    Ok((ty, converted(ctx, operands, ty)))
+}
+
+/// The constant of the type `ty` that `fold` gives over `operands`, once each
+/// is constant and the fold succeeds. A `pop` op over `!kgen.simd` storage
+/// yields that storage.
+fn folded_at(
+    ctx: &Context,
+    ty: TypeHandle,
+    operands: &[ParamKey],
+    fold: impl FnOnce(&[&PayloadValue]) -> Result<PayloadValue, ParamError>,
+) -> Result<Option<ParamKey>, ParamError> {
+    let constants: Option<Vec<_>> = operands.iter().map(|operand| operand.value(ctx)).collect();
+    let Some(Ok(value)) = constants.map(|constants| fold(&constants)) else {
+        return Ok(None);
+    };
+    if storage(ctx, ty).is_some() {
+        typed_constant(ctx, value, ty)
+    } else {
+        constant_of(ctx, value)
     }
-    Ok(node(ctx, ty, op, operands))
+    .map(Some)
 }
 
 /// `operands` with each numeric literal constant among them at the type `ty` of
@@ -591,21 +582,25 @@ fn converted(ctx: &Context, operands: &[ParamKey], ty: TypeHandle) -> Vec<ParamK
 
 /// The type of an operator with no algebra: its operands' one type, a
 /// numeric literal constant beside a machine operand taking the machine
-/// type.
+/// type. A lane-wise operation (`lane_wise`) also takes a vector's storage.
 fn result_type(
     ctx: &Context,
-    op: ParamOp,
+    (operation, lane_wise): (&str, bool),
     operands: &[ParamKey],
 ) -> Result<TypeHandle, ParamError> {
+    refuse_open_literals(ctx, operation, operands)?;
     let Some(first) = operands.first().map(|operand| operand.ty(ctx)) else {
-        return Err(arity(op, operands));
+        return Err(ParamError::Arity {
+            operation: operation.to_string(),
+            found: operands.len(),
+        });
     };
     let mismatch = |expected: String, found: TypeHandle| ParamError::TypeMismatch {
-        operation: op.name().to_string(),
+        operation: operation.to_string(),
         expected,
         found: spelled(ctx, found),
     };
-    let stored = op.is_lane_arithmetic() && storage(ctx, first).is_some();
+    let stored = lane_wise && storage(ctx, first).is_some();
     if !stored && !is_scalar(ctx, first) {
         return Err(mismatch("a scalar compile-time value".to_string(), first));
     }
@@ -630,9 +625,8 @@ fn fold(
     op: ParamOp,
     operands: &[&PayloadValue],
 ) -> Result<PayloadValue, ParamError> {
-    match (op, op.infix(), operands) {
-        (ParamOp::Neg, _, [operand]) => scalar::fold_neg(operand),
-        (_, Some(infix), [first, rest @ ..]) if !rest.is_empty() => {
+    match (op.infix(), operands) {
+        (Some(infix), [first, rest @ ..]) if !rest.is_empty() => {
             rest.iter().try_fold((*first).clone(), |left, right| {
                 scalar::fold_infix(ctx, infix, &left, right)
             })

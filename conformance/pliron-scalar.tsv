@@ -803,6 +803,7 @@ assets/ok/lit_ref_struct_field_initializer.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/literal_declared_conformance.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/literal_dunder_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/literal_operator_dunders.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/literal_parameter_operators.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/literal_rule_value_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/literal_to_ref_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/literal_unary_dunders.mojo	-	ineligible	no-scalar-entry-shape

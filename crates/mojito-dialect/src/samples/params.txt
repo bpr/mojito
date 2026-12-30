@@ -43,6 +43,14 @@ pop.dtype_from_ui8 <kgen.param_decl_ref <"f", 9, "byte"> : builtin.integer ui8> 
 pop.float_literal_isa <NegZero, kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > // x
 pop.int_literal_convert <kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal > : kgen.simd <Known(4), Known(int)> // __mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
 pop.float_literal_convert <kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > : kgen.simd <Known(1), Known(float32)> // __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+pop.int_literal_bin <Add, kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal , kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal > // l + l
+pop.int_literal_cmp <Gt, kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal , kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal > // l > l
+pop.float_literal_bin <TrueDiv, kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal , kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > // x / x
+pop.float_literal_cmp <Le, kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal , kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > // x <= x
+pop.int_to_float_literal <kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal > // l
+pop.float_to_int_literal <kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > // x
+pop.simd_neg <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> // -raw
+pop.simd_sub <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>, kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> // raw - raw
 pop.simd_reduce_and <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_and(mask)
 pop.simd_reduce_or <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_or(mask)
 pop.variadic_to_array <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>> : pop.array <Expr(kgen.cast_to_builtin <mojito.param <kgen.simd <Known(1), Known(int)> | Field<kgen.param_list_size <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>>, "_mlir_value">>> : mojito.index ), !Int> // Int pop.variadic_to_array vs

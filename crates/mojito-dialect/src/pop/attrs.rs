@@ -3,40 +3,44 @@
 //!
 //! Each is folded from its operands by its `get`, which is beside the other
 //! folds of its kind: the strings' in [`string`], the dtypes' in [`dtype`], the
-//! literals' and the lanes' in [`literal`], the reductions' in [`comparison`],
-//! and the array's in [`list`].
+//! literals' and the lanes' in [`literal`], the negation's and the difference's
+//! in [`operator`], the reductions' in [`comparison`], and the array's in
+//! [`list`].
 //!
 //! [`string`]: crate::kgen::param::string
 //! [`dtype`]: crate::kgen::param::dtype
 //! [`literal`]: crate::kgen::param::literal
+//! [`operator`]: crate::kgen::param::operator
 //! [`comparison`]: crate::kgen::param::comparison
 //! [`list`]: crate::kgen::param::list
 
 use std::fmt;
 
-use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
-    pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
+use mojito_ast::ast::InfixOp;
 use mojito_ast::lang_items::LangItem;
 
+use super::enums::{
+    FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
+    IntLiteralCmpPred,
+};
 use super::scalar::index_scalar;
 use super::types::{ArrayType, FloatLiteralType, IntLiteralType};
 use crate::display::{
-    PrinterContext, print_call, print_conversion, print_reduction, write_parameter,
+    PrinterContext, print_call, print_conversion, print_infix, print_negation, print_reduction,
+    write_parameter,
 };
-use crate::kgen::attr_interfaces::{OperationAttr, ParameterAttr, SubElementReplacer};
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::domain::{is_list, is_list_among};
+use crate::kgen::param::attrs::verify_one_type;
+use crate::kgen::param::binary::{BinaryOperation, binary_operations};
+use crate::kgen::param::domain::{held_vector, is_list, is_list_among};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::generator::is_closed;
-use crate::kgen::param::order::{OPERATION_RANK, Term, operation, same_type};
+use crate::kgen::param::order::same_type;
 use crate::kgen::param::param_op::{CALL_PRECEDENCE, OperationPlace};
 use crate::kgen::param::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
 use crate::kgen::types::{DTypeType, ParamListType, SimdType, StringType};
@@ -121,59 +125,36 @@ impl Verify for StringConcatAttr {
     }
 }
 
-#[attr_interface_impl]
-impl TypedAttrInterface for StringConcatAttr {
-    fn get_type(&self, ctx: &Context) -> TypeHandle {
+impl BinaryOperation for StringConcatAttr {
+    fn place(&self) -> u8 {
+        OperationPlace::StringConcat as u8
+    }
+
+    fn name(&self) -> &'static str {
+        "string_concat"
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
         StringType::get(ctx).into()
     }
-}
 
-#[attr_interface_impl]
-impl ParameterAttr for StringConcatAttr {
-    fn key(&self, ctx: &Context) -> ParamKey {
-        ParamKey::new(ctx, self.clone())
-    }
-
-    /// The type is the class's own.
-    fn retyped(&self, ctx: &Context, _: TypeHandle) -> ParamKey {
-        self.key(ctx)
-    }
-
-    fn operands(&self, _: &Context) -> Vec<ParamKey> {
-        vec![self.lhs, self.rhs]
-    }
-
-    fn is_closed(&self, ctx: &Context) -> bool {
-        is_closed(ctx, self.lhs) && is_closed(ctx, self.rhs)
-    }
-
-    fn replace_sub_elements(
+    fn fold(
         &self,
         ctx: &Context,
-        key: ParamKey,
-        walk: &mut dyn SubElementReplacer,
+        lhs: ParamKey,
+        rhs: ParamKey,
     ) -> std::result::Result<ParamKey, ParamError> {
-        let (lhs, rhs) = (walk.param(self.lhs)?, walk.param(self.rhs)?);
-        if (lhs, rhs) == (self.lhs, self.rhs) {
-            Ok(key)
-        } else {
-            Self::get(ctx, lhs, rhs)
-        }
+        Self::get(ctx, lhs, rhs)
     }
 
-    fn rank(&self, _: &Context) -> u8 {
-        OPERATION_RANK
-    }
-
-    fn terms(&self, _: &Context) -> Vec<Term> {
-        operation(self.place(), &[self.lhs, self.rhs])
-    }
-
-    fn print_display_value(
+    fn print(
         &self,
         f: &mut fmt::Formatter<'_>,
         printer: PrinterContext<'_>,
-        _: ParamKey,
         parent: u8,
     ) -> fmt::Result {
         print_call(f, parent, |f| {
@@ -181,32 +162,6 @@ impl ParameterAttr for StringConcatAttr {
             f.write_str(" pop.string_concat ")?;
             write_parameter(f, printer, self.rhs, CALL_PRECEDENCE + 1)
         })
-    }
-}
-
-#[attr_interface_impl]
-impl OperationAttr for StringConcatAttr {
-    fn place(&self) -> u8 {
-        OperationPlace::StringConcat as u8
-    }
-
-    fn is_typed_apart(&self) -> bool {
-        false
-    }
-
-    fn fold_over(
-        &self,
-        ctx: &Context,
-        operands: &[ParamKey],
-        _: TypeHandle,
-    ) -> std::result::Result<ParamKey, ParamError> {
-        match operands {
-            [lhs, rhs] => Self::get(ctx, *lhs, *rhs),
-            _ => Err(ParamError::Arity {
-                operation: "string_concat".to_string(),
-                found: operands.len(),
-            }),
-        }
     }
 }
 
@@ -324,28 +279,6 @@ impl UnaryOperation for DTypeFromUI8Attr {
     }
 }
 
-/// The special values a literal is tested for, upstream's
-/// `FloatLiteralSpecialValues`. The infinities, whose tests no library function
-/// spells, are not among them.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
-pub enum FloatLiteralSpecialValues {
-    Normal,
-    NegZero,
-    Nan,
-}
-
-impl FloatLiteralSpecialValues {
-    /// The value as the attribute's text spells it.
-    pub const fn mnemonic(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::NegZero => "neg_zero",
-            Self::Nan => "nan",
-        }
-    }
-}
-
 /// `#pop.float_literal_isa`: whether a `!pop.float_literal` is the special
 /// value `kind`, a `Bool` where upstream's is an `i1`. A `Normal` one is no
 /// special value.
@@ -365,7 +298,7 @@ impl Verify for FloatLiteralIsaAttr {
             ctx,
             "pop.float_literal_isa",
             self.input,
-            "a `!pop.float_literal`'s",
+            FLOAT_LITERAL,
             holds,
         )
     }
@@ -500,7 +433,7 @@ impl Verify for IntLiteralConvertAttr {
             "pop.int_literal_convert",
             isa::<IntLiteralType>(ctx, self.input.ty(ctx)),
         );
-        verify_operand(ctx, operation, self.input, "a `!pop.int_literal`'s", holds)?;
+        verify_operand(ctx, operation, self.input, INT_LITERAL, holds)?;
         verify_result(
             ctx,
             operation,
@@ -571,13 +504,7 @@ impl Verify for FloatLiteralConvertAttr {
             "pop.float_literal_convert",
             isa::<FloatLiteralType>(ctx, self.input.ty(ctx)),
         );
-        verify_operand(
-            ctx,
-            operation,
-            self.input,
-            "a `!pop.float_literal`'s",
-            holds,
-        )?;
+        verify_operand(ctx, operation, self.input, FLOAT_LITERAL, holds)?;
         verify_result(
             ctx,
             operation,
@@ -829,6 +756,527 @@ impl UnaryOperation for VariadicToArrayAttr {
     }
 }
 
+/// `#pop.int_literal_bin`: the arithmetic `oper` of two `!pop.int_literal`s,
+/// exact and a `!pop.int_literal` too (`IntLiteral.__add__`).
+#[pliron_attr(
+    name = "pop.int_literal_bin",
+    format = "`<` $oper `, ` $lhs `, ` $rhs `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct IntLiteralBinAttr {
+    pub lhs: ParamKey,
+    pub rhs: ParamKey,
+    pub oper: IntLiteralBinKind,
+}
+
+impl Verify for IntLiteralBinAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_literals(
+            ctx,
+            "pop.int_literal_bin",
+            self.sides(),
+            IntLiteralType::get(ctx).into(),
+        )
+    }
+}
+
+impl BinaryOperation for IntLiteralBinAttr {
+    fn place(&self) -> u8 {
+        self.oper.place()
+    }
+
+    fn name(&self) -> &'static str {
+        self.oper.mnemonic()
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        IntLiteralType::get(ctx).into()
+    }
+
+    /// A closed operation whose fold has no value stays unfolded.
+    fn is_partial(&self) -> bool {
+        matches!(
+            self.oper,
+            IntLiteralBinKind::FloorDiv
+                | IntLiteralBinKind::Mod
+                | IntLiteralBinKind::Pow
+                | IntLiteralBinKind::Lshift
+                | IntLiteralBinKind::Rshift
+        )
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        lhs: ParamKey,
+        rhs: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, lhs, rhs, self.oper)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_infix(f, printer, (self.lhs, self.oper.infix(), self.rhs), parent)
+    }
+}
+
+/// `#pop.int_literal_cmp`: whether two `!pop.int_literal`s compare as `pred`, a
+/// `Bool` where upstream's is an `i1` (`IntLiteral.__lt__`).
+#[pliron_attr(
+    name = "pop.int_literal_cmp",
+    format = "`<` $pred `, ` $lhs `, ` $rhs `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct IntLiteralCmpAttr {
+    pub pred: IntLiteralCmpPred,
+    pub lhs: ParamKey,
+    pub rhs: ParamKey,
+}
+
+impl Verify for IntLiteralCmpAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_literals(
+            ctx,
+            "pop.int_literal_cmp",
+            self.sides(),
+            IntLiteralType::get(ctx).into(),
+        )
+    }
+}
+
+impl BinaryOperation for IntLiteralCmpAttr {
+    fn place(&self) -> u8 {
+        self.pred.place()
+    }
+
+    fn name(&self) -> &'static str {
+        self.pred.mnemonic()
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        lhs: ParamKey,
+        rhs: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, self.pred, lhs, rhs)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_infix(f, printer, (self.lhs, self.pred.infix(), self.rhs), parent)
+    }
+}
+
+/// `#pop.float_literal_bin`: the arithmetic `oper` of two
+/// `!pop.float_literal`s, exact and a `!pop.float_literal` too
+/// (`FloatLiteral.__add__`).
+#[pliron_attr(
+    name = "pop.float_literal_bin",
+    format = "`<` $oper `, ` $lhs `, ` $rhs `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct FloatLiteralBinAttr {
+    pub lhs: ParamKey,
+    pub rhs: ParamKey,
+    pub oper: FloatLiteralBinKind,
+}
+
+impl Verify for FloatLiteralBinAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_literals(
+            ctx,
+            "pop.float_literal_bin",
+            self.sides(),
+            FloatLiteralType::get(ctx).into(),
+        )
+    }
+}
+
+impl BinaryOperation for FloatLiteralBinAttr {
+    fn place(&self) -> u8 {
+        self.oper.place()
+    }
+
+    fn name(&self) -> &'static str {
+        self.oper.mnemonic()
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        FloatLiteralType::get(ctx).into()
+    }
+
+    /// A closed operation whose fold has no value stays unfolded.
+    fn is_partial(&self) -> bool {
+        matches!(
+            self.oper,
+            FloatLiteralBinKind::TrueDiv | FloatLiteralBinKind::FloorDiv
+        )
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        lhs: ParamKey,
+        rhs: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, lhs, rhs, self.oper)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_infix(f, printer, (self.lhs, self.oper.infix(), self.rhs), parent)
+    }
+}
+
+/// `#pop.float_literal_cmp`: whether two `!pop.float_literal`s compare as
+/// `pred`, a `Bool` where upstream's is an `i1` (`FloatLiteral.__lt__`).
+#[pliron_attr(
+    name = "pop.float_literal_cmp",
+    format = "`<` $pred `, ` $lhs `, ` $rhs `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct FloatLiteralCmpAttr {
+    pub pred: FloatLiteralCmpPred,
+    pub lhs: ParamKey,
+    pub rhs: ParamKey,
+}
+
+impl Verify for FloatLiteralCmpAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_literals(
+            ctx,
+            "pop.float_literal_cmp",
+            self.sides(),
+            FloatLiteralType::get(ctx).into(),
+        )
+    }
+}
+
+impl BinaryOperation for FloatLiteralCmpAttr {
+    fn place(&self) -> u8 {
+        self.pred.place()
+    }
+
+    fn name(&self) -> &'static str {
+        self.pred.mnemonic()
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        lhs: ParamKey,
+        rhs: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, self.pred, lhs, rhs)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_infix(f, printer, (self.lhs, self.pred.infix(), self.rhs), parent)
+    }
+}
+
+/// `#pop.int_to_float_literal`: a `!pop.int_literal` as the
+/// `!pop.float_literal` of the same value (`FloatLiteral.__init__(IntLiteral)`).
+#[pliron_attr(name = "pop.int_to_float_literal", format = "`<` $input `>`")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct IntToFloatLiteralAttr {
+    pub input: ParamKey,
+}
+
+impl Verify for IntToFloatLiteralAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let holds = isa::<IntLiteralType>(ctx, self.input.ty(ctx));
+        verify_operand(
+            ctx,
+            "pop.int_to_float_literal",
+            self.input,
+            INT_LITERAL,
+            holds,
+        )
+    }
+}
+
+impl UnaryOperation for IntToFloatLiteralAttr {
+    const IS_TYPED_APART: bool = false;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::IntToFloatLiteral
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.input
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        FloatLiteralType::get(ctx).into()
+    }
+
+    fn at_type(&self, _: TypeHandle) -> Self {
+        self.clone()
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        _: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_call(f, parent, |f| {
+            write_parameter(f, printer, self.input, CALL_PRECEDENCE)
+        })
+    }
+}
+
+/// `#pop.float_to_int_literal`: a `!pop.float_literal` truncated toward zero to
+/// a `!pop.int_literal` (`FloatLiteral.__int_literal__`).
+#[pliron_attr(name = "pop.float_to_int_literal", format = "`<` $input `>`")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct FloatToIntLiteralAttr {
+    pub input: ParamKey,
+}
+
+impl Verify for FloatToIntLiteralAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let holds = isa::<FloatLiteralType>(ctx, self.input.ty(ctx));
+        verify_operand(
+            ctx,
+            "pop.float_to_int_literal",
+            self.input,
+            FLOAT_LITERAL,
+            holds,
+        )
+    }
+}
+
+impl UnaryOperation for FloatToIntLiteralAttr {
+    const IS_TYPED_APART: bool = false;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::FloatToIntLiteral
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.input
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        IntLiteralType::get(ctx).into()
+    }
+
+    fn at_type(&self, _: TypeHandle) -> Self {
+        self.clone()
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        _: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_call(f, parent, |f| {
+            write_parameter(f, printer, self.input, CALL_PRECEDENCE)
+        })
+    }
+}
+
+/// `#pop.simd_neg`: the negation of each lane of `operand`, an opaque atom of a
+/// sum. A `bool` lane negates to its inversion.
+///
+/// The operand is a vector's storage, as upstream's is, or the `SIMD` that
+/// holds it.
+#[pliron_attr(name = "pop.simd_neg", format = "`<` $operand `>`")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct SIMDNegAttr {
+    pub operand: ParamKey,
+}
+
+impl Verify for SIMDNegAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_vector(ctx, "pop.simd_neg", self.operand)
+    }
+}
+
+impl UnaryOperation for SIMDNegAttr {
+    const IS_TYPED_APART: bool = false;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::SimdNeg
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.operand
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        self.operand.ty(ctx)
+    }
+
+    fn at_type(&self, _: TypeHandle) -> Self {
+        self.clone()
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        _: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_negation(f, printer, self.operand, parent)
+    }
+}
+
+/// `#pop.simd_sub`: the difference of each pair of lanes of two vectors of one
+/// type, storages or the `SIMD`s that hold them ([`SIMDNegAttr`]).
+///
+/// Over an integer domain that is signed the difference is the sum
+/// `lhs + rhs * -1`, as upstream writes it, and no attribute of this class.
+#[pliron_attr(name = "pop.simd_sub", format = "`<` $lhs `, ` $rhs `>`")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct SIMDSubAttr {
+    pub lhs: ParamKey,
+    pub rhs: ParamKey,
+}
+
+impl Verify for SIMDSubAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let sides = self.sides();
+        for side in sides {
+            verify_vector(ctx, "pop.simd_sub", side)?;
+        }
+        verify_one_type(ctx, "pop.simd_sub", &sides)
+    }
+}
+
+impl BinaryOperation for SIMDSubAttr {
+    fn place(&self) -> u8 {
+        OperationPlace::SimdSub as u8
+    }
+
+    fn name(&self) -> &'static str {
+        "sub"
+    }
+
+    fn sides(&self) -> [ParamKey; 2] {
+        [self.lhs, self.rhs]
+    }
+
+    fn result_type(&self, ctx: &Context) -> TypeHandle {
+        self.lhs.ty(ctx)
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        lhs: ParamKey,
+        rhs: ParamKey,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, lhs, rhs)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_infix(f, printer, (self.lhs, InfixOp::Sub, self.rhs), parent)
+    }
+}
+
+binary_operations!(
+    StringConcatAttr,
+    IntLiteralBinAttr,
+    IntLiteralCmpAttr,
+    FloatLiteralBinAttr,
+    FloatLiteralCmpAttr,
+    SIMDSubAttr,
+);
+
 unary_operations!(
     StringSizeAttr,
     DTypeToUI8Attr,
@@ -840,6 +1288,9 @@ unary_operations!(
     SIMDReduceAndAttr,
     SIMDReduceOrAttr,
     VariadicToArrayAttr,
+    IntToFloatLiteralAttr,
+    FloatToIntLiteralAttr,
+    SIMDNegAttr,
 );
 
 /// Refuse the reduction `operation` of `vector` to `ty` unless both are of
@@ -853,4 +1304,41 @@ fn verify_reduction(
     let expected = "a `!kgen.simd`'s";
     verify_operand(ctx, operation, vector, expected, is_simd(vector.ty(ctx)))?;
     verify_result(ctx, operation, ty, expected, is_simd(ty))
+}
+
+/// The types an operand over literals is refused for not being, as a
+/// diagnostic spells them.
+const INT_LITERAL: &str = "a `!pop.int_literal`'s";
+const FLOAT_LITERAL: &str = "a `!pop.float_literal`'s";
+
+/// Refuse either operand of `operation` unless it is of the `!pop` literal type
+/// `literal`.
+fn verify_literals(
+    ctx: &Context,
+    operation: &str,
+    operands: [ParamKey; 2],
+    literal: TypeHandle,
+) -> Result<()> {
+    let expected = if isa::<IntLiteralType>(ctx, literal) {
+        INT_LITERAL
+    } else {
+        FLOAT_LITERAL
+    };
+    operands.into_iter().try_for_each(|operand| {
+        let holds = operand.ty(ctx) == literal;
+        verify_operand(ctx, operation, operand, expected, holds)
+    })
+}
+
+/// Refuse the operand of `operation` unless it is a vector's storage or the
+/// `SIMD` that holds one.
+fn verify_vector(ctx: &Context, operation: &str, operand: ParamKey) -> Result<()> {
+    let holds = held_vector(ctx, operand.ty(ctx)).is_some();
+    verify_operand(
+        ctx,
+        operation,
+        operand,
+        "a vector's or its storage's",
+        holds,
+    )
 }

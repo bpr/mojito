@@ -15,9 +15,15 @@ use crate::lit::application::{address_space_key, pointer_over, vector as vector_
 use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
 use crate::named_types;
 use crate::pop::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
-    FloatLiteralSpecialValues, IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr,
-    StringConcatAttr, StringSizeAttr, VariadicToArrayAttr,
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
+    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
+    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
+    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
+    VariadicToArrayAttr,
+};
+use crate::pop::enums::{
+    FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
+    IntLiteralCmpPred,
 };
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
@@ -169,7 +175,7 @@ fn operations_show_their_source() {
     let ctx = &registered_context();
     let operands = operands(ctx);
     let ty = storage_type(ctx, Dtype::Int);
-    let classes: [(&str, &dyn Fn(ParamKey) -> ParamKey); 17] = [
+    let classes: [(&str, &dyn Fn(ParamKey) -> ParamKey); 27] = [
         ("cast_to_builtin", &|arg| {
             ParamKey::new(ctx, CastToBuiltinAttr { arg, ty })
         }),
@@ -216,6 +222,43 @@ fn operations_show_their_source() {
         }),
         ("simd_reduce_or", &|vector| {
             ParamKey::new(ctx, SIMDReduceOrAttr { vector, ty })
+        }),
+        ("int_literal_bin_add", &|lhs| {
+            let (rhs, oper) = (operands[3], IntLiteralBinKind::Add);
+            ParamKey::new(ctx, IntLiteralBinAttr { lhs, rhs, oper })
+        }),
+        ("int_literal_bin_mul", &|lhs| {
+            let (rhs, oper) = (operands[3], IntLiteralBinKind::Mul);
+            ParamKey::new(ctx, IntLiteralBinAttr { lhs, rhs, oper })
+        }),
+        ("int_literal_bin_rshift", &|lhs| {
+            let (rhs, oper) = (operands[3], IntLiteralBinKind::Rshift);
+            ParamKey::new(ctx, IntLiteralBinAttr { lhs, rhs, oper })
+        }),
+        ("int_literal_cmp_gt", &|lhs| {
+            let (rhs, pred) = (operands[3], IntLiteralCmpPred::Gt);
+            ParamKey::new(ctx, IntLiteralCmpAttr { pred, lhs, rhs })
+        }),
+        ("float_literal_bin_truediv", &|lhs| {
+            let (rhs, oper) = (operands[3], FloatLiteralBinKind::TrueDiv);
+            ParamKey::new(ctx, FloatLiteralBinAttr { lhs, rhs, oper })
+        }),
+        ("float_literal_cmp_ne", &|lhs| {
+            let (rhs, pred) = (operands[3], FloatLiteralCmpPred::Ne);
+            ParamKey::new(ctx, FloatLiteralCmpAttr { pred, lhs, rhs })
+        }),
+        ("int_to_float_literal", &|input| {
+            ParamKey::new(ctx, IntToFloatLiteralAttr { input })
+        }),
+        ("float_to_int_literal", &|input| {
+            ParamKey::new(ctx, FloatToIntLiteralAttr { input })
+        }),
+        ("simd_neg", &|operand| {
+            ParamKey::new(ctx, SIMDNegAttr { operand })
+        }),
+        ("simd_sub", &|lhs| {
+            let rhs = operands[3];
+            ParamKey::new(ctx, SIMDSubAttr { lhs, rhs })
         }),
         ("variadic_to_array", &|variadic| {
             ParamKey::new(ctx, VariadicToArrayAttr { variadic, ty })

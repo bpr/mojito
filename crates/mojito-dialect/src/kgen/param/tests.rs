@@ -33,8 +33,10 @@ use crate::mojito::param::{
 };
 use crate::named_types;
 use crate::pop::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
-    IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr, StringConcatAttr, StringSizeAttr,
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
+    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
+    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
+    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
     VariadicToArrayAttr,
 };
 use crate::registered_context;
@@ -77,6 +79,14 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<SIMDReduceAndAttr>(ctx) => "SIMDReduceAnd",
             () if key.isa::<SIMDReduceOrAttr>(ctx) => "SIMDReduceOr",
             () if key.isa::<VariadicToArrayAttr>(ctx) => "VariadicToArray",
+            () if key.isa::<IntLiteralBinAttr>(ctx) => "IntLiteralBin",
+            () if key.isa::<IntLiteralCmpAttr>(ctx) => "IntLiteralCmp",
+            () if key.isa::<FloatLiteralBinAttr>(ctx) => "FloatLiteralBin",
+            () if key.isa::<FloatLiteralCmpAttr>(ctx) => "FloatLiteralCmp",
+            () if key.isa::<IntToFloatLiteralAttr>(ctx) => "IntToFloatLiteral",
+            () if key.isa::<FloatToIntLiteralAttr>(ctx) => "FloatToIntLiteral",
+            () if key.isa::<SIMDNegAttr>(ctx) => "SIMDNeg",
+            () if key.isa::<SIMDSubAttr>(ctx) => "SIMDSub",
             () if key.isa::<StoreToMemAttr>(ctx) => "StoreToMem",
             () => panic!("no sample names the class of {key:?}"),
         };
@@ -95,7 +105,7 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 40;
+const NODES: usize = 48;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
@@ -361,9 +371,10 @@ fn integer_operators_are_canonical() {
         .map(|(slot, name)| read(ctx, &binder("f", slot, name), int_type));
     let get = |op, operands: &[ParamKey]| operator::get(ctx, op, operands).expect("folds");
     assert_ne!(n, renamed);
-    assert_eq!(get(ParamOp::Sub, &[n, renamed]), int(ctx, 0));
+    let difference = |lhs, rhs| SIMDSubAttr::get(ctx, lhs, rhs).expect("folds");
+    assert_eq!(difference(n, renamed), int(ctx, 0));
     let twice = get(ParamOp::Mul, &[int(ctx, 2), n]);
-    assert_eq!(get(ParamOp::Sub, &[twice, n]), n);
+    assert_eq!(difference(twice, n), n);
     let product = |left, right| get(ParamOp::Mul, &[left, right]);
     assert_eq!(
         get(ParamOp::Add, &[product(n, k), product(k, n)]),

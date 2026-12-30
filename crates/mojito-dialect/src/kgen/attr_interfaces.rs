@@ -136,6 +136,11 @@ pub trait OperationAttr: ParameterAttr {
     /// deciding it.
     fn is_typed_apart(&self) -> bool;
 
+    /// Whether evaluation can fail on well-typed operands.
+    fn is_partial(&self) -> bool {
+        false
+    }
+
     /// The same operation over `operands`, folded, of the type `ty` where they
     /// do not decide it.
     ///

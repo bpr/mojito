@@ -14,6 +14,7 @@ use super::domain::{IntDomain, int_domain};
 use super::error::ParamError;
 use super::param_op::ParamOp;
 use super::{ParamKey, order, scalar};
+use crate::kgen::attr_interfaces::OperationAttr;
 
 /// The largest polynomial a canonicalizing constructor builds. Exceeding it is
 /// a resource diagnostic; no half-normalized node is ever produced.
@@ -202,7 +203,7 @@ impl<'c> Polynomial<'c> {
 /// Whether evaluation cannot fail once the parameters are bound: no
 /// partial operator occurs below.
 pub fn is_total(ctx: &Context, key: ParamKey) -> bool {
-    !key.operator(ctx).is_some_and(|(op, _)| op.is_partial())
+    !(key.operation(ctx)).is_some_and(OperationAttr::is_partial)
         && key
             .operands(ctx)
             .into_iter()

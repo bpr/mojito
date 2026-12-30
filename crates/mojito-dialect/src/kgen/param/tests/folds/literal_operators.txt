@@ -1,0 +1,384 @@
+# int_literal_bin
+add(i, i) = i + i : __mlir_type.`!pop.int_literal`
+add(i, -7) = i + -7 : __mlir_type.`!pop.int_literal`
+add(i, 0) = i + 0 : __mlir_type.`!pop.int_literal`
+add(i, 123456789012345678901234567890) = i + 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+add(-7, i) = -7 + i : __mlir_type.`!pop.int_literal`
+add(-7, -7) = -14 : __mlir_type.`!pop.int_literal`
+add(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+add(-7, 123456789012345678901234567890) = 123456789012345678901234567883 : __mlir_type.`!pop.int_literal`
+add(0, i) = 0 + i : __mlir_type.`!pop.int_literal`
+add(0, -7) = -7 : __mlir_type.`!pop.int_literal`
+add(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+add(0, 123456789012345678901234567890) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+add(123456789012345678901234567890, i) = 123456789012345678901234567890 + i : __mlir_type.`!pop.int_literal`
+add(123456789012345678901234567890, -7) = 123456789012345678901234567883 : __mlir_type.`!pop.int_literal`
+add(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+add(123456789012345678901234567890, 123456789012345678901234567890) = 246913578024691357802469135780 : __mlir_type.`!pop.int_literal`
+sub(i, i) = i - i : __mlir_type.`!pop.int_literal`
+sub(i, -7) = i - -7 : __mlir_type.`!pop.int_literal`
+sub(i, 0) = i - 0 : __mlir_type.`!pop.int_literal`
+sub(i, 123456789012345678901234567890) = i - 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+sub(-7, i) = -7 - i : __mlir_type.`!pop.int_literal`
+sub(-7, -7) = 0 : __mlir_type.`!pop.int_literal`
+sub(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+sub(-7, 123456789012345678901234567890) = -123456789012345678901234567897 : __mlir_type.`!pop.int_literal`
+sub(0, i) = 0 - i : __mlir_type.`!pop.int_literal`
+sub(0, -7) = 7 : __mlir_type.`!pop.int_literal`
+sub(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+sub(0, 123456789012345678901234567890) = -123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+sub(123456789012345678901234567890, i) = 123456789012345678901234567890 - i : __mlir_type.`!pop.int_literal`
+sub(123456789012345678901234567890, -7) = 123456789012345678901234567897 : __mlir_type.`!pop.int_literal`
+sub(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+sub(123456789012345678901234567890, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+mul(i, i) = i * i : __mlir_type.`!pop.int_literal`
+mul(i, -7) = i * -7 : __mlir_type.`!pop.int_literal`
+mul(i, 0) = i * 0 : __mlir_type.`!pop.int_literal`
+mul(i, 123456789012345678901234567890) = i * 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+mul(-7, i) = -7 * i : __mlir_type.`!pop.int_literal`
+mul(-7, -7) = 49 : __mlir_type.`!pop.int_literal`
+mul(-7, 0) = 0 : __mlir_type.`!pop.int_literal`
+mul(-7, 123456789012345678901234567890) = -864197523086419752308641975230 : __mlir_type.`!pop.int_literal`
+mul(0, i) = 0 * i : __mlir_type.`!pop.int_literal`
+mul(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+mul(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+mul(0, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+mul(123456789012345678901234567890, i) = 123456789012345678901234567890 * i : __mlir_type.`!pop.int_literal`
+mul(123456789012345678901234567890, -7) = -864197523086419752308641975230 : __mlir_type.`!pop.int_literal`
+mul(123456789012345678901234567890, 0) = 0 : __mlir_type.`!pop.int_literal`
+mul(123456789012345678901234567890, 123456789012345678901234567890) = 15241578753238836750495351562536198787501905199875019052100 : __mlir_type.`!pop.int_literal`
+floordiv(i, i) = i // i : __mlir_type.`!pop.int_literal`
+floordiv(i, -7) = i // -7 : __mlir_type.`!pop.int_literal`
+floordiv(i, 0) = i // 0 : __mlir_type.`!pop.int_literal`
+floordiv(i, 123456789012345678901234567890) = i // 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+floordiv(-7, i) = -7 // i : __mlir_type.`!pop.int_literal`
+floordiv(-7, -7) = 1 : __mlir_type.`!pop.int_literal`
+floordiv(-7, 0) = 0 : __mlir_type.`!pop.int_literal`
+floordiv(-7, 123456789012345678901234567890) = -1 : __mlir_type.`!pop.int_literal`
+floordiv(0, i) = 0 // i : __mlir_type.`!pop.int_literal`
+floordiv(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+floordiv(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+floordiv(0, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+floordiv(123456789012345678901234567890, i) = 123456789012345678901234567890 // i : __mlir_type.`!pop.int_literal`
+floordiv(123456789012345678901234567890, -7) = -17636684144620811271604938270 : __mlir_type.`!pop.int_literal`
+floordiv(123456789012345678901234567890, 0) = 0 : __mlir_type.`!pop.int_literal`
+floordiv(123456789012345678901234567890, 123456789012345678901234567890) = 1 : __mlir_type.`!pop.int_literal`
+mod(i, i) = i % i : __mlir_type.`!pop.int_literal`
+mod(i, -7) = i % -7 : __mlir_type.`!pop.int_literal`
+mod(i, 0) = i % 0 : __mlir_type.`!pop.int_literal`
+mod(i, 123456789012345678901234567890) = i % 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+mod(-7, i) = -7 % i : __mlir_type.`!pop.int_literal`
+mod(-7, -7) = 0 : __mlir_type.`!pop.int_literal`
+mod(-7, 0) = 0 : __mlir_type.`!pop.int_literal`
+mod(-7, 123456789012345678901234567890) = 123456789012345678901234567883 : __mlir_type.`!pop.int_literal`
+mod(0, i) = 0 % i : __mlir_type.`!pop.int_literal`
+mod(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+mod(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+mod(0, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+mod(123456789012345678901234567890, i) = 123456789012345678901234567890 % i : __mlir_type.`!pop.int_literal`
+mod(123456789012345678901234567890, -7) = 0 : __mlir_type.`!pop.int_literal`
+mod(123456789012345678901234567890, 0) = 0 : __mlir_type.`!pop.int_literal`
+mod(123456789012345678901234567890, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+lshift(i, i) = i << i : __mlir_type.`!pop.int_literal`
+lshift(i, -7) = i << -7 : __mlir_type.`!pop.int_literal`
+lshift(i, 0) = i << 0 : __mlir_type.`!pop.int_literal`
+lshift(i, 123456789012345678901234567890) = i << 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+lshift(-7, i) = -7 << i : __mlir_type.`!pop.int_literal`
+lshift(-7, -7) = 0 : __mlir_type.`!pop.int_literal`
+lshift(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+lshift(-7, 123456789012345678901234567890) = -7 << 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+lshift(0, i) = 0 << i : __mlir_type.`!pop.int_literal`
+lshift(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+lshift(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+lshift(0, 123456789012345678901234567890) = 0 << 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+lshift(123456789012345678901234567890, i) = 123456789012345678901234567890 << i : __mlir_type.`!pop.int_literal`
+lshift(123456789012345678901234567890, -7) = 0 : __mlir_type.`!pop.int_literal`
+lshift(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+lshift(123456789012345678901234567890, 123456789012345678901234567890) = 123456789012345678901234567890 << 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+rshift(i, i) = i >> i : __mlir_type.`!pop.int_literal`
+rshift(i, -7) = i >> -7 : __mlir_type.`!pop.int_literal`
+rshift(i, 0) = i >> 0 : __mlir_type.`!pop.int_literal`
+rshift(i, 123456789012345678901234567890) = i >> 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+rshift(-7, i) = -7 >> i : __mlir_type.`!pop.int_literal`
+rshift(-7, -7) = 0 : __mlir_type.`!pop.int_literal`
+rshift(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+rshift(-7, 123456789012345678901234567890) = -7 >> 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+rshift(0, i) = 0 >> i : __mlir_type.`!pop.int_literal`
+rshift(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+rshift(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+rshift(0, 123456789012345678901234567890) = 0 >> 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+rshift(123456789012345678901234567890, i) = 123456789012345678901234567890 >> i : __mlir_type.`!pop.int_literal`
+rshift(123456789012345678901234567890, -7) = 0 : __mlir_type.`!pop.int_literal`
+rshift(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+rshift(123456789012345678901234567890, 123456789012345678901234567890) = 123456789012345678901234567890 >> 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+and(i, i) = i & i : __mlir_type.`!pop.int_literal`
+and(i, -7) = i & -7 : __mlir_type.`!pop.int_literal`
+and(i, 0) = i & 0 : __mlir_type.`!pop.int_literal`
+and(i, 123456789012345678901234567890) = i & 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+and(-7, i) = -7 & i : __mlir_type.`!pop.int_literal`
+and(-7, -7) = -7 : __mlir_type.`!pop.int_literal`
+and(-7, 0) = 0 : __mlir_type.`!pop.int_literal`
+and(-7, 123456789012345678901234567890) = 123456789012345678901234567888 : __mlir_type.`!pop.int_literal`
+and(0, i) = 0 & i : __mlir_type.`!pop.int_literal`
+and(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+and(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+and(0, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+and(123456789012345678901234567890, i) = 123456789012345678901234567890 & i : __mlir_type.`!pop.int_literal`
+and(123456789012345678901234567890, -7) = 123456789012345678901234567888 : __mlir_type.`!pop.int_literal`
+and(123456789012345678901234567890, 0) = 0 : __mlir_type.`!pop.int_literal`
+and(123456789012345678901234567890, 123456789012345678901234567890) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+or(i, i) = i | i : __mlir_type.`!pop.int_literal`
+or(i, -7) = i | -7 : __mlir_type.`!pop.int_literal`
+or(i, 0) = i | 0 : __mlir_type.`!pop.int_literal`
+or(i, 123456789012345678901234567890) = i | 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+or(-7, i) = -7 | i : __mlir_type.`!pop.int_literal`
+or(-7, -7) = -7 : __mlir_type.`!pop.int_literal`
+or(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+or(-7, 123456789012345678901234567890) = -5 : __mlir_type.`!pop.int_literal`
+or(0, i) = 0 | i : __mlir_type.`!pop.int_literal`
+or(0, -7) = -7 : __mlir_type.`!pop.int_literal`
+or(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+or(0, 123456789012345678901234567890) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+or(123456789012345678901234567890, i) = 123456789012345678901234567890 | i : __mlir_type.`!pop.int_literal`
+or(123456789012345678901234567890, -7) = -5 : __mlir_type.`!pop.int_literal`
+or(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+or(123456789012345678901234567890, 123456789012345678901234567890) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+xor(i, i) = i ^ i : __mlir_type.`!pop.int_literal`
+xor(i, -7) = i ^ -7 : __mlir_type.`!pop.int_literal`
+xor(i, 0) = i ^ 0 : __mlir_type.`!pop.int_literal`
+xor(i, 123456789012345678901234567890) = i ^ 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+xor(-7, i) = -7 ^ i : __mlir_type.`!pop.int_literal`
+xor(-7, -7) = 0 : __mlir_type.`!pop.int_literal`
+xor(-7, 0) = -7 : __mlir_type.`!pop.int_literal`
+xor(-7, 123456789012345678901234567890) = -123456789012345678901234567893 : __mlir_type.`!pop.int_literal`
+xor(0, i) = 0 ^ i : __mlir_type.`!pop.int_literal`
+xor(0, -7) = -7 : __mlir_type.`!pop.int_literal`
+xor(0, 0) = 0 : __mlir_type.`!pop.int_literal`
+xor(0, 123456789012345678901234567890) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+xor(123456789012345678901234567890, i) = 123456789012345678901234567890 ^ i : __mlir_type.`!pop.int_literal`
+xor(123456789012345678901234567890, -7) = -123456789012345678901234567893 : __mlir_type.`!pop.int_literal`
+xor(123456789012345678901234567890, 0) = 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+xor(123456789012345678901234567890, 123456789012345678901234567890) = 0 : __mlir_type.`!pop.int_literal`
+pow(i, i) = i ** i : __mlir_type.`!pop.int_literal`
+pow(i, -7) = i ** -7 : __mlir_type.`!pop.int_literal`
+pow(i, 0) = i ** 0 : __mlir_type.`!pop.int_literal`
+pow(i, 123456789012345678901234567890) = i ** 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+pow(-7, i) = -7 ** i : __mlir_type.`!pop.int_literal`
+pow(-7, -7) = -7 ** -7 : __mlir_type.`!pop.int_literal`
+pow(-7, 0) = 1 : __mlir_type.`!pop.int_literal`
+pow(-7, 123456789012345678901234567890) = -7 ** 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+pow(0, i) = 0 ** i : __mlir_type.`!pop.int_literal`
+pow(0, -7) = 0 : __mlir_type.`!pop.int_literal`
+pow(0, 0) = 1 : __mlir_type.`!pop.int_literal`
+pow(0, 123456789012345678901234567890) = 0 ** 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+pow(123456789012345678901234567890, i) = 123456789012345678901234567890 ** i : __mlir_type.`!pop.int_literal`
+pow(123456789012345678901234567890, -7) = 123456789012345678901234567890 ** -7 : __mlir_type.`!pop.int_literal`
+pow(123456789012345678901234567890, 0) = 1 : __mlir_type.`!pop.int_literal`
+pow(123456789012345678901234567890, 123456789012345678901234567890) = 123456789012345678901234567890 ** 123456789012345678901234567890 : __mlir_type.`!pop.int_literal`
+
+# int_literal_cmp
+eq(i, i) = i == i : Bool
+eq(i, -7) = i == -7 : Bool
+eq(i, 0) = i == 0 : Bool
+eq(i, 123456789012345678901234567890) = i == 123456789012345678901234567890 : Bool
+eq(-7, i) = -7 == i : Bool
+eq(-7, -7) = True : Bool
+eq(-7, 0) = False : Bool
+eq(-7, 123456789012345678901234567890) = False : Bool
+eq(0, i) = 0 == i : Bool
+eq(0, -7) = False : Bool
+eq(0, 0) = True : Bool
+eq(0, 123456789012345678901234567890) = False : Bool
+eq(123456789012345678901234567890, i) = 123456789012345678901234567890 == i : Bool
+eq(123456789012345678901234567890, -7) = False : Bool
+eq(123456789012345678901234567890, 0) = False : Bool
+eq(123456789012345678901234567890, 123456789012345678901234567890) = True : Bool
+ne(i, i) = i != i : Bool
+ne(i, -7) = i != -7 : Bool
+ne(i, 0) = i != 0 : Bool
+ne(i, 123456789012345678901234567890) = i != 123456789012345678901234567890 : Bool
+ne(-7, i) = -7 != i : Bool
+ne(-7, -7) = False : Bool
+ne(-7, 0) = True : Bool
+ne(-7, 123456789012345678901234567890) = True : Bool
+ne(0, i) = 0 != i : Bool
+ne(0, -7) = True : Bool
+ne(0, 0) = False : Bool
+ne(0, 123456789012345678901234567890) = True : Bool
+ne(123456789012345678901234567890, i) = 123456789012345678901234567890 != i : Bool
+ne(123456789012345678901234567890, -7) = True : Bool
+ne(123456789012345678901234567890, 0) = True : Bool
+ne(123456789012345678901234567890, 123456789012345678901234567890) = False : Bool
+lt(i, i) = i < i : Bool
+lt(i, -7) = i < -7 : Bool
+lt(i, 0) = i < 0 : Bool
+lt(i, 123456789012345678901234567890) = i < 123456789012345678901234567890 : Bool
+lt(-7, i) = -7 < i : Bool
+lt(-7, -7) = False : Bool
+lt(-7, 0) = True : Bool
+lt(-7, 123456789012345678901234567890) = True : Bool
+lt(0, i) = 0 < i : Bool
+lt(0, -7) = False : Bool
+lt(0, 0) = False : Bool
+lt(0, 123456789012345678901234567890) = True : Bool
+lt(123456789012345678901234567890, i) = 123456789012345678901234567890 < i : Bool
+lt(123456789012345678901234567890, -7) = False : Bool
+lt(123456789012345678901234567890, 0) = False : Bool
+lt(123456789012345678901234567890, 123456789012345678901234567890) = False : Bool
+le(i, i) = i <= i : Bool
+le(i, -7) = i <= -7 : Bool
+le(i, 0) = i <= 0 : Bool
+le(i, 123456789012345678901234567890) = i <= 123456789012345678901234567890 : Bool
+le(-7, i) = -7 <= i : Bool
+le(-7, -7) = True : Bool
+le(-7, 0) = True : Bool
+le(-7, 123456789012345678901234567890) = True : Bool
+le(0, i) = 0 <= i : Bool
+le(0, -7) = False : Bool
+le(0, 0) = True : Bool
+le(0, 123456789012345678901234567890) = True : Bool
+le(123456789012345678901234567890, i) = 123456789012345678901234567890 <= i : Bool
+le(123456789012345678901234567890, -7) = False : Bool
+le(123456789012345678901234567890, 0) = False : Bool
+le(123456789012345678901234567890, 123456789012345678901234567890) = True : Bool
+gt(i, i) = i > i : Bool
+gt(i, -7) = i > -7 : Bool
+gt(i, 0) = i > 0 : Bool
+gt(i, 123456789012345678901234567890) = i > 123456789012345678901234567890 : Bool
+gt(-7, i) = -7 > i : Bool
+gt(-7, -7) = False : Bool
+gt(-7, 0) = False : Bool
+gt(-7, 123456789012345678901234567890) = False : Bool
+gt(0, i) = 0 > i : Bool
+gt(0, -7) = True : Bool
+gt(0, 0) = False : Bool
+gt(0, 123456789012345678901234567890) = False : Bool
+gt(123456789012345678901234567890, i) = 123456789012345678901234567890 > i : Bool
+gt(123456789012345678901234567890, -7) = True : Bool
+gt(123456789012345678901234567890, 0) = True : Bool
+gt(123456789012345678901234567890, 123456789012345678901234567890) = False : Bool
+ge(i, i) = i >= i : Bool
+ge(i, -7) = i >= -7 : Bool
+ge(i, 0) = i >= 0 : Bool
+ge(i, 123456789012345678901234567890) = i >= 123456789012345678901234567890 : Bool
+ge(-7, i) = -7 >= i : Bool
+ge(-7, -7) = True : Bool
+ge(-7, 0) = False : Bool
+ge(-7, 123456789012345678901234567890) = False : Bool
+ge(0, i) = 0 >= i : Bool
+ge(0, -7) = True : Bool
+ge(0, 0) = True : Bool
+ge(0, 123456789012345678901234567890) = False : Bool
+ge(123456789012345678901234567890, i) = 123456789012345678901234567890 >= i : Bool
+ge(123456789012345678901234567890, -7) = True : Bool
+ge(123456789012345678901234567890, 0) = True : Bool
+ge(123456789012345678901234567890, 123456789012345678901234567890) = True : Bool
+
+# float_literal_bin
+add(f, f) = f + f : __mlir_type.`!pop.float_literal`
+add(f, 5/2) = f + 5/2 : __mlir_type.`!pop.float_literal`
+add(f, 0.0) = f + 0.0 : __mlir_type.`!pop.float_literal`
+add(5/2, f) = 5/2 + f : __mlir_type.`!pop.float_literal`
+add(5/2, 5/2) = 5.0 : __mlir_type.`!pop.float_literal`
+add(5/2, 0.0) = 5/2 : __mlir_type.`!pop.float_literal`
+add(0.0, f) = 0.0 + f : __mlir_type.`!pop.float_literal`
+add(0.0, 5/2) = 5/2 : __mlir_type.`!pop.float_literal`
+add(0.0, 0.0) = 0.0 : __mlir_type.`!pop.float_literal`
+sub(f, f) = f - f : __mlir_type.`!pop.float_literal`
+sub(f, 5/2) = f - 5/2 : __mlir_type.`!pop.float_literal`
+sub(f, 0.0) = f - 0.0 : __mlir_type.`!pop.float_literal`
+sub(5/2, f) = 5/2 - f : __mlir_type.`!pop.float_literal`
+sub(5/2, 5/2) = 0.0 : __mlir_type.`!pop.float_literal`
+sub(5/2, 0.0) = 5/2 : __mlir_type.`!pop.float_literal`
+sub(0.0, f) = 0.0 - f : __mlir_type.`!pop.float_literal`
+sub(0.0, 5/2) = -5/2 : __mlir_type.`!pop.float_literal`
+sub(0.0, 0.0) = 0.0 : __mlir_type.`!pop.float_literal`
+mul(f, f) = f * f : __mlir_type.`!pop.float_literal`
+mul(f, 5/2) = f * 5/2 : __mlir_type.`!pop.float_literal`
+mul(f, 0.0) = f * 0.0 : __mlir_type.`!pop.float_literal`
+mul(5/2, f) = 5/2 * f : __mlir_type.`!pop.float_literal`
+mul(5/2, 5/2) = 25/4 : __mlir_type.`!pop.float_literal`
+mul(5/2, 0.0) = 0.0 : __mlir_type.`!pop.float_literal`
+mul(0.0, f) = 0.0 * f : __mlir_type.`!pop.float_literal`
+mul(0.0, 5/2) = 0.0 : __mlir_type.`!pop.float_literal`
+mul(0.0, 0.0) = 0.0 : __mlir_type.`!pop.float_literal`
+truediv(f, f) = f / f : __mlir_type.`!pop.float_literal`
+truediv(f, 5/2) = f / 5/2 : __mlir_type.`!pop.float_literal`
+truediv(f, 0.0) = f / 0.0 : __mlir_type.`!pop.float_literal`
+truediv(5/2, f) = 5/2 / f : __mlir_type.`!pop.float_literal`
+truediv(5/2, 5/2) = 1.0 : __mlir_type.`!pop.float_literal`
+truediv(5/2, 0.0) = 5/2 / 0.0 : __mlir_type.`!pop.float_literal`
+truediv(0.0, f) = 0.0 / f : __mlir_type.`!pop.float_literal`
+truediv(0.0, 5/2) = 0.0 : __mlir_type.`!pop.float_literal`
+truediv(0.0, 0.0) = 0.0 / 0.0 : __mlir_type.`!pop.float_literal`
+floordiv(f, f) = f // f : __mlir_type.`!pop.float_literal`
+floordiv(f, 5/2) = f // 5/2 : __mlir_type.`!pop.float_literal`
+floordiv(f, 0.0) = f // 0.0 : __mlir_type.`!pop.float_literal`
+floordiv(5/2, f) = 5/2 // f : __mlir_type.`!pop.float_literal`
+floordiv(5/2, 5/2) = 1.0 : __mlir_type.`!pop.float_literal`
+floordiv(5/2, 0.0) = 5/2 // 0.0 : __mlir_type.`!pop.float_literal`
+floordiv(0.0, f) = 0.0 // f : __mlir_type.`!pop.float_literal`
+floordiv(0.0, 5/2) = 0.0 : __mlir_type.`!pop.float_literal`
+floordiv(0.0, 0.0) = 0.0 // 0.0 : __mlir_type.`!pop.float_literal`
+
+# float_literal_cmp
+eq(f, f) = f == f : Bool
+eq(f, 5/2) = f == 5/2 : Bool
+eq(f, 0.0) = f == 0.0 : Bool
+eq(5/2, f) = 5/2 == f : Bool
+eq(5/2, 5/2) = True : Bool
+eq(5/2, 0.0) = False : Bool
+eq(0.0, f) = 0.0 == f : Bool
+eq(0.0, 5/2) = False : Bool
+eq(0.0, 0.0) = True : Bool
+ne(f, f) = f != f : Bool
+ne(f, 5/2) = f != 5/2 : Bool
+ne(f, 0.0) = f != 0.0 : Bool
+ne(5/2, f) = 5/2 != f : Bool
+ne(5/2, 5/2) = False : Bool
+ne(5/2, 0.0) = True : Bool
+ne(0.0, f) = 0.0 != f : Bool
+ne(0.0, 5/2) = True : Bool
+ne(0.0, 0.0) = False : Bool
+lt(f, f) = f < f : Bool
+lt(f, 5/2) = f < 5/2 : Bool
+lt(f, 0.0) = f < 0.0 : Bool
+lt(5/2, f) = 5/2 < f : Bool
+lt(5/2, 5/2) = False : Bool
+lt(5/2, 0.0) = False : Bool
+lt(0.0, f) = 0.0 < f : Bool
+lt(0.0, 5/2) = True : Bool
+lt(0.0, 0.0) = False : Bool
+le(f, f) = f <= f : Bool
+le(f, 5/2) = f <= 5/2 : Bool
+le(f, 0.0) = f <= 0.0 : Bool
+le(5/2, f) = 5/2 <= f : Bool
+le(5/2, 5/2) = True : Bool
+le(5/2, 0.0) = False : Bool
+le(0.0, f) = 0.0 <= f : Bool
+le(0.0, 5/2) = True : Bool
+le(0.0, 0.0) = True : Bool
+gt(f, f) = f > f : Bool
+gt(f, 5/2) = f > 5/2 : Bool
+gt(f, 0.0) = f > 0.0 : Bool
+gt(5/2, f) = 5/2 > f : Bool
+gt(5/2, 5/2) = False : Bool
+gt(5/2, 0.0) = True : Bool
+gt(0.0, f) = 0.0 > f : Bool
+gt(0.0, 5/2) = False : Bool
+gt(0.0, 0.0) = False : Bool
+ge(f, f) = f >= f : Bool
+ge(f, 5/2) = f >= 5/2 : Bool
+ge(f, 0.0) = f >= 0.0 : Bool
+ge(5/2, f) = 5/2 >= f : Bool
+ge(5/2, 5/2) = True : Bool
+ge(5/2, 0.0) = True : Bool
+ge(0.0, f) = 0.0 >= f : Bool
+ge(0.0, 5/2) = False : Bool
+ge(0.0, 0.0) = True : Bool
+
+# two kinds
+add(-7, -7) = -14 : __mlir_type.`!pop.int_literal`
+add(-7, 5/2) = error: parameter expression 'add' expects __mlir_type.`!pop.int_literal`, found __mlir_type.`!pop.float_literal`
+add(5/2, -7) = error: parameter expression 'add' expects __mlir_type.`!pop.int_literal`, found __mlir_type.`!pop.float_literal`
+add(5/2, 5/2) = error: parameter expression 'add' expects __mlir_type.`!pop.int_literal`, found __mlir_type.`!pop.float_literal`

@@ -1335,7 +1335,7 @@ package's checked syntax.
 | W7.22b | R3786 (landed 2026-12-29) | A list or pack expression is a variant of `PayloadNode`. Landed as five `kgen` classes and three `mojito` ones. What was found is below. | The six variants are gone. | W7.22 |
 | W7.22c | R3787 (landed 2026-12-29) | An operator is a variant, where upstream has `ParamOperatorAttr`. Landed as that class and `ParamIdenticalAttr`, with the layout queries and the current target as opcodes. What was found is below. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
 | W7.22d | R3788 (landed 2026-12-29) | An operator upstream gives a class of its own is an opcode. Landed as 15 classes over one interface that refolds an operation. The rest is W7.22l to W7.22n. What was found is below. | No opcode is one of the 15. | W7.22c |
-| W7.22l | R3802 | An operator over literals, a negation, or a difference is an opcode. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
+| W7.22l | R3802 (landed 2026-12-29) | An operator over literals, a negation, or a difference is an opcode. Landed as eight classes, each with a verifier. What was found is below. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
 | W7.22m | R3803 | An exclusive-or or a lane comparison has an opcode of its own. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
 | W7.22n | R3804 | `**` over parameters is an operator, where upstream applies `__pow__`. | `Pow` is gone. | W7.22m |
 | W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22m |
@@ -3044,6 +3044,22 @@ package's checked syntax.
   - The artifact is version 11.0 and the package format is 391.
   - `run` over the 3,624 fixtures of `assets/ok`, `runtime_error`, and
     `type_error` prints what it did.
+- What R3802 (W7.22l) found, on 2026-12-29:
+  - An operator over an open literal's struct (`-v` over `v: IntLiteral[_]`) was an
+    opcode too, and its type was its operand's, so `Box[-v]` was `Box[4]` for `4`.
+    The check now applies the literal's dunder, whose type is right, and a value of
+    a literal type with a closed `value` is that literal
+    (`struct_value::struct_value`).
+  - The six comparisons are six predicates. Upstream's do not swap, so `a > b`
+    proves no `b < a`, where Mojito's four opcodes did.
+  - `getSub` makes a sum of a signed dtype alone. A `UInt` difference is an atom,
+    and `struct.extract` and `struct.create` map it as they map a sum's terms.
+  - Upstream makes such a sum over every signed dtype, and Mojito over `Int`
+    alone (R3805).
+  - The fold of a negative shift is `0`, as a zero divisor's is.
+  - `run` over the 3,799 fixtures of `assets/ok`, `runtime_error`, `type_error`,
+    `ownership_ok`, and `ownership_error` prints what it did.
+  - The artifact is version 12.0 and the package format is 392.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has
