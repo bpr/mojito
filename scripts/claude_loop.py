@@ -34,6 +34,9 @@ Nor is a network outage: a session that ends on a transient API error, or
 fails while `api.anthropic.com` is unreachable, is resumed once the host
 answers again (rerun from its prompt if it never started), and an outage
 longer than twelve hours stops the run the way a distant limit reset does.
+Nor is an expired login: the loop asks for a `/login` in any terminal, checks
+once a minute whether there has been one, and then resumes the session, under
+the same twelve hours.
 The other thing that does stop a run is three sessions in a row failing inside
 a minute, which means the environment is refusing to work (expired
 credentials, an exhausted rate limit) rather than the tasks being hard.
@@ -140,6 +143,9 @@ API_HOST = ("api.anthropic.com", 443)
 OUTAGE_POLL = 30
 OUTAGE_MAX_WAIT = 12 * 3600
 OUTAGE_RESUMES = 20
+OUTAGE_BACKOFF_MAX = 900
+LOGIN_POLL = 60
+LOGIN_PROBE_MODEL = "claude-haiku-5-5"
 SWAP_MAX = "4G"
 SCOPED = "MOJITO_CLAUDE_LOOP_SCOPED"
 BUILD_FAILED = "<the build>"
@@ -167,6 +173,13 @@ OUTAGE_RESUME_PROMPT = (
     "call in flight may not have finished: check the tree's state before relying "
     "on it. Continue the task from where you stopped, under the same "
     "instructions, and finish it.\n"
+)
+
+LOGIN_RESUME_PROMPT = (
+    "Your session was cut off when the Claude login expired, and it has now "
+    "been renewed. A tool call in flight may not have finished: check the "
+    "tree's state before relying on it. Continue the task from where you "
+    "stopped, under the same instructions, and finish it.\n"
 )
 
 FINISH_PROMPT = (
@@ -471,6 +484,8 @@ class Outcome:
     """The session's last message."""
     outage: bool = False
     """Whether the session failed on the network rather than on the task."""
+    logged_out: bool = False
+    """Whether the session failed because the Claude login expired."""
 
 
 def run_claude(args, task: Task, model: str, label: str, prompt: str,
@@ -541,38 +556,53 @@ def run_claude(args, task: Task, model: str, label: str, prompt: str,
     limited = not ok and (result.get("api_error") == "usage_limit_reached"
                           or result.get("api_error_status") == 429)
     reset = (max(rejected_until) if rejected_until else time.time() + 3600) if limited else None
-    outage = not ok and not limited and (transient_api_error(result) or not api_reachable())
-    suffix = ("" if ok else "  USAGE LIMIT" if limited else "  NETWORK OUTAGE" if outage
-              else "  FAILED")
+    logged_out = not ok and not limited and login_expired(result)
+    outage = (not ok and not limited and not logged_out
+              and (transient_api_error(result) or not api_reachable()))
+    suffix = ("" if ok else "  USAGE LIMIT" if limited else "  LOGIN EXPIRED" if logged_out
+              else "  NETWORK OUTAGE" if outage else "  FAILED")
     show_progress(task, label, time.monotonic() - began, suffix)
     print(flush=True)
     session_id = result.get("session_id") or (session_ids[0] if session_ids else None)
-    return Outcome(ok, session_id, reset, log_path, result.get("result") or "", outage)
+    return Outcome(ok, session_id, reset, log_path, result.get("result") or "", outage,
+                   logged_out)
 
 
 def run_session(args, task: Task, model: str, label: str, prompt: str,
                 resume: str | None = None, limit_attempts: int = 3) -> Outcome:
-    """Run one session, carrying it through usage limits and network outages.
+    """Run one session, carrying it through usage limits, network outages, and
+    expired logins.
 
-    A session a limit or an outage cuts off is resumed with its context once
-    the limit resets or `API_HOST` answers again, so the task carries on
+    A session one of these cuts off is resumed with its context once the limit
+    resets, `API_HOST` answers again, or the owner has logged in, so the task carries on
     rather than starting over on a tree holding half its work; one an outage
     stopped before it began is run again from `prompt`. A limit that resets
     more than `LIMIT_MAX_WAIT` away, one still in force after
     `limit_attempts` resumptions, an outage longer than `OUTAGE_MAX_WAIT`, or
-    more than `OUTAGE_RESUMES` outages, is returned as it stands for the
-    caller to stop on.
+    more than `OUTAGE_RESUMES` outages or logins, is returned as it stands for
+    the caller to stop on. An outage that ends a session inside `QUICK_FAIL`
+    while the host answers is waited out, twice as long each time.
     """
+    began = time.monotonic()
     outcome = run_claude(args, task, model, label, prompt, resume=resume)
-    limits = outages = 0
+    limits = outages = quick = 0
     while True:
-        if outcome.outage and outages < OUTAGE_RESUMES:
+        if (outcome.outage or outcome.logged_out) and outages < OUTAGE_RESUMES:
             outages += 1
-            if not wait_for_network(task):
-                return outcome
+            quick = quick + 1 if time.monotonic() - began < QUICK_FAIL else 0
+            if outcome.logged_out:
+                if not wait_for_login(args, task):
+                    return outcome
+            else:
+                if not wait_for_network(task):
+                    return outcome
+                if quick:
+                    time.sleep(min(OUTAGE_POLL * 2 ** (quick - 1), OUTAGE_BACKOFF_MAX))
+            again = LOGIN_RESUME_PROMPT if outcome.logged_out else OUTAGE_RESUME_PROMPT
+            began = time.monotonic()
             if outcome.session_id:
                 outcome = run_claude(args, task, model, f"{label} (resumed)",
-                                     OUTAGE_RESUME_PROMPT, resume=outcome.session_id)
+                                     again, resume=outcome.session_id)
             else:
                 outcome = run_claude(args, task, model, label, prompt, resume=resume)
         elif (outcome.limit_reset is not None and outcome.session_id
@@ -585,6 +615,7 @@ def run_session(args, task: Task, model: str, label: str, prompt: str,
             print(f"claude_loop: usage limit; resuming {task.id}'s session at {until}",
                   file=sys.stderr, flush=True)
             time.sleep(max(wait, 0))
+            began = time.monotonic()
             outcome = run_claude(args, task, model, f"{label} (resumed)", RESUME_PROMPT,
                                  resume=outcome.session_id)
         else:
@@ -692,9 +723,10 @@ def adopt_plan(task: Task, since: float) -> bool:
 
 
 def stopped(outcome: Outcome) -> bool:
-    """Whether a limit or an outage outlasted `run_session`'s patience, so the
-    run stops with the session's work uncommitted."""
-    return outcome.limit_reset is not None or outcome.outage
+    """Whether a limit, an outage, or an expired login outlasted
+    `run_session`'s patience, so the run stops with the session's work
+    uncommitted."""
+    return outcome.limit_reset is not None or outcome.outage or outcome.logged_out
 
 
 def show_progress(task: Task, label: str, seconds: float, suffix: str = "") -> None:
@@ -711,6 +743,43 @@ def transient_api_error(result: dict) -> bool:
     status = result.get("api_error_status")
     return (result.get("terminal_reason") == "api_error"
             and (status is None or status == 408 or status >= 500))
+
+
+def login_expired(result: dict) -> bool:
+    """Whether the session ended because the API refused its login. The result
+    carries no status for a login `claude` could not renew, only the message."""
+    message = result.get("result") or ""
+    return (result.get("api_error_status") == 401
+            or (result.get("terminal_reason") == "api_error"
+                and ("authenticat" in message.lower() or "/login" in message)))
+
+
+def wait_for_login(args, task: Task) -> bool:
+    """Wait until `claude` can answer again, up to `OUTAGE_MAX_WAIT`; whether it did."""
+    began = time.monotonic()
+    print(f"\aclaude_loop: the Claude login expired during {task.id}; run `claude` in any "
+          "terminal and type /login. The run carries on by itself after that",
+          file=sys.stderr, flush=True)
+    while not logged_in(args):
+        if time.monotonic() - began > OUTAGE_MAX_WAIT:
+            return False
+        time.sleep(LOGIN_POLL)
+    print(f"claude_loop: logged in after {time.monotonic() - began:.0f}s; "
+          f"resuming {task.id}", file=sys.stderr, flush=True)
+    return True
+
+
+def logged_in(args) -> bool:
+    """Whether a one-word session gets past the login. `claude auth status`
+    cannot tell: it reads the stored login without trying it."""
+    try:
+        done = subprocess.run(
+            [args.claude, "-p", "--model", LOGIN_PROBE_MODEL, "--output-format", "json",
+             "--no-session-persistence"],
+            cwd=ROOT, input="Reply with just: ok", capture_output=True, text=True, timeout=120)
+        return done.returncode == 0 and not json.loads(done.stdout).get("is_error", False)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+        return False
 
 
 def api_reachable() -> bool:
@@ -1027,6 +1096,10 @@ def main() -> int:
             outcome = finish_session(args, current, mode, label, prompt, outcome, head,
                                      before, began)
             if stopped(outcome):
+                # Marked for `git add --update`, so the rerun's first commit has them.
+                created = [f for f in untracked_files() - untracked_before if "/" in f]
+                if committing and created:
+                    git("add", "--intent-to-add", "--", *sorted(created))
                 stopped_by = (current, outcome)
                 break
             ok = outcome.ok
@@ -1107,7 +1180,10 @@ def main() -> int:
         report_unfinished(args, troubled, fixed, ran)
     if stopped_by:
         task, outcome = stopped_by
-        if outcome.outage:
+        if outcome.logged_out:
+            cause = (f"the Claude login expired during {task.id}'s session and was not "
+                     f"renewed within {OUTAGE_MAX_WAIT // 3600} hours")
+        elif outcome.outage:
             cause = (f"a network outage of over {OUTAGE_MAX_WAIT // 3600} hours, or "
                      f"more than {OUTAGE_RESUMES} outages, stopped {task.id}'s session")
         else:
