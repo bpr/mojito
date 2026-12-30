@@ -9,11 +9,13 @@
 //! Every phase asks each of these here.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_ast::ast::{collector_origin_display, collector_origin_name};
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 
@@ -101,6 +103,28 @@ impl<'g> DeclaredParams<'g> {
         (self.0.iter()).find(|param| {
             matches!(param.decl, DeclExtra::Origin { origin: number, .. } if *number == origin)
         })
+    }
+
+    /// The origin the positional collector `name` types its elements' references
+    /// by, which the callable declares as an implicit parameter
+    /// ([`collector_origin_name`]); [`OriginPayload::Unbound`] in a list that
+    /// declares none.
+    pub fn collector_origin(&self, ctx: &Context, name: &str) -> OriginKey {
+        self.named(&collector_origin_name(name))
+            .and_then(DeclaredParam::origin_number)
+            .map_or_else(
+                || Uniqued::new(ctx, OriginPayload::Unbound),
+                |number| binder_origin(ctx, OriginParamId(number)),
+            )
+    }
+
+    /// Whether `param` is a positional collector's origin
+    /// ([`Self::collector_origin`]) or the raw binder that origin's type reads.
+    pub fn is_collectors_origin(&self, param: &DeclaredParam<'_>) -> bool {
+        param.is_collector_origin()
+            || (self.raw_origin_source(param))
+                .and_then(|source| self.origin(source))
+                .is_some_and(DeclaredParam::is_collector_origin)
     }
 
     /// The implicit list (`vs.values`, `Ts.values`) of the pack whose visible
@@ -610,6 +634,33 @@ impl<'g> DeclaredParams<'g> {
             .collect()
     }
 
+    /// `named`, with each parameter the declaration of one of them names: those
+    /// the type of its value does, an origin by its number, and the raw origin
+    /// an origin is made of.
+    pub fn with_named(&self, ctx: &Context, mut named: HashSet<ParamId>) -> HashSet<ParamId> {
+        let declaration = |param: &DeclaredParam<'_>| {
+            let ty = if param.is_origin() {
+                Some(param.input)
+            } else {
+                param.element_type(ctx)
+            };
+            ty.map_or_default(|ty| self.named_in(ctx, &PayloadTyArg::Ty(ty)))
+                .into_iter()
+                .chain((self.raw_origin_of(param)).map(DeclaredParam::param_id))
+        };
+        loop {
+            let known = named.len();
+            for param in &self.0 {
+                if named.contains(&param.param_id()) {
+                    named.extend(declaration(param));
+                }
+            }
+            if named.len() == known {
+                return named;
+            }
+        }
+    }
+
     /// The arguments an application's `arguments` give the type and value
     /// parameters: all but the origins and their `mut=` arguments.
     pub fn view<'a>(&self, arguments: &'a [PayloadTyArg]) -> Cow<'a, [PayloadTyArg]> {
@@ -820,6 +871,12 @@ impl DeclaredParam<'_> {
         }
     }
 
+    /// Whether the parameter is the origin a positional collector's elements'
+    /// references have ([`DeclaredParams::collector_origin`]).
+    pub fn is_collector_origin(&self) -> bool {
+        self.is_origin() && collector_origin_display(&self.pog.name).is_some()
+    }
+
     /// Whether the parameter is the one `id` identifies.
     pub fn has_id(&self, id: &ParamId) -> bool {
         let (owner, slot) = self.id();
@@ -925,7 +982,7 @@ impl DeclaredParam<'_> {
     /// Whether the parameter is a pack's implicit list (`vs.values`,
     /// `Ts.values`), whose dotted name no source parameter can spell.
     pub fn is_pack_list(&self) -> bool {
-        self.pog.name.contains('.')
+        !self.is_origin() && self.pog.name.contains('.')
     }
 
     /// The value a pack's visible parameter always has: the field-less

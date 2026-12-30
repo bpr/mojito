@@ -513,7 +513,8 @@ impl Checker<'_> {
                 &decided,
             )?
         };
-        let declared = at_receiver(self.bind_pack_origin(result.origin.origin, call)?);
+        let declared =
+            at_receiver(self.bind_pack_origin(result.origin.origin, references.collector, call)?);
         let origin = if unbound(declared) {
             let mut lent: Vec<_> = origins.lent.iter().collect();
             lent.sort_by_key(|(index, _)| **index);
@@ -721,10 +722,11 @@ impl Checker<'_> {
         }
     }
 
-    /// `origin`, a callee's `ref` result's, with its implicit pack origin
-    /// (`ref[args.origin]`) bound to the places of the arguments its `read`
-    /// collector gathers, as upstream's call binds the collector's
-    /// `VariadicPack` origin. A collected temporary the result borrows
+    /// `origin`, a callee's `ref` result's, with the origin `collector` its
+    /// callee declares for its `read` collector (`ref[args.origin]`) bound to
+    /// the places of the arguments that collector gathers, as upstream's call
+    /// binds the collector's `VariadicPack` origin, or to the origin of a pack
+    /// the call unpacks there. A collected temporary the result borrows
     /// (`first(String("q"), s)`, `first(n + 1, s)`) lives as long as the
     /// reference, as at a `read` parameter: lowering stores it in a hidden
     /// slot the pack element reads through, register-passable or not, as
@@ -732,14 +734,30 @@ impl Checker<'_> {
     fn bind_pack_origin(
         &self,
         origin: OriginKey,
+        collector: Option<OriginParamId>,
         call: &CallArguments<'_>,
     ) -> Result<OriginKey, TypeError> {
-        if !mentions_pack_binder(self.ctx, origin) {
+        let names = |collector: &OriginParamId| {
+            let named = std::cell::Cell::new(false);
+            substitute_origin_params(self.ctx, origin, &|id| {
+                named.set(named.get() || id == *collector);
+                None
+            });
+            named.get()
+        };
+        let Some(collector) = collector.filter(names) else {
             return Ok(origin);
-        }
+        };
         let collected = (call.overflow.iter())
             .map(|&position| {
                 let expression = &call.args[position];
+                if let Some(forwarded) = self.forwarded_pack(expression) {
+                    let pack = self.lookup(&forwarded.binding);
+                    let pack = pack.and_then(|ty| ty.non_pointer_struct(self.ctx));
+                    return Ok(
+                        pack.and_then(|pack| (pack.args.iter()).find_map(PayloadTyArg::as_origin))
+                    );
+                }
                 if !crate::checker::places::is_place_expr(expression)
                     && self.infer_reference_value(expression).is_none()
                 {
@@ -753,7 +771,7 @@ impl Checker<'_> {
             .collect::<Result<Vec<_>, TypeError>>()?;
         let collected = union(self.ctx, collected.into_iter().flatten());
         Ok(substitute_origin_params(self.ctx, origin, &|id| {
-            id.is_pack_binder().then_some(collected)
+            (id == collector).then_some(collected)
         }))
     }
 
@@ -1179,19 +1197,5 @@ fn body_place_origin(ctx: &Context, origin: OriginKey) -> bool {
         }
         OriginPayload::MutCast { operand, .. } => body_place_origin(ctx, *operand),
         _ => place_owner(ctx, origin).is_some(),
-    }
-}
-
-/// Whether `origin` names a callable's implicit pack origin.
-fn mentions_pack_binder(ctx: &Context, origin: OriginKey) -> bool {
-    match root_and_path(ctx, origin).0.get(ctx) {
-        OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-            OriginParamId(*id).is_pack_binder()
-        }
-        OriginPayload::Union(members) => {
-            (members.iter()).any(|member| mentions_pack_binder(ctx, *member))
-        }
-        OriginPayload::MutCast { operand, .. } => mentions_pack_binder(ctx, *operand),
-        _ => false,
     }
 }

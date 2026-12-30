@@ -94,10 +94,15 @@ impl DefaultShape {
         ctx: &Context,
         declared: &TableParams,
     ) -> Self {
-        let unforwardable = self.unforwardable.or_else(|| {
-            (declared.declares_origins(ctx)).then(|| names_origin_reason(&self.method))
-        });
         let declared = declared.generator(ctx);
+        let unforwardable = self.unforwardable.or_else(|| {
+            let declared = DeclaredParams::new(ctx, &declared);
+            // The wrapper's own collector has an origin of its own, which its
+            // forwarding call gives the member's.
+            (declared.params().iter())
+                .any(|param| param.is_origin() && !declared.is_collectors_origin(param))
+                .then(|| names_origin_reason(&self.method))
+        });
         let forwarded = (DeclaredParams::new(ctx, &declared).arguments_params())
             .filter(|param| !param.infer_only() && !param.is_variadic() && !param.is_pack_list())
             .map(|param| param.keyword().to_string())
@@ -989,9 +994,13 @@ impl Checker<'_> {
             for param in &wrapper.shape.params {
                 let pty = match param.kind {
                     ParamKind::Regular => regular.next(),
-                    ParamKind::Variadic => signature
-                        .variadic
-                        .map(|element| self.variadic_collector_ty(element, param.convention)),
+                    ParamKind::Variadic => signature.variadic.map(|element| {
+                        self.variadic_collector_ty(
+                            element,
+                            (&param.name, param.convention),
+                            &signature.declared,
+                        )
+                    }),
                     ParamKind::KwVariadic => signature
                         .kw_variadic
                         .as_ref()

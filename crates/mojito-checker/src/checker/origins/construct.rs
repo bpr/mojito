@@ -23,6 +23,7 @@ use mojito_dialect::lit::origin::{
     without_projection, without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType};
+use mojito_dialect::variadic_list;
 
 /// The struct origin binders one construction binds: each binder's one
 /// origin, and the `mut` a pointer argument bound it with.
@@ -198,7 +199,9 @@ pub(in crate::checker) fn bracket_mutable_binders<'a>(
 /// binder as its type's implicit `origin_of(_mlir_origin)`. An origin
 /// binder is bound when `origin_bound` holds of it, and a raw one also when
 /// the sibling naming it as its `_mlir_origin` is. An `OriginSet` binder
-/// is reported by its name, as upstream infers it as any parameter.
+/// is reported by its name, as upstream infers it as any parameter. The
+/// origin of a positional collector is every call's to give
+/// ([`DeclaredParams::is_collectors_origin`]).
 pub(in crate::checker) fn uninferred_origin_parameter(
     ctx: &Context,
     params: &TableParams,
@@ -244,7 +247,7 @@ pub(in crate::checker) fn uninferred_origin_parameter(
                 || governs_bound(param);
             return (!decided).then(|| spelled(name));
         }
-        if !param.is_origin() || bound(param) {
+        if !param.is_origin() || bound(param) || params.is_collectors_origin(param) {
             return None;
         }
         Some(if param.is_origin_set(ctx) {
@@ -545,11 +548,20 @@ impl Checker<'_> {
         };
         let origin =
             |id: Option<OriginParamId>| id.and_then(own).unwrap_or_else(|| self.unbound_origin());
+        // The elements a call collects lend it no place of theirs
+        // ([`mojito_dialect::variadic_list::element_origin`]), and the emitter
+        // gives the origin of a pack the call forwards.
+        let collected = |param: &DeclaredParam<'_>| {
+            let mutability = param.declared_mutability(self.ctx)?.known()?;
+            let origin = variadic_list::element_origin(self.ctx, mutability);
+            (params.is_collectors_origin(param)).then_some(origin)
+        };
         let mut solved = arguments.iter();
         let mut declared = (params.params().iter())
             .map(|param| {
                 if param.is_origin() {
-                    return param.origin_argument(origin(source(param)));
+                    let origin = collected(param).unwrap_or_else(|| origin(source(param)));
+                    return param.origin_argument(origin);
                 }
                 if !param.is_mutability {
                     return (solved.next().cloned())

@@ -1439,6 +1439,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
         // A closure's storage is no argument its contract counts.
         let leading = usize::from(receiver.is_some());
         let mut position = 0;
+        let own = signature.param_list(ctx);
         for (index, param) in params.iter().enumerate() {
             if param.is_named_result() {
                 continue;
@@ -1454,7 +1455,12 @@ impl<P: DeclaredParam> Callable<'_, P> {
             );
             position += usize::from(regular);
             names.push(param.name().to_string());
-            entry.push(body_parameter_ty(ctx, param, *ty, input.types));
+            entry.push(body_parameter_ty(
+                ctx,
+                param,
+                *ty,
+                (&own.params(ctx), input.types),
+            ));
         }
         let result_name = params
             .iter()

@@ -25,7 +25,7 @@ use pliron::uniqued_any::Uniqued;
 
 use super::{
     ArgConvention, CalleeType, HashMap, MethodSig, SolvedValues, TableParams, bind_origin_operands,
-    rebase_self_origin, substitute_origin_params,
+    origin_number, rebase_self_origin, substitute_origin_params,
 };
 
 /// One argument of a callee.
@@ -58,6 +58,8 @@ pub(in crate::checker) struct CallReferences {
     /// Each regular argument's. `None` for one that is no `ref`.
     pub arguments: Vec<Option<RefType>>,
     pub result: Option<RefType>,
+    /// The origin parameter the callee declares for its positional collector.
+    pub collector: Option<OriginParamId>,
     /// The argument each implicit origin is the own one of.
     owners: HashMap<u32, CalleeArgument>,
     /// What the call bound an implicit origin to that is an origin
@@ -356,7 +358,12 @@ impl CallReferences {
                 (argument, reference, clause)
             })
             .collect();
+        let params = signature.params.generator(ctx);
+        let collector = (DeclaredParams::new(ctx, &params).params().iter())
+            .find(|param| param.is_collector_origin())
+            .and_then(origin_number);
         let mut references = Self {
+            collector,
             count: signature.implicit_origins,
             ..Self::default()
         };

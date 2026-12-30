@@ -384,7 +384,8 @@ impl Checker<'_> {
     }
 
     /// The common type of two values `lt` and `rt` merging into one result,
-    /// as upstream's `findCommonType` finds it, in its order: equal types;
+    /// as upstream's `findCommonType` finds it, in its order: equal types,
+    /// a generic function's parameters its own by position;
     /// the `contextual` type when both convert to it; the one type the
     /// other value converts to, ambiguous when each converts to the other;
     /// else the materialization target the other value converts to (the
@@ -398,7 +399,7 @@ impl Checker<'_> {
         rt: AstType,
         contextual: Option<AstType>,
     ) -> Result<CommonType, TypeError> {
-        if lt.is_equal_canon(self.ctx, rt) {
+        if lt.is_equal_canon(self.ctx, rt) || lt.same_generic_callable(self.ctx, rt) {
             return Ok(CommonType::Common(lt));
         }
         if let Some(expected) = contextual

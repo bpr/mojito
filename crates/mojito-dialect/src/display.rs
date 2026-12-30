@@ -1466,7 +1466,8 @@ fn write_captured_origin(
 }
 
 /// A generator's parameters as its source declares them, `[a: Int, T:
-/// Copyable]`, a pack's list aside.
+/// Copyable]`, a pack's list and a collector's origin aside: nothing for one
+/// whose source declares none.
 fn write_declarations(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
@@ -1474,12 +1475,14 @@ fn write_declarations(
 ) -> fmt::Result {
     let ctx = printer.ctx;
     let declared = DeclaredParams::new(ctx, generator);
-    let shown = declared
-        .params()
-        .iter()
-        .filter(|param| !param.pog.name.contains('.'));
+    let shown: Vec<_> = (declared.params().iter())
+        .filter(|param| !param.pog.name.contains('.'))
+        .collect();
+    if shown.is_empty() {
+        return Ok(());
+    }
     f.write_str("[")?;
-    for (position, param) in shown.enumerate() {
+    for (position, param) in shown.into_iter().enumerate() {
         if position > 0 {
             f.write_str(", ")?;
         }

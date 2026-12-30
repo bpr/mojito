@@ -20,7 +20,7 @@ use mojito_checked::checked::{
 use mojito_checked::closure_uses::{LoopIndex, value_names};
 use mojito_common::owner::OwnerId;
 use mojito_dialect::kgen::constant::condition;
-use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::declared_params::DeclaredParam;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::read_binder;
@@ -142,24 +142,14 @@ impl EnclosingBinders {
     ) -> Self {
         let names = NodeNames::of(ctx, tables, node, ty);
         let declared = self.declarations.params(ctx);
-        let mut read: HashSet<ParamId> = (declared.params().iter())
+        let read: HashSet<ParamId> = (declared.params().iter())
             .filter(|param| names.read(ctx, param))
             .map(DeclaredParam::param_id)
             .collect();
         if read.is_empty() {
             return Self::new(ctx);
         }
-        loop {
-            let known = read.len();
-            for param in declared.params() {
-                if read.contains(&param.param_id()) {
-                    read.extend(named_by(ctx, &declared, param));
-                }
-            }
-            if read.len() == known {
-                break;
-            }
-        }
+        let read = declared.with_named(ctx, read);
         let kept = self
             .declarations
             .filtered(ctx, |param| read.contains(&param.param_id()));
@@ -387,25 +377,6 @@ impl NodeNames {
             self.types.extend(held.map(AstType));
         });
     }
-}
-
-/// The parameters of `declared` the declaration of `param`, one of them, names:
-/// those the type of its value does, an origin by its number, and the raw
-/// origin an origin is made of.
-fn named_by(
-    ctx: &Context,
-    declared: &DeclaredParams<'_>,
-    param: &DeclaredParam<'_>,
-) -> Vec<ParamId> {
-    let ty = if param.is_origin() {
-        Some(param.input)
-    } else {
-        param.element_type(ctx)
-    };
-    ty.map_or_default(|ty| declared.named_in(ctx, &PayloadTyArg::Ty(ty)))
-        .into_iter()
-        .chain((declared.raw_origin_of(param)).map(DeclaredParam::param_id))
-        .collect()
 }
 
 /// Whether `param` is a value parameter a body reads by its name.

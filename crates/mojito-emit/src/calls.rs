@@ -74,7 +74,7 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::r#type::TypeHandle;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
 use crate::operand_bindings::OperandBinding;
@@ -114,6 +114,7 @@ use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::Const;
+use mojito_dialect::variadic_list::bind_collector_origin;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::{OverloadLookup, struct_template};
 
@@ -388,6 +389,29 @@ impl CallTarget {
             Self::Bound(gap) => &mut gap.param_args,
         };
         *held = param_args;
+    }
+
+    /// The operand the positions of the target's arguments count from: a
+    /// function's receiver is its first argument, where any other target
+    /// carries its receiver, or the value it calls, ahead of them.
+    fn arguments_start(&self) -> usize {
+        match self {
+            Self::Function { .. } => 0,
+            Self::Witness { gap, .. } => usize::from(gap.receiver),
+            Self::Value(_) | Self::Bound(_) => 1,
+        }
+    }
+
+    /// Give the target's parameters for its collector's origin the one of the
+    /// collector of the type `passed` ([`bind_collector_origin`]).
+    fn bind_collector_origin(&mut self, ctx: &Context, passed: TypeHandle) {
+        let (params, arguments) = match self {
+            Self::Function { callee, .. } => (callee.signature, &mut callee.arguments),
+            Self::Witness { gap, .. } => (gap.param_decls, &mut gap.instantiated_args),
+            Self::Value(gap) => (gap.param_decls, &mut gap.instantiated_args),
+            Self::Bound(gap) => (gap.param_decls, &mut gap.instantiated_args),
+        };
+        bind_collector_origin(ctx, params, arguments, passed);
     }
 }
 
@@ -898,7 +922,7 @@ impl<'a> Emitter<'a> {
     pub fn collecting_call_op<'t>(
         &mut self,
         ctx: &mut Context,
-        (target, operands, collector): (CallTarget, Vec<Value>, Option<CollectorOperand>),
+        (mut target, operands, collector): (CallTarget, Vec<Value>, Option<CollectorOperand>),
         (dest, ty): ((u32, RegSpan), TypeHandle),
         tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
@@ -909,6 +933,10 @@ impl<'a> Emitter<'a> {
             captures,
         } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
+        let passed = spread.and_then(|position| operands.get(target.arguments_start() + position));
+        if let Some(passed) = passed {
+            target.bind_collector_origin(ctx, passed.get_type(ctx));
+        }
         let borrows = self.register_borrows(ctx, &operands)?;
         let mut values = operands;
         let mut types = Vec::new();
@@ -987,10 +1015,14 @@ impl<'a> Emitter<'a> {
     pub fn forwarding_call(
         &mut self,
         ctx: &mut Context,
-        callee: FuncSymbolAttr,
+        mut callee: FuncSymbolAttr,
         mut operands: Vec<Value>,
         (spread, ty): (Option<usize>, TypeHandle),
     ) -> Result<Value, EmitError> {
+        if let Some(passed) = spread.and_then(|position| operands.get(position)) {
+            let passed = passed.get_type(ctx);
+            bind_collector_origin(ctx, callee.signature, &mut callee.arguments, passed);
+        }
         let mut types = vec![ty];
         let mut registers = vec![self.next_register()];
         if let Some(slot) = self.error_slot {

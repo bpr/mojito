@@ -28,7 +28,6 @@ use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
 
 use crate::attr_type_replacer::Replacement;
-use crate::call_bindings::entry_value;
 use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
@@ -51,8 +50,8 @@ use crate::kgen::types::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, is_binder_projection, pointer_parts,
-    reference_mutability, static_mutability,
+    OriginKey, OriginPayload, is_binder_projection, pointer_parts, reference_mutability,
+    static_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::param::ParamListIndexOfAttr;
@@ -472,18 +471,6 @@ impl<'d> Instantiation<'d> {
         }
     }
 
-    /// Bind the origin the callee's positional collector declares to the one
-    /// the call's collector has, `parameters` holding each entry type of the
-    /// callee's body beside the type of the operand the call passes there.
-    pub fn bind_collector(&mut self, ctx: &Context, parameters: &[(TypeHandle, TypeHandle)]) {
-        let origin = (parameters.iter())
-            .find_map(|(entry, operand)| collector_origin(ctx, *entry, *operand));
-        if let Some(origin) = origin {
-            let id = OriginParamId::pack_binder().0;
-            self.evaluator.set_origin_binding(id, origin);
-        }
-    }
-
     /// What `callee` gives back at the binding, as upstream's instance
     /// generator binds its function type; `None` when the type of a regular
     /// parameter, of the result, or of the error still names a bound binder.
@@ -863,27 +850,6 @@ fn owner_arguments(
         }
     }
     Some(declared)
-}
-
-/// The origin `operand`, the type a call passes a parameter of type `entry`,
-/// holds where `entry` holds its collector's own; `None` for a parameter that
-/// is no positional collector.
-fn collector_origin(ctx: &Context, entry: TypeHandle, operand: TypeHandle) -> Option<OriginKey> {
-    let applied = |ty| dyn_cast::<StructType>(ctx, peeled(ctx, entry_value(ctx, ty)));
-    let (entry, operand) = (applied(entry)?, applied(operand)?);
-    let own = OriginPayload::Binder(OriginParamId::pack_binder().0);
-    entry
-        .args
-        .iter()
-        .zip(&operand.args)
-        .find_map(|pair| match pair {
-            (PayloadTyArg::Origin { origin: held, .. }, PayloadTyArg::Origin { origin, .. })
-                if *held.get(ctx) == own =>
-            {
-                Some(*origin)
-            }
-            _ => None,
-        })
 }
 
 /// The origin argument `arguments` gives the origin parameter among

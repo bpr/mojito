@@ -28,13 +28,11 @@
 //!   the census runs again on the removals recorded there
 //!   ([`identify_unused_arguments`], [`ReducedBody::unread_parameters`]).
 //!
-//! An origin parameter is named by its number, and a positional collector's
-//! origin by the collector ([`OriginParamId::pack_binder`]), which the storage
-//! of a closure that captures the collector and the clone that no longer takes
-//! it name with no collector of their own (R3817). An inflated function's
-//! declaration ([`is_inflated_function_name`]) names binders nothing declares,
-//! so it is not looked at. A `kgen.extern_generator` holds no region, so
-//! upstream's walk of each `DeclInterface`'s regions passes it by too.
+//! An origin parameter is named by its number, a positional collector's as any
+//! other. An inflated function's declaration ([`is_inflated_function_name`])
+//! names binders nothing declares, so it is not looked at. A
+//! `kgen.extern_generator` holds no region, so upstream's walk of each
+//! `DeclInterface`'s regions passes it by too.
 //!
 //! The pass changes nothing. Upstream's `simplifyParameters`, which
 //! propagates each trivial parameter it verified, is not ported.
@@ -54,9 +52,7 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
-use mojito_symbol::symbol::{
-    is_closure_storage_name, is_inflated_function_name, removed_argument_generator, struct_template,
-};
+use mojito_symbol::symbol::{is_inflated_function_name, struct_template};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::display::source;
@@ -94,9 +90,7 @@ use crate::kgen::types::{
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
-use crate::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin,
-};
+use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
@@ -165,8 +159,7 @@ pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
     };
     for (name, structure) in struct_decls(ctx, module)? {
         if !is_inflated_function_name(&name) {
-            let collected = is_closure_storage_name(&name);
-            declaration(&name, verify_struct(ctx, structure, types, collected))?;
+            declaration(&name, verify_struct(ctx, structure, types))?;
         }
     }
     for (name, declared) in trait_decls(ctx, module)? {
@@ -215,11 +208,6 @@ impl Scope {
         }
     }
 
-    /// Declare the origin a positional collector's elements have.
-    fn declare_collector(&mut self) {
-        self.origins.insert(OriginParamId::pack_binder().0);
-    }
-
     /// The parameters `generator` declares.
     fn of(ctx: &Context, generator: &GeneratorType) -> Self {
         let mut scope = Self::default();
@@ -239,9 +227,6 @@ fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Sco
             if let Some(generator) = dyn_cast::<GeneratorType>(ctx, declared) {
                 scope.declare(ctx, &generator);
             }
-            if function(ctx, declared).is_some_and(|function| function.collects_positionals()) {
-                scope.declare_collector();
-            }
         }
         link = callee
             .enclosing
@@ -250,35 +235,20 @@ fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Sco
             .transpose()?
             .flatten();
     }
-    if let Some((owner, params)) = method_struct(ctx, name, types.module())? {
+    if let Some((_, params)) = method_struct(ctx, name, types.module())? {
         scope.declare(ctx, &params);
-        if is_closure_storage_name(&owner) {
-            scope.declare_collector();
-        }
-    }
-    if removed_argument_generator(name) != name {
-        scope.declare_collector();
     }
     Ok(scope)
 }
 
 /// The uses in `structure`'s declaration: in its parameters, its fields, its
 /// conformances' conditions, and its compile-time members, each of which
-/// declares parameters of its own. `collected` is whether a field may have a
-/// collector's origin.
-fn verify_struct(
-    ctx: &Context,
-    structure: StructDeclOp,
-    types: &TrivialTypes,
-    collected: bool,
-) -> Held {
+/// declares parameters of its own.
+fn verify_struct(ctx: &Context, structure: StructDeclOp, types: &TrivialTypes) -> Held {
     let Some(generator) = structure.generator(ctx) else {
         return Err("its parameters are a `!kgen.generator`".to_string());
     };
-    let mut scope = Scope::of(ctx, &generator);
-    if collected {
-        scope.declare_collector();
-    }
+    let scope = Scope::of(ctx, &generator);
     let uses = &mut ParameterCollector::new(ctx, &scope, types);
     uses.param_decls(&generator, |_| Ok(()))
         .map_err(within("its parameters"))?;
@@ -741,9 +711,6 @@ struct ParameterCollector<'a> {
     /// The parameters of each signature the walk is inside, the innermost
     /// last.
     signatures: Vec<Vec<Slot>>,
-    /// The function types the walk is inside that collect positional
-    /// arguments, each of which names its collector's origin.
-    collectors: usize,
 }
 
 impl<'a> ParameterCollector<'a> {
@@ -753,7 +720,6 @@ impl<'a> ParameterCollector<'a> {
             scope,
             types,
             signatures: Vec::new(),
-            collectors: 0,
         }
     }
 
@@ -990,14 +956,6 @@ impl<'a> ParameterCollector<'a> {
     }
 
     fn function_ty(&mut self, function: &FuncType) -> Held {
-        let collector = usize::from(function.collects_positionals());
-        self.collectors += collector;
-        let held = self.function_parts(function);
-        self.collectors -= collector;
-        held
-    }
-
-    fn function_parts(&mut self, function: &FuncType) -> Held {
         if let PayloadEnvironment::Capturing(captures) = &function.metadata.origins.environment {
             for capture in captures {
                 self.origin(capture.origin)?;
@@ -1026,11 +984,7 @@ impl<'a> ParameterCollector<'a> {
         match origin.get(ctx) {
             OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
                 let named = |slot: &Slot| slot.origin == Some(*id);
-                let collector = self.collectors > 0 && OriginParamId(*id).is_pack_binder();
-                if collector
-                    || self.scope.origins.contains(id)
-                    || self.signatures.iter().flatten().any(named)
-                {
+                if self.scope.origins.contains(id) || self.signatures.iter().flatten().any(named) {
                     return Ok(());
                 }
                 Err(format!(

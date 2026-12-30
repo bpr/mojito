@@ -1325,7 +1325,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   object, a storage method's receiver and arguments): `CheckedOp::Mlir { op:
   MlirOpKind, operands, result }`, a builtin MLIR op whose
   `MlirOpKind::attributes` the capture and binder analyses read
-  (`closure_uses.rs`, the emitter's `named_by`) and the emitter's
+  (`closure_uses.rs`, the emitter's `EnclosingBinders::read_by`) and the emitter's
   `Emitter::mlir_op` (`mojito-emit/src/mlir_ops.rs`) lowers, and
   `CheckedOp::Address { op: AddressOp, operands, result }`, an address builtin
   (`__get_mvalue_as_litref`, `__get_litref_as_mvalue`,
@@ -2083,8 +2083,10 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   by `resolve_iterator_origin`. A homogeneous collector is the bundled
   `VariadicList` (`mojito_dialect::variadic_list::variadic_collector_type`, which the
   checker's body bindings and the emitter's `body_parameter_ty` share, and
-  which types a heterogeneous `read` collector as a `VariadicPack` whose origin
-  is `OriginParamId::pack_binder()`; its field is
+  which types a heterogeneous `read` collector as a `VariadicPack`, either's
+  origin the one the callee declares for it,
+  `DeclaredParams::collector_origin`, named by `ast::collector_origin_name`;
+  its field is
   upstream's `Span` of element pointers, which the list's `@implicit`
   constructor builds from the array every call builds through
   `Emitter::construct_list`), so a loop over one, a transfer of one included,
@@ -3511,8 +3513,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `bind_static_receiver`), and binds a member's read of one from its owner
   instance (`unify::bind_mutability_args`, an erased slot left removed), and
   `inline-parametric` binds a callee's (`Arguments::mutabilities`, with each
-  origin by `Arguments::origins` and a collector's by
-  `Instantiation::bind_collector`). A member's
+  origin, a collector's included, by `Arguments::origins`). A member's
   receiver and every own-type spelling in its body are upstream's `Self`, the
   struct at every declared parameter (`DeclaredParams::own_arguments`, read by
   the emitter's `own_type` and the checker's `StructInfo::self_instance`); the ops' verifiers

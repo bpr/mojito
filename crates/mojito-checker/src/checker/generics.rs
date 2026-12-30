@@ -615,8 +615,8 @@ impl Checker<'_> {
     /// when bound to `origin`: an `ImmOrigin(...)` cast's `False`, a
     /// place's owner's, the one the receiver's convention gives
     /// ([`Self::argument_mutability`]), a projection's base's, an untracked
-    /// or static origin's own, a caller's own binder's declared one
-    /// (itself, when that is parametric too), or its pack origin's.
+    /// or static origin's own, or a caller's own binder's declared one
+    /// (itself, when that is parametric too).
     pub(super) fn bound_origin_mutability(&self, origin: OriginKey) -> Option<OriginMutSlot> {
         let ctx = self.ctx;
         if let Some(mutable) = static_mutability(ctx, origin) {
@@ -639,12 +639,6 @@ impl Checker<'_> {
             }
             OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
                 let id = OriginParamId(*id);
-                // A collector's pack origin is `Origin[mut=elt_is_mutable]`,
-                // which a `read` collector, the only `VariadicPack` one, binds
-                // `False`.
-                if id.is_pack_binder() {
-                    return Some(OriginMutSlot::Known(false));
-                }
                 // A sibling of the list being classified is declared already.
                 let sibling = (self.classifying_params.borrow().params(self.ctx))
                     .origin(id.0)

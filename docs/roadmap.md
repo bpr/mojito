@@ -9019,21 +9019,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R415 A static call spreading a variadic struct's collector in its
-  own method is rejected**
-
-  Problem: inside `struct V[*Ts: Writable]`, a method that forwards its
-  `*b: *Self.Ts` collector to a static method (`Self.count(*b)`,
-  `V[*Self.Ts].count(*b)`) fails with "no symbolic rule for an unbound
-  pack", where the pin runs it.
-  - The instance-method form (`self.each(*b)`) runs.
-  - A bare `Self.` static on a parametric struct infers the struct's
-    parameters from the arguments (`infer_struct_static_method`) instead of
-    binding the enclosing `Self`, and a forwarded pack infers nothing.
-  - Found while landing R256 (2026-10-06).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1071 Spreading a homogeneous collector into another call is
   rejected**
 
@@ -9073,9 +9058,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     parser, `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
     already builds a mutable reference pack for a `mut` collector, which
     nothing has run.
-  - `Checker::bound_origin_mutability` answers the pack origin
-    (`OriginParamId::pack_binder`) `Immutable`, a `read` collector's
-    `elt_is_mutable`; a `mut` collector's must answer `Mutable`.
   - Probe: `both(args[0], args[1])` over `def both[A: AnyType, B:
     AnyType](mut a: A, mut b: B)` inside `def g2[*Ts: AnyType](mut *args:
     *Ts)` is accepted at the pin, and `both(args[0], args[0])` rejected.
@@ -13515,6 +13497,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     the call, where the pin destroys it before: the element's origin is
     `m`'s, and `t` only held the pointer (found while landing R3463,
     2026-12-23).
+  - Probe: a call of `show(a, b)` over `def show[*Ts: Writable](*args: *Ts)`
+    binds `args.origin` to an untracked origin (`mojito import-mojo`), the one its
+    collector is built over. Upstream binds it to the origin of `a` and `b`, so its
+    call names what it borrows (found while landing R3817, 2026-12-30).
   - Lever: give a read of a reference result an immutable reborrow, or
     record the result's owner on the element, so `reference_pack`
     can keep the owner itself alive.
@@ -15447,14 +15433,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
 - [ ] **R3483 A capturing closure cannot take a `ref` parameter**
 
-  `def head(ref ys: List[Int]) {k} -> Int: return ys[0] + k` fails MIR
-  verification of its storage's `__call__` witness ("argument 0 of
-  'main$head$__storage.head' is received by address but passes a List[Int]
-  value", and "carries 0 of its 2 compile-time arguments"), where the pin
-  prints `13` for `head(zs)` over `[9]` and `k = 4`.
+  `def head(ref ys: List[Int]) {k} -> Int: return ys[0] + k` fails the
+  verification of its storage's `__call__` witness ("`kgen.call` of
+  `main$head$__storage.head` receives argument #0 by address, but is passed a
+  List[Int] value"), where the pin prints `13` for `head(zs)` over `[9]` and
+  `k = 4`.
   - The witness forwards the slot's value
-    (`ClosureStorage::forwarded_argument`, `mojito_emit::closure_analysis`), and never
-    binds the method's implicit `ys_is_origin` and `ys_is_mut`.
+    (`ClosureStorage::forwarded_argument`, `mojito_emit::closure_analysis`).
   - Upstream's `emitStorageCallWitness` declares the method's own
     parameters and passes each argument as the method takes it.
   - The witness is built by `Emitter::storage_call`
@@ -16056,25 +16041,6 @@ follow-ups the landed producer stages filed come last.
   - Done when `applied_view` is gone, and `lifted_kept_positions` and the
     elaborator's `demand_application` read the list as declared.
   - Found while landing R3816 (2026-12-30).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3817 A positional collector's origin is no parameter of its function**
-
-  `*args: *Ts` types its elements by an origin that upstream declares as an
-  implicit parameter of the function, and that Mojito names by one number every
-  function shares (`OriginParamId::pack_binder`), which no list declares.
-  - `verify-parameters` therefore admits the number wherever a signature
-    collects, and in two more places that have no collector of their own.
-  - Probe: the storage of a closure that captures `args`
-    (`assets/ok/pack_spread_captured.mojo`) should declare the origin as it does
-    each other one its fields name.
-  - Probe: a `$REMOVED$ARG` clone that no longer takes the collector
-    (`assets/ok/infer_only_omitted_parameter_implicit.mojo`).
-  - Probe: `bind_collector` in `instantiation.rs` binds it apart from the
-    callee's other parameters when a call is inlined.
-  - Done when `pack_binder` is gone.
-  - Found while landing R3068 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -16966,7 +16932,8 @@ follow-ups the landed producer stages filed come last.
   - Probe: 1 copy and 21 moves in 10 fixtures copy or move into a
     register whose type holds an origin binder the source's does not: a
     `StringSpan` of `Local(379)` into one of `Binder(5)`, and
-    `VariadicPack`s of an untracked origin into ones of `Binder(131072)`
+    `VariadicPack`s of an untracked origin into ones of the callee's
+    collector origin
     (`assets/ok/tstring_template_served.mojo`). Since R3115 they are
     calls of the constructor (or the value) into the same registers.
   - Lever: find the pass that types these allocations (a splice in

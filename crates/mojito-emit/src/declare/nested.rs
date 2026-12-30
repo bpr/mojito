@@ -66,7 +66,7 @@ pub fn nested_binders(
 ) -> EnclosingBinders {
     enclosing
         .with_loops(ctx, &node.loop_indices)
-        .with(ctx, &signature.argument_list(ctx))
+        .with(ctx, &signature.param_list(ctx))
 }
 
 /// The default of each regular parameter of the nested declaration `node`,

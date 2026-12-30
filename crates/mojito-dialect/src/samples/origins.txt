@@ -4,7 +4,7 @@
 !Bool = lit.struct <"Bool" []>
 
 Binder(0) // origin#0
-Binder(131072) // origin#131072
+Binder(9) // origin#9
 SelfRef // origin_of(self)
 OriginOf(1) // origin_of(origin#1)
 Local(3) // origin_of(#3)

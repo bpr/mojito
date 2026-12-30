@@ -1240,8 +1240,11 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   `closure_uses.rs`, recorded as `CheckedClosureStorage::uses`, a
   `CheckedClosureUses` of the binders, in scope order, and whether the body is
   the storage's method, which it is not when it names an enclosing callable
-  binder); a storage with no uses recorded is a broken invariant the emitter
-  reports. `emitClosureInstance` applies the struct to them and `liftClosure`
+  binder; an enclosing origin the closure names is one of the struct's
+  parameters under the number the enclosing declaration gives it, which no
+  nested declaration reuses, with the parameters that origin is declared by,
+  `DeclaredParams::with_named`); a storage with no uses recorded is a broken
+  invariant the emitter reports. `emitClosureInstance` applies the struct to them and `liftClosure`
   declares them, reusing their spellings, which the check does too
   (`CheckedClosureUses::parameters`, followed
   by the origin binder each reference field refers through,
@@ -2915,7 +2918,8 @@ list the emitter lowers holds the whole list too: a function's and method's
 and a synthesized member's. A body's value scope binds every value binder of
 the whole list, an origin's `mut=` binder included
 (`Checker::declare_value_parameters`), as upstream's body reads it; the rest of
-a body's scope (`Checker::classify_params`, `closure_uses`) is the argument
+a body's scope (`Checker::classify_params`, and what a nested body is applied
+to in `closure_uses`) is the argument
 view (`DeclaredParams::argument_view`), which leaves out the origin binders and
 their `mut=` binders, because an instance carries its origins as a tail (a
 call's recorded application holds the whole list, and a construction's struct
@@ -3845,7 +3849,7 @@ expression family `core` dispatches to, and so does statement emission: a
 binding's value, a store's place and value, an augmented assignment's place and
 operand, a subscript store's slice bounds and multi-subscript arguments (the
 ids the op names), and a parameter default's binder scan
-(`EnclosingBinders::named_by`, a `CheckedTables::walk_expression` over the
+(`EnclosingBinders::read_by`, a `CheckedTables::walk_expression` over the
 default's node that reads only resolved attributes: a bracket argument's
 `PayloadTyArg`, a type operand's type, and a lambda's checked function type,
 never a nested signature's annotation syntax). A local display binding holds its
@@ -7488,14 +7492,18 @@ implicit origin of the signature, at a mutability each call decides
 (`ImplicitOrigins::with_bare_references`). The overload rank
 leaves the pair out: a fixed-arity candidate's `ref` argument ranks through
 `ArgumentBinding`'s `ref` term instead (`REF_RANK`), below a copy and above the
-signature length. A heterogeneous `read` collector's `VariadicPack[origin=args,
-...]` type carries the callable's implicit pack origin
-`OriginParamId::pack_binder()` above those, so `args[i]` names it, as
-upstream's `args.origin`, never a declared binder; a ref-return clause names it
-as `args.origin` or `type_of(args).origin` (`Checker::lower_ref_clause`,
-`pack_collector`), and each call binds the callee's declared one to the
-collected arguments' places before substituting actuals with
-`Checker::bind_pack_origin`. A reference reached through a `ref` parameter
+signature length. A positional collector's `VariadicList` or `VariadicPack` is
+over an origin its function declares: auto-parameterization adds
+`$args.origin: Origin[mut=m]`, infer-only (`ast::collector_origin_name`), where
+upstream's `addImplicitTypeParams` adds `args.origin`, so `args[i]` names it. A
+ref-return clause names it as `args.origin` or `type_of(args).origin`
+(`Checker::lower_ref_clause`, `pack_collector`). `Checker::bind_pack_origin`
+binds the callee's to the collected arguments' places, or to a forwarded pack's
+own origin, before substituting actuals, and the emitted call takes the origin
+of the collector it passes (`variadic_list::bind_collector_origin`). A nested
+`def`'s origins, a collector's included, are numbered past every enclosing
+declaration's, and a closure's storage struct declares each origin its fields,
+its signature, or its body names. A reference reached through a `ref` parameter
 (`self.n`, `self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`)
 carries its clause binder's `mut=` binder, not `immutable` (`reference_actual`,
 and a call result of unsolved or parametric mutability whose contributing arguments all carry

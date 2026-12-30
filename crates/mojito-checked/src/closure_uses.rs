@@ -35,6 +35,7 @@ use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::{self, ParamKey};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
+use mojito_dialect::kgen::parameter_evaluator::origin_references;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
@@ -451,11 +452,7 @@ impl CheckedProgram {
                 module: module.clone(),
                 declaration: declaration.to_string(),
             });
-            outside.with(
-                &TableParams::of_recorded(ctx, list)
-                    .list(ctx)
-                    .filtered(ctx, DeclaredParam::is_argument),
-            )
+            outside.with(ctx, &TableParams::of_recorded(ctx, list).list(ctx))
         };
         match unit {
             LoweringUnit::Function { root } => {
@@ -464,7 +461,7 @@ impl CheckedProgram {
                         &def.body,
                         defaults(&def.params),
                         &def.symbol,
-                        &outside.with(&def.signature.argument_list(ctx)),
+                        &outside.with(ctx, &def.signature.param_list(ctx)),
                         &HashMap::new(),
                     )?;
                 }
@@ -484,7 +481,7 @@ impl CheckedProgram {
                     defaults(&method.params),
                     &method.symbol,
                     &in_struct(&node.module, &declaration.name)
-                        .with(&method.signature.argument_list(ctx)),
+                        .with(ctx, &method.signature.param_list(ctx)),
                     &HashMap::new(),
                 )?;
             }
@@ -509,8 +506,8 @@ impl CheckedProgram {
                     defaults(&method.params),
                     &method.symbol,
                     &outside
-                        .with(&TraitDeclaration::self_list(ctx, &declaration.name))
-                        .with(&method.signature.argument_list(ctx)),
+                        .with(ctx, &TraitDeclaration::self_list(ctx, &declaration.name))
+                        .with(ctx, &method.signature.param_list(ctx)),
                     &HashMap::new(),
                 )?;
             }
@@ -519,7 +516,7 @@ impl CheckedProgram {
                 Vec::new(),
                 &wrapper.lowered_name,
                 &in_struct(&wrapper.module, &wrapper.declaration)
-                    .with(&wrapper.signature.argument_list(ctx)),
+                    .with(ctx, &wrapper.signature.param_list(ctx)),
                 &HashMap::new(),
             )?,
             LoweringUnit::Constant { root } => collector.body(
@@ -565,18 +562,18 @@ impl BinderScope {
     }
 
     /// These binders, then those of a declaration nested inside them.
-    fn with(&self, declarations: &ParamList) -> Self {
+    fn with(&self, ctx: &Context, declarations: &ParamList) -> Self {
         let mut scope = self.clone();
-        scope.applied.extend(declarations.generator());
+        scope.applied.extend(applied(ctx, declarations).generator());
         scope.declarations.extend(declarations.generator());
         scope
     }
 
     /// These binders, with a body nested here closing over `applied`
     /// alone.
-    fn applying(&self, applied: ParamList) -> Self {
+    fn applying(&self, ctx: &Context, closed_over: &ParamList) -> Self {
         Self {
-            applied,
+            applied: applied(ctx, closed_over),
             ..self.clone()
         }
     }
@@ -598,7 +595,7 @@ impl BinderScope {
     /// These binders, then the indices of the `comptime for` loops
     /// entered, outermost first.
     fn with_loops(&self, ctx: &Context, indices: &[LoopIndex]) -> Self {
-        let mut scope = self.with(&LoopIndex::list(ctx, indices));
+        let mut scope = self.with(ctx, &LoopIndex::list(ctx, indices));
         scope.loop_bindings.extend(
             indices
                 .iter()
@@ -726,7 +723,7 @@ impl Collector<'_> {
             self.scope(
                 sites,
                 &site.function,
-                &scope.applying(applied),
+                &scope.applying(ctx, &applied),
                 &HashMap::new(),
             )?;
         }
@@ -797,7 +794,7 @@ impl Collector<'_> {
             } else {
                 mojito_symbol::symbol::nested_lifted_name(parent, name)
             };
-            let in_scope = scope.with(&LoopIndex::list(self.ctx, loops));
+            let in_scope = scope.with(self.ctx, &LoopIndex::list(self.ctx, loops));
             if let Some(statement) = tables.statement(*node) {
                 self.references.insert(
                     mojito_symbol::symbol::nested_check_name(statement.syntax_id),
@@ -843,14 +840,14 @@ impl Collector<'_> {
         for ((def, loops, _), (body, applied)) in sites.into_iter().zip(bodies) {
             let enclosing = scope.with_loops(self.ctx, &loops);
             let enclosing = match applied {
-                Some(applied) => enclosing.applying(applied),
+                Some(applied) => enclosing.applying(self.ctx, &applied),
                 None => enclosing,
             };
             self.declaration(
                 &def.body,
                 defaults(&def.params),
                 &body,
-                &enclosing.with(&def.signature.argument_list(self.ctx)),
+                &enclosing.with(self.ctx, &def.signature.param_list(self.ctx)),
                 &registry,
             )?;
         }
@@ -916,17 +913,27 @@ fn closure_uses(
         })
     };
     let values = value_names(ctx, &contents);
-    let uses = binder_uses(ctx, tables, def, in_scope);
-    let used = |param: &DeclaredParam<'_>| {
+    let mut uses = binder_uses(ctx, tables, def, in_scope);
+    uses.name_origins(ctx, &contents);
+    let named = |param: &DeclaredParam<'_>| {
+        if let Some(origin) = param.origin_number() {
+            return uses.origins.contains(&origin);
+        }
         let (id, name) = (param.param_id(), param.keyword());
         values.contains(name)
             || contents.iter().any(|ty| names_binder(*ty, &id))
             || uses.ids.contains(&id)
             || uses.names.contains(name)
     };
+    let declared = in_scope.declarations.params(ctx);
+    let used = (declared.params().iter())
+        .filter(|param| named(param))
+        .map(DeclaredParam::param_id)
+        .collect();
+    let used = declared.with_named(ctx, used);
+    let used = |param: &DeclaredParam<'_>| used.contains(&param.param_id());
     // A pack's implicit list binder (`Ts.values`) is a parameter wherever
     // its pack is: the pack's declared type and every element read name it.
-    let declared = in_scope.declarations.params(ctx);
     let binders = (in_scope.declarations).filtered(ctx, |param| {
         used(param) || declared.list_pack(ctx, param).is_some_and(&used)
     });
@@ -944,7 +951,13 @@ fn closure_uses(
         return Ok(None);
     }
     let mut parameters = (binders.owned_at(ctx, name)).map_err(|error| error.to_string())?;
-    let origins = storage.origin_parameters(ctx, name, binders.len());
+    // Each is numbered past every origin parameter in scope there, which the
+    // struct declares by its own number.
+    let past = (declared.origin_numbers())
+        .chain(uses.declared_origins)
+        .map(|number| number + 1)
+        .max();
+    let origins = storage.origin_parameters(ctx, name, (binders.len(), past.unwrap_or_default()));
     parameters.extend(origins.generator());
     let recorded = |list: ParamList| (!list.is_empty()).then(|| AstType(list.finish(ctx)));
     Ok(Some(CheckedClosureUses {
@@ -953,11 +966,31 @@ fn closure_uses(
     }))
 }
 
-/// The binders a closure names ([`binder_uses`]): by identity, and by the
-/// spelling of a value binder.
+/// The binders a closure names ([`binder_uses`]): by identity, by the
+/// spelling of a value binder, and an origin by its number.
 struct BinderUses {
     ids: HashSet<ParamId>,
     names: HashSet<String>,
+    origins: HashSet<u32>,
+    /// The number of each origin parameter the closure and the declarations
+    /// nested in it declare.
+    declared_origins: Vec<u32>,
+}
+
+impl BinderUses {
+    /// Add the origin parameters `types` name.
+    fn name_origins(&mut self, ctx: &Context, types: &[AstType]) {
+        for ty in types {
+            let named = origin_references(ctx, &PayloadTyArg::Ty(ty.0));
+            self.origins.extend(named.unwrap_or_default());
+        }
+    }
+}
+
+/// The parameters of `declared` a body nested in their declaration is applied
+/// to ([`BinderScope::reference`]).
+fn applied(ctx: &Context, declared: &ParamList) -> ParamList {
+    declared.filtered(ctx, DeclaredParam::is_argument)
 }
 
 /// The enclosing binders a closure's declaration `def` names, among those
@@ -966,7 +999,8 @@ struct BinderUses {
 /// read binds; by name, a value binder such a type, a parameter
 /// expression, or a body read spells. The body includes the declarations
 /// nested in it, as upstream's `usesFromAbove` covers nested ops. The
-/// closure's own parameters shadow the enclosing binders they spell.
+/// closure's own parameters shadow the enclosing binders they spell. An origin
+/// is named by its number, which no declaration nested here reuses.
 fn binder_uses(
     ctx: &Context,
     tables: &CheckedTables,
@@ -995,7 +1029,13 @@ fn binder_uses(
             .copied()
             .collect()
     }
+    fn origin_numbers(ctx: &Context, signature: &crate::checked::CheckedSignature) -> Vec<u32> {
+        let list = signature.param_list(ctx);
+        list.params(ctx).origin_numbers().collect()
+    }
     let mut types = signature_types(&def.signature);
+    let mut declared_origins = origin_numbers(ctx, &def.signature);
+    let mut origins = HashSet::new();
     let mut exprs: Vec<ParamKey> = Vec::new();
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
@@ -1009,6 +1049,7 @@ fn binder_uses(
                 types.extend(statement.binding_ty);
                 if let CheckedStmtOp::Def(nested) = &statement.op {
                     types.extend(signature_types(&nested.signature));
+                    declared_origins.extend(origin_numbers(ctx, &nested.signature));
                 }
             }
             Walked::Expression(expression) => {
@@ -1045,7 +1086,9 @@ fn binder_uses(
                             None if key.value(ctx).is_some() => {}
                             None => exprs.push(*key),
                         },
-                        PayloadTyArg::Origin { .. } => {}
+                        PayloadTyArg::Origin { .. } => {
+                            origins.extend(origin_references(ctx, argument).unwrap_or_default());
+                        }
                     }
                 }
                 if let CheckedOp::ParamConstant {
@@ -1088,7 +1131,7 @@ fn binder_uses(
         );
         names.insert(name);
     }
-    for expr in exprs {
+    for &expr in &exprs {
         param::visit(ctx, expr, &mut |key| {
             if let Some(binder) = key.decl_ref(ctx) {
                 names.insert(binder.name.clone());
@@ -1096,7 +1139,18 @@ fn binder_uses(
             }
         });
     }
+    for expr in &exprs {
+        let named = origin_references(ctx, &PayloadTyArg::Val(*expr));
+        origins.extend(named.unwrap_or_default());
+    }
     names.extend(value_names(ctx, &types));
+    let mut uses = BinderUses {
+        ids: HashSet::new(),
+        names: HashSet::new(),
+        origins,
+        declared_origins,
+    };
+    uses.name_origins(ctx, &types);
     // `mentions` does not descend into a reference: each referent is
     // walked in turn.
     let mut pending = types;
@@ -1120,7 +1174,7 @@ fn binder_uses(
     {
         names.remove(own.trim_start_matches('*'));
     }
-    BinderUses { ids, names }
+    BinderUses { ids, names, ..uses }
 }
 
 /// The identity of the type parameter `ty` is.

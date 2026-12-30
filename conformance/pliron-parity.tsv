@@ -183,6 +183,7 @@ assets/ok/chained_comparison_converted_middle.mojo	main	exe-differential	sanitiz
 assets/ok/chained_comparison_link_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_mut_operand.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_operand_copy.mojo	main	exe-differential	sanitized
+assets/ok/closure_captures_named_origin.mojo	main	exe-differential	sanitized
 assets/ok/closure_storage_call_collectors.mojo	main	exe-differential	sanitized
 assets/ok/closure_storage_call_method.mojo	main	exe-differential	sanitized
 assets/ok/closure_storage_captured_contracts.mojo	main	exe-differential	sanitized
@@ -198,6 +199,7 @@ assets/ok/collection_display_hole_deduction.mojo	main	exe-differential	sanitized
 assets/ok/collection_fill_with_raising.mojo	main	exe-differential	sanitized
 assets/ok/collection_handler_closure_traits.mojo	main	exe-differential	sanitized
 assets/ok/collection_truthiness.mojo	main	exe-differential	sanitized
+assets/ok/collector_origin_forwarded.mojo	main	exe-differential	sanitized
 assets/ok/collector_runtime_index.mojo	main	exe-differential	sanitized
 assets/ok/comparable_library_traits.mojo	main	exe-differential	sanitized
 assets/ok/comparable_ordered_algorithms.mojo	main	exe-differential	sanitized
@@ -971,6 +973,7 @@ assets/ok/nested_def_comptime_struct_result.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_dependent_struct_result.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_enclosing_binders.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_inline_shapes.mojo	main	exe-differential	sanitized
+assets/ok/nested_def_own_origin_parameter.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_reads_comptime_for_index.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_reads_enclosing_parameter.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_storage_method.mojo	main	exe-differential	sanitized
@@ -1069,6 +1072,7 @@ assets/ok/origin_of_argument_mut_slot.mojo	main	exe-differential	sanitized
 assets/ok/origin_of_self_pointer_receiver_conventions.mojo	main	exe-differential	sanitized
 assets/ok/origin_only_function_type_runtime_parameter.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameter_before_value_parameter.mojo	main	exe-differential	sanitized
+assets/ok/origin_parameter_function_value.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameterized_alias_binder.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameterized_member_application.mojo	main	exe-differential	sanitized
 assets/ok/origin_placeholder_initialized_local.mojo	main	exe-differential	sanitized

@@ -4,6 +4,7 @@
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::call_contract::{reference_contracts, value_types};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::func::PayloadConvention;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
@@ -44,6 +45,8 @@ impl AstType {
     /// - A function converts to a type that raises what it raises, over the
     ///   same arguments, result, and collectors. Names and defaults are the
     ///   type's own that a call goes through, so neither is compared.
+    /// - A function whose parameters are all origins is a value too, and
+    ///   converts so to one that declares the same origins by position.
     ///
     /// Any other two types are one type.
     #[must_use]
@@ -79,6 +82,13 @@ impl AstType {
         }
         if let Some((from, to)) = self.pair::<FuncType>(ctx, to) {
             return function_coerces(ctx, &from, &to);
+        }
+        if let Some((from, to)) = self
+            .origin_generic_value(ctx)
+            .zip(to.origin_generic_value(ctx))
+        {
+            return declared_list(ctx, &from).is_equal_canon(ctx, declared_list(ctx, &to))
+                && Self(from.body).coerces(ctx, Self(to.body));
         }
         if let Some((from, expected)) = self.pair::<GeneratorType>(ctx, to) {
             // A generator value's type spells its parameters, where a
@@ -272,6 +282,14 @@ impl AstType {
                     && from.pog.passing == to.pog.passing
                     && same_default(ctx, &from.pog.default, &to.pog.default)
             })
+    }
+
+    /// The type of a function whose parameters are all origins
+    /// ([`DeclaredParams::first_unbound`]), its parameters its own by position.
+    fn origin_generic_value(self, ctx: &Context) -> Option<GeneratorType> {
+        let generic = self.generic_func(ctx)?;
+        (DeclaredParams::new(ctx, &generic).first_unbound().is_none())
+            .then(|| contract_identity(ctx, generic.clone()))
     }
 
     fn contract_identity(self, ctx: &Context) -> Option<GeneratorType> {

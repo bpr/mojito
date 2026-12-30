@@ -18,22 +18,22 @@ Pointer[Int, origin#0, address_space=AddressSpace.shared] | ref[origin#0, Addres
 Pointer[Int, origin#0, address_space=AddressSpace(9)] | ref[origin#0, AddressSpace(9)] Int
 Pointer[Int, origin#0, address_space=a] | ref[origin#0, a] Int
 __mlir_type.`!lit.ref.pack<[Int, Bool], origin#0>`
-# origin#131072
-Pointer[Int, origin#131072] | ref[origin#131072] Int
-Pointer[Int, origin#131072, address_space=AddressSpace.shared] | ref[origin#131072, AddressSpace.shared] Int
-Pointer[Int, origin#131072, address_space=AddressSpace(9)] | ref[origin#131072, AddressSpace(9)] Int
-Pointer[Int, origin#131072, address_space=a] | ref[origin#131072, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], origin#131072>`
-Pointer[Int, ImmOrigin(origin#131072)] | ref[ImmOrigin(origin#131072)] Int
-Pointer[Int, ImmOrigin(origin#131072), address_space=AddressSpace.shared] | ref[ImmOrigin(origin#131072), AddressSpace.shared] Int
-Pointer[Int, ImmOrigin(origin#131072), address_space=AddressSpace(9)] | ref[ImmOrigin(origin#131072), AddressSpace(9)] Int
-Pointer[Int, ImmOrigin(origin#131072), address_space=a] | ref[ImmOrigin(origin#131072), a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], ImmOrigin(origin#131072)>`
-Pointer[Int, origin#131072] | ref[origin#131072] Int
-Pointer[Int, origin#131072, address_space=AddressSpace.shared] | ref[origin#131072, AddressSpace.shared] Int
-Pointer[Int, origin#131072, address_space=AddressSpace(9)] | ref[origin#131072, AddressSpace(9)] Int
-Pointer[Int, origin#131072, address_space=a] | ref[origin#131072, a] Int
-__mlir_type.`!lit.ref.pack<[Int, Bool], origin#131072>`
+# origin#9
+Pointer[Int, origin#9] | ref[origin#9] Int
+Pointer[Int, origin#9, address_space=AddressSpace.shared] | ref[origin#9, AddressSpace.shared] Int
+Pointer[Int, origin#9, address_space=AddressSpace(9)] | ref[origin#9, AddressSpace(9)] Int
+Pointer[Int, origin#9, address_space=a] | ref[origin#9, a] Int
+__mlir_type.`!lit.ref.pack<[Int, Bool], origin#9>`
+Pointer[Int, ImmOrigin(origin#9)] | ref[ImmOrigin(origin#9)] Int
+Pointer[Int, ImmOrigin(origin#9), address_space=AddressSpace.shared] | ref[ImmOrigin(origin#9), AddressSpace.shared] Int
+Pointer[Int, ImmOrigin(origin#9), address_space=AddressSpace(9)] | ref[ImmOrigin(origin#9), AddressSpace(9)] Int
+Pointer[Int, ImmOrigin(origin#9), address_space=a] | ref[ImmOrigin(origin#9), a] Int
+__mlir_type.`!lit.ref.pack<[Int, Bool], ImmOrigin(origin#9)>`
+Pointer[Int, origin#9] | ref[origin#9] Int
+Pointer[Int, origin#9, address_space=AddressSpace.shared] | ref[origin#9, AddressSpace.shared] Int
+Pointer[Int, origin#9, address_space=AddressSpace(9)] | ref[origin#9, AddressSpace(9)] Int
+Pointer[Int, origin#9, address_space=a] | ref[origin#9, a] Int
+__mlir_type.`!lit.ref.pack<[Int, Bool], origin#9>`
 # origin_of(self)
 Pointer[Int, origin_of(self)] | ref[origin_of(self)] Int
 Pointer[Int, origin_of(self), address_space=AddressSpace.shared] | ref[origin_of(self), AddressSpace.shared] Int

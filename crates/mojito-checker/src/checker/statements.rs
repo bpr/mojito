@@ -1691,7 +1691,7 @@ impl Checker<'_> {
                         // value captures nothing. A parametric function binds
                         // none of its parameters, so it converts to no
                         // function type.
-                        if found.generic_func(self.ctx).is_some() {
+                        if super::is_unbound_generic_function(self.ctx, found) {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.display(self.printer()).to_string(),
                                 expected: target.display(self.printer()).to_string(),
@@ -3547,9 +3547,11 @@ impl Checker<'_> {
                     .zip(&writable)
                 {
                     let bind_ty = match param.kind {
-                        mojito_ast::ast::ParamKind::Variadic => {
-                            self.variadic_collector_ty(*ty, param.convention)
-                        }
+                        mojito_ast::ast::ParamKind::Variadic => self.variadic_collector_ty(
+                            *ty,
+                            (&param.name, param.convention),
+                            &declared,
+                        ),
                         mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
                             *ty,
                             &format!("keyword collector '{}'", param.name),
@@ -4114,7 +4116,8 @@ impl Checker<'_> {
     }
 
     /// [`Self::def_signature`] with the declaration's binders owned by
-    /// `owner`.
+    /// `owner`, each origin numbered past those of the bodies the
+    /// declaration is nested in ([`Self::in_def_context`]).
     fn def_signature_owned_by(
         &mut self,
         stmt: &Stmt,
@@ -4128,7 +4131,8 @@ impl Checker<'_> {
                 "check_def requires a function declaration".to_string(),
             ));
         };
-        let params = self.classify_param_list(owner, type_params)?;
+        let enclosing = (self.enclosing_type_params.len()).saturating_sub(type_params.len());
+        let params = self.classify_param_list_after(owner, type_params, enclosing)?;
         // Type parameters are in scope while resolving the signature (as
         // bare `T`), and value parameters as the typed references a
         // dependent parameter expression names (`Buf[n + 1]`), an origin
@@ -4608,7 +4612,7 @@ impl Checker<'_> {
                 );
             }
         }
-        let params = TableParams::of(self.ctx, storage.origin_parameters(self.ctx, &name, 0));
+        let params = TableParams::of(self.ctx, storage.origin_parameters(self.ctx, &name, (0, 0)));
         let fields = storage
             .fields
             .iter()
@@ -4788,11 +4792,12 @@ impl Checker<'_> {
                             .to_string(),
                     ));
                 }
-                let declared = match parameter.kind {
+                let bound = match parameter.kind {
                     mojito_ast::ast::ParamKind::Variadic => {
                         self.variadic_collector_ty(
                             resolved,
-                            parameter.convention,
+                            (&parameter.name, parameter.convention),
+                            declared,
                         )
                     }
                     mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
@@ -4801,7 +4806,7 @@ impl Checker<'_> {
                     )?,
                     mojito_ast::ast::ParamKind::Regular => resolved,
                 };
-                self.declare_signature_parameter(&parameter.name, declared)?;
+                self.declare_signature_parameter(&parameter.name, bound)?;
                 Ok(resolved)
             })
             .collect()

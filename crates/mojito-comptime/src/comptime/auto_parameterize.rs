@@ -5,7 +5,8 @@
 //! the argument.
 
 use mojito_ast::ast::{
-    ArgConvention, DeclaredParam, FnParam, OriginSpec, ParamArg, auto_binder_name, ref_binder_names,
+    ArgConvention, DeclaredParam, FnParam, OriginSpec, ParamArg, ParamKind, auto_binder_name,
+    collector_origin_name, ref_binder_names,
 };
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
@@ -56,6 +57,12 @@ mod parameters;
 /// `$origin_x`) is bound the same way, its implicit `_mlir_origin` binder,
 /// after a bare one's `mut`, just ahead of it, as upstream's
 /// `addImplicitTypeParams` parameterizes every parameter's type.
+///
+/// A positional collector (`*args: T`, `*args: *Ts`) declares the origin of
+/// its elements' references, `$args.origin: Origin[mut=m]`, `m` whether it is
+/// a `var` or `mut` one ([`collector_origin_name`]), as upstream leaves the
+/// `origin` of its `VariadicList` or `VariadicPack` for
+/// `addImplicitTypeParams`.
 ///
 /// A `ref` argument whose clause names no origin (`ref x`, `ref[_] x`,
 /// `ref[AddressSpace.generic] x`, `ref self`) declares the infer-only pair
@@ -360,6 +367,9 @@ impl<'a> Declared<'a> {
             .filter(|parameter| !parameter.is_named_result())
         {
             self.rebind(&mut parameter.ty, &parameter.name, &in_scope, &mut binders);
+            if parameter.kind == ParamKind::Variadic {
+                binders.push(collector_origin(parameter, span));
+            }
             implicit_ref_pair(
                 parameter.convention,
                 &mut parameter.origin,
@@ -775,6 +785,31 @@ fn implicit_ref_pair(
     binders.push(binder(&origin, Vec::new(), origin_type));
 }
 
+/// The implicit origin of the positional collector `parameter`, mutable for a
+/// `var` or `mut` one, as upstream's `typeCheckVariadicList` and
+/// `typeCheckVariadicPack` leave the `origin` of its `VariadicList` or
+/// `VariadicPack` for `addImplicitTypeParams` to declare.
+fn collector_origin(parameter: &FnParam, span: Span) -> TypeParam {
+    let mutable = !matches!(parameter.convention, None | Some(ArgConvention::Imm));
+    let mutability = ParamArg::Named {
+        name: "mut".to_string(),
+        value: Box::new(ParamArg::Value(Expr::new(ExprKind::Bool(mutable), span))),
+    };
+    TypeParam {
+        name: collector_origin_name(&parameter.name),
+        bounds: Vec::new(),
+        value_type: mojito_ast::ast::named_subscript(
+            LangItem::Origin.linked(),
+            &[mutability],
+            span,
+        ),
+        callable_bound: None,
+        infer_only: true,
+        keyword_only: false,
+        default: None,
+    }
+}
+
 /// What an application gives each declared parameter.
 enum Slot {
     Absent,
@@ -1165,6 +1200,20 @@ mod tests {
         );
         assert!(binders.is_empty(), "{binders:?}");
         assert!(spelled.starts_with("PL["), "{spelled}");
+    }
+
+    #[test]
+    fn a_positional_collector_declares_the_origin_of_its_elements() {
+        assert_parameterized(
+            "def f[*Ts: Writable](*args: *Ts):\n    pass\n",
+            &["$args.origin", "*Ts"],
+            "*Ts",
+        );
+        assert_parameterized(
+            "def f(var *xs: Int, **options: Int):\n    pass\n",
+            &["$xs.origin"],
+            "Int",
+        );
     }
 
     /// The binders `def f` declares and the clause of its first argument

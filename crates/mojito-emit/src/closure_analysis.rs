@@ -679,9 +679,12 @@ fn closure_storage<S: BuildHasher>(
     let mut declared_list = TableParams::of_recorded(ctx, uses.binders).list(ctx);
     let parameters = TableParams::of_recorded(ctx, uses.parameters);
     let count = declared_list.len();
-    // The origin parameters follow the binders among the struct's
-    // parameters, which number them.
-    let origin_param = |origin: OriginParamId| OriginParamId(count as u32 + origin.0);
+    // The origin parameters its reference fields refer through follow the
+    // binders among the struct's parameters.
+    let mut position = 0..;
+    let own_origins =
+        (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
+    let numbers: Vec<u32> = own_origins.params(ctx).origin_numbers().collect();
     let fields: Vec<(String, AstType)> = declared
         .fields
         .iter()
@@ -692,7 +695,8 @@ fn closure_storage<S: BuildHasher>(
                 Some(reference) => {
                     let referent = captured_storage(registry, capture)
                         .map_or(field.ty, |storage| storage.instance_ty);
-                    let origin = binder_origin(ctx, origin_param(reference.origin));
+                    let number = numbers.get(reference.origin.0 as usize)?;
+                    let origin = binder_origin(ctx, OriginParamId(*number));
                     reference_to(ctx, referent, origin, &reference.mutability)
                 }
             };
@@ -706,9 +710,6 @@ fn closure_storage<S: BuildHasher>(
         (declared.origin_arguments.iter())
             .map(|origin| PayloadTyArg::undeclared_origin(ctx, *origin)),
     );
-    let mut position = 0..;
-    let own_origins =
-        (parameters.list(ctx)).filtered(ctx, |_| position.next().is_some_and(|at| at >= count));
     declared_list.extend(own_origins.generator());
     (declared_list.params(ctx)).type_origins(ctx, &mut arguments);
     let ty = applied(own(&declared_list));

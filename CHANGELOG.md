@@ -14,6 +14,21 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A function with a positional collector (`*args: T`, `*args: *Ts`) declares the
+  origin of the collector's elements as an infer-only parameter (R3817), as
+  upstream's `args.origin` is, where every function shared one number no list
+  declared. `verify-parameters` admits no undeclared origin any more, and a call
+  gives the callee the origin of the collector it passes. Programs the pin runs and
+  Mojito refused now run:
+  - a function that forwards its pack and returns the callee's reference
+    (`return first(*args)` as `ref[args.origin]`);
+  - a nested `def` that declares an origin of its own beside an enclosing one;
+  - a closure that captures a pointer over a declared origin;
+  - a binding of a function whose parameters are all origins, reassigned to
+    another of its signature.
+  The artifact format is 19.0 and the package format 399, so an older artifact must
+  be written again.
+
 - A function lifted from a compile-time expression, or from an evaluated default,
   declares each origin parameter the expression names, and its application binds each
   (R3816), as upstream's names are the enclosing declaration's. `verify-parameters`

@@ -2544,12 +2544,13 @@ impl Checker<'_> {
     /// stores as any struct value does. A `capturing[...]` callable has no
     /// run-time value, so it is not a storable element.
     fn check_callable_display_element(&self, element: AstType) -> Result<(), TypeError> {
-        let stored = element.dyn_cast::<FuncType>(self.ctx).is_some_and(|func| {
-            !matches!(
-                func.metadata.origins.environment,
-                PayloadEnvironment::Capturing(_)
-            )
-        });
+        let stored = !super::is_unbound_generic_function(self.ctx, element)
+            && element.callable(self.ctx).is_some_and(|func| {
+                !matches!(
+                    func.metadata.origins.environment,
+                    PayloadEnvironment::Capturing(_)
+                )
+            });
         if stored {
             return Ok(());
         }

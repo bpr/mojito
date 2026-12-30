@@ -182,6 +182,7 @@ assets/ok/chained_comparison_converted_middle.mojo	-	ineligible	no-scalar-entry-
 assets/ok/chained_comparison_link_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_mut_operand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_operand_copy.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/closure_captures_named_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_call_collectors.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_call_method.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_captured_contracts.mojo	-	ineligible	no-scalar-entry-shape
@@ -197,6 +198,7 @@ assets/ok/collection_display_hole_deduction.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/collection_fill_with_raising.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_handler_closure_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collection_truthiness.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/collector_origin_forwarded.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/collector_runtime_index.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comparable_library_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comparable_ordered_algorithms.mojo	-	ineligible	no-scalar-entry-shape
@@ -970,6 +972,7 @@ assets/ok/nested_def_comptime_struct_result.mojo	-	ineligible	no-scalar-entry-sh
 assets/ok/nested_def_dependent_struct_result.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_enclosing_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_inline_shapes.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/nested_def_own_origin_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_reads_comptime_for_index.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_reads_enclosing_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_storage_method.mojo	-	ineligible	no-scalar-entry-shape
@@ -1068,6 +1071,7 @@ assets/ok/origin_of_argument_mut_slot.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_of_self_pointer_receiver_conventions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_only_function_type_runtime_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameter_before_value_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/origin_parameter_function_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameterized_alias_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameterized_member_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_placeholder_initialized_local.mojo	-	ineligible	no-scalar-entry-shape

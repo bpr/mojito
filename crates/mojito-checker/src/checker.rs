@@ -3363,20 +3363,25 @@ impl<'c> Checker<'c> {
         Ok(())
     }
 
-    /// The type a positional collector of `element`s binds in its callee's
-    /// body ([`variadic_list::variadic_collector_type`]), over the
-    /// declared lists of `VariadicList` and `VariadicPack`.
+    /// The type the positional collector `name` of `element`s binds in the
+    /// body of its callee, which declares `params`
+    /// ([`variadic_list::variadic_collector_type`]), over the declared
+    /// lists of `VariadicList` and `VariadicPack`.
     fn variadic_collector_ty(
         &self,
         element: AstType,
-        convention: Option<ArgConvention>,
+        (name, convention): (&str, Option<ArgConvention>),
+        params: &TableParams,
     ) -> AstType {
+        let params = params.generator(self.ctx);
+        let origin = DeclaredParams::new(self.ctx, &params).collector_origin(self.ctx, name);
         let declared = |item: LangItem| {
             let info = self.structs.get(item.linked())?;
             Some(info.params.generator(self.ctx).clone())
         };
-        let collector =
-            variadic_list::variadic_collector_type(self.ctx, declared, element.0, convention);
+        let collector = variadic_list::variadic_collector_type(
+            self.ctx, declared, element.0, convention, origin,
+        );
         AstType(collector)
     }
 

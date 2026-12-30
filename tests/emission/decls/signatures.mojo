@@ -199,9 +199,9 @@ struct Lender:
 # A borrowed pack of a template is the pack of its parameter, not one call's
 # element types.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "borrowed_pack"
-# CHECK-SAME: builtin.function <(kgen.param <Binder<<"borrowed_pack", 0, "*Types"> ["Copyable"]; ; >>) -> {{.*}}>, <[Unspelled], <false, false>,
+# CHECK-SAME: builtin.function <(kgen.param <Binder<<"borrowed_pack", 2, "*Types"> ["Copyable"]; ; >>) -> {{.*}}>, <[Unspelled], <false, false>,
 # CHECK-SAME: <[<"", PosOrKw, PosVararg, Absent>] {}>
-# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"VariadicPack" [{{.*}}Ty(kgen.param <Binder<<"borrowed_pack", 0, "*Types"> ["Copyable"]; ; >>)
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"VariadicPack" [{{.*}}Ty(kgen.param <Binder<<"borrowed_pack", 2, "*Types"> ["Copyable"]; ; >>)
 def borrowed_pack[*Types: Copyable](*args: *Types) -> Int:
     return len(args)
 

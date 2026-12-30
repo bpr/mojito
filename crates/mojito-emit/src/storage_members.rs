@@ -97,13 +97,14 @@ impl StorageReceiver<'_> {
             .iter()
             .enumerate()
             .filter(|(_, parameter)| !parameter.is_named_result());
+        let own = def.signature.param_list(ctx);
         for (index, (position, parameter)) in parameters.enumerate() {
             let Some(ty) = def.signature.param(position).copied() else {
                 return Err(refused(&name, "frame.unchecked"));
             };
             let forwarded = storage.forwarded_argument(index, parameter.convention);
             names.push(parameter.name.clone());
-            let ty = body_parameter_ty(ctx, parameter, ty, input.types);
+            let ty = body_parameter_ty(ctx, parameter, ty, (&own.params(ctx), input.types));
             arguments.push((ty, forwarded));
         }
         let error = def
@@ -163,10 +164,8 @@ impl Emitter<'_> {
         let Some(called) = self.callee(ctx, &call.method)? else {
             return self.refuse("call.undeclared");
         };
-        let arguments = (ParamList::held(ctx, called.signature).params(ctx))
-            .arguments_params()
-            .map(|param| param.own_argument(ctx))
-            .collect();
+        let own = ParamList::held(ctx, called.signature);
+        let arguments = own.params(ctx).own_arguments(ctx);
         let callee = self.applied_symbol(ctx, &call.method, arguments)?;
         let returned = AstType(called.results.returned);
         let ty = if called.results.returns_reference {

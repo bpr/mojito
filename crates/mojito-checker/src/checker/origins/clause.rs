@@ -12,8 +12,8 @@ use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginParamId, PayloadIndex, PayloadSeg, PayloadTag, binder_origin, has_parametric_interior,
-    place_owner, reprojected, root_and_path, substitute_implicit, union,
+    PayloadIndex, PayloadSeg, PayloadTag, binder_origin, has_parametric_interior, place_owner,
+    reprojected, root_and_path, substitute_implicit, union,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -48,9 +48,10 @@ pub(in crate::checker) struct ClauseScope<'s> {
     declared: &'s TableParams,
     struct_params: usize,
     arguments: Vec<ScopedArgument<'s>>,
-    /// The `read` heterogeneous collector, whose pack origin a clause names
-    /// `args.origin` ([`pack_collector`]).
-    collector: Option<&'s str>,
+    /// The `read` heterogeneous collector, whose origin a clause names
+    /// `args.origin` ([`pack_collector`]), and the parameter declared for it.
+    /// `None` too where the signature declares none, as a function type's.
+    collector: Option<(&'s str, OriginKey)>,
     /// Whether a name that is no argument is looked up in the scopes around
     /// the signature.
     encloses: bool,
@@ -105,7 +106,11 @@ impl Checker<'_> {
             })?;
             arguments.push(self.declare_argument(&mut scope, argument, *ty, implicit.as_ref())?);
         }
-        scope.collector = pack_collector(clauses.params);
+        let declared = clauses.declared.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &declared);
+        scope.collector = pack_collector(clauses.params)
+            .map(|name| (name, declared.collector_origin(self.ctx, name)))
+            .filter(|(_, origin)| !self.is_unbound(*origin));
         let result = clauses
             .result
             .map(|clause| {
@@ -272,11 +277,11 @@ impl Checker<'_> {
                     .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
                 return Ok((origin, mutability));
             }
-            if (scope.collector).is_some_and(|collector| names_pack_origin(operand, collector)) {
-                // The pack origin is `Origin[mut=False]` for a `read`
-                // collector.
-                let pack = binder_origin(self.ctx, OriginParamId::pack_binder());
-                return Ok((pack, OriginMutSlot::Known(false)));
+            if let Some((_, origin)) =
+                (scope.collector).filter(|(collector, _)| names_pack_origin(operand, collector))
+            {
+                // A `read` collector's origin is `Origin[mut=False]`.
+                return Ok((origin, OriginMutSlot::Known(false)));
             }
             if let Some((origin, mutable)) = self.value(operand) {
                 return Ok((origin, OriginMutSlot::Known(mutable)));

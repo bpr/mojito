@@ -30,6 +30,7 @@ use mojito_dialect::declaration::{
 };
 use mojito_dialect::declarations::{Declarations, link_declarations};
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType, always};
@@ -733,23 +734,27 @@ pub fn declared_ty(ctx: &Context, ty: AstType, reference: Option<RefType>) -> As
 /// supplied argument, and the body binds one aggregate: a positional
 /// collector's [`variadic_collector_type`] over the element, a keyword one's
 /// owning `StringDict` of it. Every other parameter's slot has its declared
-/// type.
+/// type. `declared` is the callee's own parameters, a positional collector's
+/// origin among them.
 ///
 /// The collectors' own declarations are ops of the module `types` reads.
 pub fn body_parameter_ty<P: DeclaredParam>(
     ctx: &Context,
     parameter: &P,
     ty: AstType,
-    types: &TypeDeclInfo,
+    (declared, types): (&DeclaredParams<'_>, &TypeDeclInfo),
 ) -> AstType {
     match parameter.kind() {
         ParamKind::Variadic => {
-            let declared = |collector: LangItem| {
+            let collectors = |collector: LangItem| {
                 let declaration = types.module().lookup_struct(collector.linked())?;
                 declaration.generator(ctx)
             };
             let convention = parameter.convention();
-            AstType(variadic_collector_type(ctx, declared, ty.0, convention))
+            let origin = declared.collector_origin(ctx, parameter.name());
+            AstType(variadic_collector_type(
+                ctx, collectors, ty.0, convention, origin,
+            ))
         }
         ParamKind::KwVariadic => AstType(application(
             ctx,
@@ -1775,12 +1780,20 @@ mod tests {
     fn body_parameter_ty_binds_each_collector_as_one_aggregate() {
         let ctx = &mojito_dialect::registered_context();
         let int = AstType::int(ctx);
-        let body_ty = |kind| body_parameter_ty(ctx, &Param(kind), int, &TypeDeclInfo::default());
+        let types = TypeDeclInfo::default();
+        let declared = DeclaredParams::default();
+        let body_ty = |kind| body_parameter_ty(ctx, &Param(kind), int, (&declared, &types));
         let applied = |ty: AstType| {
             let applied = ty.non_pointer_struct(ctx).expect("an aggregate's struct");
             (applied.symbol.as_str().to_string(), applied.args.clone())
         };
-        let list = AstType(variadic_collector_type(ctx, |_| None, int.0, None));
+        let list = AstType(variadic_collector_type(
+            ctx,
+            |_| None,
+            int.0,
+            None,
+            declared.collector_origin(ctx, "xs"),
+        ));
         assert!(body_ty(ParamKind::Variadic).is_equal_canon(ctx, list));
         assert_eq!(
             applied(body_ty(ParamKind::Variadic)).0,

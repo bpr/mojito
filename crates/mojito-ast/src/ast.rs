@@ -67,6 +67,23 @@ pub fn ref_binder_owner(name: &str) -> Option<&str> {
         .filter(|owner| !owner.is_empty())
 }
 
+/// The implicit origin parameter of the positional collector `owner`, which
+/// types its elements' references and which the pin spells `args.origin`.
+///
+/// Auto-parameterization declares `$args.origin: Origin[mut=m]`, infer-only,
+/// for each one (`*args: T`, `*args: *Ts`).
+pub fn collector_origin_name(owner: &str) -> String {
+    format!("${owner}.origin")
+}
+
+/// The name the pin spells the [`collector_origin_name`] parameter `name` by
+/// (`args.origin` for `$args.origin`); `None` for any other name.
+pub fn collector_origin_display(name: &str) -> Option<&str> {
+    let spelled = name.strip_prefix('$')?;
+    let owner = spelled.strip_suffix(".origin")?;
+    (!owner.is_empty() && !owner.contains('$')).then_some(spelled)
+}
+
 /// Whether the `ref[...]` clause operand `operand` names an address space
 /// rather than an origin.
 ///

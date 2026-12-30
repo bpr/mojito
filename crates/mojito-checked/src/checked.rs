@@ -9,7 +9,6 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::owner::OwnerId;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
-use mojito_dialect::kgen::declared_params::DeclaredParam;
 pub use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
@@ -3863,7 +3862,7 @@ pub struct CheckedSignature {
     /// Its own compile-time parameters, its [`GenericSite`] row: the whole
     /// declared list, its origin binders in place, as a declaration table
     /// holds one ([`crate::ast_type::TableParams::handle`]). `None` when it
-    /// has no row. A call binds [`Self::argument_list`] by position.
+    /// has no row.
     pub parameters: Option<AstType>,
     /// Each declared parameter's checked type, in declaration order (the
     /// receiver excluded), aligned with the declaration's parameters.
@@ -3885,13 +3884,6 @@ impl CheckedSignature {
     /// [`Self::parameters`] as an open list.
     pub fn param_list(&self, ctx: &Context) -> ParamList {
         TableParams::of_recorded(ctx, self.parameters).list(ctx)
-    }
-
-    /// The parameters a call binds by position ([`DeclaredParam::is_argument`]):
-    /// a call infers the origins from places.
-    pub fn argument_list(&self, ctx: &Context) -> ParamList {
-        self.param_list(ctx)
-            .filtered(ctx, DeclaredParam::is_argument)
     }
 
     /// The checked type of the declared parameter at `index`.
@@ -5038,9 +5030,15 @@ impl CheckedClosureStorage {
 
     /// The origin parameter each reference field refers through, as the
     /// struct `owner` declares it after `leading` parameters, in field
-    /// order: upstream's `outlineAndPromoteOrigins` promotes each captured
-    /// origin to one, its mutability fixed by the field's.
-    pub fn origin_parameters(&self, ctx: &Context, owner: &str, leading: usize) -> ParamList {
+    /// order, each numbered from `numbered`: upstream's
+    /// `outlineAndPromoteOrigins` promotes each captured origin to one, its
+    /// mutability fixed by the field's.
+    pub fn origin_parameters(
+        &self,
+        ctx: &Context,
+        owner: &str,
+        (leading, numbered): (usize, u32),
+    ) -> ParamList {
         let mut list = ParamList::new(ctx);
         for (field, reference) in
             (self.fields.iter()).filter_map(|field| Some((field, field.reference.as_ref()?)))
@@ -5052,7 +5050,11 @@ impl CheckedClosureStorage {
                 name: format!("__origin_{}", field.name).into(),
             };
             let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-            list.declare(Parameter::of_origin(&binder, ty, position as u32));
+            list.declare(Parameter::of_origin(
+                &binder,
+                ty,
+                numbered + reference.origin.0,
+            ));
         }
         list
     }

@@ -9,7 +9,8 @@
 //! ([`variadic_list_type`], [`is_variadic_list`]). A `VariadicPack`'s are the pack
 //! ([`variadic_pack_type`]), whether it owns its elements ([`pack_owned`]),
 //! and what it holds: their types ([`pack_element_types`]), or the pack it
-//! still spreads ([`pack_spread`]).
+//! still spreads ([`pack_spread`]). A call gives its callee's parameter for its
+//! collector's origin the one it passes ([`bind_collector_origin`]).
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -26,7 +27,7 @@ use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
-use crate::lit::origin::{OriginKey, OriginParamId, OriginPayload};
+use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -110,7 +111,7 @@ pub fn list_constructor_args(
 /// callee's body.
 ///
 /// It is owned for a `var` collector, and its infer-only `origin` parameter
-/// holds `origin`: the callable's implicit pack origin in the body, mutable
+/// holds `origin`: the callable's own parameter for it in the body, mutable
 /// (`elt_is_mutable`) for a `var` or `mut` collector, as upstream's.
 pub fn variadic_list_type(
     ctx: &Context,
@@ -129,19 +130,18 @@ pub fn variadic_list_type(
 /// its struct.
 ///
 /// A heterogeneous one (`*args: *Ts`) is upstream's `VariadicPack` over the
-/// pack, and a homogeneous one its `VariadicList` of the element. The origin of
-/// either is the callable's implicit pack origin
-/// ([`OriginParamId::pack_binder`]), and a `var` collector owns its elements.
+/// pack, and a homogeneous one its `VariadicList` of the element. The `origin` of
+/// either is the parameter its callee declares for it
+/// ([`DeclaredParams::collector_origin`]), and a `var` collector owns its elements.
 pub fn variadic_collector_type(
     ctx: &Context,
     declared: impl FnOnce(LangItem) -> Option<GeneratorType>,
     element: TypeHandle,
     convention: Option<ArgConvention>,
+    origin: OriginKey,
 ) -> TypeHandle {
     let owned = matches!(convention, Some(ArgConvention::Var));
     let mutable = matches!(convention, Some(ArgConvention::Var | ArgConvention::Mut));
-    let origin = OriginPayload::Binder(OriginParamId::pack_binder().0);
-    let origin = OriginKey::new(ctx, origin);
     let types = dyn_cast::<RuntimePackType>(ctx, element)
         .map(|pack| PayloadTyArg::Val(type_list(ctx, &pack.0)))
         .or_else(|| spreads_pack(ctx, element).then_some(PayloadTyArg::Ty(element)));
@@ -203,6 +203,42 @@ pub fn pack_trait(ctx: &Context, element: TypeHandle) -> PayloadTyArg {
     };
     let bound = MetaType::get(ctx, TraitType::get(ctx, any()).into()).into();
     PayloadTyArg::Val(constant(ctx, bound, PayloadValue::Trait(traits)))
+}
+
+/// Give a callee's parameters for its positional collector's origin the origin
+/// of the collector of the type `passed` that a call passes there.
+///
+/// `arguments` holds one for each parameter of the declared list `params`.
+/// Upstream's call emission fills the origin in the same way. A forwarded
+/// pack's is the caller's own parameter.
+pub fn bind_collector_origin(
+    ctx: &Context,
+    params: TypeHandle,
+    arguments: &mut [PayloadTyArg],
+    passed: TypeHandle,
+) {
+    let Some(collector) = dyn_cast::<StructType>(ctx, passed) else {
+        return;
+    };
+    let declares = [LangItem::VariadicList, LangItem::VariadicPack]
+        .iter()
+        .any(|item| struct_template(&collector.symbol) == item.linked());
+    let origin = collector.args.iter().find_map(PayloadTyArg::as_origin);
+    let Some((origin, generator)) = origin
+        .filter(|_| declares)
+        .zip(dyn_cast::<GeneratorType>(ctx, params))
+    else {
+        return;
+    };
+    let params = DeclaredParams::new(ctx, &generator);
+    if arguments.len() != params.params().len() {
+        return;
+    }
+    for (param, argument) in params.params().iter().zip(arguments) {
+        if params.is_collectors_origin(param) {
+            *argument = param.origin_argument(origin);
+        }
+    }
 }
 
 /// Whether the `VariadicPack` `ty`, or an elaborated instance of one, owns its
@@ -391,6 +427,7 @@ mod tests {
         let ctx = registered_context();
         let int = named_types::int(&ctx);
         let bound = RuntimePackType::get(&ctx, vec![int, named_types::bool(&ctx)]).into();
+        let origin = OriginKey::new(&ctx, OriginPayload::Binder(4));
         let mut rows = String::new();
         for element in [int, spread(&ctx, &["Writable"]), bound] {
             for convention in [
@@ -400,7 +437,7 @@ mod tests {
                 Some(ArgConvention::Var),
             ] {
                 let generator = |collector| Some(declared(&ctx, collector));
-                let ty = variadic_collector_type(&ctx, generator, element, convention);
+                let ty = variadic_collector_type(&ctx, generator, element, convention, origin);
                 rows.push_str(&format!("{convention:?}: {}\n", spelled(&ctx, ty)));
             }
         }

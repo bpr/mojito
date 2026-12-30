@@ -2503,7 +2503,10 @@ impl Checker<'_> {
             let mut pty = resolved;
             pty = match p.kind {
                 mojito_ast::ast::ParamKind::Variadic => {
-                    self.variadic_collector_ty(pty, p.convention)
+                    // The signature's list numbers its origins past the
+                    // struct's, as the body names them.
+                    let own = &signature.declared;
+                    self.variadic_collector_ty(pty, (&p.name, p.convention), own)
                 }
                 mojito_ast::ast::ParamKind::KwVariadic => {
                     self.kwargs_collector_ty(pty, &format!("keyword collector '{}'", p.name))?

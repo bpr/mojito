@@ -168,13 +168,15 @@ impl Checker<'_> {
 
     /// Whether the enclosing signature's origin binder `id` is a bare
     /// `ref` argument's implicit `x_is_origin`
-    /// ([`mojito_ast::ast::ref_binder_names`]), or the callable's pack
-    /// origin.
+    /// ([`mojito_ast::ast::ref_binder_names`]), or the origin of its
+    /// positional collector ([`DeclaredParam::is_collector_origin`]).
     pub(in crate::checker) fn is_implicit_ref_binder(&self, id: OriginParamId) -> bool {
-        id.is_pack_binder()
-            || DeclaredParams::new(self.ctx, &self.enclosing_params.generator(self.ctx))
-                .origin(id.0)
-                .is_some_and(|param| mojito_ast::ast::ref_binder_owner(&param.pog.name).is_some())
+        DeclaredParams::new(self.ctx, &self.enclosing_params.generator(self.ctx))
+            .origin(id.0)
+            .is_some_and(|param| {
+                param.is_collector_origin()
+                    || mojito_ast::ast::ref_binder_owner(&param.pog.name).is_some()
+            })
     }
 
     /// `ty` with each struct instance's receiver-rooted origin argument

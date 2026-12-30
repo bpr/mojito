@@ -122,9 +122,7 @@ impl PayloadConvention {
 }
 
 impl FuncType {
-    /// Whether it collects positional arguments (`*xs: T`, `*xs: *Ts`): the
-    /// collector declares its own origin, which its type and its elements'
-    /// references name ([`OriginParamId::pack_binder`](crate::lit::origin::OriginParamId::pack_binder)).
+    /// Whether it collects positional arguments (`*xs: T`, `*xs: *Ts`).
     pub fn collects_positionals(&self) -> bool {
         (self.args.pogs.iter()).any(|pog| {
             matches!(

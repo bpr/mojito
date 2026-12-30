@@ -151,7 +151,7 @@ GetWitness: T.K
 BindParams: G[n, _]
 LITStruct: L(n, 0)
 Origin: origin#0
-Origin: origin#131072
+Origin: origin#9
 Origin: origin_of(self)
 Origin: origin_of(#3)
 Origin: origin_of(#3.names[_].[2].<element>~)
