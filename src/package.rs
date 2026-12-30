@@ -1052,7 +1052,7 @@ mod tests {
         let bytes = PackageBytes::map(&file).expect("the package maps");
         let fresh = read_package(bytes, &LibraryRoot::new(&root)).expect("the package reads");
         let mut ctx = dialect_context();
-        let section = fresh.declarations.dialect_types().expect("a section");
+        let section = fresh.declarations.section().expect("a section");
         section.attach(&mut ctx);
         let forms = fresh.declarations.forms(&ctx).expect("every form reads");
         assert_eq!(fresh.declarations.decoded(), 0);

@@ -8,7 +8,7 @@
 //! parameter is deduced from the `ref` arguments typed over it, so it is
 //! numbered here as one more implicit origin of each.
 
-use mojito_checked::ast_type::{AstType, Seam, SignatureTypes, SpelledContract};
+use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledContract};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::order;
@@ -25,7 +25,7 @@ use pliron::uniqued_any::Uniqued;
 
 use super::{
     ArgConvention, CalleeType, HashMap, MethodSig, SolvedValues, TableParams, bind_origin_operands,
-    rebase_self_origin, substitute_origin_params, try_substitute_origin_params,
+    rebase_self_origin, substitute_origin_params,
 };
 
 /// One argument of a callee.
@@ -46,10 +46,8 @@ pub(in crate::checker) struct OriginOperand {
 
 /// What a call binds an origin parameter of its callee to before its
 /// operands are read; `None` for one it does not.
-///
-/// It refuses what [`Seam`] refuses.
 pub(in crate::checker) type BoundOriginParameters<'b> =
-    &'b dyn Fn(OriginParamId) -> Result<Option<OriginOperand>, String>;
+    &'b dyn Fn(OriginParamId) -> Option<OriginOperand>;
 
 /// The `!lit.ref` type of each `ref` argument of a call's callee, and of its
 /// `ref` result, every origin the callee declares named as an implicit one.
@@ -72,17 +70,13 @@ pub(in crate::checker) struct CallReferences {
 impl CallReferences {
     /// Those of the function type `callee` over the parameters `params`
     /// ([`Self::of_signature`]).
-    ///
-    /// # Errors
-    ///
-    /// What `bound` refuses.
     pub(in crate::checker) fn of(
         ctx: &Context,
         callee: &CalleeType,
         params: &TableParams,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let arguments = (callee.conventions.iter().enumerate())
             .map(|(at, convention)| (callee.ref_argument(ctx, at), *convention))
             .collect();
@@ -102,17 +96,12 @@ impl CallReferences {
     }
 
     /// Those of the method `sig` ([`Self::of_signature`]).
-    ///
-    /// # Errors
-    ///
-    /// What `bound` refuses.
     pub(in crate::checker) fn of_method(
-        seam: &Seam<'_>,
+        ctx: &Context,
         sig: &MethodSig,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Result<Self, String> {
-        let ctx = seam.ctx();
+    ) -> Self {
         let arguments = (0..sig.arguments.len())
             .map(|at| {
                 let convention = sig.conventions.get(at).copied().flatten();
@@ -137,39 +126,31 @@ impl CallReferences {
 
     /// These with each origin parameter still named bound to what `bound`
     /// binds it to.
-    ///
-    /// # Errors
-    ///
-    /// What `bound` refuses.
     pub(in crate::checker) fn binding(
         mut self,
         ctx: &Context,
         bound: BoundOriginParameters<'_>,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let (receiver, arguments, result) = (
             self.receiver.take(),
             std::mem::take(&mut self.arguments),
             self.result.take(),
         );
         let mut over = |reference: Option<RefType>| {
-            reference
-                .map(|reference| {
-                    let origin = self.bind(ctx, reference.origin.origin, bound)?;
-                    Ok::<_, String>(at_origin(reference, origin))
-                })
-                .transpose()
+            reference.map(|reference| {
+                let origin = self.bind(ctx, reference.origin.origin, bound);
+                at_origin(reference, origin)
+            })
         };
-        let receiver = over(receiver)?;
-        let arguments = (arguments.into_iter())
-            .map(&mut over)
-            .collect::<Result<_, _>>()?;
-        let result = over(result)?;
-        Ok(Self {
+        let receiver = over(receiver);
+        let arguments = arguments.into_iter().map(&mut over).collect();
+        let result = over(result);
+        Self {
             receiver,
             arguments,
             result,
             ..self
-        })
+        }
     }
 
     /// These with each reference type rewritten by `rewrite`.
@@ -353,16 +334,12 @@ impl CallReferences {
     /// that parameter. Each other mention of a parameter names what `bound`
     /// binds it to, else the arguments that infer it, else itself; one of a
     /// bare `ref`'s always names that argument.
-    ///
-    /// # Errors
-    ///
-    /// What `bound` refuses.
     fn of_signature(
         ctx: &Context,
         signature: &Signature<'_>,
         open: &dyn Fn(OriginParamId) -> bool,
         bound: BoundOriginParameters<'_>,
-    ) -> Result<Self, String> {
+    ) -> Self {
         let typed: Vec<(CalleeArgument, &RefType, bool)> = (signature.receiver.iter())
             .map(|(reference, convention)| (CalleeArgument::Receiver, reference, *convention))
             .chain((signature.arguments.iter().enumerate()).filter_map(
@@ -423,7 +400,7 @@ impl CallReferences {
                 |index| implicit_origin(ctx, index),
             );
         let bound = |id| match signature.bare_reference(ctx, id) {
-            Some(_) => Ok(None),
+            Some(_) => None,
             None => bound(id),
         };
         let mut over = |reference: &RefType, argument: Option<CalleeArgument>| {
@@ -432,32 +409,30 @@ impl CallReferences {
             let origin = if let Some((_, origin)) = inferring {
                 *origin
             } else {
-                let origin = references.bind(ctx, reference.origin.origin, &bound)?;
+                let origin = references.bind(ctx, reference.origin.origin, &bound);
                 let origin = substitute_origin_params(ctx, origin, &|id| {
                     (inferred.get(&id)).map(|origins| union(ctx, origins.iter().copied()))
                 });
                 rebase_self_origin(ctx, origin, receiver)
             };
-            Ok::<_, String>(at_origin(reference.clone(), origin))
+            at_origin(reference.clone(), origin)
         };
         let mut arguments = vec![None; signature.arguments.len()];
         let mut receiver_reference = None;
         for (argument, reference, _) in typed.iter().filter(|(.., clause)| *clause) {
-            let reference = over(reference, Some(*argument))?;
+            let reference = over(reference, Some(*argument));
             match argument {
                 CalleeArgument::Receiver => receiver_reference = Some(reference),
                 CalleeArgument::Regular(at) => arguments[*at] = Some(reference),
             }
         }
-        let result = (signature.result.as_ref())
-            .map(|reference| over(reference, None))
-            .transpose()?;
-        Ok(Self {
+        let result = (signature.result.as_ref()).map(|reference| over(reference, None));
+        Self {
             receiver: receiver_reference,
             arguments,
             result,
             ..references
-        })
+        }
     }
 
     fn is_self_rooted(&self, ctx: &Context, origin: OriginKey) -> bool {
@@ -486,17 +461,15 @@ impl CallReferences {
         ctx: &Context,
         origin: OriginKey,
         bound: BoundOriginParameters<'_>,
-    ) -> Result<OriginKey, String> {
+    ) -> OriginKey {
         let this = std::cell::RefCell::new(self);
-        try_substitute_origin_params(ctx, origin, &|id| {
-            let Some(operand) = bound(id)? else {
-                return Ok(None);
-            };
+        substitute_origin_params(ctx, origin, &|id| {
+            let operand = bound(id)?;
             let mut this = this.borrow_mut();
             let origin = this.implicit(ctx);
             let index = this.count - 1;
             this.bound.insert(index, operand);
-            Ok(Some(origin))
+            Some(origin)
         })
     }
 }
@@ -719,8 +692,7 @@ mod tests {
             params: &TableParams::empty(ctx),
             implicit_origins: 2,
         };
-        let references = CallReferences::of_signature(ctx, &signature, &|_| true, &|_| Ok(None))
-            .expect("a signature");
+        let references = CallReferences::of_signature(ctx, &signature, &|_| true, &|_| None);
         let accesses = [
             (ArgumentSlot::Receiver, OwnerId(1)),
             (ArgumentSlot::Parameter(0), OwnerId(2)),

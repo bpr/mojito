@@ -1,0 +1,410 @@
+# None
+W$mono$TNone
+W$mono$THolder$None
+__trait_dispatch.__call__$ov$None$Int
+__trait_dispatch.__call__$ov$Int$None
+__trait_dispatch.__call__$ov$$kwv$None
+# Never
+W$mono$TNever
+W$mono$THolder$Never
+__trait_dispatch.__call__$ov$Never$Int
+__trait_dispatch.__call__$ov$Int$Never
+__trait_dispatch.__call__$ov$$kwv$Never
+# _
+W$mono$T$
+W$mono$THolder$$
+__trait_dispatch.__call__$ov$$$Int
+__trait_dispatch.__call__$ov$Int$$
+__trait_dispatch.__call__$ov$$kwv$$
+# def(Int) -> Int
+W$mono$Tdef$Int$$$$$Int
+W$mono$THolder$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$Int
+# def(Int) -> Int
+W$mono$Tdef$Int$$$$$Int
+W$mono$THolder$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$$$$Int
+__trait_dispatch.__call__$ov$Int
+called by no name
+# T
+W$mono$TT$Copyable$Movable
+W$mono$THolder$T$Copyable$Movable
+__trait_dispatch.__call__$ov$T$Copyable$Movable$Int
+__trait_dispatch.__call__$ov$Int$T$Copyable$Movable
+__trait_dispatch.__call__$ov$$kwv$T$Copyable$Movable
+# F
+W$mono$TF$Copyable$Movable$Callable$def$Int$$$$$Int$TraitParam$Tr
+W$mono$THolder$F$Copyable$Movable$Callable$def$Int$$$$$Int$TraitParam$Tr
+__trait_dispatch.__call__$ov$F$Copyable$Movable$Callable$def$Int$$$$$Int$TraitParam$Tr$Int
+__trait_dispatch.__call__$ov$Int$F$Copyable$Movable$Callable$def$Int$$$$$Int$TraitParam$Tr
+__trait_dispatch.__call__$ov$$kwv$F$Copyable$Movable$Callable$def$Int$$$$$Int$TraitParam$Tr
+__trait_dispatch.__call__$ov$Int
+# T.Element
+W$mono$TAssoc$T$Copyable$Movable$Element
+W$mono$THolder$Assoc$T$Copyable$Movable$Element
+__trait_dispatch.__call__$ov$Assoc$T$Copyable$Movable$Element$Int
+__trait_dispatch.__call__$ov$Int$Assoc$T$Copyable$Movable$Element
+__trait_dispatch.__call__$ov$$kwv$Assoc$T$Copyable$Movable$Element
+# T.IteratorType[mut, origin_of(self)]
+W$mono$TAssoc$T$Copyable$Movable$IteratorType$Vmut$O
+W$mono$THolder$Assoc$T$Copyable$Movable$IteratorType$Vmut$O
+__trait_dispatch.__call__$ov$Assoc$T$Copyable$Movable$IteratorType$mut$Bool$O$Int
+__trait_dispatch.__call__$ov$Int$Assoc$T$Copyable$Movable$IteratorType$mut$Bool$O
+__trait_dispatch.__call__$ov$$kwv$Assoc$T$Copyable$Movable$IteratorType$mut$Bool$O
+# type_sequence[Int, Bool][n]
+W$mono$Ttype$sequence$Int$$Bool$$n$
+W$mono$THolder$type$sequence$Int$$Bool$$n$
+__trait_dispatch.__call__$ov$type$sequence$Int$$Bool$$n$$Int
+__trait_dispatch.__call__$ov$Int$type$sequence$Int$$Bool$$n$
+__trait_dispatch.__call__$ov$$kwv$type$sequence$Int$$Bool$$n$
+# Self
+W$mono$TSelf
+W$mono$THolder$Self
+__trait_dispatch.__call__$ov$Self$Int
+__trait_dispatch.__call__$ov$Int$Self
+__trait_dispatch.__call__$ov$$kwv$Self
+# Int
+table SIMD$mono$VDType$2eint$VSIMDLength$281$29
+W$mono$TInt
+W$mono$THolder$Int
+__trait_dispatch.__call__$ov$Int$Int
+__trait_dispatch.__call__$ov$Int$Int
+__trait_dispatch.__call__$ov$$kwv$Int
+# P[T, n]
+table P
+W$mono$TP$T$Copyable$Movable$Vn
+W$mono$THolder$P$T$Copyable$Movable$Vn
+__trait_dispatch.__call__$ov$P$T$Copyable$Movable$n$Int$Int
+__trait_dispatch.__call__$ov$Int$P$T$Copyable$Movable$n$Int
+__trait_dispatch.__call__$ov$$kwv$P$T$Copyable$Movable$n$Int
+# <comptime-list[Int]>
+W$mono$T$$ComptimeList$Int
+W$mono$THolder$$$ComptimeList$Int
+__trait_dispatch.__call__$ov$$$ComptimeList$Int$Int
+__trait_dispatch.__call__$ov$Int$$$ComptimeList$Int
+__trait_dispatch.__call__$ov$$kwv$$$ComptimeList$Int
+# KGENParamList[T]
+W$mono$T$$ParamList$T$Copyable$Movable
+W$mono$THolder$$$ParamList$T$Copyable$Movable
+__trait_dispatch.__call__$ov$$$ParamList$T$Copyable$Movable$Int
+__trait_dispatch.__call__$ov$Int$$$ParamList$T$Copyable$Movable
+__trait_dispatch.__call__$ov$$kwv$$$ParamList$T$Copyable$Movable
+# AnyTrait[Copyable & Movable]
+W$mono$T$$AnyTrait$Copyable$Movable
+W$mono$THolder$$$AnyTrait$Copyable$Movable
+__trait_dispatch.__call__$ov$$$AnyTrait$Copyable$Movable$Int
+__trait_dispatch.__call__$ov$Int$$$AnyTrait$Copyable$Movable
+__trait_dispatch.__call__$ov$$kwv$$$AnyTrait$Copyable$Movable
+# AnyStruct[Int]
+W$mono$T$$AnyStruct$Int
+W$mono$THolder$$$AnyStruct$Int
+__trait_dispatch.__call__$ov$$$AnyStruct$Int$Int
+__trait_dispatch.__call__$ov$Int$$$AnyStruct$Int
+__trait_dispatch.__call__$ov$$kwv$$$AnyStruct$Int
+# Copyable
+W$mono$T$$Trait$Copyable
+W$mono$THolder$$$Trait$Copyable
+__trait_dispatch.__call__$ov$$$Trait$Copyable$Int
+__trait_dispatch.__call__$ov$Int$$$Trait$Copyable
+__trait_dispatch.__call__$ov$$kwv$$$Trait$Copyable
+# __TypeOfAllTypes
+W$mono$T$$TypeOfAllTypes
+W$mono$THolder$$$TypeOfAllTypes
+__trait_dispatch.__call__$ov$$$TypeOfAllTypes$Int
+__trait_dispatch.__call__$ov$Int$$$TypeOfAllTypes
+__trait_dispatch.__call__$ov$$kwv$$$TypeOfAllTypes
+# __mlir_type.`!kgen.string`
+W$mono$T$$KgenString
+W$mono$THolder$$$KgenString
+__trait_dispatch.__call__$ov$$$KgenString$Int
+__trait_dispatch.__call__$ov$Int$$$KgenString
+__trait_dispatch.__call__$ov$$kwv$$$KgenString
+# __mlir_type.`!pop.int_literal`
+W$mono$T$$mlir$type$$$pop$int$literal$
+W$mono$THolder$$$mlir$type$$$pop$int$literal$
+__trait_dispatch.__call__$ov$$$mlir$type$$$pop$int$literal$$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$$$pop$int$literal$
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$$$pop$int$literal$
+# __mlir_type.`!pop.float_literal`
+W$mono$T$$mlir$type$$$pop$float$literal$
+W$mono$THolder$$$mlir$type$$$pop$float$literal$
+__trait_dispatch.__call__$ov$$$mlir$type$$$pop$float$literal$$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$$$pop$float$literal$
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$$$pop$float$literal$
+# __mlir_type.`!kgen.deferred`
+W$mono$T$$KgenDeferred
+W$mono$THolder$$$KgenDeferred
+__trait_dispatch.__call__$ov$$$KgenDeferred$Int
+__trait_dispatch.__call__$ov$Int$$$KgenDeferred
+__trait_dispatch.__call__$ov$$kwv$$$KgenDeferred
+# __mlir_type.`!kgen.target`
+W$mono$T$$KgenTarget
+W$mono$THolder$$$KgenTarget
+__trait_dispatch.__call__$ov$$$KgenTarget$Int
+__trait_dispatch.__call__$ov$Int$$$KgenTarget
+__trait_dispatch.__call__$ov$$kwv$$$KgenTarget
+# __mlir_type.index
+W$mono$T$$mlir$type$index
+W$mono$THolder$$$mlir$type$index
+__trait_dispatch.__call__$ov$$$mlir$type$index$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$index
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$index
+# __mlir_type.i1
+W$mono$T$$mlir$type$i1
+W$mono$THolder$$$mlir$type$i1
+__trait_dispatch.__call__$ov$$$mlir$type$i1$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$i1
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$i1
+# __mlir_type.ui8
+W$mono$T$$mlir$type$ui8
+W$mono$THolder$$$mlir$type$ui8
+__trait_dispatch.__call__$ov$$$mlir$type$ui8$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$ui8
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$ui8
+# __mlir_type.`!kgen.dtype`
+W$mono$T$$mlir$type$$$kgen$dtype$
+W$mono$THolder$$$mlir$type$$$kgen$dtype$
+__trait_dispatch.__call__$ov$$$mlir$type$$$kgen$dtype$$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$$$kgen$dtype$
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$$$kgen$dtype$
+# __mlir_type.`!kgen.simd<4, si32>`
+W$mono$T$$KgenSimd$SIMD$DType$int32$$4$
+W$mono$THolder$$$KgenSimd$SIMD$DType$int32$$4$
+__trait_dispatch.__call__$ov$$$KgenSimd$SIMD$DType$int32$$4$$Int
+__trait_dispatch.__call__$ov$Int$$$KgenSimd$SIMD$DType$int32$$4$
+__trait_dispatch.__call__$ov$$kwv$$$KgenSimd$SIMD$DType$int32$$4$
+# __mlir_type.`!kgen.simd<?unbound1, dt>`
+W$mono$T$$KgenSimd$SIMD$dt$$$unbound1$
+W$mono$THolder$$$KgenSimd$SIMD$dt$$$unbound1$
+__trait_dispatch.__call__$ov$$$KgenSimd$SIMD$dt$$$unbound1$$Int
+__trait_dispatch.__call__$ov$Int$$$KgenSimd$SIMD$dt$$$unbound1$
+__trait_dispatch.__call__$ov$$kwv$$$KgenSimd$SIMD$dt$$$unbound1$
+# __mlir_type.`!kgen.simd<4, address>`
+W$mono$T$$mlir$type$$$kgen$simd$4$$address$$
+W$mono$THolder$$$mlir$type$$$kgen$simd$4$$address$$
+__trait_dispatch.__call__$ov$$$mlir$type$$$kgen$simd$4$$address$$$Int
+__trait_dispatch.__call__$ov$Int$$$mlir$type$$$kgen$simd$4$$address$$
+__trait_dispatch.__call__$ov$$kwv$$$mlir$type$$$kgen$simd$4$$address$$
+# __generator_type Int
+W$mono$T$$generator$type$Int
+W$mono$THolder$$$generator$type$Int
+__trait_dispatch.__call__$ov$$$generator$type$Int$Int
+__trait_dispatch.__call__$ov$Int$$$generator$type$Int
+__trait_dispatch.__call__$ov$$kwv$$$generator$type$Int
+# Tuple[Int, Bool]
+W$mono$TTuple$Int$Bool
+W$mono$THolder$Tuple$Int$Bool
+__trait_dispatch.__call__$ov$Tuple$Int$Bool$Int
+__trait_dispatch.__call__$ov$Int$Tuple$Int$Bool
+__trait_dispatch.__call__$ov$$kwv$Tuple$Int$Bool
+# !pop.array<3, Int>
+W$mono$T$pop$array$3$$Int$
+W$mono$THolder$$pop$array$3$$Int$
+__trait_dispatch.__call__$ov$$pop$array$3$$Int$$Int
+__trait_dispatch.__call__$ov$Int$$pop$array$3$$Int$
+__trait_dispatch.__call__$ov$$kwv$$pop$array$3$$Int$
+# !pop.array<size, T>
+W$mono$T$pop$array$size$$T$
+W$mono$THolder$$pop$array$size$$T$
+__trait_dispatch.__call__$ov$$pop$array$size$$T$$Int
+__trait_dispatch.__call__$ov$Int$$pop$array$size$$T$
+__trait_dispatch.__call__$ov$$kwv$$pop$array$size$$T$
+# LITMutOrigin
+W$mono$TLITMutOrigin
+W$mono$THolder$LITMutOrigin
+__trait_dispatch.__call__$ov$LITMutOrigin$Int
+__trait_dispatch.__call__$ov$Int$LITMutOrigin
+__trait_dispatch.__call__$ov$$kwv$LITMutOrigin
+# LITOrigin[mut]
+W$mono$TLITOrigin$mut$
+W$mono$THolder$LITOrigin$mut$
+__trait_dispatch.__call__$ov$LITOrigin$mut$$Int
+__trait_dispatch.__call__$ov$Int$LITOrigin$mut$
+__trait_dispatch.__call__$ov$$kwv$LITOrigin$mut$
+# LITOriginSet
+W$mono$TLITOriginSet
+W$mono$THolder$LITOriginSet
+__trait_dispatch.__call__$ov$LITOriginSet$Int
+__trait_dispatch.__call__$ov$Int$LITOriginSet
+__trait_dispatch.__call__$ov$$kwv$LITOriginSet
+# $pack[Int, Bool]
+W$mono$T$pack$Int$Bool
+W$mono$THolder$$pack$Int$Bool
+__trait_dispatch.__call__$ov$$pack$Int$Bool$Int
+__trait_dispatch.__call__$ov$Int$$pack$Int$Bool
+__trait_dispatch.__call__$ov$$kwv$$pack$Int$Bool
+# $variadic[Int]
+W$mono$T$variadic$Int
+W$mono$THolder$$variadic$Int
+__trait_dispatch.__call__$ov$$variadic$Int$Int
+__trait_dispatch.__call__$ov$Int$$variadic$Int
+__trait_dispatch.__call__$ov$$kwv$$variadic$Int
+# Variant[Int, Bool]
+W$mono$TVariant$Int$Bool
+W$mono$THolder$Variant$Int$Bool
+__trait_dispatch.__call__$ov$Variant$Int$Bool$Int
+__trait_dispatch.__call__$ov$Int$Variant$Int$Bool
+__trait_dispatch.__call__$ov$$kwv$Variant$Int$Bool
+# __mlir_type.`!kgen.pointer<Int>`
+W$mono$TKgenPointer$Int
+W$mono$THolder$KgenPointer$Int
+__trait_dispatch.__call__$ov$KgenPointer$Int$Int
+__trait_dispatch.__call__$ov$Int$KgenPointer$Int
+__trait_dispatch.__call__$ov$$kwv$KgenPointer$Int
+# ref[ImmStaticOrigin, ?unbound2] T
+W$mono$TRef$T$Copyable$Movable$as$u3F$unbound2
+W$mono$THolder$Ref$T$Copyable$Movable$as$u3F$unbound2
+__trait_dispatch.__call__$ov$Ref$T$Copyable$Movable$as$u3F$unbound2$Int
+__trait_dispatch.__call__$ov$Int$Ref$T$Copyable$Movable$as$u3F$unbound2
+__trait_dispatch.__call__$ov$$kwv$Ref$T$Copyable$Movable$as$u3F$unbound2
+# __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+W$mono$TLitRefPack$Int$T$Copyable$Movable
+W$mono$THolder$LitRefPack$Int$T$Copyable$Movable
+__trait_dispatch.__call__$ov$LitRefPack$Int$T$Copyable$Movable$Int
+__trait_dispatch.__call__$ov$Int$LitRefPack$Int$T$Copyable$Movable
+__trait_dispatch.__call__$ov$$kwv$LitRefPack$Int$T$Copyable$Movable
+# def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
+W$mono$Hdc3a3d5c19f0779665f670968147690d
+W$mono$H45c6bdaa54374e7214f529cbd7ac0313
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int$Int$Int$Int$Int$Bool$kwv$Int
+# def() thin -> Int
+W$mono$Tdef$$$thin$$$$Int
+W$mono$THolder$def$$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$$$thin$$$$Int
+__trait_dispatch.__call__$ov$
+# def(Int, Int, Int) -> Int
+W$mono$Tdef$Int$$Int$$Int$$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin raises -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$raises$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$raises$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$raises$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$raises$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$raises$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int, *Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int$Int
+# def(Int, Int, Int, var *Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$var$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$var$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$var$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$var$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$var$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int$Int
+# def(Int, Int, Int, **Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int$kwv$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, *Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def(Int, Int, Int) thin -> Int
+W$mono$Tdef$Int$$Int$$Int$$thin$$$$Int
+W$mono$THolder$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$Int$$Int$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$Int$$Int$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int$Int$Int
+# def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+W$mono$H4145f9b45ea62d41f99c5518a1573e61
+W$mono$H82e89f5910bd2d5ed25cb59d9d865a1a
+__trait_dispatch.__call__$ov$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2$Int
+__trait_dispatch.__call__$ov$Int$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2
+__trait_dispatch.__call__$ov$$kwv$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2
+__trait_dispatch.__call__$ov$Int$Int$Int$Int$Int$Int$Int$Bool$kwv$Int
+called by no name
+# def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int
+W$mono$Tdef$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Int$$thin$$$$Int
+W$mono$THolder$def$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$def$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Int$$thin$$$$Int$Int
+__trait_dispatch.__call__$ov$Int$def$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$$kwv$def$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Int$$thin$$$$Int
+__trait_dispatch.__call__$ov$Int
+called by no name
+# __generator_type[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool] S
+W$mono$H2750bbe73b4b070e00e422cde2cbbca7
+W$mono$H604ee809ec16a79ff6e53e9caea6f92f
+__trait_dispatch.__call__$ov$$$generator$type$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$S$Int
+__trait_dispatch.__call__$ov$Int$$$generator$type$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$S
+__trait_dispatch.__call__$ov$$kwv$$$generator$type$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$S
+# __generator_type[T: Copyable & Movable] def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+W$mono$Hf53860cb01d3bacd601c03796b04949d
+W$mono$H8d953f8ab10992c5a9cad2af9877b40d
+__trait_dispatch.__call__$ov$$$generator$type$T$$Copyable$$$Movable$$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2$Int
+__trait_dispatch.__call__$ov$Int$$$generator$type$T$$Copyable$$$Movable$$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2
+__trait_dispatch.__call__$ov$$kwv$$$generator$type$T$$Copyable$$$Movable$$def$T$$Copyable$$$Movable$$n$$Int$$f$$def$$$thin$$$$Int$$o$$LITOrigin$m$$$p$$Origin$mut$True$$$s$$OriginSet$$Tr$$AnyTrait$Copyable$$$Movable$$$flag$$Bool$$h$$def$$$thin$$$$Int$$m$$Bool$$Int$$Int$$Int$$Int$$Int$$$Bool$$Int$$Int$$$$Int$$capturing$static$$mut$origin$2$$raises$$$$Int$where$$conforms$to$T$values$$Copyable$$$$copy$it$$$where$True$where$TypeList$T$values$$$$all$IsTriviallyMovable$$$$where$TypeList$T$values$$$$contains$Int$$$$where$IsTriviallyCopyable$T$$where$TypeList$T$values$$$$length$$$$n$where$1$$$$2$and$1$$$2$or$not$False$where$1$$$$2$where$1$$$2$where$1$$$$2

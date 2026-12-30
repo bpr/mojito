@@ -1,0 +1,60 @@
+None: None
+NoneType: NoneType
+_: _
+Self: Self
+Int: SIMD[DType.int, 1]
+UInt: SIMD[DType.uint, 1]
+Float64: SIMD[DType.float64, 1]
+Bool: Bool
+Error: Error
+__mlir_type.index: __mlir_type.index
+__mlir_type.i1: __mlir_type.i1
+DType: DType
+SIMDLength: SIMDLength
+AddressSpace: AddressSpace
+String: String
+SIMD[DType.bool, 1]: SIMD[DType.bool, 1]
+SIMD[DType.float32, 4]: SIMD[DType.float32, 4]
+Scalar[dt]: SIMD[dt, 1]
+__mlir_type.`!kgen.scalar<index>`: __mlir_type.`!kgen.scalar<index>`
+StringLiteral["text"]: StringLiteral
+IntLiteral[7]: SIMD[DType.int, 1]
+FloatLiteral[7]: SIMD[DType.float64, 1]
+List[IntLiteral[7]]: List[SIMD[DType.int, 1]]
+std$collections$list$List[Bool]: std[Bool]
+Set[Int]: Set[SIMD[DType.int, 1]]
+Set[Int, Bool]: Set[SIMD[DType.int, 1], Bool]
+Dict[Int, Bool]: Dict[SIMD[DType.int, 1], Bool]
+Optional[Int]: Optional[SIMD[DType.int, 1]]
+OwnedPointer[Int]: OwnedPointer[SIMD[DType.int, 1]]
+Tuple[Int, Bool]: Tuple[SIMD[DType.int, 1], Bool]
+Array[Bool, 3]: Array[Bool, 3 : SIMD[DType.int, 1]]
+Array[Bool, n]: Array[Bool, n]
+Pointer[Int, ImmStaticOrigin]: Pointer[Int, ImmStaticOrigin]
+__mlir_type.`!kgen.pointer<Bool>`: __mlir_type.`!kgen.pointer<Bool>`
+ref[ImmStaticOrigin] Int: ref[ImmStaticOrigin] Int
+Holder: Holder
+def(Int) -> None: def(Int) -> None
+def(Int) thin -> None: def(Int) thin -> None
+def(Int) -> None: def(Int) -> None
+def(Int) -> None: def(Int) -> None
+def(Int) -> None: def(Int) -> None
+__generator_type Int: __generator_type Int
+__generator_type def(Int) -> None: __generator_type def(Int) -> None
+T: T
+F: F
+*Ts: *Ts
+$variadic[*Ts]: $variadic[*Ts]
+$pack[Int]: $pack[Int]
+Tuple[*Ts]: Tuple[*Ts]
+Tuple[Int]: Tuple[Int]
+VariadicPack[true, *Ts]: VariadicPack[True, *Ts]
+VariadicPack[false]: VariadicPack[False]
+Ts: Ts
+Ts[n]: Ts[n]
+Int if b else Float64: Int if b else Float64
+KGENParamList[Int]: KGENParamList[Int]
+AnyTrait[Copyable]: AnyTrait[Copyable]
+AnyStruct[Int]: AnyStruct[Int]
+Copyable: Copyable
+__TypeOfAllTypes: __TypeOfAllTypes

@@ -1,171 +1,163 @@
-use mojito_types::ct::CtValue;
-use mojito_types::origin::{
-    Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefTy,
-};
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    AddressSpaceSlot, LitOriginMut, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
-    address_space_ty, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
-};
+use std::fmt::Write as _;
+
+use expect_test::expect_file;
 
 use super::*;
+use crate::kgen::param::type_value::type_shape;
+use crate::kgen::param::value::constant;
+use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp};
+use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
+use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
+use crate::named_types;
 use crate::reflected_names::unqualified_type_name;
-use crate::types::{import_ty_args, import_type};
+use crate::registered_context;
+use crate::samples::{
+    self, applied, binder, held, int, length_of, origin, origin_argument, plain, read, stored,
+};
+use crate::types::PayloadDtype;
 
-fn context() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    ctx
+fn text(ctx: &Context, key: ParamKey) -> String {
+    source(ctx, key).to_string()
 }
 
-fn binder(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.decl_ref(ParamId::new("f", slot), name, meta)
+fn storage_type(ctx: &Context, dtype: Dtype) -> TypeHandle {
+    let dtype = SimdDtypeSlot::Known(PayloadDtype(dtype));
+    kgen::SimdType::get(ctx, SimdWidthSlot::Known(1), dtype).into()
 }
 
-/// Each type shows as its `Ty` does.
-fn assert_types(ctx: &Context, tys: impl IntoIterator<Item = Ty>) {
-    for ty in tys {
-        let handle =
-            import_type(ctx, &ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
-        assert_eq!(source(ctx, handle).to_string(), ty.to_string());
-    }
-}
-
-/// Each parameter shows as its `ParamExpr` does, and its type as its meta-type.
-fn assert_parameters(ctx: &Context, exprs: impl IntoIterator<Item = ParamExpr>) {
-    for expr in exprs {
-        let [PayloadTyArg::Val(key)] = import_ty_args(ctx, &[TyArg::Val(expr.clone())])
-            .unwrap_or_else(|error| panic!("imports `{expr}`: {error}"))[..]
-        else {
-            panic!("`{expr}` is a value");
-        };
-        assert_eq!(source(ctx, key).to_string(), expr.to_string());
-        let argument = PayloadTyArg::Val(key);
-        assert_eq!(
-            source(ctx, &argument).to_string(),
-            TyArg::Val(expr.clone()).to_string()
-        );
-        assert_eq!(
-            source(ctx, ParameterType(key.get(ctx).ty)).to_string(),
-            expr.meta().to_string()
-        );
-    }
+/// `TypeList`, the value a pack's list is an instance of.
+fn type_list(ctx: &Context) -> ParamKey {
+    let value = PayloadValue::Struct {
+        name: LangItem::TypeList.linked().to_string(),
+        fields: Vec::new(),
+    };
+    held(ctx, value)
 }
 
 /// One operand of each type an operator's spelling turns on.
-fn operands(params: &ParamContext) -> Vec<ParamExpr> {
-    let storage = |base: &ParamExpr, dtype| {
-        let base = base.clone();
+fn operands(ctx: &Context) -> Vec<ParamKey> {
+    let index = mojito::IndexType::get(ctx).into();
+    let named = |slot, name, ty| read(ctx, &binder("f", slot, name), ty);
+    let storage = |base, dtype| {
         let name = MLIR_VALUE_FIELD.to_string();
-        let ty = MetaTy::value(kgen_simd_ty(dtype, 1));
-        params.decode(ty, ParamKind::Field { base, name })
+        stored(
+            ctx,
+            storage_type(ctx, dtype),
+            PayloadNode::Field { base, name },
+        )
     };
-    let n = binder(params, 0, "n", MetaTy::int());
-    let b = binder(params, 1, "b", MetaTy::bool());
-    let i = binder(params, 2, "i", MetaTy::value(Ty::index()));
-    let held = storage(&n, Dtype::Int);
-    let cast = |held: &ParamExpr| {
-        let kind = ParamKind::Op {
-            op: ParamOp::CastToBuiltin,
-            operands: vec![held.clone()],
-        };
-        params.decode(MetaTy::value(Ty::index()), kind)
+    let n = named(0, "n", named_types::int(ctx));
+    let b = named(1, "b", named_types::bool(ctx));
+    let held_n = storage(n, Dtype::Int);
+    let cast = PayloadNode::Op {
+        op: PayloadOp(ParamOp::CastToBuiltin),
+        operands: vec![held_n],
     };
     vec![
-        storage(&b, Dtype::Bool),
-        cast(&held),
-        held,
+        storage(b, Dtype::Bool),
+        stored(ctx, index, cast),
+        held_n,
         n,
         b,
-        i,
-        binder(params, 3, "bit", MetaTy::value(Ty::i1())),
-        binder(params, 4, "byte", MetaTy::value(Ty::ui8())),
-        binder(params, 5, "s", MetaTy::value(kgen_simd_ty(Dtype::UInt8, 1))),
-        params.boolean(true),
-        params.constant(CtValue::Int(-3)).expect("a constant"),
+        named(2, "i", index),
+        named(3, "bit", named_types::i1(ctx)),
+        named(4, "byte", named_types::ui8(ctx)),
+        named(5, "s", storage_type(ctx, Dtype::UInt8)),
+        held(ctx, PayloadValue::Bool(true)),
+        int(ctx, -3),
     ]
 }
 
 #[test]
-fn every_type_shows_as_the_check_shows_it() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    assert_types(&ctx, crate::types::tests::samples(&params));
-    assert_types(&ctx, crate::kgen::func::tests::samples(&params));
+fn every_sample_shows_as_its_source() {
+    let mut ctx = registered_context();
+    let types = samples::every_type(&mut ctx);
+    let params = samples::params(&mut ctx);
+    let origins = samples::origins(&mut ctx);
+    let ctx = &ctx;
+    for sample in types {
+        assert_eq!(source(ctx, sample.node).to_string(), sample.spelling);
+    }
+    for sample in params {
+        assert_eq!(text(ctx, sample.node), sample.spelling);
+    }
+    for sample in origins {
+        let argument = origin_argument(sample.node);
+        assert_eq!(source(ctx, &argument).to_string(), sample.spelling);
+    }
 }
 
+/// Each sampled constant as a struct's argument, and as an element of a list a
+/// pointer is to.
 #[test]
-fn every_parameter_shows_as_the_check_shows_it() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    assert_parameters(&ctx, crate::kgen::param::tests::samples(&params));
-    let values = crate::kgen::param::tests::samples(&params);
-    let nested = values
-        .iter()
-        .filter_map(ParamExpr::as_constant)
-        .map(|value| {
-            let value = CtValue::StoreToMem(Box::new(CtValue::Tuple(vec![value.clone()])));
-            params.decode(MetaTy::Type, ParamKind::Constant(value))
-        });
-    assert_parameters(&ctx, nested);
+fn held_constants_show_their_source() {
+    let mut ctx = registered_context();
+    let params = samples::params(&mut ctx);
+    let ctx = &ctx;
+    let mut shown = String::new();
+    for sample in params {
+        let Some(value) = sample.node.get(ctx).node.as_constant() else {
+            continue;
+        };
+        let list = PayloadValue::Tuple(vec![value.clone()]);
+        let nested = PayloadValue::StoreToMem(vec![list]);
+        let nested = constant(ctx, kgen::TypeType::get(ctx).into(), nested);
+        let argument = PayloadTyArg::Val(sample.node);
+        let [argument, nested] = [argument, PayloadTyArg::Val(nested)]
+            .map(|argument| source(ctx, &argument).to_string());
+        writeln!(shown, "{argument} | {nested}").expect("writes");
+    }
+    expect_file!["tests/constants.txt"].assert_eq(&shown);
 }
 
 /// Every operator over every operand, canonical or not, alone and as the
-/// operand of another.
+/// operand of a product.
 #[test]
-fn every_operator_shows_as_the_check_shows_it() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let operands = operands(&params);
-    let node = |op, meta: &MetaTy, operands: Vec<ParamExpr>| {
-        params.decode(meta.clone(), ParamKind::Op { op, operands })
+fn operators_show_their_source() {
+    let ctx = &registered_context();
+    let operands = operands(ctx);
+    let node = |op, operands: Vec<ParamKey>| {
+        let ty = operands[0].get(ctx).ty;
+        let op = PayloadOp(op);
+        stored(ctx, ty, PayloadNode::Op { op, operands })
     };
+    let mut shown = String::new();
     for op in ParamOp::ALL.iter().copied() {
-        let accepted = |count| op.accepts_arity(count);
-        for (position, first) in operands.iter().enumerate() {
-            let second = &operands[(position + 3) % operands.len()];
-            let mut nodes = Vec::new();
-            if accepted(1) {
-                nodes.push(node(op, first.meta(), vec![first.clone()]));
-            }
-            if accepted(2) {
-                nodes.push(node(op, first.meta(), vec![first.clone(), second.clone()]));
-                nodes.push(node(op, first.meta(), vec![second.clone(), first.clone()]));
-            }
-            if accepted(3) {
-                for third in [first, second, &operands[0]] {
-                    let each = vec![first.clone(), second.clone(), third.clone()];
-                    nodes.push(node(op, first.meta(), each));
+        writeln!(shown, "# {op:?}").expect("writes");
+        for (position, first) in operands.iter().copied().enumerate() {
+            let second = operands[(position + 3) % operands.len()];
+            let each = [
+                vec![first],
+                vec![first, second],
+                vec![second, first],
+                vec![first, second, second],
+            ];
+            for operands in each {
+                if !op.accepts_arity(operands.len()) {
+                    continue;
                 }
-            }
-            for inner in nodes {
-                let within = [ParamOp::Add, ParamOp::Mul, ParamOp::Neg, ParamOp::BoolAnd]
-                    .into_iter()
-                    .map(|outer| {
-                        let each = match outer {
-                            ParamOp::Neg => vec![inner.clone()],
-                            _ => vec![first.clone(), inner.clone()],
-                        };
-                        node(outer, inner.meta(), each)
-                    });
-                assert_parameters(&ctx, within.chain([inner.clone()]));
+                let inner = node(op, operands);
+                let outer = node(ParamOp::Mul, vec![first, inner]);
+                writeln!(shown, "{} | {}", text(ctx, inner), text(ctx, outer)).expect("writes");
             }
         }
     }
+    expect_file!["tests/operators.txt"].assert_eq(&shown);
 }
 
 #[test]
 fn an_application_shows_the_source_that_spells_it() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let n = binder(&params, 0, "n", MetaTy::int());
-    let k = binder(&params, 1, "k", MetaTy::int());
-    let t = binder(&params, 2, "T", MetaTy::Type);
-    let mutable = binder(&params, 3, "$self_is_mut", MetaTy::bool());
-    let space = params.value_argument(mojito_types::types::address_space_value(3));
-    let list = params.value_argument(CtValue::type_list_value());
-    let int = params.type_shape(Ty::int());
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let any: TypeHandle = kgen::TypeType::get(ctx).into();
+    let named = |slot, name, ty| read(ctx, &binder("f", slot, name), ty);
+    let n = named(0, "n", int_type);
+    let k = named(1, "k", int_type);
+    let t = named(2, "T", any);
+    let mutable = named(3, "$self_is_mut", named_types::bool(ctx));
+    let space = address_space_key(ctx, &PayloadAddressSpace::Known(3));
+    let list = type_list(ctx);
+    let truth = held(ctx, PayloadValue::Bool(false));
     let functions = [
         "S.__add__$ov$Int",
         "S.__radd__",
@@ -180,149 +172,126 @@ fn an_application_shows_the_source_that_spells_it() {
     ];
     let arguments = [
         vec![],
-        vec![n.clone()],
-        vec![n.clone(), k.clone()],
-        vec![mutable, n.clone(), k.clone()],
-        vec![params.boolean(false), space, n.clone(), k.clone()],
-        vec![int, t, n, list, k],
+        vec![n],
+        vec![n, k],
+        vec![mutable, n, k],
+        vec![truth, space, n, k],
+        vec![type_shape(ctx, int_type, any), t, n, list, k],
     ];
+    let field = PayloadField {
+        name: MLIR_VALUE_FIELD.to_string(),
+        value: named(5, "s", storage_type(ctx, Dtype::Int)),
+    };
+    let mut shown = String::new();
     for function in functions {
-        for arguments in &arguments {
-            let applied = params.apply(function, arguments, MetaTy::int());
-            let storage = MetaTy::value(kgen_simd_ty(Dtype::Int, 1));
-            let held = params.decode(
-                MetaTy::int(),
-                ParamKind::StructValue {
-                    fields: vec![(
-                        MLIR_VALUE_FIELD.to_string(),
-                        binder(&params, 5, "s", storage),
-                    )],
-                    spelling: mojito_types::param_expr::Spelling(applied.clone()),
-                },
-            );
-            assert_parameters(&ctx, [applied, held]);
+        for args in &arguments {
+            let node = PayloadNode::Apply {
+                function: function.to_string(),
+                args: args.clone(),
+            };
+            let spelling = stored(ctx, int_type, node);
+            let fields = vec![field.clone()];
+            let made = stored(ctx, int_type, PayloadNode::StructValue { fields, spelling });
+            let [made, spelling] = [made, spelling].map(|key| text(ctx, key));
+            writeln!(shown, "{function}: {spelling} | {made}").expect("writes");
         }
     }
-    let of_index = params
-        .int_of_index(&binder(&params, 6, "i", MetaTy::value(Ty::index())))
-        .expect("an Int");
-    assert_eq!(of_index.to_string(), "Int(mlir_value=i)");
-    assert_parameters(&ctx, [of_index]);
+    expect_file!["tests/applications.txt"].assert_eq(&shown);
+    let index = mojito::IndexType::get(ctx).into();
+    let of_index = int_of_index(ctx, named(6, "i", index)).expect("an Int");
+    assert_eq!(text(ctx, of_index), "Int(mlir_value=i)");
 }
 
 #[test]
 fn a_vector_and_a_pack_show_their_arguments() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let n = binder(&params, 0, "n", MetaTy::int());
-    let width = binder(&params, 1, "w", MetaTy::value(simd_length_ty()));
-    let dtype = binder(
-        &params,
-        2,
-        "dt",
-        MetaTy::of_value(&mojito_types::types::dtype_value(Dtype::Int)),
-    );
-    let converted = mojito_types::types::simd_length_converted(&params, "SIMDLength.__init__", &n)
-        .expect("a length");
-    let dtypes = [
-        SimdDtype::Known(Dtype::Int),
-        SimdDtype::Known(Dtype::Bool),
-        SimdDtype::Known(Dtype::Float32),
-        SimdDtype::Expr(dtype),
-    ];
-    for dtype in dtypes {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let named = |slot, name, ty| read(ctx, &binder("f", slot, name), ty);
+    let width = named(1, "w", named_types::simd_length(ctx));
+    let known = |dtype| SimdDtypeSlot::Known(PayloadDtype(dtype));
+    let mut shown = String::new();
+    for dtype in [
+        known(Dtype::Int),
+        known(Dtype::Bool),
+        known(Dtype::Float32),
+        SimdDtypeSlot::Expr(named(2, "dt", named_types::dtype(ctx))),
+    ] {
         for width in [
-            SimdWidth::Known(1),
-            SimdWidth::Known(4),
-            SimdWidth::Expr(width.clone()),
-            SimdWidth::Expr(converted.clone()),
+            SimdWidthSlot::Known(1),
+            SimdWidthSlot::Known(4),
+            SimdWidthSlot::Expr(width),
+            SimdWidthSlot::Expr(length_of(ctx, named(0, "n", int_type))),
         ] {
-            let vector = simd_ty_from_slots(dtype.clone(), width.clone()).expect("a vector");
-            let storage = TyKind::KgenSimd {
-                dtype: dtype.clone(),
-                width: width.clone(),
-            };
-            let address = TyKind::KgenAddressSimd { width };
-            assert_types(&ctx, [vector, storage.into(), address.into()]);
-        }
-    }
-    let types = [CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())];
-    let list = TyArg::value(CtValue::Tuple(types.to_vec()));
-    let visible = TyArg::value(CtValue::type_list_value());
-    let literal = TyArg::value(CtValue::PopFloatLiteral(
-        mojito_common::literal::FloatLiteral::parse_exact("1/3").expect("a rational"),
-    ));
-    let applied = |name: &str, args: &[&TyArg]| -> Ty {
-        let args = args.iter().map(|arg| (*arg).clone()).collect();
-        TyKind::Struct(mojito_types::symbol_ref::SymbolRef::new(name), args).into()
-    };
-    assert_types(
-        &ctx,
-        [
-            applied("P", &[&list, &visible, &TyArg::Ty(Ty::int())]),
-            applied("P", &[&visible]),
-            applied(LangItem::FloatLiteral.linked(), &[&literal]),
-            applied(LangItem::String.linked(), &[]),
-            Ty::string_literal_of("a\"b"),
-        ],
-    );
-}
-
-/// Every origin alone, held by a pointer and a reference at each mutability
-/// and address space, and captured.
-#[test]
-fn every_origin_shows_as_the_check_shows_it() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let id = ParamId::new("f", 7);
-    let deciding = ParamRef {
-        id,
-        name: "m".into(),
-    };
-    let space = binder(&params, 8, "a", MetaTy::value(address_space_ty()));
-    for origin in crate::lit::origin::tests::samples(&params) {
-        let argument = [TyArg::Origin(origin.clone(), OriginKind::Origin)];
-        let imported = import_ty_args(&ctx, &argument).expect("imports");
-        assert_eq!(source(&ctx, &imported[0]).to_string(), origin.to_string());
-        for mutability in [
-            Mutability::Mutable,
-            Mutability::Immutable,
-            Mutability::param(deciding.clone()),
-        ] {
-            for address_space in [
-                AddressSpaceSlot::Known(0),
-                AddressSpaceSlot::Known(3),
-                AddressSpaceSlot::Known(9),
-                AddressSpaceSlot::Expr(space.clone()),
-            ] {
-                let pack = TyKind::LitRefPack {
-                    elements: vec![Ty::int(), Ty::bool()],
-                    origin: origin.clone(),
-                    mutability: mutability.clone(),
-                };
-                let raw = TyKind::KgenPointer {
-                    element: Ty::int(),
-                    address_space: address_space.clone(),
-                };
-                let reference = RefTy {
-                    referent: Ty::int(),
-                    origin: origin.clone(),
-                    mutability: mutability.clone(),
-                    address_space: address_space.clone(),
-                };
-                let pointer = Ty::pointer(Ty::int(), origin.clone(), &mutability, address_space);
-                assert_types(
-                    &ctx,
-                    [
-                        pointer,
-                        pack.into(),
-                        raw.into(),
-                        TyKind::Ref(reference).into(),
-                    ],
-                );
+            let vector = vector_type(ctx, &dtype, &width).expect("a vector");
+            let storage: TypeHandle = kgen::SimdType::get(ctx, width.clone(), dtype.clone()).into();
+            let address: TypeHandle =
+                kgen::SimdType::get(ctx, width, SimdDtypeSlot::Address).into();
+            for ty in [vector, storage, address] {
+                writeln!(shown, "{}", source(ctx, ty)).expect("writes");
             }
         }
     }
+    let types = [int_type, named_types::bool(ctx)].map(PayloadValue::Type);
+    let list = PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(types.to_vec())));
+    let visible = || PayloadTyArg::Val(type_list(ctx));
+    let third = held(ctx, PayloadValue::PopFloatLiteral("1/3".to_string()));
+    let float_literal = LangItem::FloatLiteral.linked();
+    for ty in [
+        applied(ctx, "P", vec![list, visible(), PayloadTyArg::Ty(int_type)]),
+        applied(ctx, "P", vec![visible()]),
+        applied(ctx, float_literal, vec![PayloadTyArg::Val(third)]),
+        plain(ctx, LangItem::String.linked()),
+        named_types::string_literal_of(ctx, "a\"b".to_string()),
+    ] {
+        writeln!(shown, "{}", source(ctx, ty)).expect("writes");
+    }
+    expect_file!["tests/vectors.txt"].assert_eq(&shown);
+}
+
+/// Every origin held by a pointer, a reference, and a pack, at each mutability
+/// and address space.
+#[test]
+fn origins_show_in_the_types_that_hold_them() {
+    let mut ctx = registered_context();
+    let origins = samples::origins(&mut ctx);
+    let ctx = &ctx;
+    let int_type = named_types::int(ctx);
+    let deciding = PayloadBinder::from_ref(&binder("f", 7, "m"));
+    let space = read(ctx, &binder("f", 8, "a"), named_types::address_space(ctx));
+    let slots = [
+        OriginMutSlot::Known(true),
+        OriginMutSlot::Known(false),
+        OriginMutSlot::of_binder(ctx, &deciding),
+    ];
+    let spaces = [
+        PayloadAddressSpace::Known(0),
+        PayloadAddressSpace::Known(3),
+        PayloadAddressSpace::Known(9),
+        PayloadAddressSpace::Expr(space),
+    ];
+    let mut shown = String::new();
+    for space in &spaces {
+        let raw: TypeHandle = kgen::PointerType::get(ctx, int_type, space.clone()).into();
+        writeln!(shown, "{}", source(ctx, raw)).expect("writes");
+    }
+    for sample in origins {
+        writeln!(shown, "# {}", sample.shown()).expect("writes");
+        for slot in &slots {
+            for space in &spaces {
+                let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+                let held = lit::RefType::get(ctx, int_type, origin, space.clone());
+                let pointer = pointer_over(ctx, &held.deref(ctx)).expect("a pointer");
+                let reference: TypeHandle = held.into();
+                let [pointer, reference] = [pointer, reference].map(|ty| source(ctx, ty));
+                writeln!(shown, "{pointer} | {reference}").expect("writes");
+            }
+            let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+            let elements = vec![int_type, named_types::bool(ctx)];
+            let pack: TypeHandle = lit::RefPackType::get(ctx, elements, origin).into();
+            writeln!(shown, "{}", source(ctx, pack)).expect("writes");
+        }
+    }
+    expect_file!["tests/origins.txt"].assert_eq(&shown);
 }
 
 /// A pass has no declaration to read a closure's trait from, so its printer
@@ -330,28 +299,27 @@ fn every_origin_shows_as_the_check_shows_it() {
 /// closure's storage.
 #[test]
 fn a_closures_storage_shows_as_its_trait_to_a_diagnostic_alone() {
-    let ctx = context();
-    let contract: TypeHandle = kgen::NeverType::get(&ctx).into();
+    let ctx = &registered_context();
+    let contract: TypeHandle = kgen::NeverType::get(ctx).into();
     let closure_trait = |_: &Context, symbol: &str| (symbol == "storage").then_some(contract);
-    let diagnostic = PrinterContext::with_declarations(&ctx, &closure_trait);
-    let shown = |symbol: &str, arguments: Vec<TyArg>| {
-        let ty = TyKind::Struct(SymbolRef::new(symbol), arguments).into();
-        let handle = import_type(&ctx, &ty).expect("imports");
+    let diagnostic = PrinterContext::with_declarations(ctx, &closure_trait);
+    let shown = |ty| {
         [
-            source(&ctx, handle).to_string(),
-            diagnostic.source(handle).to_string(),
+            source(ctx, ty).to_string(),
+            diagnostic.source(ty).to_string(),
         ]
     };
-    assert_eq!(shown("storage", vec![]), ["storage", "Never"]);
-    assert_eq!(shown("other", vec![]), ["other"; 2]);
-    let applied = shown("storage", vec![TyArg::Ty(Ty::int())]);
+    assert_eq!(shown(plain(ctx, "storage")), ["storage", "Never"]);
+    assert_eq!(shown(plain(ctx, "other")), ["other"; 2]);
+    let argument = PayloadTyArg::Ty(named_types::int(ctx));
+    let applied = shown(applied(ctx, "storage", vec![argument]));
     assert_eq!(applied, ["storage[Int]"; 2]);
 }
 
 /// A node the check has no text for shows as Pliron prints it.
 #[test]
 fn a_type_outside_the_vocabulary_shows_as_pliron_prints_it() {
-    let ctx = context();
+    let ctx = registered_context();
     let foreign: TypeHandle = IntegerType::get(&ctx, 7, Signedness::Signless).into();
     assert_eq!(
         source(&ctx, foreign).to_string(),
@@ -386,27 +354,13 @@ impl PrinterDeclarations for Declarations {
     }
 }
 
-/// `symbol[True, Bool, origin]`.
-fn applied(ctx: &Context, symbol: &str, origin: Origin) -> TypeHandle {
-    let arguments = vec![
-        TyArg::Val(ParamContext::shared().boolean(true)),
-        TyArg::Ty(Ty::bool()),
-        TyArg::Origin(origin, OriginKind::Origin),
-    ];
-    import_type(
-        ctx,
-        &TyKind::Struct(SymbolRef::new(symbol), arguments).into(),
-    )
-    .expect("imports")
-}
-
 /// A struct whose arguments do not stand one to a parameter keeps them all.
 #[test]
 fn a_diagnostic_elides_the_infer_only_arguments() {
-    let ctx = context();
+    let ctx = registered_context();
     let printer = PrinterContext::with_declarations(&ctx, &Declarations);
     let shown = |symbol: &str| {
-        let ty = applied(&ctx, symbol, Origin::Static);
+        let ty = held_by(&ctx, symbol, static_at(&ctx, false).origin);
         [printer, printer.eliding_infer_only()].map(|printer| printer.source(ty).to_string())
     };
     assert_eq!(shown("Box"), ["Box[true, Bool]", "Box[Bool]"]);
@@ -417,26 +371,24 @@ fn a_diagnostic_elides_the_infer_only_arguments() {
 /// only when that origin has a name, so a nameless one and its cast differ.
 #[test]
 fn a_diagnostic_names_the_origins_in_scope() {
-    let ctx = context();
-    let place = |root, path| {
-        Origin::Place(OriginPlace {
-            root: OwnerId(root),
-            path,
-        })
+    let ctx = &registered_context();
+    let place = |root| owner_origin(ctx, mojito_types::origin::OwnerId(root));
+    let cast = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
+    let binder = |id| origin(ctx, id);
+    let interior = |origin| {
+        let segment = PayloadSeg::Interior(PayloadTag::Known("element".to_string()));
+        step(ctx, origin, segment)
     };
-    let cast = |origin| Origin::MutCast(Box::new(origin), LitOriginMut::Known(false));
-    let binder = |id| Origin::Param(OriginParamId(id));
-    let interior = vec![OriginSeg::Interior("element".into())];
-    let printer = PrinterContext::with_declarations(&ctx, &Declarations).naming_origins();
-    let shown = |origin: Origin| unqualified_type_name(printer, applied(&ctx, "Box", origin));
-    assert_eq!(shown(place(3, Vec::new())), "Box[Bool, origin_of(xs)]");
-    assert_eq!(shown(place(4, Vec::new())), "Box[Bool, origin_of(#4)]");
+    let printer = PrinterContext::with_declarations(ctx, &Declarations).naming_origins();
+    let shown = |origin| unqualified_type_name(printer, held_by(ctx, "Box", origin));
+    assert_eq!(shown(place(3)), "Box[Bool, origin_of(xs)]");
+    assert_eq!(shown(place(4)), "Box[Bool, origin_of(#4)]");
     assert_eq!(
-        shown(place(3, interior.clone())),
+        shown(interior(place(3))),
         "Box[Bool, origin_of(xs._get_owned_interior[\"element\"])]"
     );
     assert_eq!(
-        shown(Origin::Projected(Box::new(binder(1)), interior)),
+        shown(interior(binder(1))),
         "Box[Bool, origin_of(y)._get_owned_interior[\"element\"]]"
     );
     assert_eq!(shown(binder(0)), "Box[Bool, o]");
@@ -444,4 +396,14 @@ fn a_diagnostic_names_the_origins_in_scope() {
     assert_eq!(shown(binder(1)), "Box[Bool, origin_of(y)]");
     assert_eq!(shown(binder(2)), "Box[Bool, origin#2]");
     assert_eq!(shown(cast(binder(2))), "Box[Bool, ImmOrigin(origin#2)]");
+}
+
+/// `symbol[True, Bool, origin]`.
+fn held_by(ctx: &Context, symbol: &str, origin: OriginKey) -> TypeHandle {
+    let arguments = vec![
+        PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
+        PayloadTyArg::Ty(named_types::bool(ctx)),
+        origin_argument(origin),
+    ];
+    applied(ctx, symbol, arguments)
 }

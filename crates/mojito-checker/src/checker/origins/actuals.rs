@@ -864,9 +864,7 @@ impl Checker<'_> {
                     .get(method)?
                     .iter()
                     .find(|signature| signature.returns_reference)?;
-                let references = signature
-                    .references_at(&self.seam, &info.params, &applied.args)
-                    .ok()?;
+                let references = signature.references_at(self.ctx, &info.params, &applied.args);
                 // The callee's `self` is the receiver, not the enclosing
                 // method's `self`: a self-rooted contract
                 // (`ref[origin_of(self)._get_owned_interior["element"]]`)
@@ -1044,7 +1042,7 @@ impl Checker<'_> {
                     OriginPayload::Unbound | OriginPayload::SelfRef
                 )
             {
-                return Ok(Some(*bound));
+                return Some(*bound);
             }
             let mut retained = Vec::new();
             for (field, ty) in &info.fields {
@@ -1074,11 +1072,11 @@ impl Checker<'_> {
                 retained.extend(flat.clone());
             }
             if retained.is_empty() {
-                return Ok(None);
+                return None;
             }
-            Ok(Some(union(self.ctx, retained)))
+            Some(union(self.ctx, retained))
         };
-        try_substitute_origin_params(self.ctx, origin, &concrete).unwrap_or(origin)
+        substitute_origin_params(self.ctx, origin, &concrete)
     }
 
     /// The immutable borrow of the temporary a compile-time value (a value
@@ -1223,9 +1221,7 @@ impl Checker<'_> {
         let info = self.structs.get(name)?;
         let signature = (info.methods.get(method)?.iter())
             .find(|signature| signature.overload.as_deref() == qualifier)?;
-        let declared = signature
-            .references_at(&self.seam, &info.params, &applied.args)
-            .ok()?;
+        let declared = signature.references_at(self.ctx, &info.params, &applied.args);
         if !declared.result_is_self_rooted(self.ctx) {
             return None;
         }

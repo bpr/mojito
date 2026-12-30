@@ -9,28 +9,19 @@
 //!
 //! An overload signature is represented as typed data (`SignatureKey`, a list of
 //! `TypeKey`s) before it is ever formatted. A `TypeKey` is built only from a
-//! resolved type ([`TypeKey::of`]), the check's `Ty` or a dialect's handle, which
-//! [`type_key`](crate::type_key) spells alike: the declaration's
+//! resolved type ([`TypeKey::of`]), which [`type_key`](crate::type_key) spells: the
+//! declaration's
 //! registered signature names its definition, and the winning signature names
 //! the callee a call selects, so both spell one key. No key is spelled from an
 //! annotation's syntax.
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use mojito_ast::ast::{AnnotatedParam, ArgConvention, FnParam, Method, ParamKind, Stmt, StmtKind};
-use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, CtValue};
-use mojito_types::param_expr::{ParamContext, ParamExpr};
-use mojito_types::types::{Ty, TyArg, canonical_simd_ty};
 use sha2::{Digest, Sha256};
 
-use crate::type_key::{
-    KeyArg, KeyForm, KeyMode, KeyValue, TyForm, hex_digest, instance_name, sanitize, type_key,
-};
+use crate::type_key::{KeyForm, KeyMode, hex_digest, sanitize, type_key};
 
 /// The receiver of a method symbol selected through a trait bound, which the
 /// concrete type replaces at run time (`__trait_dispatch.copy$ov$`).
@@ -46,15 +37,6 @@ pub const MODULE_INITIALIZER: &str = "__toplevel__";
 pub struct CallableCandidate<'a> {
     pub name: &'a str,
     pub n_params: usize,
-}
-
-/// One concrete argument in a backend-private function or struct instance.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum InstanceArg {
-    Ty(Ty),
-    /// A value argument's attribute: a constant, or a closed application
-    /// keyed unevaluated.
-    Value(ParamExpr),
 }
 
 /// What callable resolution asks of a symbol table, name by name, as
@@ -199,65 +181,6 @@ pub fn requirement_method(requirement: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Deterministic identity for a concrete generic instance
-/// ([`instance_name`]). Origins have already been erased from `arguments` and
-/// therefore cannot split ABI identity.
-pub fn instance_symbol(template: &str, arguments: &[InstanceArg]) -> String {
-    let arguments: Vec<KeyArg<TyForm>> = arguments
-        .iter()
-        .map(|argument| match argument {
-            InstanceArg::Ty(ty) => KeyArg::Ty(ty.clone()),
-            InstanceArg::Value(value) => KeyArg::Value(value.as_constant().map_or_else(
-                || KeyValue::Residual(value.clone()),
-                |constant| KeyValue::Known(constant.clone()),
-            )),
-        })
-        .collect();
-    instance_name(&TyForm, template, &arguments)
-}
-
-/// The concrete struct declaration whose member table a backend or pass
-/// reads for a value of type `ty`.
-///
-/// Upstream's witness tables hang off the struct instance a type names: a
-/// struct names its own, a closed `SIMD` type
-/// the `SIMD` instance its dtype and width apply, so a scalar alias and its
-/// `SIMD[dt, 1]` spelling name one table, and a string literal of known
-/// text the `StringLiteral` instance its text applies, ahead of the struct
-/// a symbolic literal names. `None` for any other type, a symbolic `SIMD`
-/// included.
-/// This is the only mapping from a type to that declaration.
-pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
-    match ty.kind() {
-        kind if let Some(value @ mojito_types::ct::CtValue::KgenString(_)) = kind
-            .string_literal_value()
-            .and_then(mojito_types::types::TyArg::as_value)
-            && let Ok(key) = ParamContext::shared().constant(value.clone()) =>
-        {
-            Some(Cow::Owned(instance_symbol(
-                LangItem::StringLiteral.linked(),
-                &[InstanceArg::Value(key)],
-            )))
-        }
-        struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-            Some(Cow::Borrowed(name))
-        }
-        kind if let Some((dtype, width)) = kind.known_simd() => {
-            let canonical = canonical_simd_ty(dtype, width);
-            let (_, arguments) = mojito_types::types::nominal_parts(&canonical)?;
-            let arguments = arguments
-                .iter()
-                .map(|argument| argument.value_expr().map(InstanceArg::Value))
-                .collect::<Option<Vec<_>>>()?;
-            Some(Cow::Owned(instance_symbol(
-                LangItem::Simd.linked(),
-                &arguments,
-            )))
-        }
-        _ => None,
-    }
-}
-
 /// The generator `template` names with its unused arguments removed, the
 /// clone a direct call instantiates: upstream's `_REMOVED_ARG` suffix,
 /// sanitized as an instance spelling is.
@@ -290,26 +213,21 @@ impl TypeKey {
         &self.0
     }
 
-    /// Mangle the type `ty` of the form `form`. The enclosing struct's type
+    /// Mangle the type `ty` of the form `form`, a declaration's registered
+    /// parameter or the one a call selected, so checker-recorded callees name
+    /// real functions. The enclosing struct's type
     /// `receiver`, however spelled, keys as `Self`, so a method's same-arity
     /// `self`-typed overload keys as `$ov$Self`, as the bare `Self` annotation
     /// does.
     pub fn of<F: KeyForm>(form: &F, ty: &F::Ty, receiver: Option<&F::Ty>) -> Self {
         Self(sanitize(&type_key(form, ty, receiver, KeyMode::Overload)))
     }
-
-    /// Mangle a checker-resolved type, a declaration's registered parameter or
-    /// the one a call selected, so checker-recorded callees name real
-    /// functions.
-    pub fn from_ty(ty: &Ty) -> Self {
-        Self::of(&TyForm, ty, None)
-    }
 }
 
 /// An overload signature as typed data: the ordered parameter type keys.
 /// Format it only through [`function_symbol`]/[`method_symbol`] (or the
 /// `lowered_*` helpers below).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureKey {
     types: Vec<TypeKey>,
     /// The homogeneous keyword-variadic collector type, kept outside the
@@ -381,9 +299,13 @@ impl SignatureKey {
         }
     }
 
-    /// The signature of a checker-resolved parameter-type list.
-    pub fn from_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Self {
-        Self::of(&TyForm, tys, None)
+    /// The signature of one parameter, of the enclosing type `Self`, which
+    /// every form keys alike.
+    pub fn of_self() -> Self {
+        Self {
+            types: vec![TypeKey("Self".to_string())],
+            ..Self::default()
+        }
     }
 
     /// Attach which regular parameters are owned (`var`) to a free function's
@@ -1286,32 +1208,6 @@ where
     method_symbol(TRAIT_DISPATCH, "__call__", &signature)
 }
 
-/// The [`contract_symbol`] of the monomorphic callable contract `ty` carries.
-pub fn callable_contract_target(ty: &Ty) -> Option<String> {
-    let contract = mojito_types::types::callable_contract_ty(ty)?.as_func()?;
-    let parameters = contract.value_types().chain(&contract.variadic);
-    Some(contract_symbol(
-        &TyForm,
-        parameters,
-        contract.kw_variadic.as_ref(),
-    ))
-}
-
-/// The `__call__` requirement symbol of the function-type trait `ty`
-/// names (a `def(...)` type, or a type parameter it bounds).
-///
-/// A generic `def[...](...)` type spells its requirement over its binders'
-/// signature slots, as its identity does, so the requirement a call
-/// through the bound names is the one a conforming struct's witness table
-/// records.
-pub fn callable_requirement_target(ty: &Ty) -> Option<String> {
-    let contract = mojito_types::types::callable_contract_ty(ty)?;
-    callable_contract_target(contract).or_else(|| {
-        mojito_types::types::erase_generic_callable_binders(contract)
-            .and_then(|(_, erased)| callable_contract_target(&erased))
-    })
-}
-
 /// Whether `symbol` dispatches a `__call__` requirement through a bound.
 ///
 /// A `def(...)` bound's one requirement spells it, as a declared trait's
@@ -1322,609 +1218,70 @@ pub fn is_callable_contract_dispatch(symbol: &str) -> bool {
     })
 }
 
-/// The specialization-key spelling of a type: a caller place a clone binder
-/// stands for spells as the first clone binder, at every depth.
-pub fn canonical_specialization_type(ty: &Ty) -> Ty {
-    let respell = |inner: &Ty| canonical_specialization_type(inner);
-    match ty.kind() {
-        struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => ty.reusing(
-            TyKind::Struct(name.clone(), mojito_types::types::map_tyargs(args, respell)),
-        ),
-        TyKind::ComptimeList(element) => TyKind::ComptimeList(respell(element)).into(),
-        TyKind::ParamList(element) => TyKind::ParamList(respell(element)).into(),
-        TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(respell).collect()).into(),
-        TyKind::RuntimePack(elements) => {
-            TyKind::RuntimePack(elements.iter().map(respell).collect()).into()
-        }
-        TyKind::VariadicPack(element) => TyKind::VariadicPack(respell(element)).into(),
-        TyKind::Variant(alternatives) => {
-            TyKind::Variant(alternatives.iter().map(respell).collect()).into()
-        }
-        // A caller place a clone binder stands for spells as the first
-        // clone binder (`Elab::clone_binding`): one clone serves every place
-        // of the shape, as an erased struct origin tail does.
-        kind if let Some(reference) = kind.pointer_lit_ref() => {
-            Ty::pointer_from_lit_ref(&respell_reference(&reference))
-        }
-        TyKind::KgenPointer {
-            element,
-            address_space,
-        } => Ty::kgen_pointer(respell(element), address_space.clone()),
-        TyKind::Ref(reference) => Ty::lit_ref(respell_reference(reference)),
-        TyKind::LitRefPack {
-            elements,
-            origin,
-            mutability,
-        } => {
-            let (origin, mutability) = respell_bindable_place(origin, mutability);
-            TyKind::LitRefPack {
-                elements: elements.iter().map(respell).collect(),
-                origin,
-                mutability,
-            }
-            .into()
-        }
-        _ => ty.clone(),
-    }
-}
-
-/// The inverse of [`mangle`] for a self-delimiting value suffix.
-///
-/// The template name and the baked values, or `None` when the symbol carries
-/// no specialization suffix or a type or reflected key (a type spelling
-/// cannot be rebuilt into a `Ty` here). [`specialization_template`] answers for
-/// those too, when the name alone is what is wanted.
-///
-/// A module-qualified template (`__module$$ahash$AHasher$v…`) keeps its
-/// qualification.
-pub fn demangle_specialization(symbol: &str) -> Option<(&str, Vec<CtValue>)> {
-    let (template, values) = split_specialization(symbol)?;
-    values
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .map(|values| (template, values))
-}
-
-/// The template `symbol` specializes, whatever its key bakes.
-///
-/// [`demangle_specialization`] answers only when it can rebuild every baked
-/// value, so a type-keyed clone (`List.__hash__$y3:Int`) is invisible to it.
-/// A binder belongs to the template rather than to one of its clones, and
-/// that identity needs the name alone.
-pub fn specialization_template(symbol: &str) -> Option<&str> {
-    split_specialization(symbol).map(|(template, _)| template)
-}
-
-/// How many values `symbol` bakes, whatever they are; `None` when it carries
-/// no specialization suffix.
-pub fn specialization_arity(symbol: &str) -> Option<usize> {
-    split_specialization(symbol).map(|(_, values)| values.len())
-}
-
-/// The template name and one entry per baked value, `None` where a value is
-/// well formed but not rebuildable here.
-fn split_specialization(symbol: &str) -> Option<(&str, Vec<Option<CtValue>>)> {
-    let mut cursor = 0;
-    while let Some(offset) = symbol[cursor..].find('$') {
-        let split = cursor + offset;
-        let suffix = &symbol[split..];
-        if let Some(values) = decode_specialization_suffix(suffix)
-            && !values.is_empty()
-            && split > 0
-        {
-            return Some((&symbol[..split], values));
-        }
-        cursor = split + 1;
-    }
-    None
-}
-
-fn decode_specialization_suffix(suffix: &str) -> Option<Vec<Option<CtValue>>> {
-    let bytes = suffix.as_bytes();
-    let mut position = 0;
-    let mut values = Vec::new();
-    while position < bytes.len() {
-        if bytes[position] != b'$' {
-            return None;
-        }
-        position += 1;
-        let (value, next) = decode_specialization_value(suffix, position)?;
-        values.push(value);
-        position = next;
-    }
-    Some(values)
-}
-
-/// Decode one encoded value at `position`, returning it and the position past
-/// its terminator.
-///
-/// The value is `None` where the encoding is well formed but names something
-/// this crate cannot rebuild: a type or reflected key renders a `Ty`, and no
-/// parser here reads one back. A container holding such a
-/// value is `None` too, and still reports where it ends — which is all
-/// [`specialization_template`] needs.
-fn decode_specialization_value(text: &str, position: usize) -> Option<(Option<CtValue>, usize)> {
-    let bytes = text.as_bytes();
-    let code = *bytes.get(position)?;
-    let body = position + 1;
-    let until = |end: u8| -> Option<(&str, usize)> {
-        let length = text[body..].find(end as char)?;
-        Some((&text[body..body + length], body + length + 1))
-    };
-    Some(match code {
-        b'i' => {
-            let (digits, next) = until(b';')?;
-            (Some(CtValue::Int(digits.parse().ok()?)), next)
-        }
-        b'u' => {
-            let (digits, next) = until(b';')?;
-            (Some(CtValue::UInt(digits.parse().ok()?)), next)
-        }
-        b'x' => {
-            let (digits, next) = until(b';')?;
-            (Some(CtValue::Index(digits.parse().ok()?)), next)
-        }
-        b'b' => {
-            let (digit, next) = until(b';')?;
-            (Some(CtValue::Bool(digit == "1")), next)
-        }
-        b'n' => (Some(CtValue::None), until(b';')?.1),
-        b'f' => {
-            let (hex, next) = until(b';')?;
-            (
-                Some(CtValue::Float(u64::from_str_radix(hex, 16).ok()?)),
-                next,
-            )
-        }
-        b'D' => {
-            let (name, next) = until(b';')?;
-            (
-                Some(CtValue::Dtype(mojito_ast::ast::Dtype::from_name(name)?)),
-                next,
-            )
-        }
-        b'd' => {
-            let (name, next) = until(b';')?;
-            (
-                Some(mojito_types::types::dtype_value(
-                    mojito_ast::ast::Dtype::from_name(name)?,
-                )),
-                next,
-            )
-        }
-        // The length-prefixed codes, all `{code}{length}:{spelling}`. A
-        // string or a literal spelling reads back exactly; a type or a
-        // reflected type renders a `Ty`, so the walk reports where the value
-        // ends and leaves rebuilding to a phase that can parse one.
-        b'y' | b'r' | b'I' | b'F' | b'J' | b'G' | b's' | b'c' | b'C' | b'k' | b'a' | b'K'
-        | b'A' => {
-            let (digits, after) = until(b':')?;
-            let length: usize = digits.parse().ok()?;
-            let end = after.checked_add(length)?;
-            let spelling = text.get(after..end)?;
-            let value = match code {
-                b's' => Some(CtValue::Str(spelling.to_string())),
-                b'c' => Some(CtValue::FuncSymbol(mojito_types::ct::FuncSymbolRef::bare(
-                    spelling,
-                ))),
-                b'k' => Some(CtValue::KgenString(spelling.to_string())),
-                b'a' => Some(CtValue::MlirAttr(spelling.to_string())),
-                b'K' => spelling
-                    .strip_prefix("#kgen.target<")
-                    .and_then(|body| body.strip_suffix('>'))
-                    .and_then(mojito_types::ct::KgenTarget::parse)
-                    .map(|target| CtValue::KgenTarget(Box::new(target))),
-                b'I' => IntLiteral::parse_radix(spelling, 10).map(CtValue::IntLiteral),
-                b'F' => FloatLiteral::parse_exact(spelling).map(CtValue::FloatLiteral),
-                b'J' => IntLiteral::parse_radix(spelling, 10).map(CtValue::PopIntLiteral),
-                b'G' => FloatLiteral::parse_exact(spelling).map(CtValue::PopFloatLiteral),
-                _ => None,
-            };
-            (value, end)
-        }
-        b'v' => {
-            let (dtype, after_dtype) = until(b':')?;
-            let dtype = mojito_ast::ast::Dtype::from_name(dtype)?;
-            let width_end = text[after_dtype..].find(';')?;
-            let width: usize = text[after_dtype..after_dtype + width_end].parse().ok()?;
-            let mut cursor = after_dtype + width_end + 1;
-            if bytes.get(cursor) != Some(&b'[') {
-                return None;
-            }
-            cursor += 1;
-            let mut lanes = Vec::with_capacity(width);
-            for _ in 0..width {
-                let (lane, next) = decode_specialization_value(text, cursor)?;
-                lanes.push(match lane {
-                    Some(CtValue::Int(value)) => CtLane::Int(i128::from(value)),
-                    Some(CtValue::Float(bits)) => CtLane::Float(bits),
-                    Some(CtValue::Bool(value)) => CtLane::Bool(value),
-                    _ => return None,
-                });
-                cursor = next;
-            }
-            if bytes.get(cursor) != Some(&b']') {
-                return None;
-            }
-            (Some(CtValue::Simd { dtype, lanes }), cursor + 1)
-        }
-        b'S' => {
-            let (length, after_length) = until(b':')?;
-            let length: usize = length.parse().ok()?;
-            let name = text.get(after_length..after_length + length)?;
-            let mut cursor = after_length + length;
-            if bytes.get(cursor) != Some(&b'{') {
-                return None;
-            }
-            cursor += 1;
-            let mut fields = Vec::new();
-            while bytes.get(cursor) != Some(&b'}') {
-                let (value, next) = decode_specialization_value(text, cursor)?;
-                fields.push(value.map(|value| (String::new(), value)));
-                cursor = next;
-            }
-            (
-                fields
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()
-                    .map(|fields| CtValue::Struct {
-                        name: SymbolRef::new(name),
-                        fields,
-                    }),
-                cursor + 1,
-            )
-        }
-        b't' | b'l' => {
-            let (count, after_count) = until(b'[')?;
-            let count: usize = count.parse().ok()?;
-            let mut cursor = after_count;
-            let mut items = Vec::with_capacity(count);
-            for _ in 0..count {
-                let (value, next) = decode_specialization_value(text, cursor)?;
-                items.push(value);
-                cursor = next;
-            }
-            if bytes.get(cursor) != Some(&b']') {
-                return None;
-            }
-            let value = items.into_iter().collect::<Option<Vec<_>>>().map(|items| {
-                if code == b't' {
-                    CtValue::Tuple(items)
-                } else {
-                    CtValue::List(items)
-                }
-            });
-            (value, cursor + 1)
-        }
-        _ => return None,
-    })
-}
-
-/// A specialization value that is not a constant: a residual parameter
-/// expression or a deferred slot somewhere in the key's input. No symbolic
-/// spelling enters a key, so the request is refused instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NonConstantSpecialization {
-    pub template: String,
-    pub value: String,
-}
-
-impl std::fmt::Display for NonConstantSpecialization {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "cannot specialize '{}': '{}' is not a compile-time constant",
-            self.template, self.value
-        )
-    }
-}
-
-impl std::error::Error for NonConstantSpecialization {}
-
-/// One part of a specialization key.
-///
-/// A part is a closed compile-time value, or the marker an erased origin
-/// argument contributes to an owner key. The marker is key vocabulary, not a
-/// parameter declaration.
-#[derive(Debug, Clone, Copy)]
-pub enum SpecializationKeyPart<'a> {
-    Value(&'a CtValue),
-    ErasedOrigin,
-}
-
-/// The specialized name for `orig` at value arguments `vals` — e.g. `f$0`, `f$1`.
-///
-/// `$` cannot appear in a source identifier, so a specialization never collides
-/// with a user-written name. Every value must be recursively closed.
-pub fn mangle(orig: &str, vals: &[CtValue]) -> Result<String, NonConstantSpecialization> {
-    let parts: Vec<_> = vals.iter().map(SpecializationKeyPart::Value).collect();
-    mangle_parts(orig, &parts)
-}
-
-/// [`mangle`] over explicit key parts. The complete input is validated before
-/// any of the key is written.
-pub fn mangle_parts(
-    orig: &str,
-    parts: &[SpecializationKeyPart<'_>],
-) -> Result<String, NonConstantSpecialization> {
-    if let Some(open) = parts.iter().find_map(|part| match part {
-        SpecializationKeyPart::Value(value) if !specialization_value_is_closed(value) => {
-            Some(*value)
-        }
-        _ => None,
-    }) {
-        return Err(NonConstantSpecialization {
-            template: orig.to_string(),
-            value: open.to_string(),
-        });
-    }
-    let mut s = orig.to_string();
-    for part in parts {
-        s.push('$');
-        match part {
-            SpecializationKeyPart::Value(value) => encode_specialization_value(value, &mut s),
-            SpecializationKeyPart::ErasedOrigin => s.push_str("p6:origin"),
-        }
-    }
-    Ok(s)
-}
-
-/// Whether no residual parameter expression occurs in `value`.
-///
-/// The search covers an aggregate child, a struct field, and a value argument
-/// of a type payload. A type parameter inside a type payload keeps its
-/// spelling; a callable type is closed relative to its own binders.
-pub fn specialization_value_is_closed(value: &CtValue) -> bool {
-    match value {
-        CtValue::Tuple(values) | CtValue::List(values) => {
-            values.iter().all(specialization_value_is_closed)
-        }
-        CtValue::Struct { fields, .. } => fields
-            .iter()
-            .all(|(_, value)| specialization_value_is_closed(value)),
-        CtValue::Pointer { memory, .. } => memory
-            .iter()
-            .flatten()
-            .flatten()
-            .all(specialization_value_is_closed),
-        CtValue::StoreToMem(referent) => specialization_value_is_closed(referent),
-        CtValue::PopArray { element, elements } => {
-            specialization_value_is_closed(&CtValue::Type(element.clone()))
-                && elements.iter().all(specialization_value_is_closed)
-        }
-        CtValue::Variant { payload, .. } => payload
-            .as_deref()
-            .is_none_or(specialization_value_is_closed),
-        CtValue::Type(ty) => {
-            let mut open = std::collections::HashSet::new();
-            mojito_types::types::referenced_parameters(ty, &mut open);
-            open.is_empty()
-        }
-        CtValue::Int(_)
-        | CtValue::UInt(_)
-        | CtValue::Index(_)
-        | CtValue::Float(_)
-        | CtValue::IntLiteral(_)
-        | CtValue::FloatLiteral(_)
-        | CtValue::Bool(_)
-        | CtValue::None
-        | CtValue::Str(_)
-        | CtValue::Dtype(_)
-        | CtValue::Simd { .. }
-        | CtValue::Trait(_)
-        | CtValue::KgenString(_)
-        | CtValue::PopIntLiteral(_)
-        | CtValue::PopFloatLiteral(_)
-        | CtValue::MlirAttr(_)
-        | CtValue::KgenTarget(_)
-        | CtValue::Generator(_)
-        | CtValue::RemovedArg => true,
-        CtValue::FuncSymbol(function) => function.arguments.iter().all(|argument| match argument {
-            TyArg::Ty(ty) => specialization_value_is_closed(&CtValue::Type(ty.clone())),
-            value @ TyArg::Val(_) => value
-                .spelled_value()
-                .is_some_and(|value| specialization_value_is_closed(&value)),
-            TyArg::Origin(..) => true,
-        }),
-    }
-}
-
-#[allow(
-    clippy::format_push_string,
-    reason = "TODO: write! into the buffer instead"
-)]
-fn encode_specialization_value(value: &CtValue, out: &mut String) {
-    match value {
-        CtValue::Pointer { memory, offset } => {
-            use std::fmt::Write;
-            let _ = write!(out, "p{offset}:");
-            if let Some(slots) = memory {
-                let _ = write!(out, "{}[", slots.len());
-                for slot in slots {
-                    if let Some(value) = slot {
-                        encode_specialization_value(value, out);
-                    } else {
-                        out.push('_');
-                    }
-                }
-                out.push(']');
-            } else {
-                out.push('d');
-            }
-        }
-        CtValue::StoreToMem(referent) => {
-            out.push('M');
-            encode_specialization_value(referent, out);
-        }
-        // The case index and its payload; the alternatives are the type's.
-        CtValue::Variant { index, payload, .. } => {
-            out.push_str(&format!("e{index}:"));
-            if let Some(payload) = payload {
-                encode_specialization_value(payload, out);
-            }
-        }
-        CtValue::Int(value) => out.push_str(&format!("i{value};")),
-        CtValue::UInt(value) => out.push_str(&format!("u{value};")),
-        CtValue::Index(value) => out.push_str(&format!("x{value};")),
-        CtValue::Struct { .. } if let Some(dtype) = mojito_types::types::dtype_of_value(value) => {
-            out.push_str(&format!("d{};", dtype.name()));
-        }
-        CtValue::Dtype(dtype) => out.push_str(&format!("D{};", dtype.name())),
-        CtValue::Simd { dtype, lanes } => {
-            out.push_str(&format!("v{}:{};[", dtype.name(), lanes.len()));
-            for lane in lanes {
-                match lane {
-                    CtLane::Int(value) => out.push_str(&format!("i{value};")),
-                    CtLane::Float(bits) => out.push_str(&format!("f{bits:016x};")),
-                    CtLane::Bool(value) => out.push_str(if *value { "b1;" } else { "b0;" }),
-                }
-            }
-            out.push(']');
-        }
-        CtValue::Struct { name, fields } => {
-            out.push_str(&format!("S{}:{name}{{", name.len()));
-            for (_, value) in fields {
-                encode_specialization_value(value, out);
-            }
-            out.push('}');
-        }
-        CtValue::Float(bits) => out.push_str(&format!("f{bits:016x};")),
-        CtValue::IntLiteral(value) => {
-            let rendered = value.to_string();
-            out.push_str(&format!("I{}:{rendered}", rendered.len()));
-        }
-        CtValue::FloatLiteral(value) => {
-            let rendered = value.to_string();
-            out.push_str(&format!("F{}:{rendered}", rendered.len()));
-        }
-        CtValue::PopIntLiteral(value) => {
-            let rendered = value.to_string();
-            out.push_str(&format!("J{}:{rendered}", rendered.len()));
-        }
-        CtValue::PopFloatLiteral(value) => {
-            let rendered = value.to_string();
-            out.push_str(&format!("G{}:{rendered}", rendered.len()));
-        }
-        CtValue::Bool(value) => out.push_str(if *value { "b1;" } else { "b0;" }),
-        CtValue::None => out.push_str("n;"),
-        CtValue::Str(value) => out.push_str(&format!("s{}:{value}", value.len())),
-        CtValue::FuncSymbol(function) if function.is_bare() => {
-            out.push_str(&format!("c{}:{}", function.symbol.len(), function.symbol));
-        }
-        // A specialization: the symbol, then each applied argument encoded
-        // as an instance key encodes it. Its arguments make it opaque to
-        // the decoder, which reads it as well formed and unrebuilt.
-        CtValue::FuncSymbol(function) => {
-            let mut rendered = format!("{}[", function.symbol);
-            for argument in &function.arguments {
-                match argument {
-                    TyArg::Ty(ty) => {
-                        encode_specialization_value(&CtValue::Type(ty.clone()), &mut rendered);
-                    }
-                    value @ TyArg::Val(_) => {
-                        if let Some(value) = value.spelled_value() {
-                            encode_specialization_value(&value, &mut rendered);
-                        }
-                    }
-                    TyArg::Origin(..) => rendered.push('O'),
-                }
-            }
-            rendered.push(']');
-            out.push_str(&format!("C{}:{rendered}", rendered.len()));
-        }
-        CtValue::KgenString(value) => out.push_str(&format!("k{}:{value}", value.len())),
-        CtValue::MlirAttr(value) => out.push_str(&format!("a{}:{value}", value.len())),
-        CtValue::KgenTarget(target) => {
-            let rendered = target.to_string();
-            out.push_str(&format!("K{}:{rendered}", rendered.len()));
-        }
-        // The attribute and its element type, `#pop.array<…> : T`.
-        CtValue::PopArray { element, .. } => {
-            let rendered = format!("{value} : {}", canonical_specialization_type(element));
-            out.push_str(&format!("A{}:{rendered}", rendered.len()));
-        }
-        CtValue::Tuple(values) => {
-            out.push_str(&format!("t{}[", values.len()));
-            for value in values {
-                encode_specialization_value(value, out);
-            }
-            out.push(']');
-        }
-        CtValue::List(values) => {
-            out.push_str(&format!("l{}[", values.len()));
-            for value in values {
-                encode_specialization_value(value, out);
-            }
-            out.push(']');
-        }
-        CtValue::Type(ty) => {
-            let rendered = canonical_specialization_type(ty).to_string();
-            out.push_str(&format!("y{}:{rendered}", rendered.len()));
-        }
-        CtValue::Trait(traits) => {
-            let rendered = traits.join("&");
-            out.push_str(&format!("T{}:{rendered}", rendered.len()));
-        }
-        CtValue::RemovedArg => out.push('R'),
-        CtValue::Generator(_) => {
-            let rendered = value.to_string();
-            out.push_str(&format!("g{}:{rendered}", rendered.len()));
-        }
-    }
-}
-
 /// The prefix of an inflated function type's name
 /// ([`inflated_function_name`]).
 const INFLATED_PREFIX: &str = "$inflated$";
 
-/// The `origin` and `mut` arguments a specialization key spells for a
-/// pointer's: its canonical parts
-/// ([`mojito_types::origin::Origin::canonical_pointer_parts`]), with a
-/// caller place a clone binder stands for spelled as the first clone binder
-/// (`Elab::clone_binding`). A union, and an origin no pointer holds, spell
-/// as they are.
-fn respell_bindable_place(
-    origin: &mojito_types::origin::Origin,
-    mutability: &mojito_types::origin::Mutability,
-) -> (
-    mojito_types::origin::Origin,
-    mojito_types::origin::Mutability,
-) {
-    use mojito_types::origin::{Origin, OriginParamId};
-    match origin.canonical_pointer_parts(mutability) {
-        Some((Origin::Union(_), _)) | None => (origin.clone(), mutability.clone()),
-        Some((canonical, mutability)) => (
-            canonical
-                .clone_binder_for_place(OriginParamId(u32::MAX))
-                .unwrap_or(canonical),
-            mutability,
-        ),
-    }
-}
-
-/// `reference` as a specialization key spells it: its origin and
-/// mutability respelled ([`respell_bindable_place`]) and its referent
-/// as [`canonical_specialization_type`] spells it.
-fn respell_reference(reference: &mojito_types::origin::RefTy) -> mojito_types::origin::RefTy {
-    let (origin, mutability) = respell_bindable_place(&reference.origin, &reference.mutability);
-    mojito_types::origin::RefTy {
-        referent: canonical_specialization_type(&reference.referent),
-        origin,
-        mutability,
-        address_space: reference.address_space.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use mojito_types::param_expr::MetaTy;
-    use mojito_types::symbol_ref::SymbolRef;
+    use std::convert::Infallible;
 
-    fn constant(value: CtValue) -> ParamExpr {
-        ParamContext::shared()
-            .constant(value)
-            .expect("a closed value is a constant")
+    use super::*;
+    use crate::type_key::KeyNode;
+
+    /// A form whose types are structs without arguments, each held as its name.
+    struct NameForm;
+
+    impl KeyForm for NameForm {
+        type Ty = &'static str;
+        type Value = Infallible;
+        type Expr = Infallible;
+
+        fn node(&self, ty: &Self::Ty) -> KeyNode<Self> {
+            KeyNode::Struct {
+                name: (*ty).to_string(),
+                arguments: Vec::new(),
+            }
+        }
+
+        fn is_receiver(&self, receiver: &Self::Ty, ty: &Self::Ty) -> bool {
+            receiver == ty
+        }
+
+        fn value_text(&self, value: &Infallible) -> String {
+            match *value {}
+        }
+
+        fn erased_value_text(&self, value: &Infallible) -> String {
+            match *value {}
+        }
+
+        fn expression_text(&self, expression: &Infallible) -> String {
+            match *expression {}
+        }
+
+        fn value_binder(&self, expression: &Infallible) -> Option<(String, Self::Ty)> {
+            match *expression {}
+        }
+
+        fn is_closed_application(&self, expression: &Infallible) -> bool {
+            match *expression {}
+        }
+    }
+
+    fn signature(tys: &[&'static str]) -> SignatureKey {
+        SignatureKey::of(&NameForm, tys, None)
+    }
+
+    #[test]
+    fn a_parameter_of_self_keys_as_the_receiver_does() {
+        let of_self = SignatureKey::of_self();
+        assert_eq!(of_self, SignatureKey::of(&NameForm, [&"S"], Some(&"S")));
+        let copy = of_self.with_keyword_names(vec!["copy".to_string()]);
+        assert_eq!(
+            method_symbol(TRAIT_DISPATCH, "__init__", &copy),
+            "__trait_dispatch.__init__$ov$Self$kw$copy"
+        );
     }
 
     #[test]
@@ -1937,7 +1294,7 @@ mod tests {
 
     #[test]
     fn a_generated_default_wrapper_names_apart_from_its_same_shape_member() {
-        let own = SignatureKey::from_tys([&Ty::int()]);
+        let own = signature(&["Int"]);
         let wrapper = own.clone().with_generated(true);
         assert_eq!(method_symbol("S", "f", &own), "S.f$ov$Int");
         assert_eq!(method_symbol("S", "f", &wrapper), "S.f$ov$Int$gen");
@@ -1953,71 +1310,11 @@ mod tests {
         let owner = declaration_owner(name, 3);
         assert_eq!(declaration_owner_name(&owner), Some(name));
         assert_eq!(declaration_owner_name(name), None);
-        assert_eq!(specialization_template(&owner), None);
         assert!(owns_binder(&format!("{name}$ov$T$Comparable"), &owner));
         assert!(owns_binder(name, name));
         assert!(!owns_binder(name, &owner));
         assert!(!owns_binder("S$Int.get$ov$T", "S.get@decl1"));
         assert!(owns_binder("S.get$ov$T", "S.get@decl1"));
-    }
-
-    #[test]
-    fn distinct_values_of_one_parameter_name_distinct_instances() {
-        let text = |text: &str| CtValue::Str(text.to_string());
-        let pair =
-            |text: &str| CtValue::Tuple(vec![CtValue::Str(text.to_string()), CtValue::Int(1)]);
-        for (left, right) in [
-            (text("("), text(")")),
-            (text(" "), text("!")),
-            (pair("("), pair(")")),
-            (CtValue::Int(-1), CtValue::Int(1)),
-        ] {
-            assert_ne!(
-                instance_symbol("f", &[InstanceArg::Value(constant(left))]),
-                instance_symbol("f", &[InstanceArg::Value(constant(right))])
-            );
-        }
-        assert_eq!(
-            instance_symbol("f", &[InstanceArg::Value(constant(CtValue::Int(3)))]),
-            "f$mono$V3"
-        );
-    }
-
-    #[test]
-    fn a_reference_argument_names_its_mutability_but_not_its_origin() {
-        let reference = |mutable: bool| {
-            let (origin, mutability) = mojito_types::origin::Origin::static_at(mutable);
-            InstanceArg::Ty(Ty::lit_ref(mojito_types::origin::RefTy {
-                referent: Ty::int(),
-                origin,
-                mutability,
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            }))
-        };
-        assert_eq!(
-            instance_symbol("f", &[reference(false)]),
-            "f$mono$TRef$Vfalse$Int"
-        );
-        assert_eq!(
-            instance_symbol("f", &[reference(true)]),
-            "f$mono$TRef$Vtrue$Int"
-        );
-    }
-
-    #[test]
-    fn an_application_keyed_unevaluated_names_apart_from_a_value_spelled_alike() {
-        let context = mojito_types::param_expr::ParamContext::shared();
-        let three = context
-            .constant(CtValue::Int(3))
-            .expect("an integer is a constant");
-        let application = context.apply("h", &[three], MetaTy::value(Ty::int()));
-        let alike = CtValue::MlirAttr(application.to_string());
-        assert_eq!(application.to_string(), alike.to_string());
-        let alike = context.constant(alike).expect("an attribute is a constant");
-        assert_ne!(
-            instance_symbol("S", &[InstanceArg::Value(application)]),
-            instance_symbol("S", &[InstanceArg::Value(alike)])
-        );
     }
 
     #[test]
@@ -2037,12 +1334,11 @@ mod tests {
 
     #[test]
     fn a_parameter_pack_is_part_of_an_overload_symbol() {
-        let int = Ty::int();
         let symbol = |names: &[&str]| {
             method_symbol(
                 "SIMD",
                 "shuffle",
-                &SignatureKey::from_tys([&int]).with_parameter_names(names.iter().copied()),
+                &signature(&["Int"]).with_parameter_names(names.iter().copied()),
             )
         };
         assert_eq!(symbol(&["*mask"]), "SIMD.shuffle$ov$Int$ctv0");
@@ -2051,7 +1347,7 @@ mod tests {
             method_symbol(
                 "SIMD",
                 "shuffle",
-                &SignatureKey::from_tys([]).with_parameter_names(["*mask"]),
+                &signature(&[]).with_parameter_names(["*mask"]),
             ),
             "SIMD.shuffle$ov$$ct$mask$ctv0"
         );
@@ -2080,44 +1376,6 @@ mod tests {
         );
         assert_eq!(lifecycle_constructor("Box.__init__x"), None);
         assert_eq!(lifecycle_constructor("Box.pop"), None);
-    }
-
-    #[test]
-    fn a_value_binder_argument_keys_as_its_binder_name_and_type() {
-        use mojito_types::param_expr::{ParamContext, ParamId};
-        let reference =
-            ParamContext::shared().decl_ref(ParamId::new("f", 0), "k", MetaTy::value(Ty::int()));
-        let checked = Ty::new(TyKind::Struct(
-            SymbolRef::new("Array"),
-            vec![TyArg::Ty(Ty::int()), TyArg::expr(reference)],
-        ));
-        assert_eq!(TypeKey::from_ty(&checked).as_str(), "Array$Int$k$Int");
-    }
-
-    #[test]
-    fn an_open_type_list_keys_by_its_elements() {
-        use mojito_types::param_expr::{ParamId, ParamRef};
-        let t = Ty::new(TyKind::Param {
-            binder: ParamRef {
-                id: ParamId::new("f", 0),
-                name: "T".into(),
-            },
-            bounds: Vec::new(),
-            callable_bound: None,
-            trait_param: None,
-        });
-        let holder = |argument| Ty::new(TyKind::Struct(SymbolRef::new("Pack"), vec![argument]));
-        let open = TyArg::type_list(vec![t, Ty::int()]);
-        assert!(open.as_residual().is_some());
-        let closed = TyArg::value(CtValue::Tuple(vec![
-            CtValue::Type(Ty::int()),
-            CtValue::Type(Ty::int()),
-        ]));
-        assert_eq!(TypeKey::from_ty(&holder(open)).as_str(), "Pack$V$T$$Int$");
-        assert_eq!(
-            TypeKey::from_ty(&holder(closed)).as_str(),
-            "Pack$V$Int$$Int$"
-        );
     }
 
     #[test]

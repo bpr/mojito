@@ -727,10 +727,13 @@ const fn inline_level(ordinal: u64) -> Option<InlineLevel> {
 mod tests {
     use super::*;
     use crate::hlcf::ReturnOp;
-    use crate::kgen::func::{import_func, import_generator};
+    use crate::kgen::func::FuncSignature;
     use crate::kgen::module::declare_function;
+    use crate::kgen::param_list::ParamList;
     use crate::kgen::types::NoneType;
+    use crate::lit::signature::PayloadEnvironment;
     use crate::mojito::OptionalName;
+    use crate::{named_types, samples};
     use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
     use pliron::irfmt::parsers::spaced;
@@ -739,47 +742,36 @@ mod tests {
     use pliron::parsable::parse_from_str;
     use pliron::printable::Printable;
 
-    use mojito_types::types::{FuncTy, Ty};
+    /// A declaration's signature, which holds no environment.
+    fn declared(params: &[TypeHandle], result: TypeHandle) -> FuncSignature {
+        let mut signature = samples::signature(params, result);
+        signature.origins.environment = PayloadEnvironment::Default;
+        signature
+    }
 
-    fn func_ty(params: Vec<Ty>) -> FuncTy {
-        let count = params.len();
-        FuncTy {
-            environment: mojito_types::origin::CallableEnvironment::default(),
-            params,
-            names: vec!["x".into(); count],
-            ret: Ty::int(),
-            required: vec![true; count],
-            variadic: None,
-            variadic_convention: None,
-            kw_variadic: None,
-            positional_only: None,
-            keyword_only: None,
-            raises: false,
-            error: None,
-            conventions: vec![None; count],
-            returns_reference: false,
-            implicit_origins: 0,
-            defaults: None,
+    /// The signature of `Foo.bar$ov`, of no parameters, over the function type
+    /// `func`.
+    fn signature_over(ctx: &Context, func: TypeHandle) -> Signature {
+        Signature {
+            symbol: "Foo.bar$ov".into(),
+            func_type_generator: ParamList::new(ctx).closed_over(ctx, func),
+            inline: InlineLevel::Never,
         }
     }
 
-    fn signature(ctx: &Context, params: Vec<Ty>) -> Signature {
-        let func = func_ty(params);
-        Signature {
-            symbol: "Foo.bar$ov".into(),
-            func_type_generator: import_generator(ctx, &[], import_func(ctx, &func).unwrap())
-                .unwrap(),
-            inline: InlineLevel::Never,
-        }
+    /// The signature of a function of the types `params`, an `Int` its result.
+    fn signature(ctx: &Context, params: &[TypeHandle]) -> Signature {
+        let signature = declared(params, named_types::int(ctx));
+        signature_over(ctx, samples::function_of(ctx, signature))
     }
 
     /// A module holding one generator `(x: Int) -> Int` returning `x`, and
     /// the generator.
     fn one_generator(ctx: &mut Context) -> (ModuleOp, GeneratorOp) {
         crate::register(ctx).unwrap();
-        let int = crate::types::import_type(ctx, &Ty::int()).unwrap();
+        let int = named_types::int(ctx);
         let module = ModuleOp::new(ctx, Identifier::try_from("main").unwrap());
-        let signature = signature(ctx, vec![Ty::int()]);
+        let signature = signature(ctx, &[int]);
         let function_type = FunctionType::get(ctx, vec![int], vec![int]).into();
         let generator = GeneratorOp::new(
             ctx,
@@ -791,7 +783,7 @@ mod tests {
             method: false,
             synthesized: false,
             enclosing: OptionalName::Absent,
-            region_binders: import_generator(ctx, &[], NoneType::get(ctx).into()).unwrap(),
+            region_binders: ParamList::new(ctx).closed_over(ctx, NoneType::get(ctx).into()),
         };
         let recorded = BodyAttr {
             error_slot: PayloadErrorSlot::Absent,
@@ -819,9 +811,9 @@ mod tests {
     /// elaborated from `Foo.bar$ov`, and the function.
     fn one_func(ctx: &mut Context) -> (ModuleOp, FuncOp) {
         crate::register(ctx).unwrap();
-        let int = crate::types::import_type(ctx, &Ty::int()).unwrap();
+        let int = named_types::int(ctx);
         let module = ModuleOp::new(ctx, Identifier::try_from("main").unwrap());
-        let declared = signature(ctx, vec![Ty::int()]);
+        let declared = signature(ctx, &[int]);
         let values = FunctionType::get(ctx, vec![int], vec![int]).into();
         let concrete = Signature {
             func_type_generator: concrete_signature(
@@ -863,7 +855,7 @@ mod tests {
         verify_operation(module.get_operation(), &ctx).unwrap();
         assert_eq!(
             Signature::of(&ctx, generator.get_operation()).unwrap(),
-            signature(&ctx, vec![Ty::int()])
+            signature(&ctx, &[named_types::int(&ctx)])
         );
         let printed = module.get_operation().disp(&ctx).to_string();
         let mut other = Context::new();
@@ -881,8 +873,8 @@ mod tests {
     fn a_generator_block_disagreeing_with_its_function_type_is_refused() {
         let mut ctx = Context::new();
         let (module, generator) = one_generator(&mut ctx);
-        let none = crate::types::import_type(&ctx, &Ty::none_type()).unwrap();
-        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let none = named_types::none_type(&ctx);
+        let int = named_types::int(&ctx);
         let function_type = FunctionType::get(&ctx, vec![none], vec![int]).into();
         generator
             .get_operation()
@@ -939,13 +931,13 @@ mod tests {
     fn an_extern_generator_takes_its_signature_values() {
         let mut ctx = Context::new();
         let (module, generator) = one_generator(&mut ctx);
-        let signature = signature(&ctx, Vec::new());
+        let signature = signature(&ctx, &[]);
         let extra = FnDeclAttr::of(&ctx, generator.get_operation()).unwrap();
         let name = Identifier::try_from("g").unwrap();
         let op = declare_function(&mut ctx, name, &signature, extra).unwrap();
         op.insert_at_back(module.get_body(&ctx, 0), &ctx);
         verify_operation(module.get_operation(), &ctx).unwrap();
-        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let int = named_types::int(&ctx);
         let function_type = FunctionType::get(&ctx, vec![int], vec![int]).into();
         op.deref_mut(&ctx)
             .attributes
@@ -1007,9 +999,9 @@ mod tests {
     fn a_func_block_disagreeing_with_its_signature_is_refused() {
         let mut ctx = Context::new();
         let (module, func) = one_func(&mut ctx);
-        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
-        let none = crate::types::import_type(&ctx, &Ty::none_type()).unwrap();
-        let declared = signature(&ctx, vec![Ty::int(), Ty::int()]).func_type_generator;
+        let int = named_types::int(&ctx);
+        let none = named_types::none_type(&ctx);
+        let declared = signature(&ctx, &[int, int]).func_type_generator;
         let two = FunctionType::get(&ctx, vec![int, int], vec![int]).into();
         let wider = concrete_signature(&ctx, "f", Some(declared), two, false).unwrap();
         set_signature(&ctx, func, wider);
@@ -1019,7 +1011,7 @@ mod tests {
             "{}",
             message(&ctx, module.get_operation())
         );
-        let declared = signature(&ctx, vec![Ty::none_type()]).func_type_generator;
+        let declared = signature(&ctx, &[none]).func_type_generator;
         let other = FunctionType::get(&ctx, vec![none], vec![int]).into();
         let retyped = concrete_signature(&ctx, "f", Some(declared), other, false).unwrap();
         set_signature(&ctx, func, retyped);
@@ -1036,7 +1028,7 @@ mod tests {
     fn a_func_with_a_parameter_list_is_refused() {
         let mut ctx = Context::new();
         let (module, func) = one_func(&mut ctx);
-        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let int = named_types::int(&ctx);
         let current = Signature::of(&ctx, func.get_operation()).unwrap();
         let mut generator = current
             .func_type_generator
@@ -1118,22 +1110,18 @@ mod tests {
     fn a_concrete_signature_drops_the_error_input() {
         let mut ctx = Context::new();
         crate::register(&mut ctx).unwrap();
-        let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
+        let int = named_types::int(&ctx);
         let values = FunctionType::get(&ctx, vec![int], vec![int]).into();
-        let mut raising = signature(&ctx, vec![Ty::int()]);
-        let func = mojito_types::types::FuncTy {
-            raises: true,
-            error: Some(Ty::int()),
-            ..func_ty(vec![Ty::int()])
-        };
-        raising.func_type_generator =
-            import_generator(&ctx, &[], import_func(&ctx, &func).unwrap()).unwrap();
+        let mut raising = declared(&[int], int);
+        raising.effects.throws = true;
+        raising.error = Some(int);
+        let raising = signature_over(&ctx, samples::function_of(&ctx, raising));
         let concrete =
             concrete_signature(&ctx, "f", Some(raising.func_type_generator), values, true).unwrap();
         let concrete = signature_func(&ctx, concrete).unwrap();
         assert_eq!(concrete.metadata.conventions.len(), 1);
         assert!(concrete.metadata.effects.throws);
-        let plain = signature(&ctx, vec![Ty::int()]).func_type_generator;
+        let plain = signature(&ctx, &[int]).func_type_generator;
         let error = concrete_signature(&ctx, "f", Some(plain), values, true).unwrap_err();
         assert!(error.err.to_string().contains("no `byref_error` input"));
     }

@@ -195,7 +195,7 @@ impl Checker<'_> {
         self.record_folded_bracket_attributes(
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
-                &self.seam,
+                self.ctx,
                 &resolved.param_decls,
                 param_args,
                 arguments,
@@ -326,7 +326,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, sig, Some((&info.params, targs)))?;
+            let references = instantiated.references(self, sig, Some((&info.params, targs)));
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_ty(self.ctx), info, targs),
@@ -529,7 +529,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, &sig, None)?;
+            let references = instantiated.references(self, &sig, None);
             let declared_ret =
                 instantiated.bound_result(self, at_receiver(sig.result_ty(self.ctx)));
             let MethodInstantiation {

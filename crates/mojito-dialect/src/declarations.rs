@@ -339,7 +339,7 @@ impl ImportedDeclarations {
         for name in self.package.function_names() {
             self.function(name);
         }
-        if let Some(section) = self.package.dialect_types() {
+        if let Some(section) = self.package.section() {
             section.attach(ctx);
         }
         let ctx: &Context = ctx;

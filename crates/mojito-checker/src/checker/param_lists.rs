@@ -8,7 +8,6 @@ use mojito_ast::call::CompileTimeParam;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::{ParamKey, ParamPayload, PayloadNode};
 use mojito_dialect::kgen::types::TypeType;
-use mojito_types::origin::Mutability;
 
 /// The `where` clauses the parameters of `params` carry.
 pub(super) fn clauses(params: &DeclaredParams<'_>) -> impl Iterator<Item = ConstraintKey> {
@@ -115,8 +114,8 @@ impl Checker<'_> {
     }
 
     /// The mutability the `Bool` parameter `binder` decides.
-    pub(super) fn binder_mutability(&self, binder: ParamRef) -> Result<OriginMutSlot, TypeError> {
-        held((self.seam).mutability_slot(&Mutability::param(binder)))
+    pub(super) fn binder_mutability(&self, binder: &ParamRef) -> OriginMutSlot {
+        OriginMutSlot::of_binder(self.ctx, &PayloadBinder::from_ref(binder))
     }
 
     /// The type-parameter scope of a parameter list, for resolving a bare `T`

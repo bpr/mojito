@@ -1,305 +1,212 @@
-//! What an argument answers, compared with `TyArg`'s answer to the same
-//! question where the check has one.
+//! What an argument answers. The answers over each argument are recorded in
+//! `tests/arguments.txt`.
 
+use std::fmt::Write as _;
+
+use expect_test::expect_file;
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
-use mojito_types::origin::{CallableEnvironment, Origin, OriginParamId};
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, ParamDecl, Ty, TyArg, TyKind};
 use pliron::context::Context;
 
 use super::*;
-use crate::kgen::param::import_param;
-use crate::types::{import_ty_args, import_type};
+use crate::display::source;
+use crate::kgen::param::ParamKey;
+use crate::kgen::param::list::{type_list, value_list};
+use crate::kgen::param::type_value::{type_expr, type_shape};
+use crate::kgen::param::value::{
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, constant, constant_of, unsolved,
+};
+use crate::kgen::types::{StringType, TypeType};
+use crate::lit::types::MetaType;
+use crate::named_types;
+use crate::registered_context;
+use crate::samples::{
+    self, binder, function, list, list_type, origin, origin_argument, traits, type_param, type_read,
+};
+use crate::types::PayloadDtype;
 
-fn context() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    ctx
+fn read(ctx: &Context, name: &str, ty: TypeHandle) -> ParamKey {
+    samples::read(ctx, &binder("S", 0, name), ty)
 }
 
-fn imported(ctx: &Context, argument: &TyArg) -> PayloadTyArg {
-    import_ty_args(ctx, std::slice::from_ref(argument))
-        .expect("the dialects hold the argument")
-        .remove(0)
+/// The type parameter `T`.
+fn parameter(ctx: &Context) -> TypeHandle {
+    type_read(ctx, &binder("S", 1, "T"), &[])
 }
 
-fn read(name: &str, meta: MetaTy) -> ParamExpr {
-    ParamContext::shared().decl_ref(ParamId::new("S", 0), name, meta)
-}
-
-fn parameter(name: &str) -> Ty {
-    TyKind::Param {
-        binder: ParamRef {
-            id: ParamId::new("S", 1),
-            name: name.into(),
-        },
-        bounds: Vec::new(),
-        callable_bound: None,
-        trait_param: None,
+/// `f[T]`, a placeholder while `T` is open.
+fn applied_symbol(ctx: &Context) -> PayloadValue {
+    PayloadValue::FuncSymbol {
+        symbol: "f".to_string(),
+        arguments: vec![PayloadTyArg::Ty(parameter(ctx))],
     }
-    .into()
 }
 
-fn thin_function() -> Ty {
-    TyKind::Func(Box::new(FuncTy {
-        environment: CallableEnvironment::Thin,
-        params: Vec::new(),
-        names: Vec::new(),
-        ret: Ty::int(),
-        required: Vec::new(),
-        variadic: None,
-        variadic_convention: None,
-        kw_variadic: None,
-        positional_only: None,
-        keyword_only: None,
-        raises: false,
-        error: None,
-        conventions: Vec::new(),
-        returns_reference: false,
-        implicit_origins: 0,
-        defaults: None,
-    }))
-    .into()
-}
-
-/// Each argument the readers are compared over, closed and open.
-fn arguments() -> Vec<TyArg> {
-    let mask = |lanes: &[bool]| CtValue::Simd {
-        dtype: Dtype::Bool,
-        lanes: lanes.iter().map(|lane| CtLane::Bool(*lane)).collect(),
-    };
+/// Each argument the readers are asked of, closed and open.
+fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
+    let text = || PayloadValue::Str("s".to_string());
+    let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
     let closed = [
-        CtValue::Int(4),
-        CtValue::Bool(true),
-        mask(&[true]),
-        CtValue::Str("s".into()),
-        CtValue::KgenString("s".into()),
-        CtValue::Trait(vec!["Writable".into()]),
-        CtValue::Type(Ty::int()),
-        CtValue::RemovedArg,
-        CtValue::Tuple(vec![CtValue::Int(1), CtValue::Bool(false)]),
-        CtValue::Tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())]),
-        CtValue::Tuple(vec![CtValue::Str("s".into()), CtValue::Int(1)]),
-        CtValue::List(vec![CtValue::Str("s".into())]),
-        CtValue::Struct {
-            name: SymbolRef::new("P"),
-            fields: vec![("x".into(), CtValue::Str("s".into()))],
+        PayloadValue::Int(4),
+        PayloadValue::Bool(true),
+        PayloadValue::Simd {
+            dtype: PayloadDtype(Dtype::Bool),
+            lanes: vec![PayloadLane::Bool(true)],
         },
-        CtValue::Pointer {
-            memory: Some(vec![None, Some(CtValue::Str("s".into()))]),
+        text(),
+        PayloadValue::KgenString("s".to_string()),
+        PayloadValue::Trait(vec!["Writable".to_string()]),
+        PayloadValue::Type(int),
+        PayloadValue::RemovedArg,
+        PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Bool(false)]),
+        PayloadValue::Tuple(vec![PayloadValue::Type(int), PayloadValue::Type(bool)]),
+        PayloadValue::Tuple(vec![text(), PayloadValue::Int(1)]),
+        PayloadValue::List(vec![text()]),
+        PayloadValue::Struct {
+            name: "P".to_string(),
+            fields: vec![PayloadValueField {
+                name: "x".to_string(),
+                value: text(),
+            }],
+        },
+        PayloadValue::Pointer {
+            memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text())]),
             offset: 0,
         },
-        CtValue::FuncSymbol(FuncSymbolRef::bare("f")),
-        CtValue::FuncSymbol(applied_symbol()),
+        PayloadValue::FuncSymbol {
+            symbol: "f".to_string(),
+            arguments: Vec::new(),
+        },
+        applied_symbol(ctx),
     ];
-    let shared = ParamContext::shared();
-    let list = |meta| MetaTy::ParamList(Box::new(meta));
+    let any: TypeHandle = TypeType::get(ctx).into();
+    let thin = function(ctx, &[], int);
+    let generic = list(ctx, [type_param(ctx, &binder("g", 0, "U"), &[])]);
+    let n = read(ctx, "n", int);
     let open = [
-        read("n", MetaTy::value(Ty::int())),
-        read("b", MetaTy::value(Ty::bool())),
-        read("s", MetaTy::value(TyKind::KgenString.into())),
+        n,
+        read(ctx, "b", bool),
+        read(ctx, "s", StringType::get(ctx).into()),
         read(
+            ctx,
             "t",
-            MetaTy::value(TyKind::AnyTrait(vec!["AnyType".into()]).into()),
+            MetaType::get(ctx, traits(ctx, &["AnyType"])).into(),
         ),
-        read("f", MetaTy::value(thin_function())),
-        read("g", MetaTy::value(generic_function())),
-        read("Ts", list(MetaTy::Type)),
-        read("vs", list(MetaTy::value(Ty::int()))),
-        shared.type_shape(parameter("T")),
-        shared.type_list(vec![Ty::int(), parameter("T")]),
-        shared.value_list(&[
-            read("n", MetaTy::value(Ty::int())),
-            shared.type_shape(Ty::int()),
-        ]),
-        shared.unsolved(MetaTy::value(Ty::bool())),
+        read(ctx, "f", thin),
+        read(ctx, "g", generic.over(ctx, thin)),
+        read(ctx, "Ts", list_type(ctx, any)),
+        read(ctx, "vs", list_type(ctx, int)),
+        type_shape(ctx, parameter(ctx), any),
+        type_list(ctx, &[int, parameter(ctx)]),
+        value_list(ctx, vec![n, type_expr(ctx, int)]).expect("a list"),
+        unsolved(ctx, bool),
     ];
-    (closed.into_iter().map(TyArg::value))
-        .chain(open.into_iter().map(TyArg::expr))
+    let closed = closed.map(|value| {
+        let placed = constant_of(ctx, value.clone());
+        placed.unwrap_or_else(|_| constant(ctx, any, value))
+    });
+    (closed.into_iter().chain(open).map(PayloadTyArg::Val))
         .chain([
-            TyArg::Ty(Ty::int()),
-            TyArg::Ty(parameter("T")),
-            TyArg::origin(Origin::Param(OriginParamId(3))),
+            PayloadTyArg::Ty(int),
+            PayloadTyArg::Ty(parameter(ctx)),
+            origin_argument(origin(ctx, 3)),
         ])
         .collect()
 }
 
-/// A generic function's type, a generator that yields a function.
-fn generic_function() -> Ty {
-    let param = ParamDecl::Type {
-        id: ParamId::new("g", 0),
-        name: "U".to_string(),
-        bounds: Vec::new(),
-        trait_param: None,
-        callable_bound: None,
-        default: None,
-        infer_only: false,
-        keyword_only: false,
-        variadic: false,
-        constraints: Vec::new(),
-    };
-    Ty::generator(vec![param], thin_function())
-}
-
-/// `f[T]`, a placeholder while `T` is open.
-fn applied_symbol() -> FuncSymbolRef {
-    FuncSymbolRef {
-        symbol: SymbolRef::new("f"),
-        arguments: vec![TyArg::Ty(parameter("T"))],
-    }
-}
-
-/// Each reader answers `true` for the arguments `TyArg`'s does,
-/// and for no other: a one-lane mask is no `Bool`, and a generic function's
-/// type is a generator but no compile-time datum.
+/// What an argument answers: the readers that hold of it, and its elements.
+///
+/// A one-lane mask is no `Bool`, and a generic function's type is a generator
+/// but no compile-time datum.
 #[test]
-fn an_argument_answers_as_the_check_s_does() {
-    let ctx = &context();
-    let readers: [(
-        &str,
-        fn(&TyArg) -> bool,
-        fn(&PayloadTyArg, &Context) -> bool,
-    ); 9] = [
-        (
-            "list",
-            TyArg::is_parameter_list,
-            PayloadTyArg::is_parameter_list,
-        ),
-        (
-            "trait",
-            TyArg::is_trait_valued,
-            PayloadTyArg::is_trait_valued,
-        ),
-        (
-            "metatype",
-            TyArg::is_metatype_valued,
-            PayloadTyArg::is_metatype_valued,
-        ),
-        (
-            "time",
-            TyArg::is_compile_time_only,
-            PayloadTyArg::is_compile_time_only,
-        ),
-        (
-            "attribute",
-            TyArg::is_parameter_attribute,
-            PayloadTyArg::is_parameter_attribute,
-        ),
-        ("symbolic", TyArg::is_symbolic, PayloadTyArg::is_symbolic),
-        (
-            "bool",
-            |old| old.as_bool().is_some(),
-            |new, ctx| new.as_bool(ctx).is_some(),
-        ),
-        (
-            "bound",
-            |old| old.value_expr().is_some() && !old.is_removed(),
-            |new, ctx| new.bound_value(ctx).is_some(),
-        ),
-        (
-            "binder",
-            |old| old.as_decl_ref().is_some(),
-            |new, ctx| new.as_binder(ctx).is_some(),
-        ),
+fn an_argument_answers_what_it_is() {
+    type Reader = fn(&PayloadTyArg, &Context) -> bool;
+    let ctx = &registered_context();
+    let readers: [(&str, Reader); 9] = [
+        ("list", PayloadTyArg::is_parameter_list),
+        ("trait", PayloadTyArg::is_trait_valued),
+        ("metatype", PayloadTyArg::is_metatype_valued),
+        ("compile time", PayloadTyArg::is_compile_time_only),
+        ("attribute", PayloadTyArg::is_parameter_attribute),
+        ("symbolic", PayloadTyArg::is_symbolic),
+        ("bool", |it, ctx| it.as_bool(ctx).is_some()),
+        ("bound", |it, ctx| it.bound_value(ctx).is_some()),
+        ("binder", |it, ctx| it.as_binder(ctx).is_some()),
     ];
-    let arguments = arguments();
-    for (name, old, new) in readers {
-        let (mut held, mut refused) = (0, 0);
-        for argument in &arguments {
-            let answer = old(argument);
-            assert_eq!(
-                new(&imported(ctx, argument), ctx),
-                answer,
-                "{name}: {argument}"
-            );
-            *if answer { &mut held } else { &mut refused } += 1;
+    let mut text = String::new();
+    for argument in arguments(ctx) {
+        let held: Vec<_> = (readers.iter())
+            .filter(|(_, holds)| holds(&argument, ctx))
+            .map(|(name, _)| *name)
+            .collect();
+        let line = format!("{}: {}", source(ctx, &argument), held.join(", "));
+        writeln!(text, "{}", line.trim_end()).expect("writes");
+        let types = argument.type_list_elements(ctx).unwrap_or_default();
+        for ty in types {
+            writeln!(text, "  type {}", source(ctx, ty)).expect("writes");
         }
-        assert!(held > 0 && refused > 0, "{name}: {held} and {refused}");
-    }
-}
-
-#[test]
-fn a_list_s_elements_are_arguments() {
-    let ctx = &context();
-    let mut lists = 0;
-    for argument in arguments() {
-        let held = imported(ctx, &argument);
-        let types = (argument.type_list_elements()).map(|types| {
-            types
-                .iter()
-                .map(|ty| import_type(ctx, ty).unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(held.type_list_elements(ctx), types, "{argument}");
-        let values = argument.value_list_elements();
-        lists += usize::from(values.is_some());
-        let elements = values
-            .as_ref()
-            .map(|values| import_ty_args(ctx, values).unwrap());
-        assert_eq!(held.value_list_elements(ctx), elements, "{argument}");
-        if let (Some(values), Some(elements)) = (values, elements) {
-            let list = TyArg::value_list(values).map(|list| imported(ctx, &list));
-            assert_eq!(PayloadTyArg::value_list(ctx, &elements), list, "{argument}");
+        let Some(values) = argument.value_list_elements(ctx) else {
+            continue;
+        };
+        for value in &values {
+            writeln!(text, "  value {}", source(ctx, value)).expect("writes");
         }
+        let list = PayloadTyArg::value_list(ctx, &values);
+        let again = list.and_then(|list| list.value_list_elements(ctx));
+        assert_eq!(again, Some(values));
     }
-    assert!(lists > 2, "{lists}");
+    expect_file!["tests/arguments.txt"].assert_eq(&text);
 }
 
 /// A type read out of a list of a trait's types is typed by the trait, and
 /// bound as a plain type.
 #[test]
 fn a_type_is_bound_as_a_plain_type() {
-    let ctx = &context();
-    let of_trait = MetaTy::Trait(TyKind::Trait(vec!["Writable".into()]).into());
-    let typed = ParamContext::shared().type_shape_as(parameter("T"), &of_trait);
-    let key = import_param(ctx, &typed).unwrap().0;
-    let bound = PayloadTyArg::value(ctx, key);
-    assert_ne!(bound, PayloadTyArg::Val(key));
-    assert_eq!(bound, imported(ctx, &TyArg::expr(typed)));
-    let read = import_param(ctx, &read("n", MetaTy::value(Ty::int())))
-        .unwrap()
-        .0;
+    let ctx = &registered_context();
+    let typed = type_shape(ctx, parameter(ctx), traits(ctx, &["Writable"]));
+    let bound = PayloadTyArg::value(ctx, typed);
+    assert_ne!(bound, PayloadTyArg::Val(typed));
+    assert_eq!(bound, PayloadTyArg::Val(type_expr(ctx, parameter(ctx))));
+    let read = read(ctx, "n", named_types::int(ctx));
     assert_eq!(PayloadTyArg::value(ctx, read), PayloadTyArg::Val(read));
 }
 
+/// A pack's trait is a value of the trait type every trait refines, and an
+/// open function symbol is bound to nothing.
 #[test]
-fn a_built_argument_is_the_imported_one() {
-    let ctx = &context();
-    let traits = vec!["Writable".to_string()];
+fn a_built_argument_is_a_value_of_its_type() {
+    let ctx = &registered_context();
+    let writable = || vec!["Writable".to_string()];
+    let pack_trait = PayloadTyArg::pack_trait(ctx, writable());
     assert_eq!(
-        PayloadTyArg::pack_trait(ctx, traits.clone()),
-        imported(ctx, &TyArg::pack_trait(traits.clone())),
+        pack_trait,
+        PayloadTyArg::trait_value(ctx, writable(), vec!["AnyType".to_string()]),
     );
     assert_ne!(
-        PayloadTyArg::pack_trait(ctx, traits.clone()),
-        PayloadTyArg::trait_value(ctx, traits, vec!["Copyable".to_string()]),
+        pack_trait,
+        PayloadTyArg::trait_value(ctx, writable(), vec!["Copyable".to_string()]),
     );
-    let symbol = CtValue::FuncSymbol(applied_symbol());
-    let value = crate::kgen::param::value::import_value(ctx, &symbol).unwrap();
-    let placed = PayloadTyArg::constant(ctx, value).unwrap();
-    assert_eq!(placed, imported(ctx, &TyArg::value(symbol)));
+    assert_eq!(
+        pack_trait.as_constant(ctx),
+        Some(&PayloadValue::Trait(writable()))
+    );
+    let placed = PayloadTyArg::constant(ctx, applied_symbol(ctx)).expect("a placeholder");
+    assert_eq!(placed.as_constant(ctx), Some(&applied_symbol(ctx)));
     assert_eq!(placed.bound_value(ctx), None);
 }
 
 /// A type held at a trait it conforms to is one argument with the type itself.
 #[test]
 fn a_value_argument_holds_a_type_at_the_type_of_types() {
-    let ctx = &context();
-    let bound = TraitType::get(ctx, vec!["Copyable".to_string()]).into();
-    for ty in [Ty::int(), parameter("T")] {
-        let ty = import_type(ctx, &ty).expect("imports");
-        let held = type_value::type_shape(ctx, ty, bound);
+    let ctx = &registered_context();
+    let bound = traits(ctx, &["Copyable"]);
+    for ty in [named_types::int(ctx), parameter(ctx)] {
+        let held = type_shape(ctx, ty, bound);
         assert_ne!(PayloadTyArg::Val(held), PayloadTyArg::type_value(ctx, ty));
         assert_eq!(
             PayloadTyArg::Val(argument_key(ctx, held)),
             PayloadTyArg::type_value(ctx, ty),
         );
     }
-
-    let key = import_param(ctx, &read("n", MetaTy::int()))
-        .expect("imports")
-        .0;
+    let key = read(ctx, "n", named_types::int(ctx));
     assert_eq!(argument_key(ctx, key), key);
 }

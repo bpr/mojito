@@ -1,0 +1,230 @@
+non_simd_struct
+  NoneType
+  Bool
+  Error
+  DType
+  SIMDLength
+  AddressSpace
+  String
+  StringLiteral["text"]
+  IntLiteral[7]
+  FloatLiteral[7]
+  List[IntLiteral[7]]
+  std$collections$list$List[Bool]
+  Set[Int]
+  Set[Int, Bool]
+  Dict[Int, Bool]
+  Optional[Int]
+  OwnedPointer[Int]
+  Tuple[Int, Bool]
+  Array[Bool, 3]
+  Array[Bool, n]
+  Pointer[Int, ImmStaticOrigin]
+  Holder
+  VariadicPack[true, *Ts]
+  VariadicPack[false]
+non_pointer_struct
+  NoneType
+  Bool
+  Error
+  DType
+  SIMDLength
+  AddressSpace
+  String
+  StringLiteral["text"]
+  IntLiteral[7]
+  FloatLiteral[7]
+  List[IntLiteral[7]]
+  std$collections$list$List[Bool]
+  Set[Int]
+  Set[Int, Bool]
+  Dict[Int, Bool]
+  Optional[Int]
+  OwnedPointer[Int]
+  Tuple[Int, Bool]
+  Array[Bool, 3]
+  Array[Bool, n]
+  Holder
+  VariadicPack[true, *Ts]
+  VariadicPack[false]
+is_bool
+  Bool
+is_none_type
+  NoneType
+is_error
+  Error
+is_dtype
+  DType
+is_simd_length
+  SIMDLength
+is_address_space
+  AddressSpace
+is_nominal_string
+  String
+is_simd
+  Int
+  UInt
+  Float64
+  SIMD[DType.bool, 1]
+  SIMD[DType.float32, 4]
+  Scalar[dt]
+is_int
+  Int
+is_uint
+  UInt
+is_float64
+  Float64
+has_host_scalar_value
+  Int
+  UInt
+  Float64
+is_scalar_simd
+  Int
+  UInt
+  Float64
+  SIMD[DType.bool, 1]
+  Scalar[dt]
+storage_slots
+  __mlir_type.`!kgen.scalar<index>`
+held_vector
+  Int
+  UInt
+  Float64
+  SIMD[DType.bool, 1]
+  SIMD[DType.float32, 4]
+  Scalar[dt]
+  __mlir_type.`!kgen.scalar<index>`
+simd_slots
+  Int
+  UInt
+  Float64
+  SIMD[DType.bool, 1]
+  SIMD[DType.float32, 4]
+  Scalar[dt]
+  IntLiteral[7]
+  FloatLiteral[7]
+is_string_literal
+  StringLiteral["text"]
+is_int_literal
+  IntLiteral[7]
+is_float_literal
+  FloatLiteral[7]
+is_numeric_literal
+  IntLiteral[7]
+  FloatLiteral[7]
+is_scalar
+  Bool
+  StringLiteral["text"]
+is_numeric
+  Int
+  UInt
+  Float64
+  IntLiteral[7]
+  FloatLiteral[7]
+is_simd_valued
+  Int
+  UInt
+  Float64
+  SIMD[DType.bool, 1]
+  SIMD[DType.float32, 4]
+  Scalar[dt]
+  IntLiteral[7]
+  FloatLiteral[7]
+is_thin_callable
+  def(Int) thin -> None
+splats_to
+  Bool
+  SIMD[DType.bool, 1]
+  IntLiteral[7]
+is_pointer
+  Pointer[Int, ImmStaticOrigin]
+callable
+  def(Int) -> None
+  def(Int) thin -> None
+  def(Int) -> None
+  def(Int) -> None
+  def(Int) -> None
+generic_func
+  def(Int) -> None
+value_generator
+  __generator_type Int
+  __generator_type def(Int) -> None
+is_pack_spread
+  *Ts
+list_spread
+  Ts
+variadic_pack_owned
+  VariadicPack[true, *Ts]
+is_heterogeneous_collector
+  $variadic[*Ts]
+  $pack[Int]
+  Tuple[*Ts]
+  VariadicPack[true, *Ts]
+  VariadicPack[false]
+is_metatype
+  AnyTrait[Copyable]
+  AnyStruct[Int]
+  Copyable
+  __TypeOfAllTypes
+is_self_type
+  Self
+is_i1
+  __mlir_type.i1
+is_symbolic
+  _
+  Self
+  Scalar[dt]
+  Array[Bool, n]
+  T
+  F
+  *Ts
+  $variadic[*Ts]
+  Tuple[*Ts]
+  VariadicPack[true, *Ts]
+  Ts
+  Ts[n]
+  Int if b else Float64
+contains_infer
+  _
+is_conditional
+  Int if b else Float64
+pack_element
+  Ts[n]
+builtin_copy_is_value_read
+  None
+  _
+  __mlir_type.index
+  __mlir_type.i1
+  __mlir_type.`!kgen.scalar<index>`
+  Pointer[Int, ImmStaticOrigin]
+  __mlir_type.`!kgen.pointer<Bool>`
+  __generator_type Int
+  __generator_type def(Int) -> None
+  $variadic[*Ts]
+  $pack[Int]
+  Tuple[*Ts]
+  Tuple[Int]
+  KGENParamList[Int]
+  AnyTrait[Copyable]
+  AnyStruct[Int]
+  Copyable
+  __TypeOfAllTypes
+trivially_register_passable_leaf
+  None
+  Int
+  UInt
+  Float64
+  __mlir_type.index
+  __mlir_type.i1
+  SIMD[DType.bool, 1]
+  SIMD[DType.float32, 4]
+  Scalar[dt]
+  __mlir_type.`!kgen.scalar<index>`
+  IntLiteral[7]
+  FloatLiteral[7]
+  Pointer[Int, ImmStaticOrigin]
+  __mlir_type.`!kgen.pointer<Bool>`
+  ref[ImmStaticOrigin] Int
+binder_read_takes_slot
+  $variadic[*Ts]
+  KGENParamList[Int]

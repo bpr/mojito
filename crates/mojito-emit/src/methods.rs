@@ -71,9 +71,7 @@ use mojito_dialect::type_facts::{owns_droppable_storage, simd_storage};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::ResultAdapter;
 use mojito_hir::hir::HirExpr;
-use mojito_symbol::symbol::{
-    is_trait_dispatch_symbol, requirement_method, specialization_template, split_method_symbol,
-};
+use mojito_symbol::symbol::{is_trait_dispatch_symbol, requirement_method, split_method_symbol};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::symbol_ref::SymbolRef;
 
@@ -176,9 +174,7 @@ impl Emitter<'_> {
                 .op
                 .callable_target()
                 .map_or_else(|| format!("{type_name}.{method}"), str::to_string);
-            let served = split_method_symbol(&target)
-                .is_some_and(|(_, method)| specialization_template(method).is_none());
-            let arguments = if served {
+            let arguments = if split_method_symbol(&target).is_some() {
                 instantiated_args(node)
             } else {
                 Vec::new()

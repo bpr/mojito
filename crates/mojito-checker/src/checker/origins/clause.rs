@@ -233,7 +233,7 @@ impl Checker<'_> {
             return Ok((origin, mutability));
         }
         if let Some(OriginProjection { base, kind }) = self.projection(operand) {
-            let segment = scope.projection_segment(&self.seam, kind)?;
+            let segment = scope.projection_segment(self.ctx, kind)?;
             let (base, mutability) = self.clause_operand(base, scope)?;
             return Ok((reprojected(self.ctx, base, &[segment]), mutability));
         }
@@ -514,14 +514,14 @@ impl<'s> ClauseScope<'s> {
     /// `#lit.interior.origin<o, name.value>` holds it.
     fn projection_segment(
         &self,
-        seam: &Seam<'_>,
+        ctx: &Context,
         kind: ProjectionKind<'_>,
     ) -> Result<PayloadSeg, TypeError> {
         match kind {
             ProjectionKind::Interior(tag) => match &tag.kind {
                 ExprKind::Str(text) => Ok(PayloadTag::Known(text.clone())),
                 _ => self
-                    .value_parameter(seam.ctx(), tag, AstType::is_string_literal)?
+                    .value_parameter(ctx, tag, AstType::is_string_literal)?
                     .map(PayloadTag::Expr)
                     .ok_or_else(|| {
                         TypeError::Unsupported(
@@ -539,7 +539,7 @@ impl<'s> ClauseScope<'s> {
                     })
                 }
                 _ => self
-                    .value_parameter(seam.ctx(), index, AstType::is_int)?
+                    .value_parameter(ctx, index, AstType::is_int)?
                     .map(PayloadIndex::Expr)
                     .ok_or_else(|| {
                         TypeError::Unsupported(
@@ -757,12 +757,11 @@ impl ImplicitOrigins {
     /// the same argument's here.
     pub(in crate::checker) fn redeclared(
         &self,
-        (seam, printer): (&Seam<'_>, PrinterContext<'_>),
+        (ctx, printer): (&Context, PrinterContext<'_>),
         sig: &MethodSig,
         self_ty: AstType,
     ) -> Result<ReferenceTypes, TypeError> {
-        let ctx = seam.ctx();
-        let declared = sig.references(seam)?;
+        let declared = sig.references(ctx);
         let receiver = sig.has_self.then_some(CalleeArgument::Receiver);
         let own = |argument: CalleeArgument| match argument {
             CalleeArgument::Receiver => self.receiver.as_ref(),

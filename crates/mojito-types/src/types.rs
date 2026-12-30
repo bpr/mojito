@@ -1898,24 +1898,15 @@ impl fmt::Debug for Ty {
     }
 }
 
-/// A type encodes as its variant, or inside a package's type section
-/// ([`crate::type_section`]) as the index of its entry there.
+/// A type encodes as its variant.
 impl serde::Serialize for Ty {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match crate::type_section::encoded(self) {
-            Some(Ok(index)) => serializer.serialize_u32(index),
-            Some(Err(error)) => Err(serde::ser::Error::custom(error)),
-            None => self.kind().serialize(serializer),
-        }
+        self.kind().serialize(serializer)
     }
 }
 
 impl<'de> serde::Deserialize<'de> for Ty {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if let Some(section) = crate::type_section::decoding_section() {
-            let index = u32::deserialize(deserializer)?;
-            return section.get(index).map_err(serde::de::Error::custom);
-        }
         TyKind::deserialize(deserializer).map(Self::new)
     }
 }

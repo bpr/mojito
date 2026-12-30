@@ -1,0 +1,46 @@
+# __gen[a: Int, b: Int] a // b + 1 : __generator_type[a: Int, b: Int] Int
+[9, 2] = 5 : Int
+[j, 2] = j // 2 + 1 : Int
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 2 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 2 argument(s), found 0
+[9, ?] = __gen[b: Int] 9 // b + 1 : __generator_type[b: Int] Int
+  then [2] = 5 : Int
+[?, j] = __gen[a: Int, b: Int] a // b + 1[_, j] : __generator_type[a: Int] Int
+  then [9] = 9 // j + 1 : Int
+# __gen[T: Copyable, o: LITImmOrigin] View[T] : __generator_type[T: Copyable, o: LITImmOrigin] AnyType
+[Bool, ImmStaticOrigin] = View[Bool] : Type
+[Bool, origin#7] = View[Bool] : Type
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 2 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 2 argument(s), found 0
+[Bool, ?] = __gen[o: LITImmOrigin] View[Bool] : __generator_type[o: LITImmOrigin] AnyType
+  then [ImmStaticOrigin] = View[Bool] : Type
+[?, ImmStaticOrigin] = __gen[T: Copyable] View[T] : __generator_type[T: Copyable] AnyType
+  then [Bool] = View[Bool] : Type
+# identity : def[T: Copyable](T) thin -> Int
+[Bool] = identity[Bool] : def(Bool) thin -> Int
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 1 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 1 argument(s), found 0
+[?] = error: parameter expression 'parameter binding' expects 1 argument(s), found a partial binding of a function
+# Self.member : __generator_type[a: Int, b: Int] Int
+[9, 2] = Self.member[9, 2] : Int
+[j, 2] = Self.member[j, 2] : Int
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 2 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 2 argument(s), found 0
+[9, ?] = Self.member[9, _] : __generator_type[b: Int] Int
+  then [2] = Self.member[9, 2] : Int
+[?, j] = Self.member[_, j] : __generator_type[a: Int] Int
+  then [9] = Self.member[9, j] : Int
+# G : __generator_type[a: Int, b: Int] Int
+[9, 2] = G[9, 2] : Int
+[j, 2] = G[j, 2] : Int
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 2 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 2 argument(s), found 0
+[9, ?] = G[9, _] : __generator_type[b: Int] Int
+  then [2] = G[9, 2] : Int
+[?, j] = G[_, j] : __generator_type[a: Int] Int
+  then [9] = G[9, j] : Int
+# f : def[T: Copyable](T) thin -> Int
+[Bool] = f[Bool] : def(Bool) thin -> Int
+[?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 1 argument(s), found 5
+[] = error: parameter expression 'parameter binding' expects 1 argument(s), found 0
+[?] = error: parameter expression 'parameter binding' expects 1 argument(s), found a partial binding of a function

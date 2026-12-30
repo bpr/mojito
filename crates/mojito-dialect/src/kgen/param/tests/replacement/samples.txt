@@ -1,0 +1,142 @@
+n
+  closed: 1 : Int
+  open: j : Int
+m
+  closed: 1 : Int
+  open: j : Int
+$0.1
+  slots: 9 : Int
+n + 1
+  closed: 2 : Int
+  open: j + 1 : Int
+n // k
+  closed: 1 // 3 : Int
+  open: j // $0.0 : Int
+n == k
+  closed: False : Bool
+  open: j == $0.0 : Bool
+conforms_to(T, Copyable)
+  closed: conforms_to(Bool, Copyable) : Bool
+  open: conforms_to(U, Copyable) : Bool
+IsTriviallyCopyable[T]
+  closed: IsTriviallyCopyable[Bool] : Bool
+  open: IsTriviallyCopyable[U] : Bool
+Buf[n + 1]
+  closed: Buf[2] : Type
+  open: Buf[j + 1] : Type
+ImmStaticOrigin
+type_sequence[Int, Bool][n]
+  closed: Bool : Type
+  open: type_sequence[Int, Bool][j] : Type
+Ts[n]
+  closed: Bool : Type
+  open: Us[j] : Type
+s.v
+  closed: w.v : Int
+reflect[T].field_count()
+  closed: reflect[Bool].field_count() : Int
+  open: reflect[U].field_count() : Int
+reflect[T].field_index["x"]()
+  closed: reflect[Bool].field_index["x"]() : Int
+  open: reflect[U].field_index["x"]() : Int
+reflect[T].name[qualified_builtins=True]()
+  closed: reflect[Bool].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+  open: reflect[U].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+T.K[n]
+  closed: Bool.K[1] : Int
+  open: U.K[j] : Int
+TypeList[Ts.values]().length
+  closed: 2 : Int
+  open: TypeList[Us.values]().length : Int
+conforms_to(Ts.values, Copyable)
+  closed: conforms_to(Bool, Copyable) and conforms_to(Int, Copyable) : Bool
+  open: conforms_to(Us.values, Copyable) : Bool
+TypeList[Ts.values]().all[IsTriviallyMovable]()
+  closed: TypeList[Int, Bool]().all[IsTriviallyMovable]() : Bool
+  open: TypeList[Us.values]().all[IsTriviallyMovable]() : Bool
+TypeList[Ts.values]().contains[T]()
+  closed: TypeList[Int, Bool]().contains[Bool]() : Bool
+  open: TypeList[Us.values]().contains[U]() : Bool
+_get_type_index[T, *Ts]()
+  closed: _get_type_index[Bool, Int, Bool]() : Int
+  open: _get_type_index[U, *Us]() : Int
+f(n, n + 1)
+  closed: f(1, 2) : Int
+  open: f(j, j + 1) : Int
+param_list.tabulate(n, [idx] $0.0)
+  closed: (0) : ComptimeTuple[Int]
+  open: param_list.tabulate(j, [idx] $0.0) : ParamList[Int]
+param_list.concat(vs, vs)
+  closed: (1, 2, 1, 2) : ComptimeTuple[Int, Int, Int, Int]
+(n, 1)
+  closed: (1, 1) : ComptimeTuple[Int, Int]
+  open: (j, 1) : ParamList[Int]
+G[n, _]
+  closed: error: parameter expression 'parameter binding' expects a generator, found Int
+  open: error: parameter expression 'parameter binding' expects a generator, found Int
+L(n, 0)
+  closed: L(1, 0) : L
+  open: L(j, 0) : L
+?
+?unknown0
+?
+-3
+18446744073709551615u
+4
+1.5
+-123456789012345678901234567890
+1/3
+True
+None
+"q\"\\\n\0é\u{301}"
+(1, false)
+[1, 2]
+#kgen.dtype.constant<ui1> : !kgen.dtype
+[-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
+[0.5, True] : SIMD[DType.float32, 2]
+L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
+variant[1](true)
+variant[0]
+ptr(-1, [1, _])
+ptr(0, dangling)
+[5]
+Int
+Copyable & Movable
+"Some"
+-123456789012345678901234567890
+-0.0
+#pop.fmf<fast>
+#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>
+#pop.array<3, 2>
+__gen[x: Int] 2 * x
+__gen[y: Int] y
+twice[Int, n, ImmStaticOrigin]
+  closed: twice[Int, 1, ImmStaticOrigin] : _
+  open: twice[Int, j, ImmStaticOrigin] : _
+_REMOVED_ARG
+T
+  bound: Int
+T.Element
+  bound: Int.Element
+T.IteratorType[mut, origin_of(self)]
+  bound: Int.IteratorType[true, origin_of(self)]
+type_sequence[Int, Bool][n]
+  bound: Bool
+P[T, n]
+  bound: P[Int, 1]
+KGENParamList[T]
+  bound: KGENParamList[Int]
+__mlir_type.`!kgen.simd<?unbound1, dt>`
+  error: parameter expression 'SIMD element type' expects DType, found #kgen.dtype.constant<si8> : !kgen.dtype
+!pop.array<size, T>
+  bound: !pop.array<4, Int>
+LITOrigin[mut]
+  bound: LITMutOrigin
+ref[ImmStaticOrigin, ?unbound2] T
+  bound: ref[ImmStaticOrigin, ?unbound2] Int
+__mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+  bound: __mlir_type.`!lit.ref.pack<[Int, Int], ImmStaticOrigin>`
+def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
+  bound: def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
+def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int
+  bound: def[o: LITImmOrigin, p: Origin[mut=True], s: OriginSet](Int) thin -> Int

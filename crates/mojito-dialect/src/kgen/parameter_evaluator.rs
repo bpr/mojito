@@ -12,10 +12,6 @@
 //! What answers the queries among the parameters it rebuilds is its
 //! [`parameter_evaluation_context`](super::parameter_evaluation_context), and
 //! it replaces only the arm of a conditional that is taken.
-//!
-//! `mojito_types::param_expr::ParamContext::{bound_value, shift, fold,
-//! evaluate}` and `mojito_types::param_expr::ParamBindings` are the check's
-//! copies, and a change to one goes in both.
 
 use std::cell::RefCell;
 
@@ -336,8 +332,7 @@ pub fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
     Replacing::new(ctx, &Folding).param(key)
 }
 
-/// The list of the pack `pack` spreads (`*Us`), typed by the pack's bound, as
-/// `MetaTy::type_pack_of` types it: what a parameter pack the spread is passed
+/// The list of the pack `pack` spreads (`*Us`), typed by the pack's bound: what a parameter pack the spread is passed
 /// to is bound to. `None` for any other type.
 pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
     let held = dyn_cast::<ParamType>(ctx, pack)?;
@@ -360,8 +355,7 @@ pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
     Some(Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
-/// The type of the list a type pack binds, as `MetaTy::type_pack_of` types
-/// it: a list of the types that meet `bounds`, or the trait `trait_param`
+/// The type of the list a type pack binds: a list of the types that meet `bounds`, or the trait `trait_param`
 /// is.
 pub fn type_pack_type(
     ctx: &Context,

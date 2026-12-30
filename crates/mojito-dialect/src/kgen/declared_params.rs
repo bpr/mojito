@@ -6,9 +6,7 @@
 //! origin's among them. Mojito's may leave an origin, or an origin's `mut=`
 //! parameter, out ([`DeclaredParams::aligned`]).
 //!
-//! Every phase asks each of these here. `mojito_types::types::ParamDecl` has
-//! copies of some, which the dialects' closed types and the tests still ask, and
-//! a change to one goes in both.
+//! Every phase asks each of these here.
 
 use std::borrow::Cow;
 
@@ -939,10 +937,7 @@ impl DeclaredParam<'_> {
     /// The `mut=` parameter the origin parameter's type names as its mutability
     /// ([`Self::declared_mutability`]). `None` for a mutability the type fixes.
     pub fn mutability_binder<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadBinder> {
-        match self.declared_mutability(ctx)? {
-            OriginMutSlot::Expr(read) => read_binder(ctx, read),
-            OriginMutSlot::Known(_) => None,
-        }
+        self.declared_mutability(ctx)?.binder(ctx)
     }
 
     /// The parameter's own read, which its slot holds while no argument

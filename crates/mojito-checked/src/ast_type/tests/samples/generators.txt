@@ -1,0 +1,15 @@
+# Generators of a value: of a type, of a literal, and of a function.
+
+!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Literal = lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+
+kgen.generator <[], !Int, <[] {}>, []> // __generator_type Int
+kgen.generator <[lit.trait <"Copyable">], lit.struct <"List" [Ty(kgen.param <Binder<<"$contract", 0, "T"> ["Copyable"]; ; >>)]>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] List[T]
+kgen.generator <[lit.trait <"Copyable">], lit.struct <"List" [Ty(kgen.param <Binder<<"$contract", 0, "U"> ["Copyable"]; ; >>)]>, <[<"U", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[U: Copyable] List[U]
+kgen.generator <[lit.trait <"Copyable">], lit.struct <"List" [Ty(kgen.param <Binder<<"$contract", 0, "T"> ["Copyable"]; ; >>)]>, <[<"T", Inferred, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] List[T]
+kgen.generator <[lit.trait <"Copyable">], !Int, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] Int
+kgen.generator <[lit.trait <"Copyable">], !Literal, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] IntLiteral[7]
+kgen.generator <[lit.trait <"Copyable">, kgen.param <Binder<<"$contract", 0, "T"> ["Copyable"]; ; >>], !Int, <[<"T", PosOrKw, NotVararg, Absent>, <"x", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>, Value<"$contract", 1>]> // __generator_type[T: Copyable, x: T] Int
+kgen.generator <[lit.trait <"Copyable">], kgen.generator <[], kgen.func <builtin.function <(kgen.param <Binder<<"$contract^1", 0, "T"> ["Copyable"]; ; >>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] def(T) -> None
+kgen.generator <[lit.trait <"Copyable">], kgen.generator <[], kgen.func <builtin.function <(kgen.param <Binder<<"$contract^1", 0, "T"> ["Copyable"]; ; >>) -> (kgen.none )>, <[Unspelled], <true, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] def(T) raises -> None
+kgen.generator <[!Int], !Int, <[<"n", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> // __generator_type[n: Int] Int

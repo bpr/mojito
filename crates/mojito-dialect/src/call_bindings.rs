@@ -657,23 +657,23 @@ fn value_signature(ctx: &Context, ty: TypeHandle) -> Option<CalleeSignature> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_types::types::{AddressSpaceSlot, Ty};
-
     use crate::declaration::DeclaredFunction;
     use crate::kgen::decl::import_declaration;
-    use crate::types::import_type;
+    use crate::kgen::types::NoneType;
+    use crate::named_types::int;
+    use crate::samples::raw_pointer;
 
     /// The entry-form bindings of `f(x: Int)` whose parameter takes
     /// `convention` and whose entry register is of type `entry`, beside
     /// the instance's own.
     fn bindings_at(
-        param: Ty,
+        param: fn(&Context) -> TypeHandle,
         convention: Option<ArgConvention>,
-        entry: &Ty,
+        entry: fn(&Context) -> TypeHandle,
     ) -> (Vec<ParameterBinding>, Vec<ParameterBinding>) {
         let ctx = &Context::new();
-        let param = import_type(ctx, &param).expect("imports");
-        let none = import_type(ctx, &Ty::none()).expect("imports");
+        let (param, entry) = (param(ctx), entry(ctx));
+        let none = NoneType::get(ctx).into();
         let mut declared = DeclaredFunction::positional(ctx, "f", [("x".to_owned(), param)], none);
         declared.declaration.param_conventions[0] = convention;
         let (signature, extra) = import_declaration(ctx, &declared).expect("imports");
@@ -681,7 +681,6 @@ mod tests {
         let signature = CalleeSignature::of_declaration(ctx, generator, extra.method)
             .expect("a function's generator");
         let info = TypeDeclInfo::default();
-        let entry = import_type(ctx, entry).expect("imports");
         let params = [signature.slot_ty(0, None)];
         (
             entry_parameter_bindings_of(ctx, &signature, &[entry], &info).expect("binds"),
@@ -689,14 +688,14 @@ mod tests {
         )
     }
 
-    fn pointer_to(element: Ty) -> Ty {
-        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    fn int_address(ctx: &Context) -> TypeHandle {
+        raw_pointer(ctx, int(ctx))
     }
 
     #[test]
     fn a_generator_form_entry_binds_the_callers_address() {
         for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
-            let (entry, instance) = bindings_at(Ty::int(), convention, &pointer_to(Ty::int()));
+            let (entry, instance) = bindings_at(int, convention, int_address);
             assert_eq!(entry, [ParameterBinding::Address], "{convention:?}");
             assert_eq!(instance, [ParameterBinding::Value], "{convention:?}");
         }
@@ -705,7 +704,7 @@ mod tests {
     #[test]
     fn an_instance_form_entry_binds_as_the_instance_does() {
         for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
-            let (entry, instance) = bindings_at(Ty::int(), convention, &Ty::int());
+            let (entry, instance) = bindings_at(int, convention, int);
             assert_eq!(entry, instance, "{convention:?}");
             assert_eq!(entry, [ParameterBinding::Value], "{convention:?}");
         }
@@ -713,7 +712,7 @@ mod tests {
 
     #[test]
     fn a_raw_address_parameter_is_its_own_entry() {
-        let (entry, instance) = bindings_at(pointer_to(Ty::int()), None, &pointer_to(Ty::int()));
+        let (entry, instance) = bindings_at(int_address, None, int_address);
         assert_eq!(entry, instance);
         assert_eq!(entry, [ParameterBinding::Value]);
     }

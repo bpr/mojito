@@ -3664,16 +3664,11 @@ impl Checker<'_> {
                 self.raise_observation_frames
                     .borrow_mut()
                     .push((self.handled_raise_depth, false));
-                let references = callee
-                    .as_ref()
-                    .map(|callee| {
-                        super::CallReferences::of(self.ctx, callee, &arguments, &|_| true, &|_| {
-                            Ok(None)
-                        })
-                    })
-                    .transpose();
+                let references = callee.as_ref().map(|callee| {
+                    super::CallReferences::of(self.ctx, callee, &arguments, &|_| true, &|_| None)
+                });
                 self.return_ref_contracts
-                    .push(held(references)?.and_then(|references| {
+                    .push(references.and_then(|references| {
                         ReturnRefContract::of(self.ctx, &references, owners, None)
                     }));
                 self.return_annotations.push(Self::body_return_annotation(

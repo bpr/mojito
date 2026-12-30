@@ -1,7 +1,6 @@
-//! Upstream LIT's types, each holding every field its
-//! [`TyKind`](mojito_types::types::TyKind) holds.
+//! Upstream LIT's types.
 //!
-//! [`crate::types`] maps them to and from `TyKind`. A Pliron type's name
+//! A Pliron type's name
 //! is an identifier, so an upstream mnemonic's inner `.` is spelled `_`
 //! (`!lit.origin.set` is `lit.origin_set`).
 //!

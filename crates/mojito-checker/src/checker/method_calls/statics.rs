@@ -402,7 +402,7 @@ impl Checker<'_> {
                 Err(error) if single_candidate => return Err(error),
                 Err(_) => continue,
             };
-            let references = instantiated.references(self, sig, Some((&info.params, &instance)))?;
+            let references = instantiated.references(self, sig, Some((&info.params, &instance)));
             let declared_ret = instantiated.bound_result(
                 self,
                 self.substitute_at_instance(sig.result_ty(self.ctx), info, &instance),
@@ -577,7 +577,7 @@ impl Checker<'_> {
             self.record_folded_bracket_attributes(
                 &span,
                 &crate::checker::call_inference::folded_parameter_attributes(
-                    &self.seam,
+                    self.ctx,
                     &selected.param_decls,
                     param_args,
                     arguments,
@@ -616,7 +616,7 @@ impl Checker<'_> {
             )?;
             declared = declared
                 .iter()
-                .map(|parameter| bindings.bind(&self.seam, *parameter))
+                .map(|parameter| bindings.bind(self.ctx, *parameter))
                 .collect();
             // An own binder is bound already, to an origin whose ids are the
             // caller's; a refinement whose binder stays open refines nothing.

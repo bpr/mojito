@@ -399,7 +399,7 @@ impl CheckedIterationBinding {
 /// Exact checked contract for one iterator `__next__` call.
 ///
 /// The result type is the type produced by the call itself, so a
-/// reference-yielding iterator keeps its `TyKind::Ref` handle type rather than
+/// reference-yielding iterator keeps its `!lit.ref` type rather than
 /// collapsing to the referent.  The parallel reference fact carries the
 /// executable origin/capability contract needed by lowering, while `raises`
 /// records the selected exhaustion effect.
@@ -1551,7 +1551,7 @@ pub struct CheckedExpr {
     pub syntax_id: SyntaxId,
     pub ty: Option<AstType>,
     /// Type physically stored at this place. For a reference-valued field this
-    /// is `TyKind::Ref`, while `ty` is the referent produced by an ordinary read.
+    /// is `!lit.ref`, while `ty` is the referent produced by an ordinary read.
     pub place_ty: Option<AstType>,
     /// Resolved destination type when this expression initializes an annotated
     /// or inferred binding. Lowering must not re-resolve its source annotation.

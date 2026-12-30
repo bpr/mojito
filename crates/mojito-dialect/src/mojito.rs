@@ -1,9 +1,7 @@
 //! Gaps: types, parameter meta-types, and body and declaration facts no
 //! upstream type or attribute names.
 //!
-//! Each is a gap `docs/notes/hlcf-dialect.md` §Gaps lists. [`crate::types`]
-//! maps the [`Ty`]s to and from `TyKind`, and [`crate::kgen::param`] the
-//! meta-types to and from `MetaTy`. The attributes ([`BodyAttr`],
+//! Each is a gap `docs/notes/hlcf-dialect.md` §Gaps lists. The attributes ([`BodyAttr`],
 //! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a location
 //! carry beyond upstream's slots ([`crate::import`]), and [`StructDeclAttr`]
 //! and [`ConditionsAttr`] what a `lit.struct_decl` and its `kgen.conformance`
@@ -98,10 +96,9 @@ pliron::dict_key!(
     "mojito_try_error_slots"
 );
 
-/// `mojito.infer`: `TyKind::Infer`.
+/// `mojito.infer`: the type of a slot an argument has yet to decide.
 ///
-/// It is the meta-type `MetaTy::of_value` gives a constant whose value does
-/// not carry its type (a frozen pointer, a stored reference, a function
+/// It is also the type of a constant whose value does not carry its own (a frozen pointer, a stored reference, a function
 /// symbol, a removed argument). Upstream types each of these constants.
 #[pliron_type(name = "mojito.infer", format, generate_get = true, verifier = "succ")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
@@ -146,7 +143,7 @@ pub struct VariadicPackType(pub TypeHandle);
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct ComptimeListType(pub TypeHandle);
 
-/// `mojito.meta_tuple<(…)>`: `MetaTy::Tuple`, one meta-type per element.
+/// `mojito.meta_tuple<(…)>`: one meta-type per element.
 ///
 /// It types a compile-time tuple or a parameter list whose elements differ
 /// in meta-type. Upstream types a compile-time tuple as the `Tuple`
@@ -160,8 +157,8 @@ pub struct ComptimeListType(pub TypeHandle);
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct MetaTupleType(pub Vec<TypeHandle>);
 
-/// `mojito.meta_list<[…]>`: `MetaTy::List`, a compile-time list typed one
-/// meta-type per element. Upstream types it as `List[T]`.
+/// `mojito.meta_list<[…]>`: a compile-time list typed one meta-type
+/// per element. Upstream types it as `List[T]`.
 #[pliron_type(
     name = "mojito.meta_list",
     format = "`<[` vec($0, CharSpace(`,`)) `]>`",

@@ -936,11 +936,12 @@ mod tests {
         ValueCategory,
     };
     use mojito_ast::ast::{Expr, ExprKind, Stmt, StmtKind};
+    use mojito_ast::lang_items::LangItem;
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
-    use mojito_dialect::types::{PayloadTyArg, import_ty_args};
-    use mojito_types::origin::Origin;
-    use mojito_types::param_expr::ParamContext;
-    use mojito_types::types::{Ty, TyArg, list_type};
+    use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+    use mojito_dialect::lit::application::application;
+    use mojito_dialect::lit::origin::static_at;
+    use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
     use pliron::printable::Printable;
 
     #[test]
@@ -992,14 +993,17 @@ mod tests {
     #[test]
     fn a_unit_round_trips_the_types_it_holds() {
         let ctx = &mut Context::new();
+        let int = PayloadTyArg::Ty(AstType::int(ctx).0);
         let arguments = [
-            TyArg::Ty(list_type(Ty::int())),
-            TyArg::Val(ParamContext::shared().boolean(true)),
-            TyArg::origin(Origin::Static),
+            PayloadTyArg::Ty(application(ctx, LangItem::List.linked(), vec![int])),
+            PayloadTyArg::Val(constant_of(ctx, PayloadValue::Bool(true)).expect("a constant")),
+            PayloadTyArg::Origin {
+                origin: static_at(ctx, false).origin,
+                kind: PayloadOriginKind::Origin,
+            },
         ];
-        let arguments = import_ty_args(ctx, &arguments).expect("the arguments are held");
         let callee = CheckedCallee {
-            instantiated_args: Some(arguments.clone()),
+            instantiated_args: Some(arguments.to_vec()),
             ..CheckedCallee::default()
         };
         let ty = AstType::int(ctx);

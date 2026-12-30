@@ -23,22 +23,14 @@ impl Checker<'_> {
         method_index: usize,
         m: &Method,
     ) -> String {
-        let template =
-            mojito_symbol::symbol::specialization_template(declaration).unwrap_or(declaration);
-        let method = mojito_symbol::symbol::specialization_template(&m.name).unwrap_or(&m.name);
-        let registered = lifecycle_method_name(m);
-        let registered =
-            mojito_symbol::symbol::specialization_template(registered).unwrap_or(registered);
+        let registered = format!("{declaration}.{}", lifecycle_method_name(m));
         let overloaded = self
             .overload_sets
-            .method_is_overloaded(&format!("{template}.{registered}"), m.params.len());
+            .method_is_overloaded(&registered, m.params.len());
         if overloaded {
-            return mojito_symbol::symbol::declaration_owner(
-                &format!("{template}.{registered}"),
-                method_index,
-            );
+            return mojito_symbol::symbol::declaration_owner(&registered, method_index);
         }
-        format!("{template}.{method}")
+        format!("{declaration}.{}", m.name)
     }
 
     /// The dtype a SIMD element-type argument names: a `DType.<name>` member,
@@ -232,7 +224,7 @@ impl Checker<'_> {
             };
         };
         let own = ParamRef {
-            id: ParamId::new(&binder_owner(owner), declared.len(ctx)),
+            id: ParamId::new(owner, declared.len(ctx)),
             name: binder.name.into(),
         };
         let mut existential = Parameter::of_type(ctx, &own, bounds).passed(PassingKind::Inferred);
@@ -273,7 +265,7 @@ pub(super) fn scalar_type_name(ctx: &Context, name: &str) -> Option<AstType> {
 /// `owner` declares: its own `[params]` are numbered by source position.
 pub(super) fn member_binder(owner: &str, slot: usize, name: &str) -> ParamRef {
     ParamRef {
-        id: ParamId::new(&binder_owner(owner), slot),
+        id: ParamId::new(owner, slot),
         name: name.into(),
     }
 }
@@ -327,14 +319,6 @@ pub(super) fn binder_read(ctx: &Context, binder: &ParamRef, ty: TypeHandle) -> P
     let mut binder = PayloadBinder::from_ref(binder);
     binder.name = binder.name.trim_start_matches('*').to_string();
     decl_ref(ctx, binder, ty)
-}
-
-/// The declaration that owns a name's parameter binders: the template, so a
-/// `$` clone shares its template's parameters rather than minting fresh ones.
-pub(super) fn binder_owner(name: &str) -> String {
-    mojito_symbol::symbol::specialization_template(name)
-        .unwrap_or(name)
-        .to_string()
 }
 
 /// The checker's diagnostic for a parameter-expression error.

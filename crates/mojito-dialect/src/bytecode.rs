@@ -20,6 +20,8 @@
 //! Pliron 0.20.0 has no bytecode of its own. This is Mojito's until a release
 //! carries one (`docs/pliron-future.md`).
 
+mod entry_table;
+
 use std::any::{Any, TypeId};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -38,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use crate::kgen::param::ParamAttr;
 use crate::package_declarations::LibraryRoot;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
-use mojito_types::type_section::EntryTable;
+use entry_table::EntryTable;
 
 /// The first code of a dialect's attributes; the codes below it are its
 /// types'.

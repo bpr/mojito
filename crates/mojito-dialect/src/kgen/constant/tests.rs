@@ -10,26 +10,30 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::SourceSpan;
-use mojito_types::ct::CtValue;
-use mojito_types::param_expr::{ParamContext, ParamExpr, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyArg, TyKind, nominal_type};
+use pliron::r#type::TypeHandle;
 
 use super::{
     Constant, IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, resolve_source_loc,
 };
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
-use crate::kgen::param::import_param;
+use crate::kgen::param::type_value::{reflect, type_expr};
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::{ParamKey, PayloadReflect};
+use crate::kgen::types::StringType;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
+use crate::mojito::IndexType;
 use crate::mojito::constant::{
     ConstFormAttr, LiteralMaterializeOp, PayloadConstForm, StoreToMemOp,
 };
+use crate::named_types;
 use crate::print::tests::verifier_case;
+use crate::registered_context;
 use crate::rewriter::nested_ops;
-use crate::types::{PayloadDtype, PayloadTyArg, import_type};
+use crate::samples::{applied, held, plain};
+use crate::types::{PayloadDtype, PayloadTyArg};
 use crate::value::Const;
 
 /// The form gap rides on the constants whose value alone reads as another
@@ -39,75 +43,59 @@ use crate::value::Const;
 /// keeps the list's meta-type.
 #[test]
 fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
-    let ctx = registered();
-    let params = ParamContext::shared();
-    let constant = |value| params.constant(value).expect("a constant");
-    let key = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
+    let ctx = &registered_context();
     let instance = |arguments, receiver| Const::FunctionInstance {
         function: SymbolRef::new("g"),
         arguments,
         receiver,
     };
-    let three = || vec![PayloadTyArg::Val(key(&constant(CtValue::Int(3))))];
-    let int = import_type(&ctx, &Ty::int()).unwrap();
-    let index = Ty::new(TyKind::Index);
-    let string = Ty::new(TyKind::KgenString);
-    let subject = params.type_shape(Ty::int());
-    let names = constant(CtValue::Tuple(vec![
-        CtValue::Str("x".into()),
-        CtValue::Str("y".into()),
-    ]));
-    let query = params.reflect_query(&subject, ReflectQuery::FieldNames);
-    let count = params.reflect_query(&subject, ReflectQuery::FieldCount);
+    let int = |value| held(ctx, PayloadValue::Int(value));
+    let three = || vec![PayloadTyArg::Val(int(3))];
+    let int_type = named_types::int(ctx);
+    let float64 = named_types::float64(ctx);
+    let index = IndexType::get(ctx).into();
+    let string = StringType::get(ctx).into();
+    let subject = type_expr(ctx, int_type);
+    let names = ["x", "y"].map(|name| PayloadValue::Str(name.to_string()));
+    let names = held(ctx, PayloadValue::Tuple(names.to_vec()));
+    let query = reflect(ctx, subject, PayloadReflect::FieldNames);
+    let count = reflect(ctx, subject, PayloadReflect::FieldCount);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);
     for (k, ty, gap) in [
-        (Const::Int(7), Ty::int(), false),
-        (Const::Float(nan), Ty::float64(), false),
+        (Const::Int(7), int_type, false),
+        (Const::Float(nan), float64, false),
         (
             Const::IntLiteral(IntLiteral::from(-12_i64)),
-            Ty::int(),
+            int_type,
             false,
         ),
-        (
-            Const::FloatLiteral(FloatLiteral::from(2.5)),
-            Ty::float64(),
-            false,
-        ),
-        (Const::Bool(true), Ty::bool(), false),
-        (Const::Str("text".into()), Ty::int(), false),
-        (Const::Function(SymbolRef::new("g")), Ty::int(), false),
-        (instance(three(), None), Ty::int(), false),
-        (instance(three(), Some(int)), Ty::int(), true),
-        (instance(Vec::new(), None), Ty::int(), true),
-        (Const::None, Ty::none_type(), false),
+        (Const::FloatLiteral(FloatLiteral::from(2.5)), float64, false),
+        (Const::Bool(true), named_types::bool(ctx), false),
+        (Const::Str("text".into()), int_type, false),
+        (Const::Function(SymbolRef::new("g")), int_type, false),
+        (instance(three(), None), int_type, false),
+        (instance(three(), Some(int_type)), int_type, true),
+        (instance(Vec::new(), None), int_type, true),
+        (Const::None, named_types::none_type(ctx), false),
         (Const::Value(PayloadValue::Index(4)), index, false),
         (
             Const::Value(PayloadValue::KgenString("k".into())),
             string,
             false,
         ),
-        (
-            Const::Param(key(&constant(CtValue::Int(5)))),
-            Ty::int(),
-            true,
-        ),
-        (
-            Const::Param(key(&names)),
-            string_array(constant(CtValue::Int(2))),
-            true,
-        ),
-        (Const::Param(key(&query)), string_array(count), true),
+        (Const::Param(int(5)), int_type, true),
+        (Const::Param(names), string_array(ctx, int(2)), true),
+        (Const::Param(query), string_array(ctx, count), true),
     ] {
-        let ty = import_type(&ctx, &ty).unwrap();
-        let imported = Constant::of(&ctx, &k, ty);
-        assert_eq!(imported.form.is_some(), gap, "{k:?}");
+        let constant = Constant::of(ctx, &k, ty);
+        assert_eq!(constant.form.is_some(), gap, "{k:?}");
     }
 }
 
 /// Each value a closed form spells keeps its `Value` form.
 #[test]
 fn a_value_a_closed_form_spells_keeps_its_form() {
-    let ctx = registered();
+    let ctx = &registered_context();
     for value in [
         PayloadValue::Int(9),
         PayloadValue::Bool(false),
@@ -119,8 +107,7 @@ fn a_value_a_closed_form_spells_keeps_its_form() {
         PayloadValue::None,
     ] {
         let k = Const::Value(value);
-        let ty = import_type(&ctx, &Ty::int()).unwrap();
-        let constant = Constant::of(&ctx, &k, ty);
+        let constant = Constant::of(ctx, &k, named_types::int(ctx));
         assert_eq!(
             constant.form,
             Some(ConstFormAttr(PayloadConstForm::Value)),
@@ -209,19 +196,9 @@ fn locate(span: &SourceSpan) -> Option<SourcePoint> {
     })
 }
 
-fn registered() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).unwrap();
-    ctx
-}
-
 /// `Array[String, count]`.
-fn string_array(count: ParamExpr) -> Ty {
-    Ty::new(TyKind::Struct(
-        SymbolRef::new(LangItem::Array.linked()),
-        vec![
-            TyArg::Ty(nominal_type(LangItem::String.linked(), Vec::new())),
-            TyArg::Val(count),
-        ],
-    ))
+fn string_array(ctx: &Context, count: ParamKey) -> TypeHandle {
+    let string = plain(ctx, LangItem::String.linked());
+    let arguments = vec![PayloadTyArg::Ty(string), PayloadTyArg::Val(count)];
+    applied(ctx, LangItem::Array.linked(), arguments)
 }

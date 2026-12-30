@@ -1,40 +1,29 @@
-//! Upstream LIT's origin attributes (`LITAttrs.td`): an [`Origin`]
-//! re-homed as a payload uniqued in a Pliron context, as the parameter
-//! expression is ([`crate::kgen::param`]).
+//! Upstream LIT's origin attributes (`LITAttrs.td`), each a payload
+//! uniqued in a Pliron context, as a parameter expression is
+//! ([`crate::kgen::param`]).
 //!
 //! Each [`OriginPayload`] variant names the upstream attribute class it stands
 //! for, and every child origin is a key, so equal sub-origins share one
-//! payload. Upstream types every origin attribute by `!lit.origin<m>`; an
-//! [`Origin`] holds its mutability only where its form does (a cast, an
-//! untracked or unsafe-any origin), so those nodes hold their
+//! payload. Upstream types every origin attribute by `!lit.origin<m>`.
+//! Here only a cast and an untracked or unsafe-any origin hold their
 //! `!lit.origin<m>`, and a site that knows the rest gives the root its type: a
 //! reference's mutability is its origin's (`!lit.ref`), and an origin set's
 //! arguments are `!lit.origin.set`. Mojito keeps no mutability for any other
 //! node, nor for an origin argument of a struct type (R3068).
-//!
-//! Import saves each node as it is and canonicalizes nothing. It refuses an
-//! origin spelled a second way: a projection with no step, or over a place, a
-//! projection, or the static origin.
 
 use std::cmp::Ordering;
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
-use pliron::input_err_noloc;
-use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::origin::{
-    ElementIndex, InteriorTag, Mutability, Origin, OriginSeg, ProjectionOperand,
-};
 /// An origin binder's number, and a binding owner's: the ids a node names a
 /// parameter or a local by.
 pub use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::LitOriginMut;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
@@ -43,7 +32,7 @@ use crate::kgen::param::boolean::{
 };
 use crate::kgen::param::domain::bool_domain;
 use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
-use crate::kgen::param::{ParamKey, ParamPayload, PayloadNode, import_key, order};
+use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::types::{dyn_cast, isa};
@@ -60,17 +49,17 @@ pub type OriginKey = Uniqued<OriginPayload>;
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum OriginPayload {
-    /// `#kgen.param.decl.ref` to an origin binder (`Origin::Param`), by its
+    /// `#kgen.param.decl.ref` to an origin binder, by its
     /// number: an origin binder is named by index, not by spelling.
     Binder(u32),
     /// `#kgen.param.decl.ref<"self">` in an abstract signature with no
-    /// bound receiver (`Origin::SelfParam`).
+    /// bound receiver.
     SelfRef,
     /// `#kgen.param.decl.ref` to a local value (an `OriginPlace`'s root), by
     /// its binding owner, spelled `$v<n>`.
     Local(u32),
     /// No upstream attribute: `origin_of(o)` over the origin binder `o`
-    /// (`Origin::Of`), which an abstract associated application compares
+    ///, which an abstract associated application compares
     /// apart from `o` itself.
     OriginOf(u32),
     /// `#lit.static.origin` at `!lit.origin<false>`: the root of
@@ -93,27 +82,27 @@ pub enum OriginPayload {
     /// No upstream attribute: an index projection whose value is not part
     /// of the origin's identity (`OriginSeg::AnyIndex`).
     AnyIndex(OriginKey),
-    /// `#lit.origin.union<…>` (`Origin::Union`), kept as it was built.
+    /// `#lit.origin.union<…>`, kept as it was built.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Union(Vec<OriginKey>),
     /// `#lit.origin.union<> : !lit.origin<m>`, the empty union upstream's
-    /// `UntrackedOrigin` is (`Origin::Untracked`).
+    /// `UntrackedOrigin` is.
     Untracked(TypeHandle),
-    /// `#lit.any.origin : !lit.origin<m>` (`Origin::UnsafeAny`).
+    /// `#lit.any.origin : !lit.origin<m>`.
     Any(TypeHandle),
-    /// `#lit.origin.mutcast<operand> : !lit.origin<m>` (`Origin::MutCast`).
+    /// `#lit.origin.mutcast<operand> : !lit.origin<m>`.
     #[format("`<` $operand ` : ` $ty `>`")]
     MutCast { operand: OriginKey, ty: TypeHandle },
     /// `#kgen.unknown`: a struct origin slot the use site infers
-    /// (`Origin::Unbound`).
+    ///.
     Unbound,
     /// `#lit.implicit.origin.ref<depth, index>`: the implicit origin of an
-    /// argument a signature takes by address (`Origin::Implicit`).
+    /// argument a signature takes by address.
     #[format("`<` $depth `, ` $index `>`")]
     Implicit { depth: u32, index: u32 },
 }
 
-/// An element projection's index ([`ElementIndex`]): upstream's typed
+/// An element projection's index: upstream's typed
 /// `index` operand.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -122,7 +111,7 @@ pub enum PayloadIndex {
     Expr(ParamKey),
 }
 
-/// An interior projection's tag ([`InteriorTag`]): upstream's `userName`
+/// An interior projection's tag: upstream's `userName`
 /// operand, a `!kgen.string`.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -132,14 +121,6 @@ pub enum PayloadTag {
 }
 
 impl PayloadIndex {
-    /// `index` saved in `ctx`.
-    pub fn import(ctx: &Context, index: &ElementIndex) -> Result<Self> {
-        Ok(match index {
-            ElementIndex::Known(index) => Self::Known(*index),
-            ElementIndex::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
-        })
-    }
-
     /// The index the value `index` is, known once it is a constant.
     ///
     /// # Errors
@@ -156,14 +137,6 @@ impl PayloadIndex {
 }
 
 impl PayloadTag {
-    /// `tag` saved in `ctx`.
-    pub fn import(ctx: &Context, tag: &InteriorTag) -> Result<Self> {
-        Ok(match tag {
-            ProjectionOperand::Known(tag) => Self::Known(tag.clone()),
-            ProjectionOperand::Expr(expr) => Self::Expr(import_key(ctx, expr)?),
-        })
-    }
-
     /// The tag the value `tag` is, known once it is a constant.
     ///
     /// # Errors
@@ -183,7 +156,7 @@ impl PayloadTag {
     }
 }
 
-/// One projection step ([`OriginSeg`]), held apart from its base.
+/// One projection step, held apart from its base.
 ///
 /// It is the step a projection attribute (`#lit.origin.field`,
 /// `#lit.origin.element`, `#lit.interior.origin`, `#lit.origin.subtree`)
@@ -197,19 +170,6 @@ pub enum PayloadSeg {
     Element(PayloadIndex),
     Interior(PayloadTag),
     Subtree,
-}
-
-impl PayloadSeg {
-    /// `segment` saved in `ctx`.
-    pub fn import(ctx: &Context, segment: &OriginSeg) -> Result<Self> {
-        Ok(match segment {
-            OriginSeg::Field(name) => Self::Field(name.clone()),
-            OriginSeg::AnyIndex => Self::AnyIndex,
-            OriginSeg::Element(index) => Self::Element(PayloadIndex::import(ctx, index)?),
-            OriginSeg::Interior(tag) => Self::Interior(PayloadTag::import(ctx, tag)?),
-            OriginSeg::Subtree => Self::Subtree,
-        })
-    }
 }
 
 /// An origin with the type its site gives it, `!lit.origin<m>`: a
@@ -238,14 +198,6 @@ impl TypedOrigin {
         }
     }
 
-    /// `origin` typed by the reference permission `mutability`.
-    pub fn import(ctx: &Context, origin: &Origin, mutability: &Mutability) -> Result<Self> {
-        Ok(Self {
-            origin: import_origin(ctx, origin)?,
-            ty: OriginType::get(ctx, OriginMutSlot::import(ctx, mutability)?).into(),
-        })
-    }
-
     /// The reference permission the origin's type holds; `None` for a type
     /// that is no `!lit.origin<m>`.
     pub fn mutability(&self, ctx: &Context) -> Option<OriginMutSlot> {
@@ -259,14 +211,6 @@ impl TypedOrigin {
 }
 
 impl OriginMutSlot {
-    /// The slot a reference as mutable as `mutability` holds.
-    pub fn import(ctx: &Context, mutability: &Mutability) -> Result<Self> {
-        Ok(match mutability.known() {
-            Some(mutable) => Self::Known(mutable),
-            None => Self::Expr(import_key(ctx, &mutability.mut_argument())?),
-        })
-    }
-
     /// The mutability of a closed slot.
     pub const fn known(&self) -> Option<bool> {
         match self {
@@ -291,10 +235,23 @@ impl OriginMutSlot {
         matches!(self, Self::Expr(read) if matches!(read.get(ctx).node, PayloadNode::Unsolved))
     }
 
-    /// Whether the slot reads one declared parameter, the `mut=` binder that
+    /// The mutability the `mut=` parameter `binder` decides.
+    pub fn of_binder(ctx: &Context, binder: &PayloadBinder) -> Self {
+        Self::Expr(mutability_read(ctx, binder))
+    }
+
+    /// The one declared parameter the slot reads, the `mut=` binder that
     /// decides it.
+    pub fn binder<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadBinder> {
+        match self {
+            Self::Expr(read) => read_binder(ctx, *read),
+            Self::Known(_) => None,
+        }
+    }
+
+    /// Whether the slot reads one declared parameter ([`Self::binder`]).
     pub fn reads_binder(&self, ctx: &Context) -> bool {
-        matches!(self, Self::Expr(read) if read_binder(ctx, *read).is_some())
+        self.binder(ctx).is_some()
     }
 
     /// The `Bool` the slot is, as a `Pointer`'s `mut` argument holds it.
@@ -340,13 +297,6 @@ impl OriginMutSlot {
     }
 }
 
-/// The segments of `path` saved in `ctx`.
-pub fn import_path(ctx: &Context, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>> {
-    path.iter()
-        .map(|segment| PayloadSeg::import(ctx, segment))
-        .collect()
-}
-
 /// The slot a reference as mutable as `mutability` holds.
 ///
 /// `mutability` is a `Bool`, or the `!kgen.scalar<bool>` storage of one. The
@@ -356,7 +306,7 @@ pub fn reference_mutability(ctx: &Context, mutability: ParamKey) -> Option<Origi
     let read = as_bool(ctx, mutability);
     truth(ctx, read).map(OriginMutSlot::Known).or_else(|| {
         let binder = read_binder(ctx, read)?;
-        Some(OriginMutSlot::Expr(mutability_read(ctx, binder)))
+        Some(OriginMutSlot::of_binder(ctx, binder))
     })
 }
 
@@ -680,7 +630,7 @@ pub fn static_mutability(ctx: &Context, origin: OriginKey) -> Option<bool> {
 /// origin's, and a symbolic one its operand at `mutability`.
 ///
 /// `None` for an origin no pointer holds, and for a mutability its origin
-/// contradicts ([`mojito_types::origin::Origin::canonical_pointer_parts`]).
+/// contradicts.
 pub fn pointer_parts(
     ctx: &Context,
     origin: OriginKey,
@@ -715,8 +665,6 @@ pub fn pointer_parts(
 /// An interior, a subtree, or an index no identity holds is within only
 /// itself, on either side. A union's members and a mutability cast's operand
 /// are the callers' to pair.
-///
-/// `mojito_types::origin::Origin::is_specialized_within` is the check's copy.
 pub fn is_specialized_within(ctx: &Context, origin: OriginKey, root: OriginKey) -> bool {
     if order::same_origin(ctx, origin, root) {
         return true;
@@ -751,8 +699,6 @@ pub fn is_specialized_within(ctx: &Context, origin: OriginKey, root: OriginKey) 
 ///   a union what one of its members takes.
 /// - A mutability cast is an origin of its own, which only a cast to the same
 ///   mutability satisfies.
-///
-/// `mojito_types::origin::Origin::coerces_to` is the check's copy.
 pub fn coerces_to(ctx: &Context, origin: OriginKey, expected: OriginKey) -> bool {
     if matches!(expected.get(ctx), OriginPayload::Unbound)
         || is_specialized_within(ctx, origin, expected)
@@ -799,8 +745,6 @@ pub fn coerces_to(ctx: &Context, origin: OriginKey, expected: OriginKey) -> bool
 ///   immutable untracked one any untracked origin.
 /// - Any other takes its own storage, or a field or an element of it, at its
 ///   own mutability ([`pointer_parts`]).
-///
-/// `mojito_types::origin::provenance_coerces` is the check's copy.
 pub fn provenance_coerces(ctx: &Context, held: &TypedOrigin, expected: &TypedOrigin) -> bool {
     let same = || {
         order::same_origin(ctx, held.origin, expected.origin)
@@ -843,8 +787,6 @@ pub fn provenance_coerces(ctx: &Context, held: &TypedOrigin, expected: &TypedOri
 
 /// `origin` with each `origin_of(o)` the binder `o` it is the storage of,
 /// through unions, casts, and projections: what a conversion compares.
-///
-/// `mojito_types::origin::Origin::reduced` is the check's copy.
 pub fn reduced(ctx: &Context, origin: OriginKey) -> OriginKey {
     let rebuilt = |base: OriginKey, node: &dyn Fn(OriginKey) -> OriginPayload| {
         let storage = reduced(ctx, base);
@@ -1074,8 +1016,7 @@ pub fn loan_origin(ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
     }
 }
 
-/// The order of two union members, as
-/// [`Origin::union`](mojito_types::origin::Origin::union) sorts them.
+/// The order [`union`] sorts its members by.
 pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Ordering {
     if left == right {
         return Ordering::Equal;
@@ -1331,68 +1272,6 @@ pub fn path_display(ctx: &Context, root: &str, path: &[PayloadSeg]) -> String {
         })
 }
 
-/// Save `origin` in `ctx`, children first, as it is. A projection
-/// that spells another origin's node is refused by name.
-pub fn import_origin(ctx: &Context, origin: &Origin) -> Result<OriginKey> {
-    let node = match origin {
-        Origin::Param(id) => OriginPayload::Binder(id.0),
-        Origin::SelfParam => OriginPayload::SelfRef,
-        Origin::Of(id) => OriginPayload::OriginOf(id.0),
-        Origin::Place(place) => {
-            let root = Uniqued::new(ctx, OriginPayload::Local(place.root.0));
-            return project(ctx, root, &place.path);
-        }
-        Origin::Static => OriginPayload::Field {
-            base: Uniqued::new(ctx, OriginPayload::StaticRoot),
-            name: STATIC_CONSTANTS.to_string(),
-        },
-        Origin::Projected(base, path) => {
-            if path.is_empty()
-                || matches!(
-                    **base,
-                    Origin::Place(_) | Origin::Projected(..) | Origin::Static
-                )
-            {
-                return input_err_noloc!(
-                    "`{origin}` is no canonical projection: one holds a step, over a binder"
-                );
-            }
-            return project(ctx, import_origin(ctx, base)?, path);
-        }
-        Origin::Union(members) => OriginPayload::Union(
-            members
-                .iter()
-                .map(|member| import_origin(ctx, member))
-                .collect::<Result<_>>()?,
-        ),
-        Origin::Untracked { mutable } => {
-            OriginPayload::Untracked(origin_type(ctx, &LitOriginMut::Known(*mutable))?)
-        }
-        Origin::UnsafeAny { mutable } => {
-            OriginPayload::Any(origin_type(ctx, &LitOriginMut::Known(*mutable))?)
-        }
-        Origin::MutCast(operand, mutability) => OriginPayload::MutCast {
-            operand: import_origin(ctx, operand)?,
-            ty: origin_type(ctx, mutability)?,
-        },
-        Origin::Unbound => OriginPayload::Unbound,
-        Origin::Implicit { depth, index } => OriginPayload::Implicit {
-            depth: *depth,
-            index: *index,
-        },
-    };
-    Ok(Uniqued::new(ctx, node))
-}
-
-/// The `!lit.origin<m>` type of the mutability slot `mutability`.
-pub(crate) fn origin_type(ctx: &Context, mutability: &LitOriginMut) -> Result<TypeHandle> {
-    let slot = match mutability {
-        LitOriginMut::Known(mutable) => OriginMutSlot::Known(*mutable),
-        LitOriginMut::Expr(expr) => OriginMutSlot::Expr(import_key(ctx, expr)?),
-    };
-    Ok(OriginType::get(ctx, slot).into())
-}
-
 /// Upstream's `ImmStaticOrigin` attribute, the static constants' field of the
 /// static origin.
 const STATIC_CONSTANTS_ATTRIBUTE: &str =
@@ -1585,13 +1464,6 @@ fn is_closed(ctx: &Context, member: OriginKey) -> bool {
             _ => return false,
         };
     }
-}
-
-/// `base` with `path`'s steps applied in order, each a projection node.
-fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginKey> {
-    path.iter().try_fold(base, |base, segment| {
-        Ok(step(ctx, base, PayloadSeg::import(ctx, segment)?))
-    })
 }
 
 #[cfg(test)]

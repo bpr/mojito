@@ -2275,93 +2275,64 @@ fn address(ctx: &Context, ty: TypeHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_dialect::types::import_type;
-    use mojito_types::origin::{Mutability, Origin, RefTy};
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+    use mojito_dialect::kgen::types::PointerType;
+    use mojito_dialect::lit::application::{application, static_pointer};
+    use mojito_dialect::lit::origin::static_at;
+    use mojito_dialect::lit::types::RefType;
+    use mojito_dialect::named_types::int;
+    use mojito_dialect::types::PayloadAddressSpace;
 
-    fn pointer(element: Ty) -> Ty {
-        Ty::pointer(
-            element,
-            Origin::Static,
-            &Mutability::Immutable,
-            AddressSpaceSlot::GENERIC,
-        )
+    fn pointer(ctx: &Context) -> TypeHandle {
+        static_pointer(ctx, int(ctx))
     }
 
-    fn reference(referent: Ty) -> Ty {
-        Ty::lit_ref(RefTy {
-            referent,
-            origin: Origin::Static,
-            mutability: Mutability::Immutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
+    fn reference(ctx: &Context, referent: TypeHandle) -> TypeHandle {
+        let origin = static_at(ctx, false);
+        RefType::get(ctx, referent, origin, PayloadAddressSpace::GENERIC).into()
     }
 
-    fn raw(element: Ty) -> Ty {
-        Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
+    fn raw(ctx: &Context, element: TypeHandle) -> TypeHandle {
+        PointerType::get(ctx, element, PayloadAddressSpace::GENERIC).into()
     }
 
-    fn form(binding: Binding, entry: &Ty, operand: &Ty) -> OperandForm {
-        let ctx = Context::new();
-        let held = |ty| Some(import_type(&ctx, ty).expect("imports"));
-        operand_form(&ctx, binding, (held(entry), Some(8)), (held(operand), 8))
+    fn form(
+        ctx: &Context,
+        binding: Binding,
+        entry: TypeHandle,
+        operand: TypeHandle,
+    ) -> OperandForm {
+        operand_form(ctx, binding, (Some(entry), Some(8)), (Some(operand), 8))
     }
 
     #[test]
     fn a_by_address_slot_copies_a_value_of_its_own_type() {
-        let ptr = pointer(Ty::int());
-        assert_eq!(
-            form(Binding::Address, &raw(ptr.clone()), &ptr),
-            OperandForm::Value
-        );
-        assert_eq!(
-            form(Binding::Address, &raw(ptr.clone()), &reference(ptr)),
-            OperandForm::Address
-        );
-        assert_eq!(
-            form(Binding::Address, &raw(Ty::int()), &Ty::int()),
-            OperandForm::Value
-        );
+        let ctx = &Context::new();
+        let (int, ptr) = (int(ctx), pointer(ctx));
+        let bound = |entry, operand| form(ctx, Binding::Address, raw(ctx, entry), operand);
+        assert_eq!(bound(ptr, ptr), OperandForm::Value);
+        assert_eq!(bound(ptr, reference(ctx, ptr)), OperandForm::Address);
+        assert_eq!(bound(int, int), OperandForm::Value);
     }
 
     #[test]
     fn a_by_value_slot_reads_through_a_reference() {
-        let ptr = pointer(Ty::int());
-        assert_eq!(
-            form(Binding::Value, &ptr, &reference(ptr.clone())),
-            OperandForm::Referent { checked: true }
-        );
-        assert_eq!(form(Binding::Value, &ptr, &ptr), OperandForm::Value);
-        assert_eq!(
-            form(Binding::Value, &Ty::int(), &reference(Ty::int())),
-            OperandForm::Referent { checked: true }
-        );
-        let holder: Ty = TyKind::Struct(SymbolRef::new("Holder"), Vec::new()).into();
-        assert_eq!(
-            form(Binding::Value, &holder, &reference(holder.clone())),
-            OperandForm::Referent { checked: false }
-        );
+        let ctx = &Context::new();
+        let (int, ptr) = (int(ctx), pointer(ctx));
+        let bound = |entry, operand| form(ctx, Binding::Value, entry, operand);
+        let read = |entry| bound(entry, reference(ctx, entry));
+        assert_eq!(read(ptr), OperandForm::Referent { checked: true });
+        assert_eq!(bound(ptr, ptr), OperandForm::Value);
+        assert_eq!(read(int), OperandForm::Referent { checked: true });
+        let holder = application(ctx, "Holder", Vec::new());
+        assert_eq!(read(holder), OperandForm::Referent { checked: false });
     }
 
     #[test]
     fn a_reference_or_raw_address_slot_binds_the_reference() {
-        let referent = Ty::int();
-        assert_eq!(
-            form(
-                Binding::Value,
-                &raw(referent.clone()),
-                &reference(referent.clone())
-            ),
-            OperandForm::Value
-        );
-        assert_eq!(
-            form(
-                Binding::Value,
-                &reference(referent.clone()),
-                &reference(referent)
-            ),
-            OperandForm::Value
-        );
+        let ctx = &Context::new();
+        let held = reference(ctx, int(ctx));
+        for entry in [raw(ctx, int(ctx)), held] {
+            assert_eq!(form(ctx, Binding::Value, entry, held), OperandForm::Value);
+        }
     }
 }

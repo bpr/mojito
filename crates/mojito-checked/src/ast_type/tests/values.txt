@@ -1,0 +1,10 @@
+Int: known_simd (Int, 1), simd_shape (Int, 1), scalar_simd_dtype Int
+UInt: known_simd (UInt, 1), simd_shape (UInt, 1), scalar_simd_dtype UInt
+Float64: known_simd (Float64, 1), simd_shape (Float64, 1), scalar_simd_dtype Float64
+SIMD[DType.bool, 1]: known_simd (Bool, 1), simd_shape (Bool, 1), scalar_simd_dtype Bool
+SIMD[DType.float32, 4]: known_simd (Float32, 4), simd_shape (Float32, 4)
+IntLiteral[7]: simd_shape (Int, 1), int_literal_value 7
+FloatLiteral[7]: simd_shape (Float64, 1), float_literal_value 7.0
+Array[Bool, 3]: length 3
+Holder: named_origins 1
+Copyable: trait_type_bound ["Copyable"]

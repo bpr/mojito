@@ -3,9 +3,6 @@
 //! A length is upstream's `ParamListSizeAttr::get`, an element its
 //! `ParamListGetAttr::get`, a tabulation its `ParamListTabulateAttr::get`, a
 //! concatenation its `ParamListConcatAttr::get`, and the array of a list its `VariadicToArrayAttr::get`.
-//!
-//! `mojito_types::param_expr::ParamContext` holds the check's copies, and a
-//! change to one goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

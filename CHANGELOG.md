@@ -21,6 +21,17 @@ to evolve under the `0.x` compatibility rules.
   name are asked of the rules the verifiers and the passes read, and the copies
   over a `Ty` are gone. The package format is 385. No program's output changes.
 
+- Nothing makes a dialect node of a Rust type, parameter, value, or origin, or
+  the reverse (R3784), as upstream, which has one form of each, needs neither.
+  `mojito_checked::ast_type::Seam`, every `import_*` of a type or an attribute,
+  and `mojito_types::type_section` are gone, and a package has one type section.
+  So are the functions of `mojito_symbol` that took a `Ty`, and those that made
+  or took apart a specialization's name (`symbol::{mangle,
+  demangle_specialization, specialization_template}`), which no phase wrote. The
+  package format is 387. A constructor's origin mismatch names the place it
+  found (`origin_of(x)`), where it printed its number (`origin_of(#368)`). No
+  program's output changes.
+
 - An access contract, a view result, and a transfer or call-through effect hold
   their origins as the dialects' nodes (R3766), as upstream's signatures name an
   argument's origin `*[0,k]`, where each held a Rust `SigOrigin`. That type and

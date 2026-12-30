@@ -1,0 +1,3 @@
+VariadicPack[true, AnyType, true, (Int, Bool)]
+VariadicPack[true, Writable, true, (Int, Bool)]
+VariadicPack[false, Copyable, false, Us]

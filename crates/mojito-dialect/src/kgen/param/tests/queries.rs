@@ -1,18 +1,18 @@
-//! A query answered over handles gives what the check's copies give.
+//! Queries answered by a context. What each context answers over each query,
+//! and over the nodes that hold one, is recorded in `queries/*.txt`.
 
-use super::replacement::every_canonical;
+use std::fmt::Write as _;
+
+use mojito_types::param_expr::LIST_LENGTH_FUNCTION;
+
 use super::*;
-
-use mojito_types::param_expr::{LIST_LENGTH_FUNCTION, ParamBindings, ParamEval};
-
 use crate::kgen::parameter_evaluation_context::{
     CallEvaluation, Evaluation, QueryEvaluationContext,
 };
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::Replaced;
 use crate::kgen::types::StringType;
-
-type Checked = std::result::Result<ParamExpr, ParamError>;
+use crate::samples::{list_type, shown};
 
 /// `key` with what it asks answered by `context`.
 fn answered(
@@ -25,294 +25,241 @@ fn answered(
     evaluator.rebound_param(ctx, key)
 }
 
-/// Every parameter the crate's tests build, and operators and types over each
-/// query among them.
-fn asked(params: &ParamContext) -> Vec<ParamExpr> {
-    let mut exprs = every_canonical(params);
-    let queries: Vec<_> = exprs
-        .iter()
-        .filter(|expr| {
+/// The samples, and operators and types over each query among them.
+fn asked(ctx: &mut Context) -> Vec<ParamKey> {
+    let mut keys: Vec<_> = (samples::params(ctx).iter())
+        .map(|sample| sample.node)
+        .collect();
+    let ctx = &*ctx;
+    let int_type = named_types::int(ctx);
+    let any: TypeHandle = TypeType::get(ctx).into();
+    let holding = |key| applied(ctx, "S", vec![PayloadTyArg::Val(key)]);
+    let shape = |ty| type_value::type_shape(ctx, ty, any);
+    let three = int(ctx, 3);
+    let queries: Vec<_> = (keys.iter().copied())
+        .filter(|key| {
             matches!(
-                expr.kind(),
-                ParamKind::Reflect { .. }
-                    | ParamKind::Conforms { .. }
-                    | ParamKind::Trivial { .. }
-                    | ParamKind::PackQuery { .. }
-                    | ParamKind::TypeMember { .. }
-                    | ParamKind::Apply { .. }
+                key.get(ctx).node,
+                PayloadNode::Reflect { .. }
+                    | PayloadNode::Conforms { .. }
+                    | PayloadNode::Trivial { .. }
+                    | PayloadNode::PackQuery { .. }
+                    | PayloadNode::TypeMember { .. }
+                    | PayloadNode::Apply { .. }
             )
         })
-        .cloned()
         .collect();
-    let int = |value| params.constant(CtValue::Int(value)).expect("constant");
-    let three = int(3);
-    let quotient = |left: &ParamExpr| params.infix(InfixOp::FloorDiv, left, &three);
     for query in queries {
-        exprs.extend(params.not(&query));
-        exprs.extend(params.infix(InfixOp::Add, &query, &three));
-        exprs.extend(quotient(&query));
-        exprs.extend(params.op(
+        keys.extend(boolean::not(ctx, query));
+        keys.extend(operator::infix(ctx, InfixOp::Add, query, three));
+        keys.extend(operator::infix(ctx, InfixOp::FloorDiv, query, three));
+        keys.extend(operator::get(
+            ctx,
             ParamOp::Cond,
-            &[query.clone(), three.clone(), three.clone()],
+            &[query, three, int(ctx, 4)],
         ));
         // A type that holds the query, as a value's and as a call's own.
-        let held: Ty = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(query.clone())]).into();
-        let empty = CtValue::Struct {
-            name: SymbolRef::new("S"),
+        let of_query = holding(query);
+        let empty = PayloadValue::Struct {
+            name: "S".to_string(),
             fields: Vec::new(),
         };
-        exprs.extend(params.constant_typed(empty, MetaTy::value(held.clone())));
-        exprs.push(params.apply("g", &[], MetaTy::value(held.clone())));
-        exprs.push(params.type_shape(held));
-        exprs.push(params.reflect_query(&query, ReflectQuery::FieldCount));
-        exprs.push(params.apply("f", &[query], MetaTy::int()));
+        keys.push(value::constant(ctx, of_query, empty));
+        keys.push(struct_value::apply(ctx, "g", Vec::new(), of_query));
+        keys.push(shape(of_query));
+        keys.push(type_value::reflect(ctx, query, PayloadReflect::FieldCount));
+        keys.push(struct_value::apply(ctx, "f", vec![query], int_type));
     }
     // Calls a replacement leaves unfolded, one of them with no value, and one
     // that only a type holds.
-    let n = value_binder(params, 66, "n", Ty::int());
-    for (left, right) in [(int(4), int(2)), (int(4), int(0)), (n.clone(), int(2))] {
+    let n = read(ctx, &binder("g", 66, "n"), int_type);
+    for (left, right) in [(int(ctx, 4), 2), (int(ctx, 4), 0), (n, 2)] {
         for op in [ParamOp::FloorDiv, ParamOp::Mod, ParamOp::Pow] {
-            let call = params
-                .rebuild(op, &[left.clone(), right.clone()])
-                .expect("a call");
-            exprs.extend(params.rebuild(ParamOp::Mul, &[int(0), call.clone()]));
-            exprs.extend(params.rebuild(ParamOp::Add, &[three.clone(), call.clone()]));
-            exprs.push(params.type_shape(
-                TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(call.clone())]).into(),
-            ));
-            exprs.push(call);
+            let call = operator::rebuild(ctx, op, &[left, int(ctx, right)]).expect("a call");
+            keys.extend(operator::rebuild(ctx, ParamOp::Mul, &[int(ctx, 0), call]));
+            keys.extend(operator::rebuild(ctx, ParamOp::Add, &[three, call]));
+            keys.push(shape(holding(call)));
+            keys.push(call);
         }
     }
-    let list = CtValue::Tuple(vec![CtValue::Int(1), CtValue::Int(2)]);
-    let list = params.constant(list).expect("constant");
-    let length = params.apply(LIST_LENGTH_FUNCTION, &[list], MetaTy::int());
-    exprs.extend(params.infix(InfixOp::Add, &length, &n));
-    exprs.push(length);
-    exprs
+    let list = PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]);
+    let list = held(ctx, list);
+    let length = struct_value::apply(ctx, LIST_LENGTH_FUNCTION, vec![list], int_type);
+    keys.push(infix(ctx, InfixOp::Add, length, n));
+    keys.push(length);
+    keys
 }
 
-/// Both forms of one query agree over every parameter, and one form changes at
-/// least `changed` of them.
-fn agree(
-    changed: usize,
-    check: impl Fn(&ParamContext, &ParamExpr) -> Checked,
-    built: impl Fn(&Context, ParamKey) -> std::result::Result<ParamKey, ParamError>,
-) {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let mut found = 0;
-    for (expr, key) in keyed(&ctx, asked(&params)) {
-        let checked = check(&params, &expr);
-        found += usize::from(checked.as_ref().is_ok_and(|checked| *checked != expr));
-        assert_one(&ctx, checked, built(&ctx, key), || format!("{expr:?}"));
+/// Each asked parameter `answer` changes, and what it is then.
+fn answers(
+    ctx: &Context,
+    keys: &[ParamKey],
+    answer: impl Fn(ParamKey) -> std::result::Result<ParamKey, ParamError>,
+) -> String {
+    let mut text = String::new();
+    for key in keys {
+        let answered = answer(*key);
+        if answered != Ok(*key) {
+            writeln!(text, "{} = {}", source(ctx, *key), shown(ctx, &answered)).expect("writes");
+        }
     }
-    assert!(found >= changed, "{found} changed");
+    text
 }
 
 #[test]
-fn a_reflection_is_answered_as_the_checks_is() {
-    let value = |query: &ReflectQuery| match query {
-        ReflectQuery::IsStruct => Some(CtValue::Bool(true)),
-        ReflectQuery::FieldCount => Some(CtValue::Int(2)),
-        ReflectQuery::FieldTypes => Some(CtValue::Tuple(vec![
-            CtValue::Type(Ty::int()),
-            CtValue::Type(Ty::bool()),
-        ])),
-        _ => None,
+fn reflections_are_answered() {
+    let ctx = &mut registered_context();
+    let keys = asked(ctx);
+    let ctx = &*ctx;
+    let types = [named_types::int(ctx), named_types::bool(ctx)];
+    let context = QueryEvaluationContext {
+        reflection: Some(&|_, query| {
+            Ok(match query {
+                PayloadReflect::IsStruct => Some(PayloadValue::Bool(true)),
+                PayloadReflect::FieldCount => Some(PayloadValue::Int(2)),
+                PayloadReflect::FieldTypes => {
+                    Some(PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec()))
+                }
+                _ => None,
+            })
+        }),
+        ..QueryEvaluationContext::default()
     };
-    let answer = |ctx: &Context, query: &PayloadReflect| {
-        let value = value(&match query {
-            PayloadReflect::IsStruct => ReflectQuery::IsStruct,
-            PayloadReflect::FieldCount => ReflectQuery::FieldCount,
-            PayloadReflect::FieldTypes => ReflectQuery::FieldTypes,
-            _ => return None,
-        })?;
-        Some(import_value(ctx, &value).expect("imports"))
-    };
-    agree(
-        8,
-        |params, expr| params.answer_reflections(expr, &mut |_, query| Ok(value(query))),
-        |ctx, key| {
-            let context = QueryEvaluationContext {
-                reflection: Some(&|_, query| Ok(answer(ctx, query))),
-                ..QueryEvaluationContext::default()
-            };
-            answered(ctx, key, Some(&context))
-        },
+    let text = answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
+    expect_file!["queries/reflections.txt"].assert_eq(&text);
+}
+
+/// A list of field types that name a parameter is one open list, and one of
+/// them its type node. Names are the list the query declares.
+#[test]
+fn a_reflection_over_a_parameter_is_open() {
+    let ctx = &registered_context();
+    let (open, closed) = (
+        type_read(ctx, &binder("S", 0, "T"), &[]),
+        named_types::int(ctx),
     );
-}
-
-/// A list of field types that name a parameter is the check's one open list,
-/// and one of them its type node. Names are the list the query declares.
-#[test]
-fn a_reflection_over_a_parameter_is_built_as_the_checks_is() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let (open, closed) = (type_binder("S", "T"), Ty::int());
-    let handle = |ty: &Ty| import_type(&ctx, ty).expect("imports");
-    let subject = type_value::type_expr(&ctx, handle(&struct_ty("S")));
+    let subject = type_value::type_expr(ctx, plain(ctx, "S"));
     let ask = |query, value: PayloadValue| {
         let context = QueryEvaluationContext {
             reflection: Some(&|_, _| Ok(Some(value.clone()))),
             ..QueryEvaluationContext::default()
         };
         answered(
-            &ctx,
-            type_value::reflect(&ctx, subject, query),
+            ctx,
+            type_value::reflect(ctx, subject, query),
             Some(&context),
         )
+        .expect("answers")
     };
-    let field = |ty: &Ty| PayloadValue::Type(handle(ty));
-    assert_one(
-        &ctx,
-        Ok(params.type_list(vec![closed.clone(), open.clone()])),
-        ask(
-            PayloadReflect::FieldTypes,
-            PayloadValue::Tuple(vec![field(&closed), field(&open)]),
-        ),
-        || "the field types".to_string(),
+    let fields = PayloadValue::Tuple([closed, open].map(PayloadValue::Type).to_vec());
+    assert_eq!(
+        ask(PayloadReflect::FieldTypes, fields),
+        list::type_list(ctx, &[closed, open])
     );
-    assert_one(
-        &ctx,
-        Ok(params.type_shape(open.clone())),
-        ask(PayloadReflect::FieldNamed("x".to_string()), field(&open)),
-        || "one field's type".to_string(),
+    let named = PayloadReflect::FieldNamed("x".to_string());
+    assert_eq!(
+        ask(named, PayloadValue::Type(open)),
+        type_value::type_expr(ctx, open)
     );
     let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
-    let names = ask(PayloadReflect::FieldNames, names).expect("the names");
-    let strings: TypeHandle = StringType::get(&ctx).into();
-    let strings: TypeHandle = ParamListType::get(&ctx, strings).into();
-    assert!(names.get(&ctx).ty == strings);
+    let names = ask(PayloadReflect::FieldNames, names);
+    assert!(names.get(ctx).ty == list_type(ctx, StringType::get(ctx).into()));
 }
 
+/// Every proposition, and conformances alone.
 #[test]
-fn a_proposition_is_answered_as_the_checks_is() {
+fn propositions_are_answered() {
+    let ctx = &mut registered_context();
+    let keys = asked(ctx);
+    let ctx = &*ctx;
+    let conforms = |key: ParamKey| matches!(key.get(ctx).node, PayloadNode::Conforms { .. });
+    let mut text = String::new();
     for holds in [true, false] {
-        agree(
-            20,
-            |params, expr| params.answer_propositions(expr, &mut |_| Some(holds)),
-            |ctx, key| {
-                let context = QueryEvaluationContext {
-                    proposition: Some(&|_| Some(holds)),
-                    ..QueryEvaluationContext::default()
-                };
-                answered(ctx, key, Some(&context))
-            },
-        );
-        agree(
-            5,
-            |params, expr| params.answer_conformances(expr, &mut |_, _| Some(holds)),
-            |ctx, key| {
-                let conforms =
-                    |key: ParamKey| matches!(key.get(ctx).node, PayloadNode::Conforms { .. });
-                let context = QueryEvaluationContext {
-                    proposition: Some(&|key| conforms(key).then_some(holds)),
-                    ..QueryEvaluationContext::default()
-                };
-                answered(ctx, key, Some(&context))
-            },
-        );
+        for every in [true, false] {
+            let context = QueryEvaluationContext {
+                proposition: Some(&|key| (every || conforms(key)).then_some(holds)),
+                ..QueryEvaluationContext::default()
+            };
+            let what = if every {
+                "propositions"
+            } else {
+                "conformances"
+            };
+            writeln!(text, "# {what} are {holds}").expect("writes");
+            text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
+        }
     }
+    expect_file!["queries/propositions.txt"].assert_eq(&text);
 }
 
 /// A member's value is one of the type the read declares, and its own
 /// expression is given as it is.
 #[test]
-fn a_type_member_is_answered_as_the_checks_is() {
-    let body = |params: &ParamContext| params.apply("P", &[], MetaTy::int());
-    for literal in [CtValue::IntLiteral(7.into()), CtValue::Str("a".to_string())] {
-        agree(
-            5,
-            |params, expr| {
-                params.answer_type_members(expr, &mut |_, _, _| {
-                    params.constant(literal.clone()).map(Some)
-                })
-            },
-            |ctx, key| {
-                let value = import_value(ctx, &literal).expect("imports");
-                let answer = |_: ParamKey, _: &str, _: &[ParamKey]| -> Replaced<ParamKey> {
-                    value::constant_of(ctx, value.clone()).map(Some)
-                };
-                let context = QueryEvaluationContext {
-                    type_member: Some(&answer),
-                    ..QueryEvaluationContext::default()
-                };
-                answered(ctx, key, Some(&context))
-            },
-        );
+fn type_members_are_answered() {
+    let ctx = &mut registered_context();
+    let keys = asked(ctx);
+    let ctx = &*ctx;
+    let mut text = String::new();
+    let literal = PayloadValue::IntLiteral("7".to_string());
+    for literal in [literal, PayloadValue::Str("a".to_string())] {
+        let value = held(ctx, literal);
+        let context = QueryEvaluationContext {
+            type_member: Some(&|_, _, _| Ok(Some(value))),
+            ..QueryEvaluationContext::default()
+        };
+        writeln!(text, "# {}", source(ctx, value)).expect("writes");
+        text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
     }
-    agree(
-        5,
-        |params, expr| params.expand_type_members(expr, &mut |_, _, _| Ok(Some(body(params)))),
-        |ctx, key| {
-            let body = import_key(ctx, &body(&ParamContext::shared())).expect("imports");
-            let answer = |_: ParamKey, _: &str, _: &[ParamKey]| Ok(Some(body));
-            let context = QueryEvaluationContext {
-                type_member_body: Some(&answer),
-                ..QueryEvaluationContext::default()
-            };
-            answered(ctx, key, Some(&context))
-        },
-    );
+    let body = struct_value::apply(ctx, "P", Vec::new(), named_types::int(ctx));
+    let answer = |_: ParamKey, _: &str, _: &[ParamKey]| -> Replaced<ParamKey> { Ok(Some(body)) };
+    let context = QueryEvaluationContext {
+        type_member_body: Some(&answer),
+        ..QueryEvaluationContext::default()
+    };
+    writeln!(text, "# {}, unevaluated", source(ctx, body)).expect("writes");
+    text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
+    expect_file!["queries/type_members.txt"].assert_eq(&text);
+
     // A `String` member keeps that type, where its value is a literal.
-    let params = ParamContext::shared();
-    let string: Ty = TyKind::Struct(SymbolRef::new(LangItem::String.linked()), Vec::new()).into();
-    let read = params.type_member(
-        &params.type_shape(Ty::int()),
-        "NAME",
-        &[],
-        MetaTy::value(string),
-    );
-    let value = params
-        .answer_type_members(&read, &mut |_, _, _| {
-            params.constant(CtValue::Str("a".to_string())).map(Some)
-        })
-        .expect("answers");
-    assert_eq!(value.meta(), read.meta());
+    let string = plain(ctx, LangItem::String.linked());
+    let subject = type_value::type_expr(ctx, named_types::int(ctx));
+    let member = type_value::type_member(ctx, subject, "NAME", Vec::new(), string);
+    let value = held(ctx, PayloadValue::Str("a".to_string()));
+    let context = QueryEvaluationContext {
+        type_member: Some(&|_, _, _| Ok(Some(value))),
+        ..QueryEvaluationContext::default()
+    };
+    let value = answered(ctx, member, Some(&context)).expect("answers");
+    assert!(value.get(ctx).ty == string);
 }
 
 #[test]
-fn an_application_is_answered_as_the_checks_is() {
-    agree(
-        10,
-        |params, expr| params.answer_applications(expr, &mut |_, _| Ok(Some(CtValue::Int(5)))),
-        |ctx, key| {
-            let context = QueryEvaluationContext {
-                application: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
-                ..QueryEvaluationContext::default()
-            };
-            answered(ctx, key, Some(&context))
-        },
-    );
+fn applications_are_answered() {
+    let ctx = &mut registered_context();
+    let keys = asked(ctx);
+    let ctx = &*ctx;
+    let context = QueryEvaluationContext {
+        application: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
+        ..QueryEvaluationContext::default()
+    };
+    let text = answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
+    expect_file!["queries/applications.txt"].assert_eq(&text);
 }
 
-/// The folds of a value that is needed: of each operator, of the length of a
-/// constant list, and of both once the parameters are bound.
+/// The folds of a value that is needed: of each operator, and of the length of
+/// a constant list with it.
 #[test]
-fn a_call_is_evaluated_as_the_checks_is() {
-    agree(8, ParamContext::fold, folded);
-    agree(8, ParamContext::answer_builtin_applications, |ctx, key| {
-        answered(ctx, key, Some(&CallEvaluation))
+fn calls_are_evaluated() {
+    let ctx = &mut registered_context();
+    let keys = asked(ctx);
+    let ctx = &*ctx;
+    let mut text = "# folded\n".to_string();
+    text += &answers(ctx, &keys, |key| folded(ctx, key));
+    text += "# answered\n";
+    text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&CallEvaluation)));
+    text += "# evaluated\n";
+    text += &answers(ctx, &keys, |key| {
+        ParameterEvaluator::new().evaluated_param(ctx, key)
     });
-    let params = ParamContext::shared();
-    let ctx = context();
-    let unbound = ParamBindings::new();
-    for (expr, key) in keyed(&ctx, asked(&params)) {
-        let built = ParameterEvaluator::new().evaluated_param(&ctx, key);
-        match params.evaluate(&expr, &unbound) {
-            // The check gives a value without its type.
-            Ok(ParamEval::Constant(value)) => {
-                let value = import_value(&ctx, &value).expect("imports");
-                let built = built.expect("a value").get(&ctx).node.as_constant();
-                assert!(
-                    built.is_some_and(|built| order::same_value(&ctx, built, &value)),
-                    "{expr:?}"
-                );
-            }
-            Ok(ParamEval::Residual(checked)) => {
-                assert_one(&ctx, Ok(checked), built, || format!("{expr:?}"));
-            }
-            Err(error) => assert_eq!(built, Err(error), "{expr:?}"),
-        }
-    }
+    expect_file!["queries/calls.txt"].assert_eq(&text);
 }

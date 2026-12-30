@@ -1,0 +1,45 @@
+4: attribute, bound
+true: attribute, bool, bound
+[True] : SIMD[DType.bool, 1]: attribute, bound
+"s": attribute, bound
+"s": compile time, attribute, bound
+Writable: trait, metatype, compile time, attribute, bound
+Int: bound
+_REMOVED_ARG:
+(1, false): list, attribute, bound
+  value 1
+  value false
+(Int, Bool): list, compile time, attribute, bound
+  type Int
+  type Bool
+  value Int
+  value Bool
+("s", 1): list, attribute, bound
+  value "s"
+  value 1
+["s"]: bound
+P("s"): attribute, bound
+ptr(0, [_, "s"]): attribute, bound
+f: attribute, bound
+f[T]: attribute, symbolic
+n: symbolic, bound, binder
+b: symbolic, bound, binder
+s: compile time, attribute, symbolic, bound, binder
+t: trait, metatype, compile time, attribute, symbolic, bound, binder
+f: attribute, symbolic, bound, binder
+g: symbolic, bound, binder
+Ts: list, metatype, compile time, attribute, symbolic, bound, binder
+vs: list, symbolic, bound, binder
+T: symbolic, bound
+(Int, T): list, metatype, compile time, attribute, symbolic, bound
+  type Int
+  type T
+  value Int
+  value T
+(n, Int): list, symbolic, bound
+  value n
+  value Int
+?: symbolic, bound
+Int:
+T:
+origin#3:

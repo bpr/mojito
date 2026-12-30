@@ -1,0 +1,79 @@
+# a string
+string_size(text) = text : __mlir_type.`!kgen.scalar<index>`
+string_size("") = 0 : __mlir_type.`!kgen.scalar<index>`
+string_size("é") = 2 : __mlir_type.`!kgen.scalar<index>`
+string_address(text) = text : Pointer[UInt8, ImmStaticOrigin]
+string_address("") = ptr(0, [[0] : SIMD[DType.uint8, 1]]) : _
+string_address("é") = ptr(0, [[195] : SIMD[DType.uint8, 1], [169] : SIMD[DType.uint8, 1], [0] : SIMD[DType.uint8, 1]]) : _
+
+# strings
+string_concat(text, text) = text pop.string_concat text : __mlir_type.`!kgen.string`
+string_concat(text, "") = text pop.string_concat "" : __mlir_type.`!kgen.string`
+string_concat(text, "é") = text pop.string_concat "é" : __mlir_type.`!kgen.string`
+string_concat("", text) = "" pop.string_concat text : __mlir_type.`!kgen.string`
+string_concat("", "") = "" : __mlir_type.`!kgen.string`
+string_concat("", "é") = "é" : __mlir_type.`!kgen.string`
+string_concat("é", text) = "é" pop.string_concat text : __mlir_type.`!kgen.string`
+string_concat("é", "") = "é" : __mlir_type.`!kgen.string`
+string_concat("é", "é") = "éé" : __mlir_type.`!kgen.string`
+
+# data_to_str
+data_to_str("", View(ptr(1, [[97] : SIMD[DType.uint8, 1], [98] : SIMD[DType.uint8, 1], [99] : SIMD[DType.uint8, 1]]), 2)) = error: 'data_to_str' expects a list of string views
+data_to_str("", View(ptr(2, [[97] : SIMD[DType.uint8, 1], [98] : SIMD[DType.uint8, 1], [99] : SIMD[DType.uint8, 1]]), 2)) = error: 'data_to_str' expects a list of string views
+data_to_str("", View(ptr(-1, [[97] : SIMD[DType.uint8, 1], [98] : SIMD[DType.uint8, 1], [99] : SIMD[DType.uint8, 1]]), 1)) = error: 'data_to_str' expects a list of string views
+data_to_str("", View(ptr(0, [[255] : SIMD[DType.uint8, 1]]), 1)) = error: 'data_to_str' expects a list of string views
+data_to_str("", (View(ptr(0, [[97] : SIMD[DType.uint8, 1], [98] : SIMD[DType.uint8, 1], [99] : SIMD[DType.uint8, 1]]), 1), View(ptr(0, [[195] : SIMD[DType.uint8, 1], [169] : SIMD[DType.uint8, 1]]), 2))) = error: 'data_to_str' expects a string view, found ""
+data_to_str("", []) = error: 'data_to_str' expects a string view, found ""
+
+# dtypes
+dtype_to_ui8(dt) = dt._as_ui8() : __mlir_type.ui8
+dtype_from_ui8(dt._as_ui8()) = dt : __mlir_type.`!kgen.dtype`
+dtype_to_ui8(#kgen.dtype.constant<f32> : !kgen.dtype) = [81] : SIMD[DType.uint8, 1] : __mlir_type.ui8
+dtype_from_ui8([81] : SIMD[DType.uint8, 1]) = #kgen.dtype.constant<f32> : !kgen.dtype : __mlir_type.`!kgen.dtype`
+dtype_to_ui8(code) = error: parameter expression 'dtype_to_ui8' expects __mlir_type.`!kgen.dtype`, found __mlir_type.ui8
+dtype_from_ui8(code) = DType._from_ui8(code) : __mlir_type.`!kgen.dtype`
+
+# targets
+target_get_field(target, "triple") = target target_get_field "triple" : __mlir_type.`!kgen.string`
+target_get_field(target, "os") = target target_get_field "os" : __mlir_type.`!kgen.string`
+target_get_field(target, "simd_bit_width") = target target_get_field "simd_bit_width" : __mlir_type.index
+target_get_field(target, "arch") = target target_get_field "arch" : __mlir_type.`!kgen.string`
+target_has_feature(target, "avx") = target target_has_feature "avx" : Bool
+target_has_feature(target, "sse4a") = target target_has_feature "sse4a" : Bool
+target_has_feature(target, "neon") = target target_has_feature "neon" : Bool
+target_has_feature(target, text) = target target_has_feature text : Bool
+target_get_field(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "triple") = "x86_64-unknown-linux-gnu" : __mlir_type.`!kgen.string`
+target_get_field(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "os") = "linux" : __mlir_type.`!kgen.string`
+target_get_field(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "simd_bit_width") = 256 : __mlir_type.index
+target_get_field(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "arch") = "x86-64" : __mlir_type.`!kgen.string`
+target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "avx") = True : Bool
+target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "sse4a") = False : Bool
+target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, "neon") = False : Bool
+target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, text) = #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256> target_has_feature text : Bool
+
+# get_env
+get_env(__mlir_type.`!kgen.string`, "DEFINED") = "yes" : __mlir_type.`!kgen.string`
+get_env(__mlir_type.`!kgen.string`, "COUNT") = "12" : __mlir_type.`!kgen.string`
+get_env(__mlir_type.`!kgen.string`, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env(__mlir_type.`!kgen.string`, text) = __mlir_type.`!kgen.string` get_env text : __mlir_type.`!kgen.string`
+get_env(__mlir_type.index, "DEFINED") = error: constraint failed: define 'DEFINED' is not an integer
+get_env(__mlir_type.index, "COUNT") = 12 : __mlir_type.index
+get_env(__mlir_type.index, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env(__mlir_type.index, text) = __mlir_type.index get_env text : __mlir_type.index
+get_env(__mlir_type.i1, "DEFINED") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
+get_env(__mlir_type.i1, "COUNT") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
+get_env(__mlir_type.i1, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env(__mlir_type.i1, text) = __mlir_type.i1 get_env text : __mlir_type.i1
+
+# memory
+store_to_mem(n) = n : ref[ImmStaticOrigin] Int
+store_to_mem(5) = 5 : _
+store_to_mem(dt) = dt : ref[ImmStaticOrigin] __mlir_type.`!kgen.dtype`
+load_from_mem(r) = (load_from_mem r) : Int
+referent(r) = r : ref[ImmStaticOrigin] Int
+load_from_mem(n) = n : Int
+referent(n) = n : Int
+load_from_mem(5) = 5 : Int
+referent(5) = 5 : Int
+load_from_mem(n) = error: parameter expression 'load_from_mem' expects a compile-time reference, found Int
+referent(n) = n : Int

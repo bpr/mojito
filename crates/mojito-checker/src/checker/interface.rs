@@ -484,15 +484,13 @@ impl<'c> InstalledInterfaces<'c> {
                 let entry = directory.declaration(position)?;
                 let path = directory.module(entry.module as usize)?.path;
                 let decode = || {
-                    package.decoding(|| {
-                        mojito_ast::ast::decoding_from(path, || {
-                            postcard::from_bytes::<DeclarationInterface>(package.residue(position))
-                        })
+                    mojito_ast::ast::decoding_from(path, || {
+                        postcard::from_bytes::<DeclarationInterface>(package.residue(position))
                     })
                 };
                 package
-                    .dialect_types()
-                    .ok_or_else(|| "its package holds no section of dialect types".to_string())
+                    .section()
+                    .ok_or_else(|| "its package holds no section of types".to_string())
                     .and_then(|section| {
                         mojito_dialect::bytecode::decoding(self.ctx, section, decode)
                             .map_err(|error| error.to_string())
@@ -2175,8 +2173,9 @@ fn alias_binder_hole(
 mod tests {
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_dialect::kgen::decl::FunctionForm;
-    use mojito_dialect::lit::origin::{PayloadSeg, stepped};
+    use mojito_dialect::lit::origin::{PayloadSeg, binder_origin, stepped, union};
     use mojito_dialect::lit::structs::StructForm;
+    use mojito_dialect::types::PayloadAddressSpace;
 
     use super::super::effects::same_effects;
     use super::*;
@@ -2388,21 +2387,21 @@ mod tests {
 
     #[test]
     fn a_method_reads_its_references_from_its_declared_types() {
-        use mojito_types::origin::{Mutability, Origin, RefTy};
-        use mojito_types::types::{AddressSpaceSlot, Ty};
         let ctx = Context::new();
-        let seam = Seam::new(&ctx);
         // `def f(mut self, x: String, ref[Self.o] y: Int) -> ref[self.n, x] Int`
-        let over = |referent: Ty, origin: Origin, mutability: Mutability| RefTy {
-            referent,
-            origin,
-            mutability,
-            address_space: AddressSpaceSlot::GENERIC,
+        let int = AstType::int(&ctx);
+        let float64 = AstType::scalar(&ctx, Dtype::Float64);
+        let over = |referent: AstType, origin: OriginKey, mutable: bool| RefType {
+            referent: referent.0,
+            origin: TypedOrigin::new(&ctx, origin, OriginMutSlot::Known(mutable)),
+            address_space: PayloadAddressSpace::GENERIC,
         };
-        let implicit = |index| Origin::Implicit { depth: 0, index };
-        let owner = Origin::Param(OriginParamId(0));
-        let held_ty = |ty: Ty| seam.handle(&ty).expect("imports").0;
-        let declared = Ty::lit_ref(RefTy::implicit(Ty::float64(), 1, Mutability::Immutable));
+        let implicit = |index| OriginKey::new(&ctx, OriginPayload::Implicit { depth: 0, index });
+        let held_ty = |held: &RefType| {
+            let origin = held.origin.clone();
+            RefType::get(&ctx, held.referent, origin, held.address_space.clone()).into()
+        };
+        let declared = over(float64, implicit(1), false);
         let method = method_function(&ctx, "S.f");
         let declaration = FunctionDeclaration {
             param_names: vec!["x".to_string(), "y".to_string()],
@@ -2414,47 +2413,34 @@ mod tests {
             implicit_origins: 2,
             ..method.declaration
         };
-        let result = over(
-            Ty::int(),
-            Origin::union([implicit(0), implicit(1)]),
-            Mutability::Immutable,
-        );
-        let receiver = RefTy::implicit(Ty::self_type(), 0, Mutability::Mutable);
+        let result = over(int, union(&ctx, [implicit(0), implicit(1)]), false);
+        let receiver = over(AstType::self_type(&ctx), implicit(0), true);
+        let clause = over(int, binder_origin(&ctx, OriginParamId(0)), true);
         let types = FunctionTypes {
-            receiver: Some(held_ty(Ty::lit_ref(receiver.clone()))),
+            receiver: Some(held_ty(&receiver)),
             ..FunctionTypes::positional(
                 &ctx,
-                vec![
-                    held_ty(declared.clone()),
-                    held_ty(Ty::lit_ref(over(
-                        Ty::int(),
-                        owner.clone(),
-                        Mutability::Mutable,
-                    ))),
-                ],
-                held_ty(Ty::lit_ref(result.clone())),
+                vec![held_ty(&declared), held_ty(&clause)],
+                held_ty(&result),
             )
         };
         let function = DeclaredFunction { declaration, types };
         let sig = method_sig(&ctx, "f", None, &function);
         let parameters: Vec<_> = sig.param_tys(&ctx).into_iter().map(|ty| ty.0).collect();
-        assert_eq!(parameters, [held_ty(Ty::float64()), held_ty(Ty::int())]);
-        assert_eq!(sig.result_ty(&ctx).0, held_ty(Ty::int()));
+        assert_eq!(parameters, [float64.0, int.0]);
+        assert_eq!(sig.result_ty(&ctx).0, int.0);
         assert_eq!(
             sig.owner_origin_binder(&ctx, 1),
             Some((OriginParamId(0), OriginMutSlot::Known(true)))
         );
         // Each `!lit.ref` type is read where it stands, and only the `ref`
         // argument has a clause.
-        let held = |reference: &RefTy| Some(seam.held_ref(reference).expect("imports"));
-        assert_eq!(sig.receiver_ref, held(&receiver));
+        assert_eq!(sig.receiver_ref, Some(receiver));
         assert_eq!(sig.receiver_clause(), None);
-        let declared = declared.argument_reference(None);
-        assert_eq!(sig.ref_argument(&ctx, 0), declared.and_then(held));
+        assert_eq!(sig.ref_argument(&ctx, 0), Some(declared));
         assert_eq!(sig.ref_clause(&ctx, 0), None);
-        let clause = over(Ty::int(), owner, Mutability::Mutable);
-        assert_eq!(sig.ref_clause(&ctx, 1), held(&clause));
-        assert_eq!(sig.ref_result(&ctx), held(&result));
+        assert_eq!(sig.ref_clause(&ctx, 1), Some(clause));
+        assert_eq!(sig.ref_result(&ctx), Some(result));
     }
 
     #[test]

@@ -600,28 +600,25 @@ fn integer_zero(value: &PayloadValue) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mojito_types::types::{Ty, kgen_simd_ty, storage_ty};
-
     use super::*;
-    use crate::types::import_type;
+    use crate::samples;
 
     fn extracted(position: i64) -> Option<PayloadValue> {
         let lanes = [5, 6, 7, 8].map(CtLane::Int);
         let constant = vector(Dtype::Int32, &lanes);
         let position = PayloadValue::Int(position);
         let ctx = &Context::new();
-        let handle = |ty: &Ty| import_type(ctx, ty).expect("a vector's type imports");
-        let operand = |ty: &Ty, constant| Operand {
-            ty: handle(ty),
+        let operand = |ty, constant| Operand {
+            ty,
             constant: Some(constant),
         };
         simd_extract(
             ctx,
             (
-                &operand(&kgen_simd_ty(Dtype::Int32, 4), &constant),
-                &operand(&storage_ty(&Ty::int()), &position),
+                &operand(samples::storage(ctx, Dtype::Int32, 4), &constant),
+                &operand(samples::storage(ctx, Dtype::Int, 1), &position),
             ),
-            handle(&kgen_simd_ty(Dtype::Int32, 1)),
+            samples::storage(ctx, Dtype::Int32, 1),
         )
     }
 

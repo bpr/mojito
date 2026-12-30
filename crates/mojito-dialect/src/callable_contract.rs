@@ -191,77 +191,38 @@ fn bind(
 mod tests {
     use super::*;
     use mojito_ast::ast::InfixOp;
-    use mojito_types::ct::CtValue;
-    use mojito_types::origin::CallableEnvironment;
-    use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId};
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{FuncTy, GenericFuncTy, ParamDecl, Ty, TyArg, TyKind};
 
-    use crate::types::{import_ty_args, import_type};
-
-    fn sized(size: ParamExpr) -> Ty {
-        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(size)]).into()
-    }
+    use crate::kgen::param::ParamKey;
+    use crate::kgen::param_list::Parameter;
+    use crate::kgen::types::NoneType;
+    use crate::named_types;
+    use crate::samples::{applied, binder, function, infix, int, list, read};
 
     /// `def(Buf[size]) thin`.
-    fn takes(size: ParamExpr) -> FuncTy {
-        FuncTy {
-            environment: CallableEnvironment::Thin,
-            params: vec![sized(size)],
-            names: vec!["x".to_string()],
-            ret: Ty::none(),
-            required: vec![true],
-            variadic: None,
-            variadic_convention: None,
-            kw_variadic: None,
-            positional_only: None,
-            keyword_only: None,
-            raises: false,
-            error: None,
-            conventions: vec![None],
-            returns_reference: false,
-            implicit_origins: 0,
-            defaults: None,
-        }
+    fn takes(ctx: &Context, size: ParamKey) -> TypeHandle {
+        let sized = applied(ctx, "Buf", vec![PayloadTyArg::Val(size)]);
+        function(ctx, &[sized], NoneType::get(ctx).into())
     }
 
-    /// `def[n: Int](Buf[n + 1]) thin`, its `n` declared by `owner`.
-    fn generic(context: &ParamContext, owner: &str) -> Ty {
-        let id = ParamId::new(owner, 0);
-        let one = context.constant(CtValue::Int(1)).expect("closed");
-        let n = context.decl_ref(id.clone(), "n", MetaTy::int());
-        let size = context
-            .infix(InfixOp::Add, &n, &one)
-            .expect("Int + Int builds");
-        let decl = ParamDecl::Value {
-            id,
-            name: "n".to_string(),
-            ty: Ty::int(),
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        };
-        Ty::func_generator(GenericFuncTy {
-            decls: vec![decl],
-            func: takes(size),
-        })
+    /// The `Int` parameter `n` of `owner`.
+    fn count(ctx: &Context, owner: &str) -> ParamKey {
+        read(ctx, &binder(owner, 0, "n"), named_types::int(ctx))
+    }
+
+    /// `def[n: Int](Buf[n + 1]) thin`, its `n` declared by `f`.
+    fn generic(ctx: &Context) -> TypeHandle {
+        let n = Parameter::of_value(&binder("f", 0, "n"), named_types::int(ctx));
+        let size = infix(ctx, InfixOp::Add, count(ctx, "f"), int(ctx, 1));
+        list(ctx, [n]).closed_over(ctx, takes(ctx, size))
     }
 
     #[test]
     fn a_bound_residual_folds_to_its_constant() {
         let ctx = &Context::new();
-        let context = ParamContext::shared();
-        let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
-        let three = TyArg::value(CtValue::Int(3));
-        let arguments = import_ty_args(ctx, &[three]).expect("imports");
-        let bound =
-            instantiate_generic_callable_contract(ctx, contract, &arguments).expect("instantiates");
-        let four = context.constant(CtValue::Int(4)).expect("closed");
-        let expected = TyKind::Func(Box::new(takes(four))).into();
-        assert_eq!(bound, import_type(ctx, &expected).expect("imports"));
+        let arguments = [PayloadTyArg::Val(int(ctx, 3))];
+        let bound = instantiate_generic_callable_contract(ctx, generic(ctx), &arguments)
+            .expect("instantiates");
+        assert_eq!(bound, takes(ctx, int(ctx, 4)));
     }
 
     /// A parameter is bound by its identity: an argument naming the caller's
@@ -269,25 +230,18 @@ mod tests {
     #[test]
     fn an_argument_naming_the_callers_parameter_of_one_name_stays_open() {
         let ctx = &Context::new();
-        let context = ParamContext::shared();
-        let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
-        let outer = context.decl_ref(ParamId::new("g", 0), "n", MetaTy::int());
-        let arguments = import_ty_args(ctx, &[TyArg::expr(outer.clone())]).expect("imports");
-        let bound =
-            instantiate_generic_callable_contract(ctx, contract, &arguments).expect("instantiates");
-        let one = context.constant(CtValue::Int(1)).expect("closed");
-        let size = context
-            .infix(InfixOp::Add, &outer, &one)
-            .expect("Int + Int builds");
-        let expected = TyKind::Func(Box::new(takes(size))).into();
-        assert_eq!(bound, import_type(ctx, &expected).expect("imports"));
+        let outer = count(ctx, "g");
+        let arguments = [PayloadTyArg::Val(outer)];
+        let bound = instantiate_generic_callable_contract(ctx, generic(ctx), &arguments)
+            .expect("instantiates");
+        let size = infix(ctx, InfixOp::Add, outer, int(ctx, 1));
+        assert_eq!(bound, takes(ctx, size));
     }
 
     #[test]
     fn a_contract_binds_one_argument_for_each_parameter() {
         let ctx = &Context::new();
-        let context = ParamContext::shared();
-        let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
+        let contract = generic(ctx);
         assert!(instantiate_generic_callable_contract(ctx, contract, &[]).is_err());
         assert_eq!(applied_callable_contract(ctx, contract, &[]), None);
     }

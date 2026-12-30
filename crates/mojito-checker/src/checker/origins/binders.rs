@@ -141,7 +141,7 @@ impl Checker<'_> {
             )));
         };
         let result = callee
-            .references_at(&self.seam, &info.params, receiver_args)?
+            .references_at(self.ctx, &info.params, receiver_args)
             .receiver_result(self.ctx)
             .expect("filtered above");
         let path: Vec<_> = (fields.iter())
@@ -518,7 +518,7 @@ impl Checker<'_> {
                 return Err(crate::checker::declarations::no_constructor_match(head));
             }
             let (base, _) = self.resolve_origin_param_arg(&ParamArg::Value(operand.clone()))?;
-            let origin = instantiate_origin_method(&self.seam, declared, &own, base, &[])
+            let origin = instantiate_origin_method(self.ctx, declared, &own, base, &[])
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
                         "the origin '{}' 'Origin.__init__' declares",
@@ -1354,7 +1354,7 @@ impl Checker<'_> {
                     self.lit_origin_mutability(&read, bindings)?,
                 ));
             }
-            let origin = instantiate_origin_method(&self.seam, declared, &[own], base, &bound)
+            let origin = instantiate_origin_method(self.ctx, declared, &[own], base, &bound)
                 .ok_or_else(|| {
                     TypeError::Unsupported(format!(
                         "the origin '{}' 'Origin.{field}' declares",
@@ -1678,13 +1678,12 @@ impl Checker<'_> {
 /// one of the member's binders as `bound` binds it. `None` for a template
 /// naming another binder.
 fn instantiate_origin_method(
-    seam: &Seam<'_>,
+    ctx: &Context,
     template: OriginKey,
     own: &[OriginParamId],
     base: OriginKey,
     bound: &[(String, OriginMutSlot)],
 ) -> Option<OriginKey> {
-    let ctx = seam.ctx();
     if let Some((operand, mutability)) = cast_parts(ctx, template) {
         let mutability = match mutability {
             OriginMutSlot::Expr(read) => {
@@ -1694,13 +1693,13 @@ fn instantiate_origin_method(
             }
             known @ OriginMutSlot::Known(_) => known,
         };
-        let operand = instantiate_origin_method(seam, operand, own, base, bound)?;
+        let operand = instantiate_origin_method(ctx, operand, own, base, bound)?;
         return Some(mut_cast(ctx, operand, mutability));
     }
     if let OriginPayload::Union(members) = template.get(ctx) {
         return members
             .iter()
-            .map(|member| instantiate_origin_method(seam, *member, own, base, bound))
+            .map(|member| instantiate_origin_method(ctx, *member, own, base, bound))
             .collect::<Option<Vec<_>>>()
             .map(|members| union(ctx, members));
     }

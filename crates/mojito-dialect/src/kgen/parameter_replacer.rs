@@ -13,10 +13,6 @@
 //! depth of a function type's slots counts
 //! (`mojito_types::param_expr::ParamId::signature_slot`), and its other
 //! declarations hide the bindings of the binders they redeclare.
-//!
-//! `mojito_types::types::rewrite_ty` and
-//! `mojito_types::param_expr::ParamContext::replace` are the check's copies,
-//! and a change to one goes in both.
 
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType};

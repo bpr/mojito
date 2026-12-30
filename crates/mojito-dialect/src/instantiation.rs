@@ -616,8 +616,6 @@ impl Replacement for Instantiation<'_> {
 /// The runtime type an exact literal materializes to when no context selects
 /// another (`IntLiteral` is `Int`, `FloatLiteral` is `Float64`), applied
 /// through struct arguments, packs, and variants.
-///
-/// `mojito_types::types::default_literal` is the check's copy.
 pub fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
@@ -697,8 +695,6 @@ impl ParameterReplacer for SettledCasts {
 
 /// The unsolving of each origin `mut=` argument that reads a mutability the
 /// call leaves open, whose slot then follows the origin it governs.
-///
-/// `mojito_types::types::defer_mutability_reads` is the check's copy.
 struct DeferredMutabilities<'i>(&'i Instantiation<'i>);
 
 impl DeferredMutabilities<'_> {

@@ -1,0 +1,70 @@
+# Types on which each query answers yes at least once and no at least once.
+
+!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!UInt = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(uint)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Float64 = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float64)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Bool = lit.struct <"Bool" []>
+!Error = lit.struct <"Error" []>
+!Literal = lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+!T = kgen.param <Binder<<"f", 0, "T"> ["Copyable"]; ; >>
+
+kgen.none // None
+lit.struct <"NoneType" []> // NoneType
+mojito.infer // _
+kgen.param <SelfType> // Self
+!Int // Int
+!UInt // UInt
+!Float64 // Float64
+!Bool // Bool
+!Error // Error
+mojito.index // __mlir_type.index
+builtin.integer i1 // __mlir_type.i1
+lit.struct <"DType" []> // DType
+lit.struct <"SIMDLength" []> // SIMDLength
+lit.struct <"AddressSpace" []> // AddressSpace
+lit.struct <"__module$std$string$String" []> // String
+lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(bool)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> // SIMD[DType.bool, 1]
+lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float32)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(4)]>)>)]> // SIMD[DType.float32, 4]
+lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | DeclRef(<"f", 2, "dt">)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> // Scalar[dt]
+kgen.simd <Known(1), Known(int)> // __mlir_type.`!kgen.scalar<index>`
+lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("text"))>)]> // StringLiteral["text"]
+!Literal // IntLiteral[7]
+lit.struct <"FloatLiteral" [Val(<pop.float_literal  | Constant(PopFloatLiteral("7.0"))>)]> // FloatLiteral[7]
+lit.struct <"List" [Ty(!Literal)]> // List[IntLiteral[7]]
+lit.struct <"std$collections$list$List" [Ty(!Bool)]> // std$collections$list$List[Bool]
+lit.struct <"Set" [Ty(!Int)]> // Set[Int]
+lit.struct <"Set" [Ty(!Int), Ty(!Bool)]> // Set[Int, Bool]
+lit.struct <"Dict" [Ty(!Int), Ty(!Bool)]> // Dict[Int, Bool]
+lit.struct <"Optional" [Ty(!Int)]> // Optional[Int]
+lit.struct <"OwnedPointer" [Ty(!Int)]> // OwnedPointer[Int]
+lit.struct <"Tuple" [Ty(!Int), Ty(!Bool)]> // Tuple[Int, Bool]
+lit.struct <"Array" [Ty(!Bool), Val(<!Int | Constant(Int(3))>)]> // Array[Bool, 3]
+lit.struct <"Array" [Ty(!Bool), Val(<!Int | DeclRef(<"f", 1, "n">)>)]> // Array[Bool, n]
+lit.struct <"Pointer" [Val(<!Bool | Constant(Bool(false))>), Ty(!Int), Origin<Field<StaticRoot, "__constants__">, Origin>, Val(<lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": Struct<"SIMDLength" ["_mlir_value": Index(0)]>]>)>)]> // Pointer[Int, ImmStaticOrigin]
+kgen.pointer <!Bool, Known(0)> // __mlir_type.`!kgen.pointer<Bool>`
+lit.ref <!Int, Field<StaticRoot, "__constants__"> : lit.origin <Known(false)>, Known(0)> // ref[ImmStaticOrigin] Int
+lit.struct <"Holder" [Origin<Field<StaticRoot, "__constants__">, Origin>]> // Holder
+kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>> // def(Int) -> None
+kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Thin>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>> // def(Int) thin -> None
+kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Declared<"use" []>>] {}>> // def(Int) -> None
+kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Declared<"times" []>>] {}>> // def(Int) -> None
+kgen.generator <[], kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []> // def(Int) -> None
+kgen.generator <[], !Int, <[] {}>, []> // __generator_type Int
+kgen.generator <[], kgen.generator <[], kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, <[] {}>, []> // __generator_type def(Int) -> None
+!T // T
+kgen.param <Binder<<"f", 6, "F"> ["Copyable"]; kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>>; >> // F
+kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >> // *Ts
+mojito.variadic_pack <kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>> // $variadic[*Ts]
+mojito.runtime_pack <(!Int)> // $pack[Int]
+kgen.struct <(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)> // Tuple[*Ts]
+kgen.struct <(!Int)> // Tuple[Int]
+lit.struct <"VariadicPack" [Val(<!Bool | Constant(Bool(true))>), Ty(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)]> // VariadicPack[true, *Ts]
+lit.struct <"VariadicPack" [Val(<!Bool | Constant(Bool(false))>)]> // VariadicPack[false]
+kgen.param <Expr(<kgen.param_list <kgen.type > | DeclRef(<"f", 3, "Ts">)>)> // Ts
+kgen.param <Expr(<kgen.type  | ListGet<<kgen.param_list <kgen.type > | DeclRef(<"f", 3, "Ts">)>, <!Int | DeclRef(<"f", 1, "n">)>>>)> // Ts[n]
+kgen.param <Expr(<kgen.type  | Op<cond [<!Bool | DeclRef(<"f", 5, "b">)>, <kgen.type  | Constant(Type(!Int))>, <kgen.type  | Constant(Type(!Float64))>]>>)> // Int if b else Float64
+kgen.param_list <!Int> // KGENParamList[Int]
+lit.meta <lit.trait <"Copyable">> // AnyTrait[Copyable]
+lit.meta <!Int> // AnyStruct[Int]
+lit.trait <"Copyable"> // Copyable
+kgen.type // __TypeOfAllTypes

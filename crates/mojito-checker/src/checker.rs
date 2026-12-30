@@ -35,9 +35,7 @@ use function_symbol::FunctionSymbol;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{
-    AstType, Seam, SignatureTypes, TableClauses, TableParam, TableParams,
-};
+use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam, TableParams};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
@@ -411,9 +409,6 @@ pub struct Checker<'c> {
     /// borrowed: the driver makes it, and the emitter builds in it after the
     /// check.
     ctx: &'c Context,
-    /// The way between that context's types and the `Ty` a carried origin
-    /// source holds.
-    seam: Seam<'c>,
     /// Lexical scope chain, innermost last. Starts with the global scope.
     scopes: Vec<HashMap<String, scopes::ScopeValue>>,
     /// How many of `scopes` are signature scopes
@@ -1127,7 +1122,7 @@ impl<'c> Checker<'c> {
 
     /// The `mut=` binder that alone decides `slot`.
     fn mutability_binder(&self, slot: &OriginMutSlot) -> Option<ParamRef> {
-        mutability_binder(&self.seam, slot)
+        mutability_binder(self.ctx, slot)
     }
 
     /// The origin of a slot nothing binds.
@@ -1346,7 +1341,6 @@ impl<'c> Checker<'c> {
         }
         Self {
             ctx,
-            seam: Seam::new(ctx),
             scopes: vec![HashMap::new()],
             signature_scopes: 0,
             signature_arguments: RefCell::new(Vec::new()),
@@ -2749,7 +2743,7 @@ impl<'c> Checker<'c> {
                         )
                         .ok()?,
                 };
-                let parameter = origins.bind(&self.seam, parameter);
+                let parameter = origins.bind(self.ctx, parameter);
                 // Selected from the type alone, the source lends no place an
                 // own binder's refinement could be judged at.
                 let judged =
@@ -3688,13 +3682,8 @@ struct MethodSig {
 impl MethodSig {
     /// Its `ref` types as a call that binds none of its origin parameters
     /// before its operands reads them.
-    fn references(&self, seam: &Seam<'_>) -> Result<origins::CallReferences, TypeError> {
-        held(origins::CallReferences::of_method(
-            seam,
-            self,
-            &|_| true,
-            &|_| Ok(None),
-        ))
+    fn references(&self, ctx: &Context) -> origins::CallReferences {
+        origins::CallReferences::of_method(ctx, self, &|_| true, &|_| None)
     }
 
     /// [`Self::references`] of a receiver whose struct declares `params` and
@@ -3702,14 +3691,14 @@ impl MethodSig {
     /// their origins read bound to its argument.
     fn references_at(
         &self,
-        seam: &Seam<'_>,
+        ctx: &Context,
         params: &TableParams,
         arguments: &[PayloadTyArg],
-    ) -> Result<origins::CallReferences, TypeError> {
-        let params = params.generator(seam.ctx());
-        let params = DeclaredParams::new(seam.ctx(), &params);
-        let operands = SolvedValues::of_instance(seam.ctx(), &params, arguments);
-        Ok(self.references(seam)?.with_operands(seam.ctx(), &operands))
+    ) -> origins::CallReferences {
+        let params = params.generator(ctx);
+        let params = DeclaredParams::new(ctx, &params);
+        let operands = SolvedValues::of_instance(ctx, &params, arguments);
+        self.references(ctx).with_operands(ctx, &operands)
     }
 
     /// The type of the regular argument at `index` when it is a `ref` one.
@@ -4015,8 +4004,8 @@ fn same_each<T>(left: &[T], right: &[T], same: impl Fn(&T, &T) -> bool) -> bool 
 }
 
 /// The `mut=` binder that alone decides `slot`.
-fn mutability_binder(seam: &Seam<'_>, slot: &OriginMutSlot) -> Option<ParamRef> {
-    seam.mutability(slot).ok()?.binder().cloned()
+fn mutability_binder(ctx: &Context, slot: &OriginMutSlot) -> Option<ParamRef> {
+    slot.binder(ctx)?.reference().ok()
 }
 
 /// The `!lit.ref` type `reference` is, to `referent`.
@@ -5302,12 +5291,12 @@ impl MethodInstantiation {
     /// `origin_of` of the receiver's origin
     /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: AstType) -> AstType {
-        let seam = &checker.seam;
+        let ctx = checker.ctx;
         let mutability = |_, origin| checker.bound_origin_mutability(origin);
         let ty = origins::mark_implicit_origin_of(checker.ctx, ty, &self.implicit_origins);
-        let ty = generics::bind_struct_origins(seam, ty, &self.bracket_origins, &mutability);
+        let ty = generics::bind_struct_origins(ctx, ty, &self.bracket_origins, &mutability);
         match &self.origin_bindings {
-            Some(bindings) => bindings.substitute_result(seam, ty, &mutability),
+            Some(bindings) => bindings.substitute_result(ctx, ty, &mutability),
             None => ty,
         }
     }
@@ -5317,16 +5306,12 @@ impl MethodInstantiation {
     /// and each value parameter their origins read bound to what the call
     /// bound it to, one of the struct's as its instance `receiver` does: the
     /// struct's declared list and the instance's arguments.
-    ///
-    /// # Errors
-    ///
-    /// What [`Seam`] refuses.
     fn references(
         &self,
         checker: &Checker,
         sig: &MethodSig,
         receiver: Option<(&TableParams, &[PayloadTyArg])>,
-    ) -> Result<origins::CallReferences, TypeError> {
+    ) -> origins::CallReferences {
         let mut operands = SolvedValues::default();
         for (params, arguments) in receiver
             .into_iter()
@@ -5338,23 +5323,19 @@ impl MethodInstantiation {
         }
         let bracket = |id| {
             let bound = self.bracket_origins.get(&id);
-            Ok(bound.map(|origin| origins::OriginOperand {
+            bound.map(|origin| origins::OriginOperand {
                 origin: *origin,
                 mutability: None,
-            }))
+            })
         };
         let open = |id| !self.bracket_origins.contains_key(&id);
-        let seam = &checker.seam;
-        let references =
-            origins::CallReferences::of_method(seam, sig, &open, &bracket).and_then(|references| {
-                match &self.origin_bindings {
-                    Some(bindings) => {
-                        references.binding(checker.ctx, &|id| Ok(bindings.operand(id, checker)))
-                    }
-                    None => Ok(references),
-                }
-            });
-        Ok(held(references)?.with_operands(checker.ctx, &operands))
+        let ctx = checker.ctx;
+        let references = origins::CallReferences::of_method(ctx, sig, &open, &bracket);
+        match &self.origin_bindings {
+            Some(bindings) => references.binding(ctx, &|id| bindings.operand(id, checker)),
+            None => references,
+        }
+        .with_operands(ctx, &operands)
     }
 
     /// `contract`, the accesses the method declares, with the binders of

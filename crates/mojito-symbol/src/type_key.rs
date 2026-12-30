@@ -2,24 +2,17 @@
 //! every form the compiler holds them in.
 //!
 //! Upstream mangles from the type and attribute handles its parser and its
-//! elaborator share. Mojito holds the check's types as [`Ty`]s and the
-//! dialects' as Pliron handles, so a [`KeyForm`] opens one of its types into a
-//! [`KeyNode`], and [`type_key`] and [`instance_name`] alone decide what each
-//! node spells. [`TyForm`] is the check's form, and `mojito-dialect`'s
-//! `mangling` has the handles'.
+//! elaborator share. This crate is below the dialects that define Mojito's, so a
+//! [`KeyForm`] opens one of its types into a [`KeyNode`], and [`type_key`] and
+//! [`instance_name`] alone decide what each node spells. `mojito-dialect`'s
+//! `mangling` has the handles' form.
 
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, RefTy};
-use mojito_types::param_expr::{MetaTy, ParamExpr};
-use mojito_types::types::{
-    AddressSpaceSlot, Ty, TyArg, TyKind, erase_origin_arguments, erase_value_origins,
-    is_stdlib_string_struct, storage_simd,
-};
+use mojito_types::types::is_stdlib_string_struct;
 
 /// A form the compiler holds types and parameter values in.
 pub trait KeyForm: Sized {
@@ -158,172 +151,6 @@ pub enum KeyValue<F: KeyForm> {
 pub enum KeyMode {
     Overload,
     Instance,
-}
-
-/// The check's types and values.
-pub struct TyForm;
-
-impl TyForm {
-    /// The node of `ty`'s struct application `name` over `arguments`.
-    fn application(name: &str, arguments: &[TyArg]) -> KeyNode<Self> {
-        KeyNode::Struct {
-            name: name.to_string(),
-            arguments: arguments.iter().map(Self::argument).collect(),
-        }
-    }
-
-    /// An open type list keys by its elements, as its closed tuple does, and
-    /// a type node by its type.
-    fn argument(argument: &TyArg) -> KeyArg<Self> {
-        match argument {
-            TyArg::Ty(ty) => KeyArg::Ty(ty.clone()),
-            TyArg::Origin(..) => KeyArg::Origin,
-            TyArg::Val(expression) => {
-                let list = || {
-                    expression
-                        .type_list_elements()
-                        .map(|types| CtValue::Tuple(types.into_iter().map(CtValue::Type).collect()))
-                };
-                let spelled = || expression.spelled_value().map(std::borrow::Cow::into_owned);
-                KeyArg::Value(
-                    expression
-                        .as_constant()
-                        .cloned()
-                        .or_else(list)
-                        .or_else(spelled)
-                        .map_or_else(|| KeyValue::Residual(expression.clone()), KeyValue::Known),
-                )
-            }
-        }
-    }
-
-    fn address(kind: AddressKind, reference: &RefTy) -> KeyNode<Self> {
-        KeyNode::Address {
-            kind,
-            mutability: match reference.mutability {
-                Mutability::Mutable => Some(true),
-                Mutability::Immutable => Some(false),
-                Mutability::Param(_) | Mutability::Expr(_) => None,
-            },
-            referent: reference.referent.clone(),
-            space: Self::space(&reference.address_space),
-        }
-    }
-
-    fn space(space: &AddressSpaceSlot) -> KeySpace {
-        space
-            .known()
-            .map_or_else(|| KeySpace::Symbolic(space.to_string()), KeySpace::Known)
-    }
-}
-
-impl KeyForm for TyForm {
-    type Ty = Ty;
-    type Value = CtValue;
-    type Expr = ParamExpr;
-
-    fn node(&self, ty: &Ty) -> KeyNode<Self> {
-        use TypeConstructor as Constructor;
-        let one = |constructor, held: &Ty| KeyNode::Applied(constructor, vec![held.clone()]);
-        let numeric = |item, value: &TyArg| KeyNode::NumericLiteral {
-            item,
-            value: value.to_string(),
-        };
-        match ty.kind() {
-            kind if let Some(value) = kind.int_literal_slot() => {
-                numeric(LangItem::IntLiteral, value)
-            }
-            kind if let Some(value) = kind.float_literal_slot() => {
-                numeric(LangItem::FloatLiteral, value)
-            }
-            kind if let Some(value) = kind.string_literal_value() => {
-                KeyNode::StringLiteral(value.to_string())
-            }
-            kind if let Some(reference) = kind.pointer_lit_ref() => {
-                Self::address(AddressKind::Pointer, &reference)
-            }
-            kind if let Some((name, arguments)) = kind.as_non_pointer_struct() => {
-                Self::application(name, arguments)
-            }
-            TyKind::KgenSimd { .. } => KeyNode::Storage(
-                storage_simd(ty).map_or_else(|| ty.to_string(), |vector| vector.to_string()),
-            ),
-            TyKind::ComptimeList(element) => one(Constructor::ComptimeList, element),
-            TyKind::ParamList(element) => one(Constructor::ParamList, element),
-            TyKind::AnyStruct(held) => one(Constructor::AnyStruct, held),
-            TyKind::VariadicPack(element) => one(Constructor::VariadicPack, element),
-            TyKind::Tuple(elements) => KeyNode::Applied(Constructor::Tuple, elements.clone()),
-            TyKind::RuntimePack(elements) => {
-                KeyNode::Applied(Constructor::RuntimePack, elements.clone())
-            }
-            TyKind::Variant(alternatives) => {
-                KeyNode::Applied(Constructor::Variant, alternatives.clone())
-            }
-            TyKind::LitRefPack { elements, .. } => {
-                KeyNode::Applied(Constructor::RefPack, elements.clone())
-            }
-            TyKind::AnyTrait(traits) => KeyNode::AnyTrait(traits.clone()),
-            TyKind::Trait(traits) => KeyNode::Trait(traits.clone()),
-            TyKind::KgenString => KeyNode::KgenString,
-            TyKind::KgenDeferred => KeyNode::KgenDeferred,
-            TyKind::KgenTarget => KeyNode::KgenTarget,
-            TyKind::Param {
-                binder,
-                bounds,
-                callable_bound,
-                trait_param,
-            } => KeyNode::Param {
-                name: binder.name.to_string(),
-                bounds: bounds.clone(),
-                callable_bound: callable_bound.clone(),
-                trait_param: trait_param.as_ref().map(|param| param.name.to_string()),
-            },
-            TyKind::KgenPointer {
-                element,
-                address_space,
-            } => KeyNode::Address {
-                kind: AddressKind::KgenPointer,
-                mutability: None,
-                referent: element.clone(),
-                space: Self::space(address_space),
-            },
-            TyKind::Ref(reference) => Self::address(AddressKind::Ref, reference),
-            TyKind::Assoc { base, name, args } => KeyNode::Assoc {
-                base: base.clone(),
-                name: name.clone(),
-                arguments: args.iter().map(Self::argument).collect(),
-            },
-            TyKind::SelfType => KeyNode::SelfType,
-            other => KeyNode::Text(other.to_string()),
-        }
-    }
-
-    fn is_receiver(&self, receiver: &Ty, ty: &Ty) -> bool {
-        receiver == ty || erase_origin_arguments(receiver) == erase_origin_arguments(ty)
-    }
-
-    fn value_text(&self, value: &CtValue) -> String {
-        value.to_string()
-    }
-
-    fn erased_value_text(&self, value: &CtValue) -> String {
-        erase_value_origins(value).to_string()
-    }
-
-    fn expression_text(&self, expression: &ParamExpr) -> String {
-        expression.to_string()
-    }
-
-    fn value_binder(&self, expression: &ParamExpr) -> Option<(String, Ty)> {
-        match (expression.as_decl_ref(), expression.meta()) {
-            (Some(binder), MetaTy::Value(ty)) => Some((binder.name.to_string(), ty.clone())),
-            _ => None,
-        }
-    }
-
-    fn is_closed_application(&self, expression: &ParamExpr) -> bool {
-        expression.is_closed_application()
-    }
 }
 
 /// The key of `ty` in a symbol, before [`sanitize`] closes it.

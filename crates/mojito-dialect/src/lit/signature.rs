@@ -13,11 +13,8 @@
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
-use pliron::result::Result;
 
-use mojito_types::origin::{CallableEnvironment, CaptureAccess, CaptureOriginSet};
-
-use super::origin::{OriginKey, OriginPayload, TypedOrigin, compare_members, import_origin};
+use super::origin::{OriginKey, OriginPayload, TypedOrigin, compare_members};
 use crate::kgen::param::order;
 
 /// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
@@ -30,21 +27,7 @@ pub struct FnOriginMetadata {
     pub environment: PayloadEnvironment,
 }
 
-impl FnOriginMetadata {
-    /// The metadata of a signature with these parts.
-    pub fn import(
-        ctx: &Context,
-        environment: &CallableEnvironment,
-        implicit_origins: u32,
-    ) -> Result<Self> {
-        Ok(Self {
-            implicit_origins,
-            environment: PayloadEnvironment::import(ctx, environment)?,
-        })
-    }
-}
-
-/// A callable's environment ([`CallableEnvironment`]).
+/// A callable's environment.
 ///
 /// A capturing callable's is upstream's `captureOrigins`, a
 /// `!lit.origin.set` value. The unqualified `def(...)` constraint and an
@@ -56,26 +39,6 @@ pub enum PayloadEnvironment {
     Thin,
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Capturing(Vec<PayloadCapture>),
-}
-
-impl PayloadEnvironment {
-    fn import(ctx: &Context, environment: &CallableEnvironment) -> Result<Self> {
-        Ok(match environment {
-            CallableEnvironment::Default => Self::Default,
-            CallableEnvironment::Thin => Self::Thin,
-            CallableEnvironment::Capturing(CaptureOriginSet(captures)) => Self::Capturing(
-                captures
-                    .iter()
-                    .map(|capture| {
-                        Ok(PayloadCapture {
-                            origin: import_origin(ctx, &capture.origin)?,
-                            write: capture.access == CaptureAccess::Write,
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-        })
-    }
 }
 
 /// One captured origin, and whether the callable may write through it,

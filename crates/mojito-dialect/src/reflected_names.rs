@@ -11,7 +11,6 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_symbol::symbol::specialization_template;
 use mojito_types::types::{
     SimdDtype, is_nominal_instance, struct_template, unqualified_struct_name,
 };
@@ -66,9 +65,6 @@ pub fn reflected_type_name(
 /// The unqualified name of `ty` as a diagnostic shows it: reflection's without
 /// the values an elaborated instance's symbol bakes, and without the origins
 /// but where `printer` names them.
-///
-/// `mojito_types::types::unqualified_type_name` is the check's copy, and a
-/// change to one goes in both.
 pub fn unqualified_type_name(printer: PrinterContext<'_>, ty: TypeHandle) -> String {
     UnqualifiedSpeller {
         printer,
@@ -278,10 +274,7 @@ fn base_name(ctx: &Context, ty: TypeHandle) -> String {
         Named::Item(item) => item.name().to_string(),
         Named::Variant(_) => LangItem::Variant.name().to_string(),
         Named::Tuple(_) => LangItem::Tuple.name().to_string(),
-        Named::Struct(symbol, _) => {
-            let template = struct_template(&symbol);
-            declared_name(specialization_template(template).unwrap_or(template)).to_string()
-        }
+        Named::Struct(symbol, _) => declared_name(struct_template(&symbol)).to_string(),
         Named::Other => source(ctx, ty).to_string(),
     }
 }
@@ -458,11 +451,12 @@ fn bool_text(value: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::import_type;
-    use mojito_types::ct::CtValue;
-    use mojito_types::origin::Origin;
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{OriginKind, Ty, TyArg, TyKind, tuple_type};
+    use crate::kgen::param::value::PayloadValue;
+    use crate::kgen::types::{NoneType, VariantType};
+    use crate::lit::origin::static_at;
+    use crate::named_types;
+    use crate::samples::{applied, held, origin_argument};
+    use mojito_ast::lang_items::LangItem;
 
     /// A closed type of each kind is named in every form: with its module,
     /// with a builtin's too, by its base, and without modules.
@@ -471,17 +465,20 @@ mod tests {
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
         let module_of = |name: &str| (name != "List").then(|| "probe".to_string());
-        let applied =
-            |name: &str, arguments| Ty::new(TyKind::Struct(SymbolRef::new(name), arguments));
+        let ctx = &ctx;
+        let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
+        let constant = |value| PayloadTyArg::Val(held(ctx, value));
         let point = vec![
-            TyArg::Ty(Ty::int()),
-            TyArg::value(CtValue::Int(3)),
-            TyArg::value(CtValue::Bool(true)),
-            TyArg::Origin(Origin::Static, OriginKind::Origin),
+            PayloadTyArg::Ty(int),
+            constant(PayloadValue::Int(3)),
+            constant(PayloadValue::Bool(true)),
+            origin_argument(static_at(ctx, false).origin),
         ];
+        let elements = vec![PayloadTyArg::Ty(int), PayloadTyArg::Ty(bool)];
+        let tuple = applied(ctx, LangItem::Tuple.linked(), elements);
         for (ty, expected) in [
             (
-                Ty::int(),
+                int,
                 [
                     "SIMD[DType.int, 1]",
                     "std.simd.SIMD[std.builtin.dtype.DType.int, 1]",
@@ -489,13 +486,10 @@ mod tests {
                     "SIMD[DType.int, 1]",
                 ],
             ),
+            (bool, ["Bool", "std.builtin.bool.Bool", "Bool", "Bool"]),
+            (NoneType::get(ctx).into(), ["None", "None", "None", "None"]),
             (
-                Ty::bool(),
-                ["Bool", "std.builtin.bool.Bool", "Bool", "Bool"],
-            ),
-            (Ty::none(), ["None", "None", "None", "None"]),
-            (
-                tuple_type(vec![Ty::int(), Ty::bool()]),
+                tuple,
                 [
                     "probe.Tuple[<unprintable>, {}]",
                     "probe.Tuple[<unprintable>, {}]",
@@ -504,7 +498,7 @@ mod tests {
                 ],
             ),
             (
-                TyKind::Variant(vec![Ty::int(), Ty::bool()]).into(),
+                VariantType::get(ctx, vec![int, bool]).into(),
                 [
                     "std.utils.variant.Variant[<unprintable>, {}]",
                     "std.utils.variant.Variant[<unprintable>, {}]",
@@ -513,7 +507,7 @@ mod tests {
                 ],
             ),
             (
-                applied("List", vec![TyArg::Ty(Ty::bool())]),
+                applied(ctx, "List", vec![PayloadTyArg::Ty(bool)]),
                 [
                     "List[Bool]",
                     "List[std.builtin.bool.Bool]",
@@ -522,7 +516,7 @@ mod tests {
                 ],
             ),
             (
-                applied("__module$probe$Point", point),
+                applied(ctx, "__module$probe$Point", point),
                 [
                     "probe.Point[SIMD[DType.int, 1], 3 : SIMD[DType.int, 1], True, {}]",
                     "probe.Point[std.simd.SIMD[std.builtin.dtype.DType.int, 1], \
@@ -532,8 +526,7 @@ mod tests {
                 ],
             ),
         ] {
-            let handle = import_type(&ctx, &ty).expect("a type of the dialects");
-            let name = |form| reflected_type_name(&ctx, handle, &form, &module_of);
+            let name = |form| reflected_type_name(ctx, ty, &form, &module_of);
             let names = [
                 name(PayloadTypeName::Name {
                     qualified_builtins: false,
@@ -544,7 +537,7 @@ mod tests {
                 name(PayloadTypeName::Base),
                 name(PayloadTypeName::Unqualified),
             ];
-            assert_eq!(names, expected, "`{ty}`");
+            assert_eq!(names, expected);
         }
     }
 }

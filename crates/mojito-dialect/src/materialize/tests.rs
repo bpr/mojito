@@ -1,12 +1,12 @@
 use super::*;
-use crate::kgen::param::value::import_value;
+use crate::kgen::param::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField};
+use crate::kgen::types::{StringType, VariantType};
 use crate::layout::StructFieldIndex;
-use crate::types::{import_type, import_types};
+use crate::lit::application::{simd, static_pointer, untracked_pointer};
+use crate::named_types::{bool, int};
+use crate::samples::{plain, storage};
+use crate::types::{PayloadAddressSpace, PayloadDtype};
 use mojito_native_core::target::{NativeTarget, Triple};
-use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, Origin};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, kgen_simd_ty};
 
 /// The layout of a program beside the context its types are in.
 struct Program<'a> {
@@ -15,20 +15,18 @@ struct Program<'a> {
 }
 
 impl Program<'_> {
-    fn materialize(&self, value: &CtValue, ty: &Ty) -> Result<Image, MaterializeError> {
-        let value = import_value(self.ctx, value).expect("the value has a dialect value");
-        let ty = import_type(self.ctx, ty).expect("the type has a dialect type");
-        materialize(self.ctx, self.layout, &value, ty)
+    fn materialize(&self, value: &PayloadValue, ty: TypeHandle) -> Result<Image, MaterializeError> {
+        materialize(self.ctx, self.layout, value, ty)
     }
 }
 
 /// Run `run` over the layout of a program declaring `Bool` and `extra`.
-fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(Program<'_>) -> R) -> R {
+fn with_cx<R>(extra: &[(&str, &[Field])], run: impl FnOnce(Program<'_>) -> R) -> R {
     let ctx = Context::new();
     let mut structs = StructFieldIndex::default();
-    let bool_fields = vec![kgen_simd_ty(Dtype::Bool, 1)];
-    for (name, fields) in std::iter::once(&("Bool", bool_fields)).chain(extra) {
-        let fields = import_types(&ctx, fields).expect("the fields have dialect types");
+    let bool_fields: (&str, &[Field]) = ("Bool", &[|ctx| storage(ctx, Dtype::Bool, 1)]);
+    for (name, fields) in std::iter::once(&bool_fields).chain(extra) {
+        let fields = fields.iter().map(|field| field(&ctx)).collect();
         structs.insert((*name).to_string(), fields);
     }
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
@@ -39,21 +37,40 @@ fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(Program<'_>) -> R) -> 
     run(Program { ctx: &ctx, layout })
 }
 
-fn named(name: &str) -> Ty {
-    Ty::new(TyKind::Struct(SymbolRef::new(name), vec![]))
+/// A field's type by its constructor.
+type Field = fn(&Context) -> TypeHandle;
+
+/// A frozen instance of the struct `name`.
+fn frozen(name: &str, fields: Vec<(&str, PayloadValue)>) -> PayloadValue {
+    PayloadValue::Struct {
+        name: name.to_string(),
+        fields: (fields.into_iter())
+            .map(|(name, value)| PayloadValueField {
+                name: name.to_string(),
+                value,
+            })
+            .collect(),
+    }
+}
+
+/// The address `offset` elements into frozen memory of `cells`.
+const fn address(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
+    PayloadValue::Pointer {
+        memory: PayloadMemory::Slots(cells),
+        offset,
+    }
 }
 
 #[test]
 fn a_struct_lays_its_fields_out_with_padding_holding_no_value() {
-    with_cx(&[("P", vec![Ty::bool(), Ty::int()])], |cx| {
-        let value = CtValue::Struct {
-            name: SymbolRef::new("P"),
-            fields: vec![
-                ("a".into(), CtValue::Bool(true)),
-                ("b".into(), CtValue::Int(-2)),
-            ],
-        };
-        let image = cx.materialize(&value, &named("P")).unwrap();
+    with_cx(&[("P", &[bool, int])], |cx| {
+        let fields = vec![
+            ("a", PayloadValue::Bool(true)),
+            ("b", PayloadValue::Int(-2)),
+        ];
+        let image = cx
+            .materialize(&frozen("P", fields), plain(cx.ctx, "P"))
+            .unwrap();
         assert_eq!(image.bytes[0], 1);
         assert_eq!(&image.bytes[8..], &(-2i64).to_le_bytes());
         assert_eq!(
@@ -69,8 +86,8 @@ fn a_kgen_string_is_a_descriptor_over_interned_text() {
     with_cx(&[], |cx| {
         let image = cx
             .materialize(
-                &CtValue::KgenString("abc".into()),
-                &Ty::new(TyKind::KgenString),
+                &PayloadValue::KgenString("abc".into()),
+                StringType::get(cx.ctx).into(),
             )
             .unwrap();
         assert_eq!(image.bytes.len(), 16);
@@ -88,19 +105,13 @@ fn a_kgen_string_is_a_descriptor_over_interned_text() {
 
 #[test]
 fn a_frozen_pointer_addresses_fresh_memory_or_interned_bytes() {
-    with_cx(&[("Box", vec![pointer(Ty::int())])], |cx| {
-        let memory = vec![Some(CtValue::Int(4)), None];
-        let boxed = CtValue::Struct {
-            name: SymbolRef::new("Box"),
-            fields: vec![(
-                "p".into(),
-                CtValue::Pointer {
-                    memory: Some(memory),
-                    offset: 1,
-                },
-            )],
-        };
-        let image = cx.materialize(&boxed, &named("Box")).unwrap();
+    with_cx(&[("Box", &[|ctx| static_pointer(ctx, int(ctx))])], |cx| {
+        let memory = vec![
+            PayloadCell::Written(PayloadValue::Int(4)),
+            PayloadCell::Empty,
+        ];
+        let boxed = frozen("Box", vec![("p", address(memory, 1))]);
+        let image = cx.materialize(&boxed, plain(cx.ctx, "Box")).unwrap();
         let [relocation] = image.relocations.as_slice() else {
             panic!("one relocation");
         };
@@ -118,39 +129,24 @@ fn a_frozen_pointer_addresses_fresh_memory_or_interned_bytes() {
         assert_eq!(&memory.bytes[..8], &4i64.to_le_bytes());
         assert!(!memory.init[8]);
         let byte = |b: u8| {
-            Some(CtValue::Simd {
-                dtype: Dtype::UInt8,
-                lanes: vec![CtLane::Int(i128::from(b))],
+            PayloadCell::Written(PayloadValue::Simd {
+                dtype: PayloadDtype(Dtype::UInt8),
+                lanes: vec![PayloadLane::import(&CtLane::Int(i128::from(b)))],
             })
         };
-        let literal = CtValue::Pointer {
-            memory: Some(vec![byte(b'h'), byte(b'i')]),
-            offset: 0,
-        };
-        let text = cx
-            .materialize(
-                &literal,
-                &pointer(mojito_types::types::canonical_simd_ty(Dtype::UInt8, 1)),
-            )
-            .unwrap();
+        let literal = address(vec![byte(b'h'), byte(b'i')], 0);
+        let bytes = static_pointer(cx.ctx, simd(cx.ctx, Dtype::UInt8, 1));
+        let text = cx.materialize(&literal, bytes).unwrap();
         assert_eq!(text.relocations[0].target, Target::Text(b"hi".to_vec()));
     });
 }
 
 #[test]
 fn an_untracked_pointer_owns_its_memory() {
-    let owned = Ty::pointer(
-        Ty::int(),
-        Origin::Untracked { mutable: true },
-        &Mutability::Mutable,
-        AddressSpaceSlot::GENERIC,
-    );
     with_cx(&[], |cx| {
-        let storage = CtValue::Pointer {
-            memory: Some(vec![Some(CtValue::Int(4))]),
-            offset: 0,
-        };
-        let image = cx.materialize(&storage, &owned).unwrap();
+        let owned = untracked_pointer(cx.ctx, int(cx.ctx), &PayloadAddressSpace::GENERIC);
+        let storage = address(vec![PayloadCell::Written(PayloadValue::Int(4))], 0);
+        let image = cx.materialize(&storage, owned).unwrap();
         assert!(matches!(
             image.relocations[0].target,
             Target::Memory {
@@ -164,23 +160,15 @@ fn an_untracked_pointer_owns_its_memory() {
 #[test]
 fn a_variant_is_its_tag_and_payload() {
     with_cx(&[], |cx| {
-        let ty = Ty::new(TyKind::Variant(vec![Ty::bool(), Ty::int()]));
-        let value = CtValue::Variant {
-            alternatives: vec![Ty::bool(), Ty::int()],
+        let alternatives = vec![bool(cx.ctx), int(cx.ctx)];
+        let ty = VariantType::get(cx.ctx, alternatives.clone()).into();
+        let value = PayloadValue::Variant {
+            alternatives,
             index: 1,
-            payload: Some(Box::new(CtValue::Int(7))),
+            payload: vec![PayloadValue::Int(7)],
         };
-        let image = cx.materialize(&value, &ty).unwrap();
+        let image = cx.materialize(&value, ty).unwrap();
         assert_eq!(&image.bytes[..4], &1u32.to_le_bytes());
         assert_eq!(&image.bytes[8..], &7i64.to_le_bytes());
     });
-}
-
-fn pointer(element: Ty) -> Ty {
-    Ty::pointer(
-        element,
-        Origin::Static,
-        &Mutability::Immutable,
-        AddressSpaceSlot::GENERIC,
-    )
 }

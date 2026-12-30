@@ -1,200 +1,177 @@
-use super::*;
-use mojito_types::origin::{OriginParamId, OriginPlace, RefTy};
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use expect_test::expect_file;
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
-use crate::kgen::func::{FnEffects, FuncSignature};
+use super::*;
+use crate::kgen::func::FuncSignature;
+use crate::kgen::param::PayloadBinder;
 use crate::kgen::param::domain::spelled_type;
-use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
-use crate::types::import_type;
+use crate::lit::signature::FnOriginMetadata;
+use crate::named_types;
+use crate::registered_context;
+use crate::samples::{self, binder, function_of, held, origin, read, reference, signature};
+use crate::types::PayloadAddressSpace;
 
-/// At least one origin of every form, each projection step and operand
-/// kind included.
-pub fn samples(params: &ParamContext) -> Vec<Origin> {
-    let i = binder_expr(params, 0, "i", MetaTy::int());
-    let name = binder_expr(params, 1, "name", MetaTy::value(TyKind::KgenString.into()));
-    let mutable = binder_expr(params, 2, "m", MetaTy::bool());
-    let o = Origin::Param(OriginParamId(0));
-    vec![
-        o.clone(),
-        Origin::Param(OriginParamId::pack_binder()),
-        Origin::SelfParam,
-        Origin::Of(OriginParamId(1)),
-        place(3, Vec::new()),
-        place(
-            3,
-            vec![
-                OriginSeg::Field("names".to_string()),
-                OriginSeg::AnyIndex,
-                OriginSeg::Element(ElementIndex::Known(2)),
-                OriginSeg::Interior("element".into()),
-                OriginSeg::Subtree,
-            ],
-        ),
-        Origin::Union(vec![o.clone(), place(4, Vec::new()), Origin::Static]),
-        Origin::Union(Vec::new()),
-        Origin::Static,
-        Origin::Untracked { mutable: true },
-        Origin::Untracked { mutable: false },
-        Origin::Unbound,
-        Origin::MutCast(Box::new(o.clone()), LitOriginMut::Known(false)),
-        Origin::MutCast(Box::new(Origin::Static), LitOriginMut::Expr(mutable)),
-        Origin::Projected(
-            Box::new(o),
-            vec![
-                OriginSeg::Interior(InteriorTag::Expr(name)),
-                OriginSeg::Element(ElementIndex::Expr(i)),
-            ],
-        ),
-        Origin::Projected(Box::new(Origin::SelfParam), vec![OriginSeg::Subtree]),
-        Origin::Projected(
-            Box::new(Origin::Of(OriginParamId(1))),
-            vec![OriginSeg::Field("x".to_string())],
-        ),
-        Origin::UnsafeAny { mutable: true },
-        Origin::UnsafeAny { mutable: false },
-        Origin::Implicit { depth: 0, index: 2 },
-        Origin::Implicit { depth: 1, index: 0 },
-    ]
-}
-
-fn context() -> Context {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    ctx
-}
-
-/// Every [`Origin`] form's name; a new form fails to compile here until a
-/// sample covers it.
-fn form_name(origin: &Origin) -> &'static str {
+/// Every [`OriginPayload`] form's name; a new form fails to compile here until
+/// a sample covers it.
+const fn form_name(origin: &OriginPayload) -> &'static str {
     match origin {
-        Origin::Param(_) => "Param",
-        Origin::SelfParam => "SelfParam",
-        Origin::Place(_) => "Place",
-        Origin::Union(_) => "Union",
-        Origin::Static => "Static",
-        Origin::Untracked { .. } => "Untracked",
-        Origin::Unbound => "Unbound",
-        Origin::MutCast(..) => "MutCast",
-        Origin::Projected(..) => "Projected",
-        Origin::UnsafeAny { .. } => "UnsafeAny",
-        Origin::Of(_) => "Of",
-        Origin::Implicit { .. } => "Implicit",
+        OriginPayload::Binder(_) => "Binder",
+        OriginPayload::SelfRef => "SelfRef",
+        OriginPayload::Local(_) => "Local",
+        OriginPayload::OriginOf(_) => "OriginOf",
+        OriginPayload::StaticRoot => "StaticRoot",
+        OriginPayload::Field { .. } => "Field",
+        OriginPayload::Element { .. } => "Element",
+        OriginPayload::Interior { .. } => "Interior",
+        OriginPayload::Subtree(_) => "Subtree",
+        OriginPayload::AnyIndex(_) => "AnyIndex",
+        OriginPayload::Union(_) => "Union",
+        OriginPayload::Untracked(_) => "Untracked",
+        OriginPayload::Any(_) => "Any",
+        OriginPayload::MutCast { .. } => "MutCast",
+        OriginPayload::Unbound => "Unbound",
+        OriginPayload::Implicit { .. } => "Implicit",
     }
 }
 
-const FORMS: usize = 12;
+const FORMS: usize = 16;
 
-fn key(ctx: &Context, origin: &Origin) -> OriginKey {
-    import_origin(ctx, origin).unwrap_or_else(|error| panic!("`{origin}`: {error}"))
+fn place(ctx: &Context, root: u32) -> OriginKey {
+    owner_origin(ctx, OwnerId(root))
 }
 
-/// Every [`samples`] origin a program can hold, projections of one place and
-/// of one binder beside it, and unions and casts of those: no `origin_of(o)`
-/// is projected, since its projection is `o`'s.
-fn related(params: &ParamContext) -> Vec<Origin> {
-    let i = binder_expr(params, 0, "i", MetaTy::int());
+fn implicit(ctx: &Context, depth: u32, index: u32) -> OriginKey {
+    OriginKey::new(ctx, OriginPayload::Implicit { depth, index })
+}
+
+fn field(name: &str) -> PayloadSeg {
+    PayloadSeg::Field(name.to_string())
+}
+
+fn interior(tag: &str) -> PayloadSeg {
+    PayloadSeg::Interior(PayloadTag::Known(tag.to_string()))
+}
+
+const fn element(index: i64) -> PayloadSeg {
+    PayloadSeg::Element(PayloadIndex::Known(index))
+}
+
+/// The union of `members` as it is stored, reduced or not.
+fn stored_union(ctx: &Context, members: Vec<OriginKey>) -> OriginKey {
+    OriginKey::new(ctx, OriginPayload::Union(members))
+}
+
+fn static_storage(ctx: &Context) -> OriginKey {
+    static_at(ctx, false).origin
+}
+
+/// The mutability the parameter `name` in slot `slot` of `g` decides.
+fn deciding(ctx: &Context, slot: usize, name: &str) -> OriginMutSlot {
+    OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&binder("g", slot, name)))
+}
+
+/// Every sampled origin a program can hold, projections of one place and of
+/// one binder beside it, and unions and casts of those: no `origin_of(o)` is
+/// projected, since its projection is `o`'s.
+fn related(ctx: &mut Context) -> Vec<OriginKey> {
+    let mut origins: Vec<_> = (samples::origins(ctx).into_iter())
+        .map(|sample| sample.node)
+        .collect();
+    let ctx = &*ctx;
+    origins.retain(|origin| {
+        let (root, path) = root_and_path(ctx, *origin);
+        path.is_empty() || !matches!(root.get(ctx), OriginPayload::OriginOf(_))
+    });
+    let i = read(ctx, &binder("f", 0, "i"), named_types::int(ctx));
     let paths = [
-        vec![OriginSeg::Field("a".to_string())],
-        vec![OriginSeg::AnyIndex],
-        vec![OriginSeg::Element(ElementIndex::Known(0))],
-        vec![OriginSeg::Element(ElementIndex::Known(1))],
-        vec![OriginSeg::Element(ElementIndex::Expr(i))],
-        vec![OriginSeg::Interior("element".into())],
-        vec![OriginSeg::Subtree],
-        vec![OriginSeg::Interior("element".into()), OriginSeg::Subtree],
-        vec![
-            OriginSeg::Field("a".to_string()),
-            OriginSeg::Element(ElementIndex::Known(1)),
-        ],
+        vec![field("a")],
+        vec![PayloadSeg::AnyIndex],
+        vec![element(0)],
+        vec![element(1)],
+        vec![PayloadSeg::Element(PayloadIndex::Expr(i))],
+        vec![interior("element")],
+        vec![PayloadSeg::Subtree],
+        vec![interior("element"), PayloadSeg::Subtree],
+        vec![field("a"), element(1)],
     ];
-    let mut origins = samples(params);
-    origins.retain(
-        |origin| !matches!(origin, Origin::Projected(base, _) if matches!(**base, Origin::Of(_))),
-    );
-    for base in [place(3, Vec::new()), Origin::Param(OriginParamId(0))] {
-        origins.extend(paths.iter().map(|path| base.clone().reprojected(path)));
+    for base in [place(ctx, 3), origin(ctx, 0)] {
+        origins.extend(paths.iter().map(|path| reprojected(ctx, base, path)));
     }
-    let mutable = LitOriginMut::Known(true);
+    let below = |path: &[PayloadSeg]| reprojected(ctx, place(ctx, 3), path);
+    let last = implicit(ctx, 0, 2);
+    let mutable = || OriginMutSlot::Known(true);
     origins.extend([
-        Origin::union([place(3, paths[0].clone()), place(4, Vec::new())]),
-        Origin::union([
-            Origin::Implicit { depth: 0, index: 2 },
-            Origin::Param(OriginParamId(0)),
-        ]),
-        Origin::mut_cast(Origin::Implicit { depth: 0, index: 2 }, mutable.clone()),
-        Origin::mut_cast(place(3, paths[6].clone()), mutable),
-        Origin::Implicit { depth: 0, index: 2 }.reprojected(&paths[7]),
+        union(ctx, [below(&paths[0]), place(ctx, 4)]),
+        union(ctx, [last, origin(ctx, 0)]),
+        mut_cast(ctx, last, mutable()),
+        mut_cast(ctx, below(&paths[6]), mutable()),
+        reprojected(ctx, last, &paths[7]),
     ]);
     origins
 }
 
-fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.decl_ref(ParamId::new("f", slot), name, meta)
-}
-
-fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
-    Origin::Place(OriginPlace {
-        root: OwnerId(root),
-        path,
-    })
+fn shown(ctx: &Context, origin: OriginKey) -> String {
+    match source(ctx, origin).to_string() {
+        empty if empty.is_empty() => "origin_of()".to_string(),
+        shown => shown,
+    }
 }
 
 #[test]
 fn samples_cover_every_form() {
-    let params = ParamContext::shared();
-    let forms: std::collections::BTreeSet<_> = samples(&params).iter().map(form_name).collect();
+    let mut ctx = registered_context();
+    let samples = samples::origins(&mut ctx);
+    let base = |origin: &OriginKey| match origin.get(&ctx) {
+        OriginPayload::Field { base, .. }
+        | OriginPayload::Element { base, .. }
+        | OriginPayload::Interior { base, .. }
+        | OriginPayload::Subtree(base)
+        | OriginPayload::AnyIndex(base) => Some(*base),
+        _ => None,
+    };
+    let forms: BTreeSet<_> = (samples.iter())
+        .flat_map(|sample| std::iter::successors(Some(sample.node), base))
+        .map(|origin| form_name(origin.get(&ctx)))
+        .collect();
     assert_eq!(forms.len(), FORMS, "{forms:?}");
 }
 
-/// Each sample imports to one key, which is spelled as the sample is.
-#[test]
-fn every_form_imports_to_one_key() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for origin in samples(&params) {
-        let key =
-            import_origin(&ctx, &origin).unwrap_or_else(|error| panic!("`{origin}`: {error}"));
-        assert_eq!(import_origin(&ctx, &origin).expect("imports again"), key);
-        assert_eq!(source(&ctx, key).to_string(), origin.to_string());
-    }
-}
-
 /// Each sample, as a reference's origin at each permission, prints to a text
-/// that parses, in a fresh context, to the handle it imports to there.
+/// that parses, in a fresh context, to the type it is there.
 #[test]
 fn references_round_trip_through_print_and_parse() {
-    let params = ParamContext::shared();
-    let source = context();
-    let mutabilities = [
-        Mutability::Immutable,
-        Mutability::Mutable,
-        Mutability::param(ParamRef {
-            id: ParamId::new("g", 3),
-            name: "m".into(),
-        }),
-    ];
-    for origin in samples(&params) {
-        for mutability in &mutabilities {
-            let ty: Ty = TyKind::Ref(RefTy {
-                referent: Ty::int(),
-                origin: origin.clone(),
-                mutability: mutability.clone(),
-                address_space: AddressSpaceSlot::GENERIC,
-            })
-            .into();
-            let handle =
-                import_type(&source, &ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
-            let text = handle.disp(&source).to_string();
-            let mut target = context();
-            let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
-                .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
-            assert_eq!(parsed.disp(&target).to_string(), text);
-            assert_eq!(import_type(&target, &ty).expect("re-imports"), parsed);
-            assert_eq!(spelled_type(&target, parsed), ty.to_string(), "{text}");
-        }
+    let references = |ctx: &mut Context| -> Vec<TypeHandle> {
+        let origins = samples::origins(ctx);
+        let ctx = &*ctx;
+        let slots = [
+            OriginMutSlot::Known(false),
+            OriginMutSlot::Known(true),
+            deciding(ctx, 3, "m"),
+        ];
+        let over = |origin, slot: &OriginMutSlot| {
+            let space = PayloadAddressSpace::GENERIC;
+            reference(ctx, named_types::int(ctx), origin, slot.clone(), space)
+        };
+        (origins.iter())
+            .flat_map(|sample| slots.iter().map(|slot| over(sample.node, slot)))
+            .collect()
+    };
+    let mut source = registered_context();
+    let mut target = registered_context();
+    let written = references(&mut source);
+    let kept = references(&mut target);
+    for (handle, kept) in written.into_iter().zip(kept) {
+        let text = handle.disp(&source).to_string();
+        let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
+            .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
+        assert_eq!(parsed.disp(&target).to_string(), text);
+        assert_eq!(parsed, kept);
+        let spelled = spelled_type(&source, handle);
+        assert_eq!(spelled_type(&target, parsed), spelled, "{text}");
     }
 }
 
@@ -202,140 +179,107 @@ fn references_round_trip_through_print_and_parse() {
 /// permissions is one key under two types.
 #[test]
 fn a_reference_holds_its_mutability_as_the_origin_type() {
-    let ctx = context();
-    let origin = Origin::Param(OriginParamId(0));
-    let imm = TypedOrigin::import(&ctx, &origin, &Mutability::Immutable).expect("imports");
-    let mutable = TypedOrigin::import(&ctx, &origin, &Mutability::Mutable).expect("imports");
-    assert_eq!(imm.origin, mutable.origin);
-    assert_ne!(imm.ty, mutable.ty);
-    assert_eq!(imm.origin, import_origin(&ctx, &origin).expect("imports"));
-    let typed = |known| origin_type(&ctx, &LitOriginMut::Known(known)).expect("imports");
+    let ctx = &registered_context();
+    let binder = origin(ctx, 0);
+    let [imm, mutable] =
+        [false, true].map(|known| TypedOrigin::new(ctx, binder, OriginMutSlot::Known(known)));
+    assert_eq!((imm.origin, mutable.origin), (binder, binder));
+    let typed = |known| OriginType::get(ctx, OriginMutSlot::Known(known)).into();
     assert_eq!((imm.ty, mutable.ty), (typed(false), typed(true)));
+    assert_ne!(imm.ty, mutable.ty);
 }
 
 /// Equal sub-origins share one key.
 #[test]
 fn equal_sub_origins_share_one_key() {
-    let ctx = context();
-    let field = place(3, vec![OriginSeg::Field("a".to_string())]);
-    let deeper = place(
-        3,
-        vec![OriginSeg::Field("a".to_string()), OriginSeg::Subtree],
-    );
-    let OriginPayload::Subtree(base) = import_origin(&ctx, &deeper)
-        .expect("imports")
-        .get(&ctx)
-        .clone()
-    else {
-        panic!("a subtree");
-    };
-    assert_eq!(base, import_origin(&ctx, &field).expect("imports"));
+    let ctx = &registered_context();
+    let below = step(ctx, place(ctx, 3), field("a"));
+    let deeper = stepped(ctx, place(ctx, 3), [field("a"), PayloadSeg::Subtree]);
+    assert_eq!(*deeper.get(ctx), OriginPayload::Subtree(below));
 }
 
-/// Two origins overlap exactly where the check's own do.
+/// The origins each overlaps, by their place in the list.
 #[test]
-fn origins_overlap_as_the_checks_own_do() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let origins = related(&params);
-    for left in &origins {
+fn origins_overlap() {
+    let mut ctx = registered_context();
+    let origins = related(&mut ctx);
+    let ctx = &ctx;
+    let mut text = String::new();
+    for (at, left) in origins.iter().enumerate() {
+        let met: Vec<_> = (origins.iter().enumerate())
+            .filter(|(_, right)| overlaps(ctx, *left, **right))
+            .map(|(at, _)| at.to_string())
+            .collect();
         for right in &origins {
-            assert_eq!(
-                overlaps(&ctx, key(&ctx, left), key(&ctx, right)),
-                left.overlaps(right),
-                "`{left}` and `{right}`"
-            );
+            let [one, other] = [(left, right), (right, left)].map(|(l, r)| overlaps(ctx, *l, *r));
+            assert_eq!(one, other);
         }
+        let line = format!("{at} {}: {}", shown(ctx, *left), met.join(" "));
+        writeln!(text, "{}", line.trim_end()).expect("writes");
     }
+    expect_file!["tests/overlaps.txt"].assert_eq(&text);
 }
 
-/// Each rule over one origin answers as the check's own does.
+/// What each rule over one origin, its root, and its steps answers.
 #[test]
-fn a_rule_over_one_origin_answers_as_the_checks_own_does() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for origin in related(&params) {
-        let held = key(&ctx, &origin);
-        assert_eq!(is_untracked(&ctx, held), origin.is_untracked(), "{origin}");
-        assert_eq!(
-            without_subtree(&ctx, held),
-            key(&ctx, &origin.without_subtree()),
-            "{origin}"
-        );
-        assert_eq!(
-            symbolic_cast(&ctx, held),
-            (origin.symbolic_cast_mutability())
-                .map(|read| import_key(&ctx, read).expect("imports")),
-            "{origin}"
-        );
+fn rules_over_one_origin() {
+    let mut ctx = registered_context();
+    let origins = related(&mut ctx);
+    let ctx = &ctx;
+    let path = |path: &[PayloadSeg]| path_display(ctx, "", path);
+    let mut text = String::new();
+    for origin in origins {
+        writeln!(text, "# {}", shown(ctx, origin)).expect("writes");
+        if is_untracked(ctx, origin) {
+            writeln!(text, "untracked").expect("writes");
+        }
+        if ends_in_subtree(ctx, origin) {
+            let above = shown(ctx, without_subtree(ctx, origin));
+            writeln!(text, "the subtree of {above}").expect("writes");
+        } else {
+            assert_eq!(without_subtree(ctx, origin), origin);
+        }
+        if let Some(read) = symbolic_cast(ctx, origin) {
+            writeln!(text, "cast to {}", source(ctx, read)).expect("writes");
+        }
+        if let Some((base, _)) = cast_parts(ctx, origin) {
+            writeln!(text, "a cast of {}", shown(ctx, base)).expect("writes");
+        }
+        if let Some((id, steps)) = binder_projection(ctx, origin) {
+            writeln!(text, "binder {} at `{}`", id.0, path(&steps)).expect("writes");
+        }
+        let below = [interior("tag"), PayloadSeg::Subtree];
+        let below = shown(ctx, reprojected(ctx, origin, &below));
+        writeln!(text, "projected {below}").expect("writes");
     }
-}
-
-/// Each rule over an origin's root and its steps answers as the check's own
-/// does.
-#[test]
-fn a_rule_over_a_projection_answers_as_the_checks_own_does() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for origin in related(&params) {
-        let held = key(&ctx, &origin);
-        let steps = |path: &[OriginSeg]| import_path(&ctx, path).expect("imports");
-        let path = match origin.uncast() {
-            Origin::Place(place) => place.path.as_slice(),
-            Origin::Projected(_, path) => path.as_slice(),
-            _ => &[],
-        };
-        assert_eq!(
-            ends_in_subtree(&ctx, held),
-            path.last() == Some(&OriginSeg::Subtree),
-            "{origin}"
-        );
-        assert_eq!(
-            binder_projection(&ctx, held),
-            (origin.binder_projection()).map(|(id, path)| (id, steps(path))),
-            "{origin}"
-        );
-        let cast = match &origin {
-            Origin::MutCast(base, mutability) => Some((base, mutability)),
-            _ => None,
-        };
-        assert_eq!(
-            cast_parts(&ctx, held).map(|(base, _)| base),
-            cast.map(|(base, _)| key(&ctx, base)),
-            "{origin}"
-        );
-    }
+    expect_file!["tests/rules.txt"].assert_eq(&text);
 }
 
 /// An origin that ends in a projection is the origin below it, and one that
 /// does not is none.
 #[test]
 fn a_projection_is_dropped_where_an_origin_ends_in_it() {
-    let ctx = context();
-    let tag = || OriginSeg::Interior("tag".into());
-    let field = || OriginSeg::Field("a".to_string());
-    let below = |base, path| Origin::Projected(Box::new(base), path);
-    let binder = || Origin::Param(OriginParamId(0));
-    let tail = [tag()];
+    let ctx = &registered_context();
+    let below = |base, path: &[PayloadSeg]| stepped(ctx, base, path.iter().cloned());
+    let (place, binder) = (place(ctx, 1), origin(ctx, 0));
+    let receiver = OriginKey::new(ctx, OriginPayload::SelfRef);
+    let storage = static_storage(ctx);
+    let tail = [interior("tag")];
     for (origin, tail, base) in [
         (
-            place(1, vec![field(), tag()]),
+            below(place, &[field("a"), interior("tag")]),
             &tail[..],
-            Some(place(1, vec![field()])),
+            Some(below(place, &[field("a")])),
         ),
-        (below(binder(), vec![tag()]), &tail[..], Some(binder())),
-        (place(1, vec![field()]), &tail[..], None),
-        (binder(), &tail[..], None),
-        (below(Origin::SelfParam, vec![tag()]), &tail[..], None),
-        (Origin::Static, &tail[..], None),
-        (Origin::Static, &[][..], Some(Origin::Static)),
+        (below(binder, &tail), &tail[..], Some(binder)),
+        (below(place, &[field("a")]), &tail[..], None),
+        (binder, &tail[..], None),
+        (below(receiver, &tail), &tail[..], None),
+        (storage, &tail[..], None),
+        (storage, &[][..], Some(storage)),
     ] {
-        let steps = import_path(&ctx, tail).expect("imports");
-        assert_eq!(
-            without_projection(&ctx, key(&ctx, &origin), &steps),
-            base.map(|base| key(&ctx, &base)),
-            "`{origin}`"
-        );
+        let dropped = without_projection(ctx, origin, tail);
+        assert_eq!(dropped, base, "`{}`", shown(ctx, origin));
     }
 }
 
@@ -343,27 +287,27 @@ fn a_projection_is_dropped_where_an_origin_ends_in_it() {
 /// union of those, below its casts.
 #[test]
 fn a_place_and_untracked_storage_name_no_binder() {
-    let ctx = context();
-    let x = || place(1, Vec::new());
-    let binder = || Origin::Param(OriginParamId(0));
+    let ctx = &registered_context();
+    let (x, binder, storage) = (place(ctx, 1), origin(ctx, 0), static_storage(ctx));
+    let any = |mutable| {
+        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+        OriginKey::new(ctx, OriginPayload::Any(ty))
+    };
     for (origin, expected) in [
-        (x(), true),
-        (Origin::immutable(x()), true),
-        (Origin::Static, true),
-        (Origin::Untracked { mutable: true }, true),
-        (Origin::UnsafeAny { mutable: false }, true),
-        (Origin::Union(vec![x(), Origin::Static]), true),
-        (Origin::Union(vec![binder(), x()]), false),
-        (Origin::Union(Vec::new()), false),
-        (binder(), false),
-        (Origin::SelfParam, false),
-        (Origin::Unbound, false),
+        (x, true),
+        (mut_cast(ctx, x, OriginMutSlot::Known(false)), true),
+        (storage, true),
+        (untracked(ctx, true), true),
+        (any(false), true),
+        (stored_union(ctx, vec![x, storage]), true),
+        (stored_union(ctx, vec![binder, x]), false),
+        (stored_union(ctx, Vec::new()), false),
+        (binder, false),
+        (OriginKey::new(ctx, OriginPayload::SelfRef), false),
+        (OriginKey::new(ctx, OriginPayload::Unbound), false),
     ] {
-        assert_eq!(
-            names_no_binder(&ctx, key(&ctx, &origin)),
-            expected,
-            "`{origin}`"
-        );
+        let named = names_no_binder(ctx, origin);
+        assert_eq!(named, expected, "`{}`", shown(ctx, origin));
     }
 }
 
@@ -371,52 +315,34 @@ fn a_place_and_untracked_storage_name_no_binder() {
 /// a `{}` hole holds, or the spelled one.
 #[test]
 fn a_named_origin_is_read_back_from_its_attribute() {
-    let ctx = context();
+    let ctx = &registered_context();
     let shape = |attribute: &str| attribute.split_whitespace().collect::<String>();
+    let mutable = OriginType::get(ctx, OriginMutSlot::Known(true)).into();
     for (origin, mutable) in [
-        (Origin::UnsafeAny { mutable: true }, true),
-        (Origin::Untracked { mutable: false }, false),
-        (Origin::Static, false),
+        (OriginKey::new(ctx, OriginPayload::Any(mutable)), true),
+        (untracked(ctx, false), false),
+        (static_storage(ctx), false),
     ] {
-        let origin = key(&ctx, &origin);
-        let spelled = attribute(&ctx, origin, mutable).expect("a named origin");
+        let spelled = attribute(ctx, origin, mutable).expect("a named origin");
         assert_eq!(
-            of_attribute(&ctx, &shape(&spelled), None),
+            of_attribute(ctx, &shape(&spelled), None),
             Some((origin, mutable))
         );
     }
     assert_eq!(
-        of_attribute(&ctx, "#lit.origin.union<>:!lit.origin<{}>", Some(true)),
-        Some((untracked(&ctx, true), true))
+        of_attribute(ctx, "#lit.origin.union<>:!lit.origin<{}>", Some(true)),
+        Some((untracked(ctx, true), true))
     );
     // The static constants' origin is immutable, and another field of the
     // static origin is no named origin.
     let constants = shape(STATIC_CONSTANTS_ATTRIBUTE);
     assert_eq!(
-        of_attribute(&ctx, &format!("{constants}:!lit.origin<{{}}>"), Some(true)),
+        of_attribute(ctx, &format!("{constants}:!lit.origin<{{}}>"), Some(true)),
         None
     );
     let other = "#lit.origin.field<#lit.static.origin:!lit.origin<false>,\"x\">:!lit.origin<false>";
-    assert_eq!(of_attribute(&ctx, other, None), None);
-    let binder = key(&ctx, &Origin::Param(OriginParamId(0)));
-    assert_eq!(attribute(&ctx, binder, true), None);
-}
-
-/// A re-applied projection gives the origin the check's own gives, over every
-/// operand.
-#[test]
-fn a_reprojection_gives_the_origin_the_checks_own_gives() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let path = [OriginSeg::Interior("tag".into()), OriginSeg::Subtree];
-    let steps = import_path(&ctx, &path).expect("imports");
-    for operand in &related(&params) {
-        assert_eq!(
-            reprojected(&ctx, key(&ctx, operand), &steps),
-            key(&ctx, &operand.clone().reprojected(&path)),
-            "below `{operand}`"
-        );
-    }
+    assert_eq!(of_attribute(ctx, other, None), None);
+    assert_eq!(attribute(ctx, origin(ctx, 0), true), None);
 }
 
 /// A call puts its operands' origins in the signature's implicit ones,
@@ -424,32 +350,35 @@ fn a_reprojection_gives_the_origin_the_checks_own_gives() {
 /// leaves open, and one of an enclosing signature, stay as they are.
 #[test]
 fn implicit_origins_take_the_operands() {
-    let ctx = context();
-    let implicit = |depth, index| Origin::Implicit { depth, index };
-    let field = |name: &str| OriginSeg::Field(name.to_string());
-    let (x, y) = (place(1, Vec::new()), place(2, vec![field("n")]));
-    let cast = |base| Origin::MutCast(Box::new(base), LitOriginMut::Known(false));
-    let below = Origin::Projected(Box::new(implicit(0, 1)), vec![field("m")]);
+    let ctx = &registered_context();
+    let implicit = |depth, index| implicit(ctx, depth, index);
+    let place = |root| place(ctx, root);
+    let (x, y) = (place(1), step(ctx, place(2), field("n")));
+    let storage = static_storage(ctx);
+    let cast = |base| mut_cast(ctx, base, OriginMutSlot::Known(false));
     for (declared, bound) in [
-        (implicit(0, 0), x.clone()),
+        (implicit(0, 0), x),
         (implicit(0, 3), implicit(0, 3)),
         (implicit(1, 0), implicit(1, 0)),
         (
-            Origin::Union(vec![implicit(0, 0), implicit(0, 1)]),
-            Origin::union([x.clone(), y.clone()]),
+            stored_union(ctx, vec![implicit(0, 0), implicit(0, 1)]),
+            union(ctx, [x, y]),
         ),
-        (Origin::Union(vec![implicit(0, 0), x.clone()]), x.clone()),
-        (below, place(2, vec![field("n"), field("m")])),
-        (cast(implicit(0, 0)), Origin::immutable(x.clone())),
-        (cast(implicit(0, 2)), Origin::Static),
+        (stored_union(ctx, vec![implicit(0, 0), x]), x),
+        (
+            step(ctx, implicit(0, 1), field("m")),
+            stepped(ctx, place(2), [field("n"), field("m")]),
+        ),
+        (cast(implicit(0, 0)), cast(x)),
+        (cast(implicit(0, 2)), storage),
     ] {
-        let substituted = substitute_implicit(&ctx, key(&ctx, &declared), &|index| match index {
-            0 => Some(key(&ctx, &x)),
-            1 => Some(key(&ctx, &y)),
-            2 => Some(key(&ctx, &Origin::Static)),
+        let substituted = substitute_implicit(ctx, declared, &|index| match index {
+            0 => Some(x),
+            1 => Some(y),
+            2 => Some(storage),
             _ => None,
         });
-        assert_eq!(substituted, key(&ctx, &bound), "`{declared}`");
+        assert_eq!(substituted, bound, "`{}`", shown(ctx, declared));
     }
 }
 
@@ -457,121 +386,71 @@ fn implicit_origins_take_the_operands() {
 /// later, and a function type in it keeps its own.
 #[test]
 fn a_type_behind_an_implicit_origin_names_each_one_later() {
-    let ctx = context();
-    let over = |referent: Ty, index| {
-        Ty::lit_ref(RefTy {
-            referent,
-            origin: Origin::union([
-                Origin::Implicit { depth: 0, index },
-                Origin::Implicit { depth: 1, index },
-            ]),
-            mutability: Mutability::Immutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
+    let ctx = &registered_context();
+    let int = named_types::int(ctx);
+    let over = |own, outer| {
+        let origin = union(ctx, [implicit(ctx, 0, own), implicit(ctx, 1, outer)]);
+        let (slot, space) = (OriginMutSlot::Known(false), PayloadAddressSpace::GENERIC);
+        reference(ctx, int, origin, slot, space)
     };
-    let held = |ty: &Ty| import_type(&ctx, ty).expect("imports");
-    let behind = behind_implicit(&ctx, held(&over(Ty::int(), 1)), 1).expect("moves");
-    let expected = Ty::lit_ref(RefTy {
-        referent: Ty::int(),
-        origin: Origin::union([
-            Origin::Implicit { depth: 0, index: 2 },
-            Origin::Implicit { depth: 1, index: 1 },
-        ]),
-        mutability: Mutability::Immutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    });
-    assert_eq!(behind, held(&expected));
-    let callable = held(&over(Ty::int(), 0));
-    let callable: TypeHandle = FuncSignature {
-        arguments: Vec::new(),
-        variadic: None,
-        kw_variadic: None,
-        positional_only: None,
-        keyword_only: None,
-        result: callable,
-        effects: FnEffects {
-            throws: false,
-            refresult: true,
+    assert_eq!(behind_implicit(ctx, over(1, 1), 1), Ok(over(2, 1)));
+    let mut returning = signature(&[], over(0, 0));
+    returning.effects.refresult = true;
+    let callable = function_of(
+        ctx,
+        FuncSignature {
+            origins: FnOriginMetadata {
+                implicit_origins: 1,
+                ..returning.origins
+            },
+            ..returning
         },
-        error: None,
-        origins: FnOriginMetadata {
-            implicit_origins: 1,
-            environment: PayloadEnvironment::Thin,
-        },
-    }
-    .build(&ctx)
-    .map(|func| FuncType::get(&ctx, func.values, func.metadata, func.args).into())
-    .expect("builds");
-    assert_eq!(behind_implicit(&ctx, callable, 1), Ok(callable));
+    );
+    assert_eq!(behind_implicit(ctx, callable, 1), Ok(callable));
 }
 
 /// A rule that refuses a part refuses the origin.
 #[test]
 fn a_refused_part_refuses_the_origin() {
-    let ctx = context();
-    let origin = Origin::union([Origin::Param(OriginParamId(0)), Origin::Static]);
-    let refused = try_replace_origins(&ctx, key(&ctx, &origin), &|part| match part.get(&ctx) {
+    let ctx = &registered_context();
+    let both = union(ctx, [origin(ctx, 0), static_storage(ctx)]);
+    let refused = try_replace_origins(ctx, both, &|part| match part.get(ctx) {
         OriginPayload::Binder(_) => Err("no origin".to_string()),
         _ => Ok(None),
     });
     assert_eq!(refused, Err("no origin".to_string()));
 }
 
-/// A mutability slot answers as the check's own mutability does.
+/// A mutability slot reads back from its argument, is another where they read
+/// one parameter whatever its spelling, and holds with another only where both
+/// do.
 #[test]
-fn a_mutability_slot_answers_as_the_checks_own_does() {
-    let ctx = context();
-    let binder = |slot, name: &str| {
-        Mutability::param(ParamRef {
-            id: ParamId::new("g", slot),
-            name: name.into(),
-        })
-    };
-    let mutabilities = [
-        Mutability::Immutable,
-        Mutability::Mutable,
-        Mutability::unsolved(),
-        binder(3, "m"),
-        binder(3, "renamed"),
-        binder(4, "x_is_mut"),
-        binder(3, "m").and(&binder(4, "n")).expect("two `Bool`s"),
-    ];
-    let slot = |mutability: &Mutability| OriginMutSlot::import(&ctx, mutability).expect("imports");
-    assert_eq!(slot(&Mutability::unsolved()), OriginMutSlot::unsolved(&ctx));
-    for mutability in &mutabilities {
-        let held = slot(mutability);
-        assert_eq!(held.is_unsolved(&ctx), mutability.is_unsolved());
-        assert_eq!(held.reads_binder(&ctx), mutability.binder().is_some());
-        let argument = import_key(&ctx, &mutability.mut_argument()).expect("imports");
-        assert_eq!(held.argument(&ctx), argument);
+fn a_mutability_slot_is_its_argument() {
+    let ctx = &registered_context();
+    let [known_imm, known_mut] = [false, true].map(OriginMutSlot::Known);
+    let [m, renamed, x] =
+        [(3, "m"), (3, "renamed"), (4, "x_is_mut")].map(|(slot, name)| deciding(ctx, slot, name));
+    let both = m.and(ctx, &deciding(ctx, 4, "n")).expect("two `Bool`s");
+    let unsolved = OriginMutSlot::unsolved(ctx);
+    let slots = [&known_imm, &known_mut, &unsolved, &m, &renamed, &x, &both];
+    for (at, slot) in slots.into_iter().enumerate() {
+        assert_eq!(slot.is_unsolved(ctx), at == 2);
+        assert_eq!(slot.reads_binder(ctx), (3..6).contains(&at));
+        let argument = slot.argument(ctx);
         assert_eq!(
-            OriginMutSlot::of_argument(&ctx, argument),
-            Some(held.clone())
+            OriginMutSlot::of_argument(ctx, argument).as_ref(),
+            Some(slot)
         );
-        for other in &mutabilities {
-            assert_eq!(held.is_same(&ctx, &slot(other)), mutability == other);
-            assert_eq!(
-                held.and(&ctx, &slot(other)),
-                mutability.and(other).as_ref().map(slot)
-            );
+        for (other_at, other) in slots.into_iter().enumerate() {
+            let same = at == other_at || [at, other_at].iter().all(|at| (3..5).contains(at));
+            assert_eq!(slot.is_same(ctx, other), same, "{at} and {other_at}");
         }
+        assert_eq!(slot.and(ctx, &known_mut).as_ref(), Some(slot), "{at}");
     }
-}
-
-/// An origin spelled a second way is refused on import.
-#[test]
-fn import_refuses_a_non_canonical_projection() {
-    let ctx = context();
-    let o = Origin::Param(OriginParamId(0));
-    for origin in [
-        Origin::Projected(Box::new(o.clone()), Vec::new()),
-        Origin::Projected(Box::new(place(3, Vec::new())), vec![OriginSeg::Subtree]),
-        Origin::Projected(
-            Box::new(Origin::Projected(Box::new(o), vec![OriginSeg::Subtree])),
-            vec![OriginSeg::Subtree],
-        ),
-        Origin::Projected(Box::new(Origin::Static), vec![OriginSeg::Subtree]),
-    ] {
-        assert!(import_origin(&ctx, &origin).is_err(), "`{origin}`");
+    for slot in [&known_mut, &m, &both] {
+        assert_eq!(slot.and(ctx, &known_imm).as_ref(), Some(&known_imm));
     }
+    assert_eq!(m.and(ctx, &m).as_ref(), Some(&m));
+    let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
+    assert_eq!(known_mut.argument(ctx), mutable);
 }

@@ -500,8 +500,8 @@ pub(in crate::checker) fn solve_value_args(
     ValueSolver { ctx, out }.solve(pattern, actual);
 }
 
-/// `result`, with what [`Seam`] refused reported as the check's own fault: a
-/// type that reaches a solve is one a value has.
+/// `result`, its refusal reported as the check's own fault: a type that
+/// reaches a solve is one a value has.
 pub(in crate::checker) fn held<T>(result: Result<T, String>) -> Result<T, TypeError> {
     result.map_err(TypeError::InvariantViolation)
 }

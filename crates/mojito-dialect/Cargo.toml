@@ -36,5 +36,8 @@ scoped-tls = "1.0.1"
 serde.workspace = true
 thiserror = "2.0.21"
 
+[dev-dependencies]
+expect-test = "1.5.1"
+
 [lints]
 workspace = true

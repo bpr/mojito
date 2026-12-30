@@ -534,26 +534,12 @@ pub(in crate::checker) fn substitute_origin_params(
     origin: OriginKey,
     concrete: &dyn Fn(OriginParamId) -> Option<OriginKey>,
 ) -> OriginKey {
-    // The substitution refuses nothing `concrete` does not.
-    try_substitute_origin_params(ctx, origin, &|id| Ok(concrete(id))).unwrap_or(origin)
-}
-
-/// [`substitute_origin_params`] by a binding that may be refused.
-///
-/// # Errors
-///
-/// What `concrete` refuses.
-pub(in crate::checker) fn try_substitute_origin_params(
-    ctx: &Context,
-    origin: OriginKey,
-    concrete: &dyn Fn(OriginParamId) -> Result<Option<OriginKey>, String>,
-) -> Result<OriginKey, String> {
-    try_replace_origins(ctx, origin, &|part| match part.get(ctx) {
+    replace_origins(ctx, origin, &|part| match part.get(ctx) {
         OriginPayload::Binder(id) => concrete(OriginParamId(*id)),
         OriginPayload::OriginOf(id) => {
-            Ok(concrete(OriginParamId(*id))?.map(|bound| origin_of(ctx, bound)))
+            concrete(OriginParamId(*id)).map(|bound| origin_of(ctx, bound))
         }
-        _ => Ok(None),
+        _ => None,
     })
 }
 

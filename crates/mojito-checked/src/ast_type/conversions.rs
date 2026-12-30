@@ -1,12 +1,6 @@
 //! What a type converts to with no call of a declared initializer but the ones
 //! the literals and `SIMD` take: upstream's zero-cost conversions
 //! (`MojoParser/ExprConversions.cpp`) over its `ASTType`.
-//!
-//! `mojito_types::types` holds the copies over a `Ty` of
-//! [`AstType::coerces`] and [`AstType::generator_converts`] that a parameter
-//! expression built over `Ty`s still asks
-//! (`mojito_types::param_expr::MetaTy::is_generator_of`), and a change to one
-//! goes in both.
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::call_contract::{reference_contracts, value_types};

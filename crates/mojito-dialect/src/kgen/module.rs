@@ -106,7 +106,7 @@ pub fn load_package(
     name: &str,
     declarations: ImportedDeclarations,
 ) -> Result<()> {
-    if let Some(section) = declarations.package().dialect_types() {
+    if let Some(section) = declarations.package().section() {
         section.attach(ctx);
     }
     let held = packages(ctx)

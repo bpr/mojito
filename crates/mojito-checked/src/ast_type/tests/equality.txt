@@ -1,0 +1,60 @@
+0 None: template 0, pointer
+1 NoneType: template 1, pointer
+2 _: template 2, pointer
+3 Self: template 3, pointer
+4 Int: template 4, pointer
+5 UInt: template 5, pointer
+6 Float64: template 6, pointer
+7 Bool: template 7, pointer
+8 Error: template 8, pointer
+9 __mlir_type.index: template 9, pointer
+10 __mlir_type.i1: template 10, pointer
+11 DType: template 11, pointer
+12 SIMDLength: template 12, pointer
+13 AddressSpace: template 13, pointer
+14 String: template 14, pointer
+15 SIMD[DType.bool, 1]: template 15, pointer
+16 SIMD[DType.float32, 4]: template 16, pointer
+17 Scalar[dt]: template 17, pointer
+18 __mlir_type.`!kgen.scalar<index>`: template 18, pointer
+19 StringLiteral["text"]: template 19, pointer
+20 IntLiteral[7]: template 20, pointer
+21 FloatLiteral[7]: template 21, pointer
+22 List[IntLiteral[7]]: template 22, pointer
+23 std$collections$list$List[Bool]: template 23, pointer
+24 Set[Int]: template 24, pointer
+25 Set[Int, Bool]: template 25, pointer
+26 Dict[Int, Bool]: template 26, pointer
+27 Optional[Int]: template 27, pointer
+28 OwnedPointer[Int]: template 28, pointer
+29 Tuple[Int, Bool]: template 29, pointer
+30 Array[Bool, 3]: template 30, pointer
+31 Array[Bool, n]: template 31, pointer
+32 Pointer[Int, ImmStaticOrigin]: template 32, pointer 32
+33 __mlir_type.`!kgen.pointer<Bool>`: template 33, pointer
+34 ref[ImmStaticOrigin] Int: template 34, pointer 34
+35 Holder: template 35, pointer
+36 def(Int) -> None: template 36, pointer
+37 def(Int) thin -> None: template 37, pointer
+38 def(Int) -> None: template 38, pointer
+39 def(Int) -> None: template 39, pointer
+40 def(Int) -> None: template 40, pointer
+41 __generator_type Int: template 41, pointer
+42 __generator_type def(Int) -> None: template 42, pointer
+43 T: template 43, pointer
+44 F: template 44, pointer
+45 *Ts: template 45, pointer
+46 $variadic[*Ts]: template 46, pointer
+47 $pack[Int]: template 47, pointer
+48 Tuple[*Ts]: template 48, pointer
+49 Tuple[Int]: template 49, pointer
+50 VariadicPack[true, *Ts]: template 50, pointer
+51 VariadicPack[false]: template 51, pointer
+52 Ts: template 52, pointer
+53 Ts[n]: template 53, pointer
+54 Int if b else Float64: template 54, pointer
+55 KGENParamList[Int]: template 55, pointer
+56 AnyTrait[Copyable]: template 56, pointer
+57 AnyStruct[Int]: template 57, pointer
+58 Copyable: template 58, pointer
+59 __TypeOfAllTypes: template 59, pointer

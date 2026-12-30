@@ -200,11 +200,18 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::import_type;
     use mojito_ast::ast::Dtype;
     use mojito_types::conformance::COMPILER_TRAITS;
-    use mojito_types::types::{Ty, TyKind};
     use pliron::printable::Printable;
+
+    use crate::kgen::types::{
+        DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, StringType,
+        TargetType, TypeType, VariantType,
+    };
+    use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType};
+    use crate::named_types;
+    use crate::pop::types::{FloatLiteralType, IntLiteralType};
+    use crate::samples::{literal, storage};
 
     const ANSWERS: [Conformance; 3] = [
         Conformance::Proven,
@@ -218,17 +225,26 @@ mod tests {
         ctx
     }
 
-    fn held(ctx: &Context, ty: impl Into<Ty>) -> TypeHandle {
-        import_type(ctx, &ty.into()).expect("a type of the dialects")
+    fn text(ctx: &Context) -> TypeHandle {
+        named_types::string_literal_of(ctx, "a".to_string())
+    }
+
+    fn own_type(ctx: &Context) -> TypeHandle {
+        ParamType::get(ctx, ParamTypeBody::SelfType).into()
+    }
+
+    /// `!kgen.param_list` of `!kgen.string`.
+    fn raw_list(ctx: &Context) -> TypeHandle {
+        ParamListType::get(ctx, StringType::get(ctx).into()).into()
     }
 
     /// A tuple's storage, a runtime pack, and a variant, each of one element.
     fn aggregates(ctx: &Context) -> [TypeHandle; 3] {
-        let items = || vec![Ty::int()];
+        let items = || vec![named_types::int(ctx)];
         [
-            held(ctx, TyKind::Tuple(items())),
-            held(ctx, TyKind::RuntimePack(items())),
-            held(ctx, TyKind::Variant(items())),
+            literal(ctx, items()),
+            RuntimePackType::get(ctx, items()).into(),
+            VariantType::get(ctx, items()).into(),
         ]
     }
 
@@ -242,12 +258,11 @@ mod tests {
     fn a_declaration_answers_for_a_struct_and_a_parameter() {
         let ctx = context();
         for ty in [
-            Ty::none_type(),
-            Ty::string_literal_of("a"),
-            Ty::self_type(),
-            TyKind::Infer.into(),
+            named_types::none_type(&ctx),
+            text(&ctx),
+            own_type(&ctx),
+            InferType::get(&ctx).into(),
         ] {
-            let ty = held(&ctx, ty);
             for name in COMPILER_TRAITS {
                 let answer = leaf_conforms(&ctx, ty, name, &mut |_, _| Conformance::Proven);
                 assert_eq!(answer, None, "`{}` is `{name}`", ty.disp(&ctx));
@@ -263,10 +278,14 @@ mod tests {
         for name in COMPILER_TRAITS {
             for answer in ANSWERS {
                 let conforms = |ty| leaf_conforms(&ctx, ty, name, &mut |_, _| answer);
-                for leaf in [TyKind::None, TyKind::Index, TyKind::KgenString] {
-                    assert_eq!(conforms(held(&ctx, leaf)), Some(Conformance::Proven));
+                for leaf in [
+                    NoneType::get(&ctx).into(),
+                    IndexType::get(&ctx).into(),
+                    StringType::get(&ctx).into(),
+                ] {
+                    assert_eq!(conforms(leaf), Some(Conformance::Proven));
                 }
-                let list = held(&ctx, TyKind::ComptimeList(Ty::int()));
+                let list = ComptimeListType::get(&ctx, named_types::int(&ctx)).into();
                 let shallow = *name == "AnyType";
                 let expected = if shallow { Conformance::Proven } else { answer };
                 for ty in aggregates(&ctx).into_iter().chain([list]) {
@@ -310,7 +329,7 @@ mod tests {
     #[test]
     fn a_leaf_declares_what_the_struct_it_stands_for_lists() {
         let ctx = context();
-        let text = held(&ctx, Ty::string_literal_of("a"));
+        let text = text(&ctx);
         assert!(declares(&ctx, text, LangItem::Boolable));
         assert!(declares(&ctx, text, LangItem::Writable));
         assert!(declares(&ctx, text, LangItem::Defaultable));
@@ -319,7 +338,7 @@ mod tests {
         assert!(declares(&ctx, storage, LangItem::Sized));
         assert!(declares(&ctx, pack, LangItem::Sized));
         assert!(!declares(&ctx, variant, LangItem::Sized));
-        let number = held(&ctx, Ty::int());
+        let number = named_types::int(&ctx);
         assert!(!declares(&ctx, number, LangItem::Boolable));
         assert!(declares(&ctx, number, LangItem::TrivialRegisterPassable));
     }
@@ -329,28 +348,26 @@ mod tests {
     #[test]
     fn a_raw_value_is_trivially_register_passable() {
         let ctx = context();
-        let list = TyKind::ParamList(TyKind::KgenString.into());
-        for kind in [
-            TyKind::None,
-            TyKind::Index,
-            TyKind::KgenString,
-            TyKind::KgenDtype,
-            TyKind::KgenDeferred,
+        for ty in [
+            NoneType::get(&ctx).into(),
+            IndexType::get(&ctx).into(),
+            StringType::get(&ctx).into(),
+            DTypeType::get(&ctx).into(),
+            DeferredType::get(&ctx).into(),
         ] {
-            let ty = held(&ctx, kind);
             assert!(reflects_no_conformance(&ctx, ty));
             assert!(declares(&ctx, ty, LangItem::RegisterPassable));
             assert!(declares(&ctx, ty, LangItem::TrivialRegisterPassable));
         }
-        let list = held(&ctx, list);
+        let list = raw_list(&ctx);
         assert!(declares(&ctx, list, LangItem::RegisterPassable));
         assert!(declares(&ctx, list, LangItem::TrivialRegisterPassable));
-        let ty = held(&ctx, TyKind::TypeType);
+        let ty = TypeType::get(&ctx).into();
         assert!(!declares(&ctx, ty, LangItem::TrivialRegisterPassable));
         assert!(!declares(&ctx, ty, LangItem::Writable));
         assert!(!declares(
             &ctx,
-            held(&ctx, TyKind::Index),
+            IndexType::get(&ctx).into(),
             LangItem::Writable
         ));
     }
@@ -360,31 +377,25 @@ mod tests {
     #[test]
     fn a_raw_type_reflects_no_conformance() {
         let ctx = context();
-        for kind in [
-            TyKind::PopIntLiteral,
-            TyKind::PopFloatLiteral,
-            TyKind::KgenTarget,
-            TyKind::I1,
-            TyKind::Ui8,
-            mojito_types::types::kgen_simd_ty(Dtype::Int, 4)
-                .kind()
-                .clone(),
+        for ty in [
+            IntLiteralType::get(&ctx).into(),
+            FloatLiteralType::get(&ctx).into(),
+            TargetType::get(&ctx).into(),
+            named_types::i1(&ctx),
+            named_types::ui8(&ctx),
+            storage(&ctx, Dtype::Int, 4),
         ] {
-            let ty = held(&ctx, kind);
             assert!(reflects_no_conformance(&ctx, ty), "{}", ty.disp(&ctx));
         }
         for ty in [
-            Ty::int(),
-            Ty::bool(),
-            Ty::none_type(),
-            TyKind::SelfType.into(),
-            TyKind::ParamList(TyKind::KgenString.into()).into(),
-            TyKind::Tuple(vec![Ty::int()]).into(),
+            named_types::int(&ctx),
+            named_types::bool(&ctx),
+            named_types::none_type(&ctx),
+            own_type(&ctx),
+            raw_list(&ctx),
+            literal(&ctx, vec![named_types::int(&ctx)]),
         ] {
-            assert!(
-                !reflects_no_conformance(&ctx, held(&ctx, ty.clone())),
-                "`{ty}`"
-            );
+            assert!(!reflects_no_conformance(&ctx, ty), "{}", ty.disp(&ctx));
         }
     }
 }

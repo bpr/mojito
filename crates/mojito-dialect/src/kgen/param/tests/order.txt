@@ -1,0 +1,148 @@
+Constant: -123456789012345678901234567890
+Constant: -3
+Constant: 4
+Constant: 18446744073709551615u
+Constant: 1.5
+Constant: 1/3
+Constant: True
+Constant: None
+Constant: "q\"\\\n\0é\u{301}"
+Constant: (1, false)
+Constant: [1, 2]
+Constant: #kgen.dtype.constant<ui1> : !kgen.dtype
+Constant: [0.5, True] : SIMD[DType.float32, 2]
+Constant: [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
+Constant: L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
+Constant: variant[0]
+Constant: variant[1](true)
+Constant: ptr(0, dangling)
+Constant: ptr(-1, [1, _])
+Constant: [5]
+Constant: __mlir_type.i1
+Constant: __mlir_type.ui8
+Constant: __mlir_type.`!kgen.deferred`
+Constant: __mlir_type.`!kgen.dtype`
+Constant: def() thin -> Int
+Constant: def(Int) -> Int
+Constant: def(Int, Int, Int) -> Int
+Constant: def(Int, Int, Int) thin raises -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int) thin -> Int
+Constant: def(Int, *Int, Int, Int) thin -> Int
+Constant: def(Int, Int, Int, *Int) thin -> Int
+Constant: def(Int, Int, Int, var *Int) thin -> Int
+Constant: def(Int, Int, Int, **Int) thin -> Int
+Constant: def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
+Constant: def(Int) -> Int
+Constant: __generator_type Int
+Constant: __generator_type[T: Copyable & Movable] def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+Constant: def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int
+Constant: def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+Constant: __generator_type[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool] S
+Constant: Never
+Constant: None
+Constant: T
+Constant: F
+Constant: Self
+Constant: T.Element
+Constant: T.IteratorType[mut, origin_of(self)]
+Constant: type_sequence[Int, Bool][n]
+Constant: KGENParamList[T]
+Constant: __mlir_type.`!kgen.pointer<Int>`
+Constant: __mlir_type.`!kgen.simd<4, si32>`
+Constant: __mlir_type.`!kgen.simd<4, address>`
+Constant: __mlir_type.`!kgen.simd<?unbound1, dt>`
+Constant: __mlir_type.`!kgen.string`
+Constant: Tuple[Int, Bool]
+Constant: __mlir_type.`!kgen.target`
+Constant: __TypeOfAllTypes
+Constant: Variant[Int, Bool]
+Constant: AnyStruct[Int]
+Constant: AnyTrait[Copyable & Movable]
+Constant: LITMutOrigin
+Constant: LITOrigin[mut]
+Constant: LITOriginSet
+Constant: ref[ImmStaticOrigin, ?unbound2] T
+Constant: __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+Constant: P[T, n]
+Constant: Int
+Constant: Int
+Constant: Copyable
+Constant: <comptime-list[Int]>
+Constant: __mlir_type.index
+Constant: _
+Constant: $pack[Int, Bool]
+Constant: $variadic[Int]
+Constant: !pop.array<3, Int>
+Constant: !pop.array<size, T>
+Constant: __mlir_type.`!pop.float_literal`
+Constant: __mlir_type.`!pop.int_literal`
+Constant: Copyable & Movable
+Constant: "Some"
+Constant: -123456789012345678901234567890
+Constant: -0.0
+Constant: #pop.fmf<fast>
+Constant: #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>
+Constant: #pop.array<3, 2>
+Constant: __gen[y: Int] y
+Constant: __gen[x: Int] 2 * x
+Constant: twice[Int, n, ImmStaticOrigin]
+Constant: _REMOVED_ARG
+DeclRef: n
+DeclRef: m
+IndexRef: $0.1
+Op: n + 1
+Op: n // k
+Identical: n == k
+Conforms: conforms_to(T, Copyable)
+Trivial: IsTriviallyCopyable[T]
+TypeShape: Buf[n + 1]
+Select: type_sequence[Int, Bool][n]
+ListGet: Ts[n]
+Reflect: reflect[T].field_count()
+Reflect: reflect[T].field_index["x"]()
+Reflect: reflect[T].name[qualified_builtins=True]()
+PackQuery: TypeList[Ts.values]().length
+PackQuery: conforms_to(Ts.values, Copyable)
+PackQuery: TypeList[Ts.values]().all[IsTriviallyMovable]()
+PackQuery: TypeList[Ts.values]().contains[T]()
+PackQuery: _get_type_index[T, *Ts]()
+Apply: f(n, n + 1)
+Hole: ?unknown0
+Field: s.v
+ListTabulate: param_list.tabulate(n, [idx] $0.0)
+ListConcat: param_list.concat(vs, vs)
+TypeMember: T.K[n]
+BindParams: G[n, _]
+StructValue: L(n, 0)
+Origin: origin#0
+Origin: origin#131072
+Origin: origin_of(self)
+Origin: origin_of(#3)
+Origin: origin_of(#3.names[_].[2].<element>~)
+Origin: origin_of(origin#1)
+Origin: ImmStaticOrigin
+Origin: ImmStaticOrigin
+Origin: origin#0._get_owned_interior[name]._get_element[i]
+Origin: origin_of(self)._subtree
+Origin: origin_of(origin#1).x
+Origin:
+Origin: origin#0 | origin_of(#4) | ImmStaticOrigin
+Origin: ImmUntrackedOrigin
+Origin: MutUntrackedOrigin
+Origin: ImmUnsafeAnyOrigin
+Origin: MutUnsafeAnyOrigin
+Origin: ImmOrigin(origin#0)
+Origin: ImmStaticOrigin.unsafe_mut_cast[m]()
+Origin: _
+Origin: *[0,2]
+Origin: *[1,0]
+ListLiteral: (n, 1)
+Unsolved: ?
+Unsolved: ?

@@ -1096,14 +1096,16 @@ fn sorted_map<K: Ord + serde::Serialize, V: serde::Serialize, S: serde::Serializ
 }
 
 /// `Copyable`'s `__init__(out self, *, copy: Self)`, its dispatch symbol
-/// the one a declared requirement of that signature takes, whose key
-/// ([`mojito_symbol::symbol::SignatureKey`]) is of its one keyword-only
-/// parameter `copy`, read, at the type `Self`.
+/// the one a declared requirement of that signature takes.
 fn copy_initializer_requirement() -> TraitRequirement {
     TraitRequirement {
         name: "__init__".to_string(),
         arity: 1,
-        dispatch: format!("{TRAIT_DISPATCH}.__init__$ov$Self$kw$copy"),
+        dispatch: method_symbol(
+            TRAIT_DISPATCH,
+            "__init__",
+            &SignatureKey::of_self().with_keyword_names(vec!["copy".to_string()]),
+        ),
         param_names: vec!["copy".to_string()],
         param_conventions: vec![None],
         variadic_index: None,
@@ -1123,7 +1125,7 @@ fn copy_requirement() -> TraitRequirement {
     TraitRequirement {
         name: "copy".to_string(),
         arity: 0,
-        dispatch: method_symbol(TRAIT_DISPATCH, "copy", &SignatureKey::from_tys([])),
+        dispatch: method_symbol(TRAIT_DISPATCH, "copy", &SignatureKey::default()),
         param_names: Vec::new(),
         param_conventions: Vec::new(),
         variadic_index: None,
@@ -1144,7 +1146,7 @@ fn deinitializer_requirement() -> TraitRequirement {
     TraitRequirement {
         name: "__deinit__".to_string(),
         arity: 0,
-        dispatch: method_symbol(TRAIT_DISPATCH, "__deinit__", &SignatureKey::from_tys([])),
+        dispatch: method_symbol(TRAIT_DISPATCH, "__deinit__", &SignatureKey::default()),
         param_names: Vec::new(),
         param_conventions: Vec::new(),
         variadic_index: None,
@@ -1160,4 +1162,4 @@ fn deinitializer_requirement() -> TraitRequirement {
 }
 
 #[cfg(test)]
-pub mod tests;
+mod tests;

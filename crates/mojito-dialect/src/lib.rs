@@ -73,9 +73,7 @@
 //! [`call_contract`], [`callable_contract`], [`memory_rules`]), instantiate and
 //! inline a call ([`instantiation`], [`splice`], [`inline_cost`],
 //! [`symbol_table`]), or say which parameters a callee reads
-//! ([`parameter_rules`], [`parameter_reads`]) are asked of a type handle. The
-//! rest are asked of a `Ty` still, which stage W6 of
-//! `docs/pliron-backend-pivot-plan.md` replaces with the dialects' types.
+//! ([`parameter_rules`], [`parameter_reads`]) are asked of a type handle.
 //!
 //! The crate never depends on LLVM, so the default build holds it: the VM
 //! runs the elaborator's `kgen.func` ops.
@@ -157,6 +155,8 @@ pub mod attr_type_replacer;
 mod attr_type_walker;
 pub mod mangling;
 mod rewriter;
+#[cfg(test)]
+mod samples;
 mod spelled;
 
 use pliron::context::Context;

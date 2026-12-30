@@ -1,0 +1,347 @@
+# types that differ
+[-1] at __TypeOfAllTypes = error: dependent type index -1 is negative
+[-1] at Copyable = error: dependent type index -1 is negative
+[0] at __TypeOfAllTypes = Int : Type
+[0] at Copyable = Int : Copyable
+[1] at __TypeOfAllTypes = Bool : Type
+[1] at Copyable = Bool : Copyable
+[13] at __TypeOfAllTypes = error: dependent type index 13 is out of range for 6 element(s)
+[13] at Copyable = error: dependent type index 13 is out of range for 6 element(s)
+[1u] at __TypeOfAllTypes = Bool : Type
+[1u] at Copyable = Bool : Copyable
+[1] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at __TypeOfAllTypes = Bool : Type
+[1] at Copyable = Bool : Copyable
+[True] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[True] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[SIMDLength(1)] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[SIMDLength(1)] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[n] at __TypeOfAllTypes = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][n] : Type
+[n] at Copyable = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][n] : Copyable
+[$0.0] at __TypeOfAllTypes = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0] : Type
+[$0.0] at Copyable = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0] : Copyable
+[w] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[w] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+
+# one type twice
+[-1] at __TypeOfAllTypes = error: dependent type index -1 is negative
+[-1] at Copyable = error: dependent type index -1 is negative
+[0] at __TypeOfAllTypes = Int : Type
+[0] at Copyable = Int : Copyable
+[1] at __TypeOfAllTypes = Int : Type
+[1] at Copyable = Int : Copyable
+[13] at __TypeOfAllTypes = error: dependent type index 13 is out of range for 2 element(s)
+[13] at Copyable = error: dependent type index 13 is out of range for 2 element(s)
+[1u] at __TypeOfAllTypes = Int : Type
+[1u] at Copyable = Int : Copyable
+[1] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at __TypeOfAllTypes = Int : Type
+[1] at Copyable = Int : Copyable
+[True] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[True] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[SIMDLength(1)] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[SIMDLength(1)] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[n] at __TypeOfAllTypes = Int : Type
+[n] at Copyable = Int : Copyable
+[$0.0] at __TypeOfAllTypes = Int : Type
+[$0.0] at Copyable = Int : Copyable
+[w] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[w] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+
+# no type
+[-1] at __TypeOfAllTypes = error: dependent type index -1 is negative
+[-1] at Copyable = error: dependent type index -1 is negative
+[0] at __TypeOfAllTypes = error: dependent type index 0 is out of range for 0 element(s)
+[0] at Copyable = error: dependent type index 0 is out of range for 0 element(s)
+[1] at __TypeOfAllTypes = error: dependent type index 1 is out of range for 0 element(s)
+[1] at Copyable = error: dependent type index 1 is out of range for 0 element(s)
+[13] at __TypeOfAllTypes = error: dependent type index 13 is out of range for 0 element(s)
+[13] at Copyable = error: dependent type index 13 is out of range for 0 element(s)
+[1u] at __TypeOfAllTypes = error: dependent type index 1 is out of range for 0 element(s)
+[1u] at Copyable = error: dependent type index 1 is out of range for 0 element(s)
+[1] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] at __TypeOfAllTypes = error: dependent type index 1 is out of range for 0 element(s)
+[1] at Copyable = error: dependent type index 1 is out of range for 0 element(s)
+[True] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[True] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[SIMDLength(1)] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[SIMDLength(1)] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[n] at __TypeOfAllTypes = type_sequence[][n] : Type
+[n] at Copyable = type_sequence[][n] : Copyable
+[$0.0] at __TypeOfAllTypes = type_sequence[][$0.0] : Type
+[$0.0] at Copyable = type_sequence[][$0.0] : Copyable
+[w] at __TypeOfAllTypes = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+[w] at Copyable = error: parameter expression 'type selection' expects an Int dependent type index, found SIMDLength
+
+# Ts : ParamList[Type]
+[-1] = error: parameter list index -1 is negative
+[0] = Ts[0] : Type
+[1] = Ts[1] : Type
+[13] = Ts[13] : Type
+[1u] = Ts[1u] : Type
+[1] = error: parameter expression 'parameter list element' expects an Int parameter list index, found __mlir_type.index
+[1] = Ts[1] : Type
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = Ts[1] : Type
+[n] = Ts[n] : Type
+[$0.0] = Ts[$0.0] : Type
+[w] = Ts[w] : Type
+[0] at __TypeOfAllTypes = Ts[0] : Type
+[0] at Copyable = Ts[0] : Copyable
+[0] at Movable = Ts[0] : Movable
+[0] at Int = Ts[0] : Type
+
+# Cs : ParamList[Copyable]
+[-1] = error: parameter list index -1 is negative
+[0] = Cs[0] : Copyable
+[1] = Cs[1] : Copyable
+[13] = Cs[13] : Copyable
+[1u] = Cs[1u] : Copyable
+[1] = error: parameter expression 'parameter list element' expects an Int parameter list index, found __mlir_type.index
+[1] = Cs[1] : Copyable
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = Cs[1] : Copyable
+[n] = Cs[n] : Copyable
+[$0.0] = Cs[$0.0] : Copyable
+[w] = Cs[w] : Copyable
+[0] at __TypeOfAllTypes = Cs[0] : Copyable
+[0] at Copyable = Cs[0] : Copyable
+[0] at Movable = Cs[0] : Copyable
+[0] at Int = Cs[0] : Copyable
+
+# vs : ParamList[Int]
+[-1] = error: parameter list index -1 is negative
+[0] = vs[0] : Int
+[1] = vs[1] : Int
+[13] = vs[13] : Int
+[1u] = vs[1u] : Int
+[1] = error: parameter expression 'parameter list element' expects an Int parameter list index, found __mlir_type.index
+[1] = vs[1] : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = vs[1] : Int
+[n] = vs[n] : Int
+[$0.0] = vs[$0.0] : Int
+[w] = vs[w] : Int
+[0] at __TypeOfAllTypes = vs[0] : Int
+[0] at Copyable = vs[0] : Int
+[0] at Movable = vs[0] : Int
+[0] at Int = vs[0] : Int
+
+# () : ComptimeTuple[]
+[-1] = error: dependent type index -1 is negative
+[0] = error: dependent type index 0 is out of range for 0 element(s)
+[1] = error: dependent type index 1 is out of range for 0 element(s)
+[13] = error: dependent type index 13 is out of range for 0 element(s)
+[1u] = error: dependent type index 1 is out of range for 0 element(s)
+[1] = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] = error: dependent type index 1 is out of range for 0 element(s)
+[True] = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[SIMDLength(1)] = error: dependent type index 1 is out of range for 0 element(s)
+[n] = type_sequence[][n] : Type
+[$0.0] = type_sequence[][$0.0] : Type
+[w] = type_sequence[][w] : Type
+[0] at __TypeOfAllTypes = error: dependent type index 0 is out of range for 0 element(s)
+[0] at Copyable = error: dependent type index 0 is out of range for 0 element(s)
+[0] at Movable = error: dependent type index 0 is out of range for 0 element(s)
+[0] at Int = error: dependent type index 0 is out of range for 0 element(s)
+
+# (10, 20, 30) : ComptimeTuple[Int, Int, Int]
+[-1] = error: parameter list index -1 is out of range for 3 element(s)
+[0] = 10 : Int
+[1] = 20 : Int
+[13] = error: parameter list index 13 is out of range for 3 element(s)
+[1u] = 20 : Int
+[1] = 20 : Int
+[1] = 20 : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 20 : Int
+[n] = (10, 20, 30)[n] : Int
+[$0.0] = (10, 20, 30)[$0.0] : Int
+[w] = (10, 20, 30)[w] : Int
+[0] at __TypeOfAllTypes = 10 : Int
+[0] at Copyable = 10 : Int
+[0] at Movable = 10 : Int
+[0] at Int = 10 : Int
+
+# (Int, Bool) : ComptimeTuple[Type, Type]
+[-1] = error: dependent type index -1 is negative
+[0] = Int : Type
+[1] = Bool : Type
+[13] = error: dependent type index 13 is out of range for 2 element(s)
+[1u] = Bool : Type
+[1] = error: parameter expression 'type selection' expects an Int dependent type index, found __mlir_type.index
+[1] = Bool : Type
+[True] = error: parameter expression 'type selection' expects an Int dependent type index, found Bool
+[SIMDLength(1)] = Bool : Type
+[n] = type_sequence[Int, Bool][n] : Type
+[$0.0] = type_sequence[Int, Bool][$0.0] : Type
+[w] = type_sequence[Int, Bool][w] : Type
+[0] at __TypeOfAllTypes = Int : Type
+[0] at Copyable = Int : Copyable
+[0] at Movable = Int : Movable
+[0] at Int = Int : Int
+
+# (1, 2) : ComptimeTuple[IntLiteral[1], IntLiteral[2]]
+[-1] = error: parameter list index -1 is out of range for 2 element(s)
+[0] = 1 : IntLiteral[1]
+[1] = 2 : IntLiteral[2]
+[13] = error: parameter list index 13 is out of range for 2 element(s)
+[1u] = 2 : IntLiteral[2]
+[1] = 2 : IntLiteral[2]
+[1] = 2 : IntLiteral[2]
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 2 : IntLiteral[2]
+[n] = (1, 2)[n] : Int
+[$0.0] = (1, 2)[$0.0] : Int
+[w] = (1, 2)[w] : Int
+[0] at __TypeOfAllTypes = 1 : IntLiteral[1]
+[0] at Copyable = 1 : IntLiteral[1]
+[0] at Movable = 1 : IntLiteral[1]
+[0] at Int = 1 : IntLiteral[1]
+
+# (1, 5/2) : ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
+[-1] = error: parameter list index -1 is out of range for 2 element(s)
+[0] = 1 : IntLiteral[1]
+[1] = 5/2 : FloatLiteral[2.5]
+[13] = error: parameter list index 13 is out of range for 2 element(s)
+[1u] = 5/2 : FloatLiteral[2.5]
+[1] = 5/2 : FloatLiteral[2.5]
+[1] = 5/2 : FloatLiteral[2.5]
+[True] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
+[SIMDLength(1)] = 5/2 : FloatLiteral[2.5]
+[n] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
+[$0.0] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
+[w] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
+[0] at __TypeOfAllTypes = 1 : IntLiteral[1]
+[0] at Copyable = 1 : IntLiteral[1]
+[0] at Movable = 1 : IntLiteral[1]
+[0] at Int = 1 : IntLiteral[1]
+
+# [1, 2] : ComptimeList[Int, Int]
+[-1] = error: parameter list index -1 is out of range for 2 element(s)
+[0] = 1 : Int
+[1] = 2 : Int
+[13] = error: parameter list index 13 is out of range for 2 element(s)
+[1u] = 2 : Int
+[1] = 2 : Int
+[1] = 2 : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 2 : Int
+[n] = [1, 2][n] : Int
+[$0.0] = [1, 2][$0.0] : Int
+[w] = [1, 2][w] : Int
+[0] at __TypeOfAllTypes = 1 : Int
+[0] at Copyable = 1 : Int
+[0] at Movable = 1 : Int
+[0] at Int = 1 : Int
+
+# param_list.tabulate(n, [idx] 2 * $0.0) : ParamList[Int]
+[-1] = -2 : Int
+[0] = 0 : Int
+[1] = 2 : Int
+[13] = 26 : Int
+[1u] = error: parameter expression 'parameter value' expects Int, found 1u
+[1] = error: parameter expression 'parameter value' expects Int, found 1
+[1] = 2 : Int
+[True] = error: parameter expression 'parameter value' expects Int, found true
+[SIMDLength(1)] = 2 : Int
+[n] = 2 * n : Int
+[$0.0] = 2 * $0.0 : Int
+[w] = 2 * w : Int
+[0] at __TypeOfAllTypes = 0 : Int
+[0] at Copyable = 0 : Int
+[0] at Movable = 0 : Int
+[0] at Int = 0 : Int
+
+# (0, 2, 4) : ComptimeTuple[Int, Int, Int]
+[-1] = error: parameter list index -1 is out of range for 3 element(s)
+[0] = 0 : Int
+[1] = 2 : Int
+[13] = error: parameter list index 13 is out of range for 3 element(s)
+[1u] = 2 : Int
+[1] = 2 : Int
+[1] = 2 : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 2 : Int
+[n] = (0, 2, 4)[n] : Int
+[$0.0] = (0, 2, 4)[$0.0] : Int
+[w] = (0, 2, 4)[w] : Int
+[0] at __TypeOfAllTypes = 0 : Int
+[0] at Copyable = 0 : Int
+[0] at Movable = 0 : Int
+[0] at Int = 0 : Int
+
+# param_list.tabulate(n, [idx] Box[Ts[$0.0]]) : ParamList[Type]
+[-1] = error: parameter list index -1 is negative
+[0] = Box[Ts[0]] : Type
+[1] = Box[Ts[1]] : Type
+[13] = Box[Ts[13]] : Type
+[1u] = error: parameter expression 'parameter value' expects Int, found 1u
+[1] = error: parameter expression 'parameter value' expects Int, found 1
+[1] = Box[Ts[1]] : Type
+[True] = error: parameter expression 'parameter value' expects Int, found true
+[SIMDLength(1)] = Box[Ts[1]] : Type
+[n] = Box[Ts[n]] : Type
+[$0.0] = Box[Ts[$0.0]] : Type
+[w] = Box[Ts[w]] : Type
+[0] at __TypeOfAllTypes = Box[Ts[0]] : Type
+[0] at Copyable = Box[Ts[0]] : Copyable
+[0] at Movable = Box[Ts[0]] : Movable
+[0] at Int = Box[Ts[0]] : Type
+
+# param_list.concat((10, 20, 30), vs) : ParamList[Int]
+[-1] = error: parameter list index -1 is out of range for 3 element(s)
+[0] = 10 : Int
+[1] = 20 : Int
+[13] = param_list.concat((10, 20, 30), vs)[13] : Int
+[1u] = 20 : Int
+[1] = 20 : Int
+[1] = 20 : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 20 : Int
+[n] = param_list.concat((10, 20, 30), vs)[n] : Int
+[$0.0] = param_list.concat((10, 20, 30), vs)[$0.0] : Int
+[w] = param_list.concat((10, 20, 30), vs)[w] : Int
+[0] at __TypeOfAllTypes = 10 : Int
+[0] at Copyable = 10 : Int
+[0] at Movable = 10 : Int
+[0] at Int = 10 : Int
+
+# param_list.tabulate(6, [idx] type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0]) : ParamList[Type]
+[-1] = error: parameter list index -1 is out of range for 6 element(s)
+[0] = Int : Type
+[1] = Bool : Type
+[13] = error: parameter list index 13 is out of range for 6 element(s)
+[1u] = error: parameter expression 'parameter value' expects Int, found 1u
+[1] = error: parameter expression 'parameter value' expects Int, found 1
+[1] = Bool : Type
+[True] = error: parameter expression 'parameter value' expects Int, found true
+[SIMDLength(1)] = Bool : Type
+[n] = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][n] : Type
+[$0.0] = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0] : Type
+[w] = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][w] : Type
+[0] at __TypeOfAllTypes = Int : Type
+[0] at Copyable = Int : Copyable
+[0] at Movable = Int : Movable
+[0] at Int = Int : Type
+
+# (n, 1) : ParamList[Int]
+[-1] = error: parameter list index -1 is out of range for 2 element(s)
+[0] = n : Int
+[1] = 1 : Int
+[13] = error: parameter list index 13 is out of range for 2 element(s)
+[1u] = 1 : Int
+[1] = 1 : Int
+[1] = 1 : Int
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
+[SIMDLength(1)] = 1 : Int
+[n] = (n, 1)[n] : Int
+[$0.0] = (n, 1)[$0.0] : Int
+[w] = (n, 1)[w] : Int
+[0] at __TypeOfAllTypes = n : Int
+[0] at Copyable = n : Int
+[0] at Movable = n : Int
+[0] at Int = n : Int

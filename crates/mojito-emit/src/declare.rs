@@ -76,7 +76,7 @@ pub fn declare_program(
     checked: &CheckedProgram,
     package: Option<&Arc<PackageDeclarations>>,
 ) -> Declared {
-    if let Some(section) = package.and_then(|package| package.dialect_types()) {
+    if let Some(section) = package.and_then(|package| package.section()) {
         section.attach(ctx);
     }
     let mut invariant_errors = Vec::new();

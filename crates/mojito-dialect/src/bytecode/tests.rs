@@ -1,47 +1,27 @@
 use super::*;
 use std::fmt::Debug;
 
-use crate::kgen::param::{ParamKey, import_param};
+use crate::kgen::param::ParamKey;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload};
 use crate::kgen::types::{NoneType, ParamListType};
-use crate::lit::origin::{OriginKey, import_origin};
 use crate::registered_context;
-use crate::types::import_type;
-use mojito_types::param_expr::ParamContext;
+use crate::samples::{self, Sample};
 
-/// Every type the dialects' tests sample reads back into another context as
-/// the node an import there is.
+/// Every type the crate's tests sample reads back into another context as the
+/// node its text is there.
 #[test]
 fn each_sampled_type_reads_into_another_context() {
-    let params = ParamContext::shared();
-    let mut types = crate::types::tests::samples(&params);
-    types.extend(crate::kgen::func::tests::samples(&params));
-    assert_reads_alike(|ctx| {
-        let import = |ty| import_type(ctx, ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
-        types.iter().map(import).collect::<Vec<TypeHandle>>()
-    });
+    assert_reads_alike(samples::every_type);
 }
 
 #[test]
 fn each_sampled_parameter_reads_into_another_context() {
-    let params = ParamContext::shared();
-    let samples = crate::kgen::param::tests::samples(&params);
-    assert_reads_alike(|ctx| {
-        let import =
-            |expr| import_param(ctx, expr).unwrap_or_else(|error| panic!("`{expr}`: {error}"));
-        let keys = samples.iter().map(|expr| import(expr).0);
-        keys.collect::<Vec<ParamKey>>()
-    });
+    assert_reads_alike(samples::params);
 }
 
 #[test]
 fn each_sampled_origin_reads_into_another_context() {
-    let params = ParamContext::shared();
-    let samples = crate::lit::origin::tests::samples(&params);
-    assert_reads_alike(|ctx| {
-        let import = |origin| import_origin(ctx, origin).unwrap_or_else(|error| panic!("{error}"));
-        samples.iter().map(import).collect::<Vec<OriginKey>>()
-    });
+    assert_reads_alike(samples::origins);
 }
 
 /// Each number reads back at its field's ends, and one past its field is
@@ -190,17 +170,20 @@ fn every_declared_type_has_a_code() {
     assert_eq!(listed, crate::inventory::tests::declared_types());
 }
 
-/// What `import` makes in one context reads into another as what it makes
+/// What `samples` holds in one context reads into another as what it holds
 /// there.
-fn assert_reads_alike<T: Bytecode + PartialEq + Debug>(import: impl Fn(&Context) -> Vec<T>) {
-    let source = registered_context();
-    let (ctx, read) = reread(&source, &import(&source));
-    let expected = import(&ctx);
+fn assert_reads_alike<T: Bytecode + PartialEq + Debug>(
+    samples: impl Fn(&mut Context) -> Vec<Sample<T>>,
+) {
+    let mut source = registered_context();
+    let nodes = |samples: Vec<Sample<T>>| -> Vec<T> {
+        samples.into_iter().map(|sample| sample.node).collect()
+    };
+    let written = nodes(samples(&mut source));
+    let (mut ctx, read) = reread(&source, &written);
+    let expected = nodes(samples(&mut ctx));
     assert!(!read.is_empty());
-    assert_eq!(read.len(), expected.len());
-    for (position, (read, expected)) in read.iter().zip(&expected).enumerate() {
-        assert_eq!(read, expected, "sample {position}");
-    }
+    assert_eq!(read, expected);
 }
 
 /// `value`, written from `ctx` and read into a new context.

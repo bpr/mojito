@@ -1,0 +1,36 @@
+# An origin of each form, projections, casts, and unions among them.
+
+Local(1)
+Local(2)
+Field<Local(1), "a">
+Field<Field<Local(1), "a">, "b">
+Element<Local(1), Known(0)>
+Element<Field<Local(1), "a">, Known(0)>
+AnyIndex(Local(1))
+Interior<Local(1), Known("element")>
+Subtree(Local(1))
+Subtree(Field<Local(1), "a">)
+Binder(0)
+OriginOf(0)
+SelfRef
+Element<Binder(0), Known(0)>
+Subtree(Binder(0))
+Field<StaticRoot, "__constants__">
+Untracked(lit.origin <Known(false)>)
+Untracked(lit.origin <Known(true)>)
+Any(lit.origin <Known(false)>)
+Any(lit.origin <Known(true)>)
+Unbound
+MutCast<Local(1) : lit.origin <Known(false)>>
+MutCast<Field<Local(1), "a"> : lit.origin <Known(false)>>
+MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Known(true)>>
+MutCast<Binder(0) : lit.origin <Known(true)>>
+MutCast<OriginOf(0) : lit.origin <Known(true)>>
+MutCast<Binder(0) : lit.origin <Expr(<lit.struct <"Bool" []> | DeclRef(<"f", 5, "m">)>)>>
+Union[Local(1), Local(2)]
+Union[Local(1), Local(2), Local(3)]
+Union[Local(1), Field<StaticRoot, "__constants__">]
+Union[Binder(0), Local(1)]
+Union[Local(1), OriginOf(0)]
+MutCast<Union[Local(1), Local(2)] : lit.origin <Known(false)>>
+Union[]

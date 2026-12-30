@@ -54,12 +54,10 @@ use pliron::r#type::{Type, TypeHandle};
 
 mod conformance;
 mod conversions;
-mod seam;
 mod signature;
 mod table;
 
 pub use conformance::ElementAnswer;
-pub use seam::Seam;
 pub use signature::{SignatureTypes, SpelledArgument, SpelledContract};
 pub use table::{TableClauses, TableParam, TableParams};
 

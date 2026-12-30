@@ -7,9 +7,6 @@
 //! [`address_space_slot`] fold those of the storage types.
 //! [`declared_application`] is an application's from an argument for each
 //! declared parameter.
-//!
-//! `mojito_types::types::Ty::new` is the check's copy, and a change to one
-//! goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

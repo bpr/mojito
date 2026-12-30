@@ -6,14 +6,11 @@ use std::ops::Deref;
 
 use mojito_dialect::call_contract::declared_binders;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
-use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::ConstraintKey;
-use mojito_dialect::kgen::types::{GeneratorType, NoneType};
-use mojito_types::types::ParamDecl;
+use mojito_dialect::kgen::types::GeneratorType;
 use pliron::context::Context;
-use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use super::AstType;
@@ -31,24 +28,6 @@ use super::AstType;
 pub struct TableParams(AstType);
 
 impl TableParams {
-    /// The list of `decls` in `ctx`.
-    ///
-    /// # Errors
-    ///
-    /// A list no generator declares, one of a type no dialect has among them,
-    /// naming its parameters.
-    pub fn new(ctx: &Context, decls: &[ParamDecl]) -> Result<Self, String> {
-        let handle = import_generator(ctx, decls, NoneType::get(ctx).into()).map_err(|error| {
-            let names: Vec<&str> = decls.iter().map(ParamDecl::name).collect();
-            format!(
-                "no generator declares `[{}]`: {}",
-                names.join(", "),
-                error.disp(ctx)
-            )
-        })?;
-        Ok(Self(AstType(handle)))
-    }
-
     /// The list of no parameters.
     #[must_use]
     pub fn empty(ctx: &Context) -> Self {

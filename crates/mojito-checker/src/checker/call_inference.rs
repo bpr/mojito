@@ -8,7 +8,7 @@ use super::origins::{CallValues, CollectedElements, ExclusivityCallee};
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
+use mojito_checked::ast_type::{AstType, SignatureTypes};
 use mojito_checked::checked::FunctionReference;
 use mojito_dialect::call_contract::{CallShape, CalleeResults};
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
@@ -1573,13 +1573,13 @@ impl Checker<'_> {
                 got: param_args.len(),
             });
         }
-        let references = held(CallReferences::of(
+        let references = CallReferences::of(
             self.ctx,
             &callee,
             &TableParams::empty(self.ctx),
             &|_| false,
-            &|_| Ok(None),
-        ))?;
+            &|_| None,
+        );
         let bound = callee.parameters();
         let (names, conventions) = (&callee.shape.names, &callee.conventions);
         let (variadic, kw_collector) = (callee.variadic(), callee.kw_variadic());
@@ -1750,7 +1750,7 @@ impl Checker<'_> {
                 &effective_conventions,
             ),
             (
-                gathered_at_elements(&self.seam, variadic, &overflow, None, Ok)?,
+                gathered_at_elements(self.ctx, variadic, &overflow, None, Ok)?,
                 variadic_convention,
             ),
             (None, &[]),
@@ -1984,16 +1984,13 @@ impl Checker<'_> {
         let collector = (name, variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(self.ctx, &list, &explicit, id);
-        let solved = |id| match &origins {
-            Some(origins) => Ok(origins.operand(id, self)),
-            None => Ok(None),
-        };
+        let solved = |id| (origins.as_ref())?.operand(id, self);
         let operands = SolvedValues::of_instance(
             self.ctx,
             &DeclaredParams::new(self.ctx, &list.generator(self.ctx)),
             &declared,
         );
-        let references = held(CallReferences::of(self.ctx, &callee, &list, &open, &solved))?
+        let references = CallReferences::of(self.ctx, &callee, &list, &open, &solved)
             .with_operands(self.ctx, &operands)
             .map(&|reference| {
                 close_address_space(self.ctx, reference, &|ty| resolve_type(ty).unwrap_or(ty))
@@ -2042,7 +2039,7 @@ impl Checker<'_> {
             (&slots, &params, &bound, conventions, &effective_conventions),
             (
                 gathered_at_elements(
-                    &self.seam,
+                    self.ctx,
                     variadic,
                     &overflow,
                     Some((&list, &tyargs)),
@@ -2056,7 +2053,7 @@ impl Checker<'_> {
         let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings.borrow_mut().insert(span.clone(), subst);
         attributes.merge(folded_parameter_attributes(
-            &self.seam, &list, param_args, &tyargs,
+            self.ctx, &list, param_args, &tyargs,
         ));
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
@@ -2404,7 +2401,7 @@ impl Checker<'_> {
             (&open, &solved),
         );
         let converted =
-            converted_compile_time_places(&self.seam, params, &compile_time, &solved.bound);
+            converted_compile_time_places(self.ctx, params, &compile_time, &solved.bound);
         let solved = if run_time.is_none() && converted.is_none() {
             solved
         } else {
@@ -2551,7 +2548,7 @@ impl Checker<'_> {
         let substituted = origins.as_ref().map_or_else(
             || lent[..patterns.len()].to_vec(),
             |origins| {
-                origins.substitute_result_all(&self.seam, &lent[..patterns.len()], &|_, origin| {
+                origins.substitute_result_all(self.ctx, &lent[..patterns.len()], &|_, origin| {
                     self.bound_origin_mutability(origin)
                 })
             },
@@ -2602,7 +2599,7 @@ impl Checker<'_> {
             // The `mut=` binder its type reads binds with the origin, as a
             // result's does.
             let ty = origins.map_or(ty, |origins| {
-                origins.substitute_result(&self.seam, ty, &|_, origin| {
+                origins.substitute_result(self.ctx, ty, &|_, origin| {
                     self.bound_origin_mutability(origin)
                 })
             });
@@ -2677,8 +2674,7 @@ impl Checker<'_> {
                 (&[actual], &[Some(default)]),
             )
             .ok()?;
-        let pattern =
-            (origins.as_ref()).map_or(pattern, |origins| origins.bind(&self.seam, pattern));
+        let pattern = (origins.as_ref()).map_or(pattern, |origins| origins.bind(self.ctx, pattern));
         let declared =
             self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
         let CallValues { values, .. } = self.call_values((&binders, &declared), &arguments);
@@ -3258,7 +3254,7 @@ impl Checker<'_> {
         let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
         let bind = |ty: AstType| {
             origins.map_or(ty, |origins| {
-                origins.substitute_result(&self.seam, ty, &binder_mutability)
+                origins.substitute_result(self.ctx, ty, &binder_mutability)
             })
         };
         let params = params.generator(self.ctx);
@@ -3283,13 +3279,13 @@ impl Checker<'_> {
 /// an argument as a parameter attribute alone, so it has no run-time form
 /// at the call site.
 pub(super) fn folded_parameter_attributes(
-    seam: &Seam<'_>,
+    ctx: &Context,
     params: &TableParams,
     param_args: &[mojito_ast::ast::ParamArg],
     arguments: &[PayloadTyArg],
 ) -> DeclaredAttributes {
-    let params = params.generator(seam.ctx());
-    let params = DeclaredParams::new(seam.ctx(), &params);
+    let params = params.generator(ctx);
+    let params = DeclaredParams::new(ctx, &params);
     let mut folded = DeclaredAttributes::new(params.params());
     for (position, (argument, index)) in param_args
         .iter()
@@ -3316,7 +3312,7 @@ pub(super) fn folded_parameter_attributes(
                 matches!(&**value, mojito_ast::ast::ParamArg::Value(_))
             }
         };
-        if is_value && value.is_parameter_attribute(seam.ctx()) {
+        if is_value && value.is_parameter_attribute(ctx) {
             folded.bind(index, position, Some(value.clone()));
         }
     }
@@ -3770,17 +3766,17 @@ pub(super) type CompileTimePlace = (String, AstType, AstType);
 /// `bound` holds for it (`Span[False, Float64, ImmStaticOrigin]` for a list
 /// display at `Span[Float64, _]`), or `None` when the check converted none.
 fn converted_compile_time_places(
-    seam: &Seam<'_>,
+    ctx: &Context,
     params: &TableParams,
     compile_time: &[CompileTimePlace],
     bound: &BoundParameters,
 ) -> Option<Vec<CompileTimePlace>> {
     let template = |ty: AstType| {
-        ty.dyn_cast::<StructType>(seam.ctx())
+        ty.dyn_cast::<StructType>(ctx)
             .map(|applied| applied.symbol.clone())
     };
-    let params = params.generator(seam.ctx());
-    let view = DeclaredParams::new(seam.ctx(), &params).argument_view();
+    let params = params.generator(ctx);
+    let view = DeclaredParams::new(ctx, &params).argument_view();
     let mut converted = false;
     let places = compile_time
         .iter()
@@ -3788,9 +3784,9 @@ fn converted_compile_time_places(
             let value = (view.params().iter())
                 .position(|param| param.pog.name == *name)
                 .and_then(|index| bound.arguments.get(index))
-                .filter(|argument| !argument.is_metatype_valued(seam.ctx()))
-                .and_then(|argument| argument.as_residual(seam.ctx()))
-                .map(|value| AstType(value.get(seam.ctx()).ty))
+                .filter(|argument| !argument.is_metatype_valued(ctx))
+                .and_then(|argument| argument.as_residual(ctx))
+                .map(|value| AstType(value.get(ctx).ty))
                 .filter(|value| {
                     template(*actual) != template(*declared)
                         && template(*value) == template(*declared)
@@ -3808,7 +3804,7 @@ fn converted_compile_time_places(
 /// True)` binds `*Ts` to `(Int, Bool)`), else the collector's element as
 /// `resolve` closes it. `None` when one has no element to take it.
 fn gathered_at_elements(
-    seam: &Seam<'_>,
+    ctx: &Context,
     element: Option<AstType>,
     overflow: &[usize],
     application: Option<(&TableParams, &[PayloadTyArg])>,
@@ -3817,7 +3813,6 @@ fn gathered_at_elements(
     let Some(element) = element else {
         return Ok(Some(Vec::new()));
     };
-    let ctx = seam.ctx();
     let pack = element.pack_binder(ctx).map(|binder| {
         let (params, arguments) = application?;
         let params = params.generator(ctx);

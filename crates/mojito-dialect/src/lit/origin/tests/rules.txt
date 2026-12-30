@@ -1,0 +1,116 @@
+# origin#0
+binder 0 at ``
+projected origin#0._get_owned_interior["tag"]._subtree
+# origin#131072
+binder 131072 at ``
+projected origin#131072._get_owned_interior["tag"]._subtree
+# origin_of(self)
+projected origin_of(self)._get_owned_interior["tag"]._subtree
+# origin_of(origin#1)
+projected origin#1._get_owned_interior["tag"]._subtree
+# origin_of(#3)
+projected origin_of(#3.<tag>~)
+# origin_of(#3.names[_].[2].<element>~)
+the subtree of origin_of(#3.names[_].[2].<element>)
+projected origin_of(#3.names[_].[2].<element>~)
+# origin#0 | origin_of(#4) | ImmStaticOrigin
+projected origin#0 | origin_of(#4) | ImmStaticOrigin
+# origin_of()
+projected origin_of()
+# ImmStaticOrigin
+projected ImmStaticOrigin
+# MutUntrackedOrigin
+untracked
+projected MutUntrackedOrigin
+# ImmUntrackedOrigin
+untracked
+projected ImmUntrackedOrigin
+# _
+projected _
+# ImmOrigin(origin#0)
+a cast of origin#0
+binder 0 at ``
+projected ImmOrigin(origin#0._get_owned_interior["tag"]._subtree)
+# ImmStaticOrigin.unsafe_mut_cast[m]()
+cast to m
+a cast of ImmStaticOrigin
+projected ImmStaticOrigin.unsafe_mut_cast[m]()
+# origin#0._get_owned_interior[name]._get_element[i]
+binder 0 at `[name].[i]`
+projected origin#0._get_owned_interior[name]._get_element[i]._get_owned_interior["tag"]._subtree
+# origin_of(self)._subtree
+the subtree of origin_of(self)
+projected origin_of(self)._subtree
+# MutUnsafeAnyOrigin
+untracked
+projected MutUnsafeAnyOrigin
+# ImmUnsafeAnyOrigin
+untracked
+projected ImmUnsafeAnyOrigin
+# *[0,2]
+projected *[0,2]._get_owned_interior["tag"]._subtree
+# *[1,0]
+projected *[1,0]._get_owned_interior["tag"]._subtree
+# origin_of(#3.a)
+projected origin_of(#3.a.<tag>~)
+# origin_of(#3[_])
+projected origin_of(#3[_].<tag>~)
+# origin_of(#3.[0])
+projected origin_of(#3.[0].<tag>~)
+# origin_of(#3.[1])
+projected origin_of(#3.[1].<tag>~)
+# origin_of(#3.[i])
+projected origin_of(#3.[i].<tag>~)
+# origin_of(#3.<element>)
+projected origin_of(#3.<element>.<tag>~)
+# origin_of(#3~)
+the subtree of origin_of(#3)
+projected origin_of(#3~)
+# origin_of(#3.<element>~)
+the subtree of origin_of(#3.<element>)
+projected origin_of(#3.<element>~)
+# origin_of(#3.a.[1])
+projected origin_of(#3.a.[1].<tag>~)
+# origin#0.a
+binder 0 at `.a`
+projected origin#0.a._get_owned_interior["tag"]._subtree
+# origin#0[_]
+binder 0 at `[…]`
+projected origin#0[_]._get_owned_interior["tag"]._subtree
+# origin#0._get_element[0]
+binder 0 at `.[0]`
+projected origin#0._get_element[0]._get_owned_interior["tag"]._subtree
+# origin#0._get_element[1]
+binder 0 at `.[1]`
+projected origin#0._get_element[1]._get_owned_interior["tag"]._subtree
+# origin#0._get_element[i]
+binder 0 at `.[i]`
+projected origin#0._get_element[i]._get_owned_interior["tag"]._subtree
+# origin#0._get_owned_interior["element"]
+binder 0 at `["element"]`
+projected origin#0._get_owned_interior["element"]._get_owned_interior["tag"]._subtree
+# origin#0._subtree
+the subtree of origin#0
+binder 0 at `origin_of().subtree`
+projected origin#0._subtree
+# origin#0._get_owned_interior["element"]._subtree
+the subtree of origin#0._get_owned_interior["element"]
+binder 0 at `origin_of(["element"]).subtree`
+projected origin#0._get_owned_interior["element"]._subtree
+# origin#0.a._get_element[1]
+binder 0 at `.a.[1]`
+projected origin#0.a._get_element[1]._get_owned_interior["tag"]._subtree
+# origin_of(#3.a) | origin_of(#4)
+projected origin_of(#3.a.<tag>~) | origin_of(#4.<tag>~)
+# origin#0 | *[0,2]
+projected origin#0._get_owned_interior["tag"]._subtree | *[0,2]._get_owned_interior["tag"]._subtree
+# *[0,2].unsafe_mut_cast[True]()
+a cast of *[0,2]
+projected *[0,2]._get_owned_interior["tag"]._subtree.unsafe_mut_cast[True]()
+# origin_of(#3~).unsafe_mut_cast[True]()
+the subtree of origin_of(#3~).unsafe_mut_cast[True]()
+a cast of origin_of(#3~)
+projected origin_of(#3~).unsafe_mut_cast[True]()
+# *[0,2]._get_owned_interior["element"]._subtree
+the subtree of *[0,2]._get_owned_interior["element"]
+projected *[0,2]._get_owned_interior["element"]._subtree

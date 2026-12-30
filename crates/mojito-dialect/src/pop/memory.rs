@@ -669,7 +669,7 @@ pub struct PointerStruct {
 
 impl PointerStruct {
     /// The parts of a `Pointer` applied to `args`, its provenance spelled or
-    /// erased, as `TyKind::pointer_layout` reads them.
+    /// erased.
     pub fn of_arguments(args: &[PayloadTyArg]) -> Option<Self> {
         let [
             mutability,

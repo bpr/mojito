@@ -1,16 +1,16 @@
-//! The parameter-expression attribute, `kgen.param_expr`: a front-end
-//! [`ParamExpr`] re-homed as a payload uniqued in a Pliron context.
+//! The parameter-expression attribute, `kgen.param_expr`: a payload uniqued in
+//! a Pliron context.
 //!
 //! Pliron attributes are boxed values, not uniqued as MLIR's are, so the
 //! uniquing lives in the payload: [`ParamAttr`] holds a [`ParamKey`], and
 //! every child expression is a key too, so equal subexpressions share one
 //! payload. Upstream has one attribute class per node kind; here each
-//! [`PayloadNode`] variant names the class it stands for, and the classes
-//! arrive as their own attributes when the payload replaces `ParamKind`
-//! (step 5 of `docs/pliron-future.md`).
+//! [`PayloadNode`] variant names the class it stands for (step 5 of
+//! `docs/pliron-future.md`).
 //!
-//! Identity is finer than `ParamExpr` equality: a struct value's spelling and
-//! a binder's name are kept, so a node is spelled as it was imported.
+//! Identity is finer than the equality of parameters ([`order::same`]): a
+//! struct value's spelling and a binder's name are kept, so a node is spelled
+//! as it was built.
 //!
 //! Each node is built and folded over keys by the constructor of its kind:
 //! [`operator`] an operator, [`struct_value`] a struct's field and a struct
@@ -22,7 +22,6 @@
 //! [`parameter_evaluator`](crate::kgen::parameter_evaluator), which asks a
 //! [`parameter_evaluation_context`](crate::kgen::parameter_evaluation_context)
 //! the queries the elaborator answers.
-//! Import saves the node as it is and folds nothing.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;
@@ -36,17 +35,13 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::param_expr::{
-    HoleKind, MetaTy, PackQuery, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef, ReflectQuery,
-    TypeNameForm, UNBOUND_BINDER_PREFIX,
+    ParamId, ParamOp, ParamRef, ReflectQuery, TypeNameForm, UNBOUND_BINDER_PREFIX,
 };
-use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
+use mojito_types::types::TrivialLifecycle;
 
 use crate::display::source;
-use crate::kgen::types::{ParamListType, TypeType};
-use crate::lit::origin::{OriginKey, import_origin};
-use crate::mojito::{MetaListType, MetaTupleType};
+use crate::lit::origin::OriginKey;
 use crate::spelled::spelled_leaf;
-use crate::types::import_type;
 
 pub mod boolean;
 pub mod comparison;
@@ -69,7 +64,7 @@ pub mod target;
 pub mod type_value;
 pub mod value;
 
-use value::{PayloadValue, import_value};
+use value::PayloadValue;
 
 /// One parameter expression's node in a Pliron context. Equal keys of one
 /// context are one payload; keys of two contexts never compare, and a
@@ -150,7 +145,7 @@ impl ParamDeclAttr {
 #[format("`<` $ty ` | ` $node `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct ParamPayload {
-    /// The node's [`MetaTy`] as its one Pliron type: `kgen.type` for a
+    /// The node's meta-type: `kgen.type` for a
     /// type, `kgen.param_list` for a parameter list, a value domain's own
     /// type, and a `mojito` gap type for a compile-time aggregate
     /// ([`crate::mojito::MetaTupleType`] and its siblings).
@@ -200,8 +195,7 @@ impl PayloadBinder {
     }
 }
 
-/// The node kinds, one per [`ParamKind`], each documented with the
-/// upstream attribute it stands for.
+/// The node kinds, each documented with the upstream attribute it stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadNode {
@@ -320,9 +314,8 @@ impl PayloadNode {
         }
     }
 
-    /// The parameters directly below this node, in the order
-    /// [`ParamExpr::operands`] lists them. The parameters within its types
-    /// are none.
+    /// The parameters directly below this node, in order. The parameters
+    /// within its types are none.
     pub fn operands(&self) -> Vec<ParamKey> {
         match self {
             Self::Op { operands, .. } => operands.clone(),
@@ -407,7 +400,7 @@ impl PayloadLifecycle {
     }
 }
 
-/// A [`ReflectQuery`].
+/// What a reflection asks of a type.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadReflect {
@@ -421,25 +414,6 @@ pub enum PayloadReflect {
 }
 
 impl PayloadReflect {
-    /// The query as the dialects hold it.
-    pub fn from_query(query: &ReflectQuery) -> Self {
-        match query {
-            ReflectQuery::IsStruct => Self::IsStruct,
-            ReflectQuery::FieldCount => Self::FieldCount,
-            ReflectQuery::FieldNames => Self::FieldNames,
-            ReflectQuery::FieldTypes => Self::FieldTypes,
-            ReflectQuery::FieldIndex(name) => Self::FieldIndex(name.clone()),
-            ReflectQuery::FieldNamed(name) => Self::FieldNamed(name.clone()),
-            ReflectQuery::TypeName(form) => Self::TypeName(match form {
-                TypeNameForm::Name { qualified_builtins } => PayloadTypeName::Name {
-                    qualified_builtins: *qualified_builtins,
-                },
-                TypeNameForm::Base => PayloadTypeName::Base,
-                TypeNameForm::Unqualified => PayloadTypeName::Unqualified,
-            }),
-        }
-    }
-
     /// The query the check asks by this one.
     pub fn query(&self) -> ReflectQuery {
         match self {
@@ -472,7 +446,7 @@ pub enum PayloadTypeName {
     Unqualified,
 }
 
-/// A [`PackQuery`].
+/// What a query asks of a type pack.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadPackQuery {
@@ -487,21 +461,6 @@ pub enum PayloadPackQuery {
     IndexOf(ParamKey),
 }
 
-impl PayloadPackQuery {
-    fn import(ctx: &Context, query: &PackQuery) -> Result<Self> {
-        Ok(match query {
-            PackQuery::Length => Self::Length,
-            PackQuery::Conforms(name) => Self::Conforms(name.clone()),
-            PackQuery::Predicate { predicate, all } => Self::Predicate {
-                predicate: PayloadPackPredicate::import(predicate),
-                all: *all,
-            },
-            PackQuery::Contains(element) => Self::Contains(import_key(ctx, element)?),
-            PackQuery::IndexOf(element) => Self::IndexOf(import_key(ctx, element)?),
-        })
-    }
-}
-
 /// A [`PackPredicateRef`].
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -510,32 +469,12 @@ pub enum PayloadPackPredicate {
     Alias(String),
 }
 
-impl PayloadPackPredicate {
-    pub(crate) fn import(predicate: &PackPredicateRef) -> Self {
-        match predicate {
-            PackPredicateRef::Trivial(lifecycle) => {
-                Self::Trivial(PayloadLifecycle::from_lifecycle(*lifecycle))
-            }
-            PackPredicateRef::Alias(name) => Self::Alias(name.clone()),
-        }
-    }
-}
-
-/// A [`HoleKind`].
+/// Which slot a hole stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
 pub enum PayloadHole {
     Unknown,
     Unbound,
-}
-
-impl PayloadHole {
-    const fn from_kind(kind: HoleKind) -> Self {
-        match kind {
-            HoleKind::Unknown => Self::Unknown,
-            HoleKind::Unbound => Self::Unbound,
-        }
-    }
 }
 
 /// One slot of a [`PayloadNode::BindParams`]: bound, or upstream's `?`.
@@ -554,12 +493,6 @@ pub struct PayloadField {
     pub value: ParamKey,
 }
 
-/// Save `expr` in `ctx`, children first, as it is: nothing is folded or
-/// re-canonicalized.
-pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
-    import_key(ctx, expr).map(ParamAttr)
-}
-
 /// Visit `key` and every parameter below it ([`PayloadNode::operands`]), each
 /// before its own. The parameters within its types are not visited
 /// ([`parameter_references`](super::parameter_evaluator::parameter_references)
@@ -571,142 +504,9 @@ pub fn visit(ctx: &Context, key: ParamKey, visitor: &mut dyn FnMut(ParamKey)) {
     }
 }
 
-/// The one type `meta` is. Only `MetaTy::value`'s canonical spelling
-/// imports: a `Value` holding a type of types or a parameter list would
-/// share its type with `Type` or `ParamList`, so it is refused by name.
-pub fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
-    let list = |metas: &[MetaTy]| {
-        metas
-            .iter()
-            .map(|meta| import_meta(ctx, meta))
-            .collect::<Result<Vec<_>>>()
-    };
-    Ok(match meta {
-        MetaTy::Value(ty) if !meta.is_canonical() => {
-            return input_err_noloc!(
-                "the meta-type `{meta}` is not canonical: `MetaTy::value` spells a `{ty}` value as `{}`",
-                MetaTy::value(ty.clone())
-            );
-        }
-        MetaTy::Value(ty) => import_type(ctx, ty)?,
-        MetaTy::Type => TypeType::get(ctx).into(),
-        MetaTy::Trait(ty) => import_type(ctx, ty)?,
-        MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
-        MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
-        MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
-    })
-}
-
 /// `key` as a diagnostic spells it.
 pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
     source(ctx, key).to_string()
-}
-
-pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
-    let node = match expr.kind() {
-        ParamKind::Constant(value) => PayloadNode::Constant(import_value(ctx, value)?),
-        ParamKind::DeclRef(reference) => PayloadNode::DeclRef(PayloadBinder::from_ref(reference)),
-        ParamKind::IndexRef { depth, index } => PayloadNode::IndexRef {
-            depth: *depth,
-            index: *index,
-        },
-        ParamKind::Op { op, operands } => PayloadNode::Op {
-            op: PayloadOp(*op),
-            operands: import_keys(ctx, operands)?,
-        },
-        ParamKind::Identical(left, right) => {
-            PayloadNode::Identical(import_key(ctx, left)?, import_key(ctx, right)?)
-        }
-        ParamKind::Conforms {
-            subject,
-            trait_name,
-        } => PayloadNode::Conforms {
-            subject: import_key(ctx, subject)?,
-            trait_name: trait_name.clone(),
-        },
-        ParamKind::Trivial { lifecycle, subject } => PayloadNode::Trivial {
-            lifecycle: PayloadLifecycle::from_lifecycle(*lifecycle),
-            subject: import_key(ctx, subject)?,
-        },
-        ParamKind::TypeShape(ty) => PayloadNode::TypeShape(import_type(ctx, ty)?),
-        ParamKind::Origin(origin) => PayloadNode::Origin(import_origin(ctx, origin)?),
-        ParamKind::Select { elements, index } => PayloadNode::Select {
-            elements: elements
-                .iter()
-                .map(|ty| import_type(ctx, ty))
-                .collect::<Result<_>>()?,
-            index: import_key(ctx, index)?,
-        },
-        ParamKind::ListGet { list, index } => PayloadNode::ListGet {
-            list: import_key(ctx, list)?,
-            index: import_key(ctx, index)?,
-        },
-        ParamKind::Field { base, name } => PayloadNode::Field {
-            base: import_key(ctx, base)?,
-            name: name.clone(),
-        },
-        ParamKind::Reflect { subject, query } => PayloadNode::Reflect {
-            subject: import_key(ctx, subject)?,
-            query: PayloadReflect::from_query(query),
-        },
-        ParamKind::TypeMember {
-            subject,
-            name,
-            args,
-        } => PayloadNode::TypeMember {
-            subject: import_key(ctx, subject)?,
-            name: name.clone(),
-            args: import_keys(ctx, args)?,
-        },
-        ParamKind::PackQuery { pack, query } => PayloadNode::PackQuery {
-            pack: import_key(ctx, pack)?,
-            query: PayloadPackQuery::import(ctx, query)?,
-        },
-        ParamKind::Apply { function, args } => PayloadNode::Apply {
-            function: function.as_str().to_string(),
-            args: import_keys(ctx, args)?,
-        },
-        ParamKind::ListTabulate { count, element } => PayloadNode::ListTabulate {
-            count: import_key(ctx, count)?,
-            element: import_key(ctx, element)?,
-        },
-        ParamKind::ListConcat { lists } => PayloadNode::ListConcat {
-            lists: import_keys(ctx, lists)?,
-        },
-        ParamKind::ListLiteral { elements } => PayloadNode::ListLiteral {
-            elements: import_keys(ctx, elements)?,
-        },
-        ParamKind::BindParams { generator, args } => PayloadNode::BindParams {
-            generator: import_key(ctx, generator)?,
-            args: args
-                .iter()
-                .map(|arg| {
-                    arg.as_ref().map_or(Ok(PayloadSlot::Unbound), |arg| {
-                        import_key(ctx, arg).map(PayloadSlot::Bound)
-                    })
-                })
-                .collect::<Result<_>>()?,
-        },
-        ParamKind::StructValue { fields, spelling } => PayloadNode::StructValue {
-            fields: fields
-                .iter()
-                .map(|(name, value)| {
-                    Ok(PayloadField {
-                        name: name.clone(),
-                        value: import_key(ctx, value)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            spelling: import_key(ctx, &spelling.0)?,
-        },
-        ParamKind::Unsolved => PayloadNode::Unsolved,
-        ParamKind::Hole { kind, token } => PayloadNode::Hole {
-            kind: PayloadHole::from_kind(*kind),
-            token: *token,
-        },
-    };
-    let ty = import_meta(ctx, expr.meta())?;
-    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
 /// Whether the operator `key` stores, when it stores one, is the one its
@@ -728,10 +528,6 @@ pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::R
         stored(),
         spelled_param(ctx, rebuilt)
     ))
-}
-
-fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {
-    exprs.iter().map(|expr| import_key(ctx, expr)).collect()
 }
 
 #[cfg(test)]

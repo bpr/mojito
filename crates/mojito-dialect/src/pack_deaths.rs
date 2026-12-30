@@ -120,10 +120,10 @@ fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
 mod tests {
     use super::*;
     use mojito_types::param_expr::ParamRef;
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{Ty, TyKind};
 
-    use crate::types::import_type;
+    use crate::mojito::RuntimePackType;
+    use crate::named_types;
+    use crate::samples::{literal, plain, type_read};
 
     fn context() -> Context {
         let mut ctx = Context::new();
@@ -131,19 +131,20 @@ mod tests {
         ctx
     }
 
-    fn noisy() -> Ty {
-        TyKind::Struct(SymbolRef::new("Noisy"), Vec::new()).into()
+    /// `Noisy` and `Int`.
+    fn elements(ctx: &Context) -> (TypeHandle, TypeHandle) {
+        (plain(ctx, "Noisy"), named_types::int(ctx))
     }
 
     /// The slot `0`, of type `ty`.
-    fn slot(ctx: &Context, ty: &Ty) -> Place {
-        Place::root(0, Some(import_type(ctx, ty).expect("imports")))
+    fn slot(ty: TypeHandle) -> Place {
+        Place::root(0, Some(ty))
     }
 
     /// The deaths of the slot `0`'s place `place`, each element's
     /// projection and how a whole slot ends; `None` for no pack.
     fn shape(ctx: &Context, place: &Place, owned_pack: Option<VarId>) -> Option<Vec<String>> {
-        let int = import_type(ctx, &Ty::int()).expect("imports");
+        let int = named_types::int(ctx);
         let deaths = pack_deaths(ctx, place, owned_pack, &|ty| Ok(ty == int)).expect("reads")?;
         Some(
             deaths
@@ -159,9 +160,10 @@ mod tests {
     #[test]
     fn owned_collector_drops_its_elements_last_to_first() {
         let ctx = context();
-        let pack: Ty = TyKind::Tuple(vec![noisy(), Ty::int(), noisy()]).into();
+        let (noisy, int) = elements(&ctx);
+        let pack = literal(&ctx, vec![noisy, int, noisy]);
         assert_eq!(
-            shape(&ctx, &slot(&ctx, &pack), Some(0)).unwrap(),
+            shape(&ctx, &slot(pack), Some(0)).unwrap(),
             ["drop [ConstIndex(2)]", "drop [ConstIndex(0)]", "consume $0"]
         );
     }
@@ -169,29 +171,25 @@ mod tests {
     #[test]
     fn tuple_storage_drop_destroys_no_element() {
         let ctx = context();
-        let inner: Ty = TyKind::Tuple(vec![Ty::int(), noisy()]).into();
-        let storage: Ty = TyKind::Tuple(vec![noisy(), inner]).into();
-        let mut place = slot(&ctx, &noisy());
-        place.project(
-            Proj::Field("storage".into()),
-            import_type(&ctx, &storage).expect("imports"),
-        );
+        let (noisy, int) = elements(&ctx);
+        let inner = literal(&ctx, vec![int, noisy]);
+        let storage = literal(&ctx, vec![noisy, inner]);
+        let mut place = slot(noisy);
+        place.project(Proj::Field("storage".into()), storage);
         assert_eq!(
             shape(&ctx, &place, None).unwrap(),
             [] as [std::string::String; 0]
         );
-        assert_eq!(
-            shape(&ctx, &slot(&ctx, &storage), None).unwrap(),
-            ["consume $0"]
-        );
+        assert_eq!(shape(&ctx, &slot(storage), None).unwrap(), ["consume $0"]);
     }
 
     #[test]
     fn runtime_pack_drops_its_elements_first_to_last() {
         let ctx = context();
-        let pack: Ty = TyKind::RuntimePack(vec![noisy(), Ty::int(), noisy()]).into();
+        let (noisy, int) = elements(&ctx);
+        let pack = RuntimePackType::get(&ctx, vec![noisy, int, noisy]).into();
         assert_eq!(
-            shape(&ctx, &slot(&ctx, &pack), None).unwrap(),
+            shape(&ctx, &slot(pack), None).unwrap(),
             ["drop [ConstIndex(0)]", "drop [ConstIndex(2)]", "consume $0"]
         );
     }
@@ -199,16 +197,8 @@ mod tests {
     #[test]
     fn spread_of_a_variadic_parameter_waits_for_the_elaborator() {
         let ctx = context();
-        let spread: Ty = TyKind::Tuple(vec![
-            TyKind::Param {
-                binder: ParamRef::unbound("*Ts"),
-                bounds: Vec::new(),
-                callable_bound: None,
-                trait_param: None,
-            }
-            .into(),
-        ])
-        .into();
-        assert!(shape(&ctx, &slot(&ctx, &spread), Some(0)).is_none());
+        let element = type_read(&ctx, &ParamRef::unbound("*Ts"), &[]);
+        let spread = literal(&ctx, vec![element]);
+        assert!(shape(&ctx, &slot(spread), Some(0)).is_none());
     }
 }

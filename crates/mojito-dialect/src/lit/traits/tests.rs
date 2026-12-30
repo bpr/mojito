@@ -4,7 +4,6 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::Ty;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
 use super::*;
@@ -15,16 +14,16 @@ use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{ArgDefaultKey, ArgDefaultPayload};
 use crate::kgen::types::{ParamType, ParamTypeBody};
 use crate::lit::types::RefType;
+use crate::named_types;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::types::import_type;
 
 /// The declarations of the clean case `lit/trait_decl`: a parent, overloads
 /// sharing a name, a default value, an optional parameter whose value a body
 /// declares, a `mut` receiver, a convention, a collector, and a requirement's
 /// own parameter; and one with no requirement.
 fn written(ctx: &Context) -> [DeclaredTrait; 2] {
-    let int = import_type(ctx, &Ty::int()).unwrap();
+    let int = named_types::int(ctx);
     let requirement = |name: &str, dispatch: &str, arity, params: &[&str]| TraitRequirement {
         name: name.to_string(),
         arity,

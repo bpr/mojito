@@ -1,9 +1,6 @@
 //! The canonicalizing constructors of a struct's field and of a struct
 //! value, upstream's `StructExtractAttr::get` and the fold of
 //! `StructCreateOp`.
-//!
-//! `mojito_types::param_expr::ParamContext::field` and `struct_value` are
-//! the check's copies, and a change to one goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

@@ -350,9 +350,6 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
 /// pointer's static origin keeps the closed mutability its origin carries,
 /// since that is the struct's `mut` parameter, and an undecided one erases to
 /// immutable. A function, a generator, and a parameter's type keep theirs.
-///
-/// `mojito_types::types::erase_origins` is the check's copy, and a change to
-/// one goes in both.
 pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &ErasedOrigins).ty(ty).unwrap_or(ty)
 }
@@ -363,9 +360,6 @@ pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
 /// `Pointer[T, _]` is not `Pointer[T, origin]`: two overloads of a method that
 /// take one each are told apart by it. A function, a generator, a parameter's
 /// type, and a parameter value keep theirs.
-///
-/// `mojito_types::types::erase_origin_arguments` is the check's copy, and a
-/// change to one goes in both.
 pub fn erase_origin_arguments(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &UnboundOriginArguments)
         .ty(ty)
@@ -858,8 +852,6 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
 /// bounds legitimately ground capturing values against unqualified
 /// contracts. A non-capturing callable satisfies every `capturing[...]`
 /// contract, its capture set being empty.
-///
-/// `mojito_types::types::callable_environment_coerces` is the check's copy.
 pub fn environment_coerces(
     ctx: &Context,
     found: &PayloadEnvironment,
@@ -1558,75 +1550,88 @@ fn has_lane_count(ctx: &Context, ty: TypeHandle, counts: impl Fn(i64) -> bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_types::ct::CtValue;
-    use mojito_types::origin::{Mutability, Origin, OriginParamId};
-    use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{Ty, TyArg, TyKind};
 
-    use crate::kgen::param::import_param;
-    use crate::types::import_ty_args;
+    use crate::kgen::param::struct_value::apply;
+    use crate::kgen::param::type_value::type_expr;
+    use crate::kgen::param::value::PayloadValue;
+    use crate::lit::origin::{OriginKey, static_at};
+    use crate::named_types;
+    use crate::samples::{applied, binder, held, origin, origin_argument, read};
 
-    fn nests(argument: TyArg) -> bool {
+    fn nests(argument: impl Fn(&Context) -> PayloadTyArg) -> bool {
         let ctx = &Context::new();
-        let arguments = import_ty_args(ctx, &[argument]).expect("imports");
-        nests_unbound_origin(ctx, &arguments[0])
+        nests_unbound_origin(ctx, &argument(ctx))
     }
 
-    fn span(mutability: TyArg, origin: Origin) -> Ty {
-        let args = vec![mutability, TyArg::Ty(Ty::int()), TyArg::origin(origin)];
-        TyKind::Struct(SymbolRef::new("Span"), args).into()
+    fn span(ctx: &Context, mutability: PayloadTyArg, origin: OriginKey) -> TypeHandle {
+        let element = PayloadTyArg::Ty(named_types::int(ctx));
+        applied(
+            ctx,
+            "Span",
+            vec![mutability, element, origin_argument(origin)],
+        )
     }
 
-    fn list(element: Ty) -> Ty {
-        TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into()
+    /// `Span[mut=False, Int, origin]`.
+    fn immutable(ctx: &Context, origin: OriginKey) -> TypeHandle {
+        let mutability = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(false)));
+        span(ctx, mutability, origin)
     }
 
-    fn immutable() -> TyArg {
-        TyArg::value(CtValue::Bool(false))
+    fn list(ctx: &Context, element: TypeHandle) -> PayloadTyArg {
+        PayloadTyArg::Ty(applied(ctx, "List", vec![PayloadTyArg::Ty(element)]))
+    }
+
+    fn unbound(ctx: &Context) -> OriginKey {
+        OriginKey::new(ctx, OriginPayload::Unbound)
+    }
+
+    fn immortal(ctx: &Context) -> OriginKey {
+        static_at(ctx, false).origin
+    }
+
+    /// `function[Span[Int, origin]]()`, an `Int`.
+    fn call(ctx: &Context, function: &str, origin: OriginKey) -> ParamKey {
+        let shape = type_expr(ctx, immutable(ctx, origin));
+        apply(ctx, function, vec![shape], named_types::int(ctx))
     }
 
     /// `List[Span[Int, _]]` nests an unbound origin.
     #[test]
     fn an_unbound_origin_within_a_type_is_nested() {
-        assert!(nests(TyArg::Ty(list(span(immutable(), Origin::Unbound)))));
+        assert!(nests(|ctx| list(ctx, immutable(ctx, unbound(ctx)))));
     }
 
     /// A caller's declared `mut` read is open over the caller's binders.
     #[test]
     fn an_origin_over_the_callers_binders_is_no_placeholder() {
-        let mutability = Mutability::param(ParamRef {
-            id: ParamId::new("f", 0),
-            name: "m".into(),
-        });
-        let origin = Origin::Param(OriginParamId(2));
-        let ty = span(TyArg::expr(mutability.mut_argument()), origin);
-        assert!(!nests(TyArg::Ty(ty)));
-        assert!(!nests(TyArg::Ty(list(span(immutable(), Origin::Static)))));
+        assert!(!nests(|ctx| {
+            let mutability = read(ctx, &binder("f", 0, "m"), named_types::bool(ctx));
+            PayloadTyArg::Ty(span(ctx, PayloadTyArg::Val(mutability), origin(ctx, 2)))
+        }));
+        assert!(!nests(|ctx| list(ctx, immutable(ctx, immortal(ctx)))));
     }
 
     /// A type pack bound whole (`Ts.values`) holds type positions.
     #[test]
     fn an_unbound_origin_within_a_packs_element_is_nested() {
-        let element = CtValue::Type(span(immutable(), Origin::Unbound));
-        assert!(nests(TyArg::value(CtValue::Tuple(vec![element]))));
+        assert!(nests(|ctx| {
+            let element = PayloadValue::Type(immutable(ctx, unbound(ctx)));
+            PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(vec![element])))
+        }));
     }
 
     /// `len(Span[Int, o](..))` keys one instance whatever `o` is.
     #[test]
     fn an_applications_arguments_erase_their_origins() {
         let ctx = &Context::new();
-        let params = ParamContext::shared();
-        let erased = |origin| {
-            let shape = params.type_shape(span(immutable(), origin));
-            let applied = params.apply("len", &[shape], MetaTy::value(Ty::int()));
-            let key = import_param(ctx, &applied).expect("imports").0;
-            (key, erase_param_origins(ctx, key))
-        };
-        let (left, left_erased) = erased(Origin::Static);
-        let (right, right_erased) = erased(Origin::Param(OriginParamId(2)));
+        let left = call(ctx, "len", immortal(ctx));
+        let right = call(ctx, "len", origin(ctx, 2));
         assert_ne!(left, right);
-        assert_eq!(left_erased, right_erased);
+        assert_eq!(
+            erase_param_origins(ctx, left),
+            erase_param_origins(ctx, right)
+        );
     }
 
     /// `Atomic[Int, scope]` holds `StringSpan("")` at its origins in a call and
@@ -1634,19 +1639,16 @@ mod tests {
     #[test]
     fn an_applications_origins_do_not_part_two_structs() {
         let ctx = &Context::new();
-        let params = ParamContext::shared();
         let holding = |function: &str, origin| {
-            let shape = params.type_shape(span(immutable(), origin));
-            let applied = params.apply(function, &[shape], MetaTy::value(Ty::int()));
-            let key = import_param(ctx, &applied).expect("imports").0;
+            let key = call(ctx, function, origin);
             let argument = |key| vec![PayloadTyArg::Val(key)];
-            let held: TypeHandle = application(ctx, "Atomic", argument(key));
+            let held = application(ctx, "Atomic", argument(key));
             let erased = application(ctx, "Atomic", argument(erase_param_origins(ctx, key)));
             (held, erased)
         };
-        let (call, callee) = holding("scope", Origin::Static);
-        let (other, _) = holding("scope", Origin::Param(OriginParamId(2)));
-        let (unlike, _) = holding("other", Origin::Static);
+        let (call, callee) = holding("scope", immortal(ctx));
+        let (other, _) = holding("scope", origin(ctx, 2));
+        let (unlike, _) = holding("other", immortal(ctx));
         assert!(!same_type(ctx, call, callee));
         assert!(types_compatible(ctx, call, callee));
         assert!(types_compatible(ctx, call, other));
@@ -1656,6 +1658,6 @@ mod tests {
     /// The argument's own top level is the caller's to judge.
     #[test]
     fn an_argument_that_is_unbound_nests_nothing() {
-        assert!(!nests(TyArg::origin(Origin::Unbound)));
+        assert!(!nests(|ctx| origin_argument(unbound(ctx))));
     }
 }

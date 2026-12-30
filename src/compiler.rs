@@ -1008,7 +1008,7 @@ impl Compiler {
         let mut ctx = registered_context();
         if let Some(section) = package
             .as_ref()
-            .and_then(|reached| reached.package.declarations.dialect_types())
+            .and_then(|reached| reached.package.declarations.section())
         {
             section.attach(&mut ctx);
         }

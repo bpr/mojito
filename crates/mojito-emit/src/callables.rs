@@ -16,8 +16,7 @@
 //!
 //! What a call names, leaves out, or gathers in `**kwargs` is placed by
 //! its function type ([`Emitter::place_value_operands`]): by the function
-//! whose defaults the type holds
-//! ([`mojito_types::types::FuncTy::defaults`]), whatever function the value
+//! whose defaults the type holds, whatever function the value
 //! is, else by the type's own parameters.
 
 use mojito_dialect::kgen::module::Callee;

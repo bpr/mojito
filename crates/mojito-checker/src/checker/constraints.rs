@@ -2214,19 +2214,7 @@ impl Checker<'_> {
             (DeclaredParams::new(self.ctx, &params).arguments_params())
                 .any(|param| param.keyword() == name)
         };
-        if declares(&self.self_params) {
-            return true;
-        }
-        let Some(applied) = self
-            .self_type()
-            .filter(|ty| !ty.is_simd(self.ctx))
-            .and_then(|ty| ty.dyn_cast::<StructType>(self.ctx))
-        else {
-            return false;
-        };
-        mojito_symbol::symbol::specialization_template(&applied.symbol)
-            .and_then(|template| self.structs.get(template))
-            .is_some_and(|info| declares(&info.params))
+        declares(&self.self_params)
     }
 
     /// Upstream's rejection of `Self.<field>` in a compile-time position:
@@ -4691,9 +4679,7 @@ impl Checker<'_> {
     fn value_type_argument(&self, base: ParamKey, field: &str) -> Option<ParamKey> {
         let ty = self.value_type(base)?;
         let applied = ty.dyn_cast::<StructType>(self.ctx)?;
-        let owner = mojito_symbol::symbol::specialization_template(&applied.symbol)
-            .unwrap_or(&applied.symbol);
-        let info = self.structs.get(owner)?;
+        let info = self.structs.get(&applied.symbol)?;
         let params = info.params.generator(self.ctx);
         let (_, argument) = (DeclaredParams::new(self.ctx, &params).aligned(&applied.args))
             .into_iter()

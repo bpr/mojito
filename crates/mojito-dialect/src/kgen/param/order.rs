@@ -1,6 +1,5 @@
 //! The canonical order of parameter attributes, upstream's
-//! `ParameterAttr::compare`: the order [`mojito_types::param_expr::order`]
-//! gives, over keys and type handles.
+//! `ParameterAttr::compare`, over keys and type handles.
 //!
 //! A key's identity is finer than a parameter's: it keeps a binder's name and a
 //! struct value's spelling. So a fold asks [`same`], never `==`, whether two

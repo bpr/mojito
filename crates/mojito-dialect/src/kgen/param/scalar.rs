@@ -2,8 +2,7 @@
 //! payloads, upstream's folds over `#kgen.int`, `index`, `#pop.simd`, and
 //! `#pop` literal attributes.
 //!
-//! The arithmetic is [`mojito_types::param_expr::fold`]'s, which the check
-//! folds a `CtValue` by. Only the choice of a rule by the operands' forms is
+//! The arithmetic is [`mojito_types::param_expr::fold`]'s. Only the choice of a rule by the operands' forms is
 //! stated here, over [`PayloadValue`]. A form no rule here takes is refused.
 
 use pliron::context::Context;

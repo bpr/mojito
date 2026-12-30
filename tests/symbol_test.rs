@@ -6,12 +6,10 @@
 
 mod module_ops;
 
-use mojito::Ty;
 use mojito::declarations::Declarations;
 use mojito::dialect::kgen::param_list::ParamList;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
-use mojito::symbol_ref::SymbolRef;
 use std::collections::HashSet;
 
 use mojito::parse;
@@ -840,178 +838,6 @@ fn collector_position_is_part_of_callable_identity() {
     );
 }
 
-/// Every concrete specialization value keeps its encoding byte for byte, the
-/// erased-origin marker is an explicit key part, and a residual or deferred
-/// value anywhere in a key's input refuses the key instead of being dropped
-/// or spelled as a parameter name.
-#[test]
-fn param_expr_closed_specialization_keys() {
-    use mojito::ast::Dtype;
-    use mojito::ct::CtLane;
-    use mojito::param_expr::{MetaTy, ParamContext, ParamId};
-    use mojito::symbol::{SpecializationKeyPart, mangle, mangle_parts};
-    use mojito::{CtValue, TyArg, TyKind};
-
-    let float_literal = mojito::literal::FloatLiteral::parse_exact("157/50").expect("exact");
-    let rendered = float_literal.to_string();
-    let concrete = [
-        (CtValue::Int(-3), "i-3;".to_string()),
-        (CtValue::UInt(4), "u4;".to_string()),
-        (
-            CtValue::Float(1.0_f64.to_bits()),
-            "f3ff0000000000000;".to_string(),
-        ),
-        (
-            CtValue::IntLiteral(mojito::literal::IntLiteral::from(7_i64)),
-            "I1:7".to_string(),
-        ),
-        (
-            CtValue::FloatLiteral(float_literal),
-            format!("F{}:{rendered}", rendered.len()),
-        ),
-        (CtValue::Bool(true), "b1;".to_string()),
-        (CtValue::Str("hi".into()), "s2:hi".to_string()),
-        (
-            CtValue::Tuple(vec![CtValue::Int(1), CtValue::Bool(false)]),
-            "t2[i1;b0;]".to_string(),
-        ),
-        (CtValue::List(vec![CtValue::Int(1)]), "l1[i1;]".to_string()),
-        (CtValue::Dtype(Dtype::Float32), "Dfloat32;".to_string()),
-        (
-            CtValue::Simd {
-                dtype: Dtype::UInt8,
-                lanes: vec![CtLane::Int(1), CtLane::Int(2)],
-            },
-            "vuint8:2;[i1;i2;]".to_string(),
-        ),
-        (
-            CtValue::Struct {
-                name: SymbolRef::new("Extent"),
-                fields: vec![("w".into(), CtValue::Int(2)), ("h".into(), CtValue::Int(3))],
-            },
-            "S6:Extent{i2;i3;}".to_string(),
-        ),
-        (CtValue::Type(Ty::int()), "y3:Int".to_string()),
-    ];
-    assert_eq!(concrete.len(), 13);
-    for (value, encoding) in &concrete {
-        assert_eq!(
-            mangle("f", std::slice::from_ref(value)),
-            Ok(format!("f${encoding}")),
-            "{value:?}"
-        );
-    }
-    // The owner key of a method on an origin-parameterized struct.
-    assert_eq!(
-        mangle_parts(
-            "Holder",
-            &[
-                SpecializationKeyPart::Value(&CtValue::Type(Ty::int())),
-                SpecializationKeyPart::ErasedOrigin,
-            ],
-        ),
-        Ok("Holder$y3:Int$p6:origin".to_string())
-    );
-
-    // A residual inside a type payload: direct and nested in an aggregate.
-    let context = ParamContext::shared();
-    let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
-    let buf = CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(n)]).into());
-    let open = [
-        buf.clone(),
-        CtValue::Tuple(vec![CtValue::Int(1), buf.clone()]),
-        CtValue::Struct {
-            name: SymbolRef::new("Extent"),
-            fields: vec![("w".into(), buf)],
-        },
-    ];
-    for value in &open {
-        let error = mangle("f", &[CtValue::Int(1), value.clone()]).expect_err("a residual key");
-        assert_eq!(error.template, "f");
-    }
-}
-
-#[test]
-fn a_template_name_is_recovered_from_a_key_whose_values_are_text_only() {
-    use mojito::ct::CtValue;
-    use mojito::symbol::{demangle_specialization, mangle, specialization_template};
-
-    // A value key is rebuilt, so both answers agree.
-    let value_keyed = mangle("Holder.take", &[CtValue::Int(3)]).expect("a constant key");
-    assert_eq!(
-        demangle_specialization(&value_keyed).map(|(template, _)| template),
-        Some("Holder.take")
-    );
-    assert_eq!(specialization_template(&value_keyed), Some("Holder.take"));
-
-    // A string or a literal key reads back exactly.
-    let int_literal = mojito::literal::IntLiteral::from(-7_i64);
-    let float_literal = mojito::literal::FloatLiteral::parse_exact("157/50").expect("exact");
-    let literal_keyed = mangle(
-        "Named",
-        &[
-            CtValue::Str("a:b$c".into()),
-            CtValue::IntLiteral(int_literal.clone()),
-            CtValue::FloatLiteral(float_literal.clone()),
-        ],
-    )
-    .expect("a constant key");
-    assert_eq!(
-        demangle_specialization(&literal_keyed),
-        Some((
-            "Named",
-            vec![
-                CtValue::Str("a:b$c".into()),
-                CtValue::IntLiteral(int_literal),
-                CtValue::FloatLiteral(float_literal),
-            ]
-        ))
-    );
-
-    // A type key renders a `Ty` no parser here reads back, so only the
-    // template name is recoverable — and a binder belongs to the template.
-    let type_keyed = mangle("List.__hash__", &[CtValue::Type(Ty::int())]).expect("a constant key");
-    assert_eq!(type_keyed, "List.__hash__$y3:Int");
-    assert_eq!(demangle_specialization(&type_keyed), None);
-    assert_eq!(specialization_template(&type_keyed), Some("List.__hash__"));
-
-    // A container holding one is text-only too, and still delimits.
-    let nested = mangle(
-        "f",
-        &[CtValue::Tuple(vec![
-            CtValue::Int(1),
-            CtValue::Type(Ty::bool()),
-        ])],
-    )
-    .expect("a constant key");
-    assert_eq!(demangle_specialization(&nested), None);
-    assert_eq!(specialization_template(&nested), Some("f"));
-
-    // An unspecialized name carries no suffix either way.
-    assert_eq!(specialization_template("List.__hash__"), None);
-    assert_eq!(demangle_specialization("List.__hash__"), None);
-}
-
-#[test]
-fn a_nested_instance_argument_spells_as_its_own_symbol() {
-    use mojito::symbol::{InstanceArg, instance_symbol};
-    use mojito::{TyArg, TyKind};
-    // Each level spells the level below once, as the symbol minted for it,
-    // so the name of `W[W[…]]` grows linearly with its nesting.
-    let mut ty = Ty::int();
-    let mut previous = String::new();
-    for _ in 0..4 {
-        let name = instance_symbol("W", &[InstanceArg::Ty(ty.clone())]);
-        assert!(
-            previous.is_empty() || name == format!("W$mono$T{previous}"),
-            "{name}"
-        );
-        previous.clone_from(&name);
-        ty = TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(ty)]).into();
-    }
-    assert_eq!(previous, "W$mono$TW$mono$TW$mono$TW$mono$TInt");
-}
-
 #[test]
 fn overload_sets_scan_over_a_package() {
     // An importer scans its own statements alone; the package's names stay
@@ -1245,19 +1071,4 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
     assert_eq!(prefixed("h"), [] as [std::string::String; 0]);
     assert_eq!(prefixed("f$ov$Z"), [] as [std::string::String; 0]);
     assert_eq!(package.struct_count(), 0);
-}
-
-#[test]
-fn an_applied_type_argument_mangles_as_the_type_it_names() {
-    use mojito::symbol::TypeKey;
-    use mojito::{Ty, TyArg, TyKind};
-    let pair = Ty::new(TyKind::Struct(
-        SymbolRef::new("Pair"),
-        vec![TyArg::Ty(Ty::int())],
-    ));
-    let list = Ty::new(TyKind::Struct(
-        SymbolRef::new("List"),
-        vec![TyArg::Ty(pair)],
-    ));
-    assert_eq!(TypeKey::from_ty(&list).as_str(), "List$Pair$Int");
 }

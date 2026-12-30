@@ -1,0 +1,53 @@
+Int
+__mlir_type.`!kgen.scalar<index>`
+__mlir_type.`!kgen.simd<1, address>`
+SIMD[DType.int, 4]
+__mlir_type.`!kgen.simd<4, index>`
+__mlir_type.`!kgen.simd<4, address>`
+SIMD[DType.int, w]
+__mlir_type.`!kgen.simd<w, index>`
+__mlir_type.`!kgen.simd<w, address>`
+SIMD[DType.int, n]
+__mlir_type.`!kgen.simd<n, index>`
+__mlir_type.`!kgen.simd<n, address>`
+SIMD[DType.bool, 1]
+__mlir_type.`!kgen.scalar<bool>`
+__mlir_type.`!kgen.simd<1, address>`
+SIMD[DType.bool, 4]
+__mlir_type.`!kgen.simd<4, bool>`
+__mlir_type.`!kgen.simd<4, address>`
+SIMD[DType.bool, w]
+__mlir_type.`!kgen.simd<w, bool>`
+__mlir_type.`!kgen.simd<w, address>`
+SIMD[DType.bool, n]
+__mlir_type.`!kgen.simd<n, bool>`
+__mlir_type.`!kgen.simd<n, address>`
+Float32
+__mlir_type.`!kgen.scalar<f32>`
+__mlir_type.`!kgen.simd<1, address>`
+SIMD[DType.float32, 4]
+__mlir_type.`!kgen.simd<4, f32>`
+__mlir_type.`!kgen.simd<4, address>`
+SIMD[DType.float32, w]
+__mlir_type.`!kgen.simd<w, f32>`
+__mlir_type.`!kgen.simd<w, address>`
+SIMD[DType.float32, n]
+__mlir_type.`!kgen.simd<n, f32>`
+__mlir_type.`!kgen.simd<n, address>`
+Scalar[dt]
+__mlir_type.`!kgen.scalar<dt>`
+__mlir_type.`!kgen.simd<1, address>`
+SIMD[dt, 4]
+__mlir_type.`!kgen.simd<4, dt>`
+__mlir_type.`!kgen.simd<4, address>`
+SIMD[dt, w]
+__mlir_type.`!kgen.simd<w, dt>`
+__mlir_type.`!kgen.simd<w, address>`
+SIMD[dt, n]
+__mlir_type.`!kgen.simd<n, dt>`
+__mlir_type.`!kgen.simd<n, address>`
+P[(Int, Bool), Int]
+P[TypeList()]
+FloatLiteral[0.33333333333333331]
+String
+StringLiteral["a\"b"]

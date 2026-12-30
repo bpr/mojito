@@ -310,8 +310,6 @@ pub fn read_binder(ctx: &Context, key: ParamKey) -> Option<&PayloadBinder> {
 /// The `Bool` the declared parameter `binder` decides an origin's mutability
 /// as: its read, or the `Bool` the storage a `ref` argument's own `mut`
 /// parameter holds creates.
-///
-/// `mojito_types::param_expr::ParamRef::mutability_read` is the check's copy.
 pub fn mutability_read(ctx: &Context, binder: &PayloadBinder) -> ParamKey {
     let domain = if is_ref_mutability_binder(&binder.name) {
         BoolDomain::Storage

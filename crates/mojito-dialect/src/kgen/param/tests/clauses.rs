@@ -1,303 +1,179 @@
-//! The algebra of a `where` clause gives over nodes what the check's gives.
-
-use super::*;
+//! The algebra of a `where` clause.
 
 use std::convert::Infallible;
 
-use mojito_common::token::SourceSpan;
-use mojito_types::param_expr::fold::comparison_holds;
-use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
+use super::super::PayloadPackPredicate;
+use super::*;
 
 use crate::kgen::constraint::{Verdict, canonical, condition_and_message, conforms, map_operands};
-use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, import_constraint};
 
-fn named(name: &str, slot: usize) -> ConstraintOperand {
-    ConstraintOperand::Param(ParamRef {
-        id: ParamId::new("f", slot),
-        name: name.into(),
-    })
+fn named(name: &str, slot: usize) -> PayloadOperand {
+    PayloadOperand::Param(PayloadBinder::from_ref(&binder("f", slot, name)))
 }
 
-fn values(list: ConstraintOperand) -> ConstraintOperand {
-    ConstraintOperand::Values(Box::new(list))
+fn values(list: PayloadOperand) -> PayloadOperand {
+    PayloadOperand::Values(vec![list])
+}
+
+fn types(ctx: &Context) -> PayloadValue {
+    let types = [named_types::int(ctx), named_types::bool(ctx)];
+    PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec())
 }
 
 /// The operands a clause names: a binder, a value, a type, an expression, and
 /// lists that are open, known, and empty.
-fn operands(params: &ParamContext) -> Vec<ConstraintOperand> {
-    let n = params.decl_ref(ParamId::new("f", 1), "n", MetaTy::int());
-    let types =
-        |types: Vec<Ty>| CtValue::Tuple(types.into_iter().map(CtValue::Type).collect::<Vec<_>>());
-    let open = params.type_list(vec![Ty::int(), type_binder("f", "T")]);
+fn operands(ctx: &Context) -> Vec<PayloadOperand> {
+    let int_type = named_types::int(ctx);
+    let open = [int_type, type_read(ctx, &binder("f", 0, "T"), &[])];
     vec![
         named("n", 1),
-        ConstraintOperand::Value(CtValue::Int(3)),
-        ConstraintOperand::Type(Ty::int()),
-        ConstraintOperand::Expr(n),
-        ConstraintOperand::PackLength(Box::new(named("Ts", 2))),
+        PayloadOperand::Value(PayloadValue::Int(3)),
+        PayloadOperand::Type(int_type),
+        PayloadOperand::Expr(read(ctx, &binder("f", 1, "n"), int_type)),
+        PayloadOperand::PackLength(vec![named("Ts", 2)]),
         values(named("Ts", 2)),
-        values(ConstraintOperand::Value(types(vec![Ty::int(), Ty::bool()]))),
-        values(ConstraintOperand::Value(types(Vec::new()))),
-        values(ConstraintOperand::Expr(open)),
+        values(PayloadOperand::Value(types(ctx))),
+        values(PayloadOperand::Value(PayloadValue::Tuple(Vec::new()))),
+        values(PayloadOperand::Expr(list::type_list(ctx, &open))),
     ]
 }
 
-/// Clauses of every form, over [`operands`].
-fn clauses(params: &ParamContext) -> Vec<GenericConstraint> {
-    use GenericConstraint::{
-        And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains, PackPredicate,
-        Trivial, WithMessage,
-    };
-    let operands = operands(params);
-    let mut clauses = vec![Bool(true), Bool(false)];
-    for operand in &operands {
-        clauses.push(Conforms {
-            operand: operand.clone(),
-            trait_name: "Copyable".to_string(),
-        });
-        clauses.push(PackPredicate {
-            operand: operand.clone(),
-            predicate: PackPredicateRef::Trivial(TrivialLifecycle::Movable),
-            all: true,
-        });
-        clauses.push(PackContains {
-            operand: operand.clone(),
-            element: ConstraintOperand::Type(Ty::int()),
-        });
-        clauses.push(Trivial(TrivialLifecycle::Copyable, operand.clone()));
-        for other in &operands {
-            for compare in [Eq, Ne, Lt, Le, Gt, Ge] {
-                clauses.push(compare(operand.clone(), other.clone()));
-            }
-        }
+/// A clause of every form over each of [`operands`], and clauses joined.
+fn clauses(ctx: &Context) -> Vec<ConstraintKey> {
+    use ConstraintPayload as Clause;
+    let of = |clause| ConstraintKey::new(ctx, clause);
+    let int_type = PayloadOperand::Type(named_types::int(ctx));
+    let mut clauses = vec![of(Clause::Bool(true)), of(Clause::Bool(false))];
+    for operand in operands(ctx) {
+        let three = PayloadOperand::Value(PayloadValue::Int(3));
+        clauses.extend(
+            [
+                Clause::Conforms {
+                    operand: operand.clone(),
+                    trait_name: "Copyable".to_string(),
+                },
+                Clause::PackPredicate {
+                    operand: operand.clone(),
+                    predicate: PayloadPackPredicate::Trivial(PayloadLifecycle::Movable),
+                    all: true,
+                },
+                Clause::PackContains {
+                    operand: operand.clone(),
+                    element: int_type.clone(),
+                },
+                Clause::Trivial {
+                    lifecycle: PayloadLifecycle::Copyable,
+                    operand: operand.clone(),
+                },
+                Clause::Eq(operand.clone(), three.clone()),
+                Clause::Eq(three.clone(), operand.clone()),
+                Clause::Ne(operand.clone(), three.clone()),
+                Clause::Lt(operand.clone(), three.clone()),
+                Clause::Gt(three.clone(), operand.clone()),
+                Clause::Le(operand.clone(), three.clone()),
+                Clause::Ge(three, operand),
+            ]
+            .map(of),
+        );
     }
-    let boxed = |at: usize| Box::new(clauses[at].clone());
-    let joined = vec![
-        And(boxed(2), Box::new(And(boxed(6), boxed(3)))),
-        And(Box::new(And(boxed(3), boxed(2))), boxed(6)),
-        Or(boxed(9), Box::new(Or(boxed(7), boxed(8)))),
-        Or(boxed(7), Box::new(And(boxed(8), boxed(6)))),
-        Not(Box::new(And(boxed(8), boxed(6)))),
-        WithMessage(boxed(6), "why".to_string()),
-        Located(
-            Box::new(WithMessage(boxed(8), "why".to_string())),
-            SourceSpan {
-                source: Some("f.mojo".to_string()),
-                span: (3, 9),
-                syntax: None,
-            },
-        ),
-    ];
-    clauses.extend(joined);
+    let [first, second, third] = [2, 3, 4].map(|at| clauses[at]);
+    let and = |left, right| of(Clause::And(left, right));
+    let or = |left, right| of(Clause::Or(left, right));
+    let message = of(Clause::WithMessage {
+        condition: first,
+        message: "why".to_string(),
+    });
+    let located = Clause::Located {
+        clause: message,
+        file: "f.mojo".to_string(),
+        start: 3,
+        end: 9,
+    };
+    clauses.extend([
+        and(first, and(second, third)),
+        and(and(third, first), second),
+        or(first, or(second, third)),
+        or(first, and(second, third)),
+        of(Clause::Not(and(first, second))),
+        message,
+        of(located),
+    ]);
     clauses
 }
 
-fn imported(ctx: &Context, clause: &GenericConstraint) -> ConstraintKey {
-    import_constraint(ctx, clause).expect("imports")
-}
-
+/// A clause's canonical form, its condition and message, and itself with each
+/// binder bound to a list, whose test of a trait is split.
 #[test]
-fn a_test_of_a_trait_splits_as_the_checks_does() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for clause in clauses(&params) {
-        let GenericConstraint::Conforms {
-            operand,
-            trait_name,
-        } = &clause
-        else {
-            continue;
-        };
-        let ConstraintPayload::Conforms { operand: held, .. } = imported(&ctx, &clause).get(&ctx)
-        else {
-            unreachable!("a test of a trait")
-        };
-        assert_eq!(held.binder().is_some(), operand.binder().is_some());
-        let expected = imported(
-            &ctx,
-            &GenericConstraint::conforms(operand.clone(), trait_name),
-        );
-        let built = conforms(&ctx, held.clone(), trait_name);
-        assert!(order::same_constraint(&ctx, expected, built), "{clause}");
-    }
-}
-
-#[test]
-fn a_condition_and_its_message_are_the_checks() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for clause in clauses(&params) {
-        let (condition, message) = clause.condition_and_message();
-        let (built, held) = condition_and_message(&ctx, imported(&ctx, &clause));
-        assert_eq!(held, message, "{clause}");
-        assert_eq!(built, imported(&ctx, condition), "{clause}");
-    }
-}
-
-/// Two clauses have one canonical form exactly where the check's do.
-#[test]
-fn canonical_clauses_are_one_where_the_checks_are() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let forms: Vec<_> = clauses(&params)
-        .into_iter()
-        .map(|clause| {
-            let built = canonical(&ctx, imported(&ctx, &clause));
-            (clause.canonical(), built, clause)
-        })
-        .collect();
-    let mut shared = 0;
-    for (at, (checked, built, clause)) in forms.iter().enumerate() {
-        for (other, other_built, other_clause) in &forms[at + 1..] {
-            let one = checked == other;
-            shared += usize::from(one);
-            assert_eq!(
-                order::same_constraint(&ctx, *built, *other_built),
-                one,
-                "{clause}, and {other_clause}"
-            );
-        }
-    }
-    assert!(shared > 50, "{shared} pairs of one form");
-}
-
-/// Each binder takes what is bound to it, a list's test of a trait split once
-/// its elements are known.
-#[test]
-fn operands_are_mapped_as_the_checks_are() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let list = CtValue::Tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())]);
-    let held = import_value(&ctx, &list).expect("imports");
-    for clause in clauses(&params) {
-        let checked = clause.try_map(&|leaf| {
+fn clauses_are_canonical_and_mapped() {
+    let ctx = &registered_context();
+    let mut lines = String::new();
+    for clause in clauses(ctx) {
+        let shown = |clause| source(ctx, clause).to_string();
+        let form = shown(canonical(ctx, clause));
+        let (condition, message) = condition_and_message(ctx, clause);
+        let mapped = map_operands(ctx, clause, &mut |leaf| {
             Ok::<_, Infallible>(match leaf {
-                ConstraintOperand::Param(_) => ConstraintOperand::Value(list.clone()),
+                PayloadOperand::Param(_) => PayloadOperand::Value(types(ctx)),
                 other => other.clone(),
             })
         });
-        let built = map_operands(&ctx, imported(&ctx, &clause), &mut |leaf| {
-            Ok::<_, Infallible>(match leaf {
-                PayloadOperand::Param(_) => PayloadOperand::Value(held.clone()),
-                other => other.clone(),
-            })
-        });
-        let (Ok(checked), Ok(built)) = (checked, built);
-        assert!(
-            order::same_constraint(&ctx, imported(&ctx, &checked), built),
-            "{clause}"
-        );
+        let Ok(mapped) = mapped;
+        lines.push_str(&format!("{}\n  canonical: {form}\n", shown(clause)));
+        if let Some(message) = message {
+            lines.push_str(&format!("  condition: {} ({message})\n", shown(condition)));
+        }
+        if mapped != clause {
+            lines.push_str(&format!("  bound: {}\n", shown(mapped)));
+        }
     }
+    expect_file!["clauses.txt"].assert_eq(&lines);
+}
+
+/// A test of a trait over a known list is one of each element, over an empty
+/// one it holds, and over an open one it stays.
+#[test]
+fn a_test_of_a_trait_splits_over_a_known_list() {
+    let ctx = &registered_context();
+    let shown = |operand| source(ctx, conforms(ctx, operand, "Copyable")).to_string();
+    let known = values(PayloadOperand::Value(types(ctx)));
+    assert_eq!(
+        shown(known),
+        "conforms_to(Int, Copyable) and conforms_to(Bool, Copyable)"
+    );
+    let empty = values(PayloadOperand::Value(PayloadValue::Tuple(Vec::new())));
+    assert_eq!(shown(empty), "True");
+    assert_eq!(
+        shown(values(named("Ts", 2))),
+        "conforms_to(Ts.values, Copyable)"
+    );
+}
+
+/// Two clauses are one where their canonical forms are: a conjunction in any
+/// order and nesting, and a comparison from either side.
+#[test]
+fn canonical_clauses_are_one_in_any_order() {
+    let ctx = &registered_context();
+    let clauses = clauses(ctx);
+    let joined = &clauses[clauses.len() - 7..];
+    let same =
+        |left, right| order::same_constraint(ctx, canonical(ctx, left), canonical(ctx, right));
+    assert!(same(joined[0], joined[1]));
+    assert!(!same(joined[0], joined[2]));
+    assert!(!same(joined[2], joined[3]));
+    // `n == 3` and `3 == n`, `n < 3` and `3 > n`, and `n <= 3` and `3 >= n`.
+    let first = &clauses[2..13];
+    assert!(same(first[4], first[5]));
+    assert!(same(first[7], first[8]));
+    assert!(same(first[9], first[10]));
+    assert!(!same(first[4], first[6]));
 }
 
 #[test]
-fn a_source_operator_builds_what_the_checks_does() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    let mut exprs = integer_operands(&params);
-    exprs.extend([
-        params.boolean(true),
-        params.boolean(false),
-        value_binder(&params, 40, "a", Ty::bool()),
-        value_binder(&params, 41, "b", Ty::bool()),
-    ]);
-    let keyed = keyed(&ctx, exprs);
-    for (left, left_key) in &keyed {
-        for (right, right_key) in &keyed {
-            for op in [
-                InfixOp::Add,
-                InfixOp::Sub,
-                InfixOp::FloorDiv,
-                InfixOp::Eq,
-                InfixOp::Ne,
-                InfixOp::Lt,
-                InfixOp::Le,
-                InfixOp::Gt,
-                InfixOp::Ge,
-                InfixOp::And,
-                InfixOp::Or,
-                InfixOp::In,
-            ] {
-                assert_one(
-                    &ctx,
-                    params.infix(op, left, right),
-                    operator::infix(&ctx, op, *left_key, *right_key),
-                    || format!("{left} {op:?} {right}"),
-                );
-            }
-            for and in [true, false] {
-                assert_one(
-                    &ctx,
-                    params.short_circuit(and, left, right),
-                    boolean::short_circuit(&ctx, and, *left_key, *right_key),
-                    || format!("{left} and {right} ({and})"),
-                );
-            }
-        }
-        let verdict = Verdict::of(&ctx, *left_key);
-        assert_eq!(verdict.is_proven(), left.as_bool() == Some(true), "{left}");
-        assert_eq!(
-            verdict.is_disproven(),
-            left.as_bool() == Some(false),
-            "{left}"
-        );
-    }
-}
-
-/// Two constants compare as the check's do, a vector's lanes by the mask the
-/// dunder reduces and a NaN unequal to everything.
-#[test]
-fn a_comparison_holds_where_the_checks_does() {
-    let ctx = context();
-    let int8 = |lanes: &[i64]| CtValue::Simd {
-        dtype: Dtype::Int8,
-        lanes: lanes
-            .iter()
-            .map(|lane| CtLane::Int((*lane).into()))
-            .collect(),
-    };
-    let float32 = |lane: f64| CtValue::Simd {
-        dtype: Dtype::Float32,
-        lanes: vec![CtLane::Float(lane.to_bits())],
-    };
-    let values = [
-        CtValue::Int(3),
-        CtValue::IntLiteral(7.into()),
-        CtValue::Float(1.5_f64.to_bits()),
-        CtValue::Float(f64::NAN.to_bits()),
-        CtValue::Bool(true),
-        CtValue::Str("a".to_string()),
-        CtValue::Dtype(Dtype::Int8),
-        CtValue::Dtype(Dtype::Float32),
-        int8(&[3]),
-        int8(&[7]),
-        int8(&[3, 7]),
-        int8(&[3, 9]),
-        float32(1.5),
-        float32(f64::NAN),
-    ];
-    let mut decided = 0;
-    for left in &values {
-        for right in &values {
-            let held = [left, right].map(|value| import_value(&ctx, value).expect("imports"));
-            for op in [
-                InfixOp::Eq,
-                InfixOp::Ne,
-                InfixOp::Lt,
-                InfixOp::Le,
-                InfixOp::Gt,
-                InfixOp::Ge,
-                InfixOp::Add,
-            ] {
-                let expected = comparison_holds(op, left, right);
-                decided += usize::from(expected.is_some());
-                assert_eq!(
-                    scalar::comparison_holds(&ctx, op, &held[0], &held[1]),
-                    expected,
-                    "{left} {op:?} {right}"
-                );
-            }
-        }
-    }
-    assert!(decided > 200, "{decided} comparisons decided");
+fn a_verdict_is_what_a_proposition_decides() {
+    let ctx = &registered_context();
+    let truth = |value| Verdict::of(ctx, held(ctx, PayloadValue::Bool(value)));
+    assert!(truth(true).is_proven() && !truth(true).is_disproven());
+    assert!(truth(false).is_disproven() && !truth(false).is_proven());
+    let open = Verdict::of(ctx, read(ctx, &binder("f", 0, "b"), named_types::bool(ctx)));
+    assert!(!open.is_proven() && !open.is_disproven());
 }

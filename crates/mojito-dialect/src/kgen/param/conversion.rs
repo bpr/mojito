@@ -1,9 +1,5 @@
 //! A constant at the type that declares it: the literal `3` and `Int(3)`
 //! bound to `n: Int` are one parameter.
-//!
-//! `mojito_types::param_expr::ParamContext::{constant_as, bool_at}` and
-//! `mojito_types::ct::CtValue::materialize_as` are the check's copies, and a
-//! change to one goes in both.
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;

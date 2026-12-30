@@ -9,8 +9,10 @@ publish = false
 hashbrown.workspace = true
 mojito-ast = { path = "../mojito-ast" }
 mojito-common = { path = "../mojito-common" }
-postcard.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true
 
 [lints]
 workspace = true

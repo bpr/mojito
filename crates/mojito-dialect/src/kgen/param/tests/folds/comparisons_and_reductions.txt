@@ -1,0 +1,345 @@
+# Int
+eq(n, n) = True : Bool
+eq(n, n + 1) = False : Bool
+eq(n, n // 0) = n == n // 0 : Bool
+eq(n, 0) = 0 == n : Bool
+eq(n, 2) = 2 == n : Bool
+eq(n, -7) = -7 == n : Bool
+eq(n + 1, n) = False : Bool
+eq(n + 1, n + 1) = True : Bool
+eq(n + 1, n // 0) = n + 1 == n // 0 : Bool
+eq(n + 1, 0) = 0 == n + 1 : Bool
+eq(n + 1, 2) = 2 == n + 1 : Bool
+eq(n + 1, -7) = -7 == n + 1 : Bool
+eq(n // 0, n) = n == n // 0 : Bool
+eq(n // 0, n + 1) = n + 1 == n // 0 : Bool
+eq(n // 0, n // 0) = n // 0 == n // 0 : Bool
+eq(n // 0, 0) = 0 == n // 0 : Bool
+eq(n // 0, 2) = 2 == n // 0 : Bool
+eq(n // 0, -7) = -7 == n // 0 : Bool
+eq(0, n) = 0 == n : Bool
+eq(0, n + 1) = 0 == n + 1 : Bool
+eq(0, n // 0) = 0 == n // 0 : Bool
+eq(0, 0) = True : Bool
+eq(0, 2) = False : Bool
+eq(0, -7) = False : Bool
+eq(2, n) = 2 == n : Bool
+eq(2, n + 1) = 2 == n + 1 : Bool
+eq(2, n // 0) = 2 == n // 0 : Bool
+eq(2, 0) = False : Bool
+eq(2, 2) = True : Bool
+eq(2, -7) = False : Bool
+eq(-7, n) = -7 == n : Bool
+eq(-7, n + 1) = -7 == n + 1 : Bool
+eq(-7, n // 0) = -7 == n // 0 : Bool
+eq(-7, 0) = False : Bool
+eq(-7, 2) = False : Bool
+eq(-7, -7) = True : Bool
+lt(n, n) = n < n : Bool
+lt(n, n + 1) = n < n + 1 : Bool
+lt(n, n // 0) = n < n // 0 : Bool
+lt(n, 0) = n < 0 : Bool
+lt(n, 2) = n < 2 : Bool
+lt(n, -7) = n < -7 : Bool
+lt(n + 1, n) = n + 1 < n : Bool
+lt(n + 1, n + 1) = n + 1 < n + 1 : Bool
+lt(n + 1, n // 0) = n + 1 < n // 0 : Bool
+lt(n + 1, 0) = n + 1 < 0 : Bool
+lt(n + 1, 2) = n + 1 < 2 : Bool
+lt(n + 1, -7) = n + 1 < -7 : Bool
+lt(n // 0, n) = n // 0 < n : Bool
+lt(n // 0, n + 1) = n // 0 < n + 1 : Bool
+lt(n // 0, n // 0) = n // 0 < n // 0 : Bool
+lt(n // 0, 0) = n // 0 < 0 : Bool
+lt(n // 0, 2) = n // 0 < 2 : Bool
+lt(n // 0, -7) = n // 0 < -7 : Bool
+lt(0, n) = 0 < n : Bool
+lt(0, n + 1) = 0 < n + 1 : Bool
+lt(0, n // 0) = 0 < n // 0 : Bool
+lt(0, 0) = False : Bool
+lt(0, 2) = True : Bool
+lt(0, -7) = False : Bool
+lt(2, n) = 2 < n : Bool
+lt(2, n + 1) = 2 < n + 1 : Bool
+lt(2, n // 0) = 2 < n // 0 : Bool
+lt(2, 0) = False : Bool
+lt(2, 2) = False : Bool
+lt(2, -7) = False : Bool
+lt(-7, n) = -7 < n : Bool
+lt(-7, n + 1) = -7 < n + 1 : Bool
+lt(-7, n // 0) = -7 < n // 0 : Bool
+lt(-7, 0) = True : Bool
+lt(-7, 2) = True : Bool
+lt(-7, -7) = False : Bool
+le(n, n) = n <= n : Bool
+le(n, n + 1) = n <= n + 1 : Bool
+le(n, n // 0) = n <= n // 0 : Bool
+le(n, 0) = n <= 0 : Bool
+le(n, 2) = n <= 2 : Bool
+le(n, -7) = n <= -7 : Bool
+le(n + 1, n) = n + 1 <= n : Bool
+le(n + 1, n + 1) = n + 1 <= n + 1 : Bool
+le(n + 1, n // 0) = n + 1 <= n // 0 : Bool
+le(n + 1, 0) = n + 1 <= 0 : Bool
+le(n + 1, 2) = n + 1 <= 2 : Bool
+le(n + 1, -7) = n + 1 <= -7 : Bool
+le(n // 0, n) = n // 0 <= n : Bool
+le(n // 0, n + 1) = n // 0 <= n + 1 : Bool
+le(n // 0, n // 0) = n // 0 <= n // 0 : Bool
+le(n // 0, 0) = n // 0 <= 0 : Bool
+le(n // 0, 2) = n // 0 <= 2 : Bool
+le(n // 0, -7) = n // 0 <= -7 : Bool
+le(0, n) = 0 <= n : Bool
+le(0, n + 1) = 0 <= n + 1 : Bool
+le(0, n // 0) = 0 <= n // 0 : Bool
+le(0, 0) = True : Bool
+le(0, 2) = True : Bool
+le(0, -7) = False : Bool
+le(2, n) = 2 <= n : Bool
+le(2, n + 1) = 2 <= n + 1 : Bool
+le(2, n // 0) = 2 <= n // 0 : Bool
+le(2, 0) = False : Bool
+le(2, 2) = True : Bool
+le(2, -7) = False : Bool
+le(-7, n) = -7 <= n : Bool
+le(-7, n + 1) = -7 <= n + 1 : Bool
+le(-7, n // 0) = -7 <= n // 0 : Bool
+le(-7, 0) = True : Bool
+le(-7, 2) = True : Bool
+le(-7, -7) = True : Bool
+
+# StringLiteral
+eq("a", "a") = True : Bool
+eq("a", "b") = False : Bool
+eq("b", "a") = False : Bool
+eq("b", "b") = True : Bool
+lt("a", "a") = error: unsupported compile-time String operator
+lt("a", "b") = error: unsupported compile-time String operator
+lt("b", "a") = error: unsupported compile-time String operator
+lt("b", "b") = error: unsupported compile-time String operator
+le("a", "a") = error: unsupported compile-time String operator
+le("a", "b") = error: unsupported compile-time String operator
+le("b", "a") = error: unsupported compile-time String operator
+le("b", "b") = error: unsupported compile-time String operator
+
+# a type
+eq(Int, Int) = True : Bool
+eq(Int, Box) = False : Bool
+eq(Box, Int) = False : Bool
+eq(Box, Box) = True : Bool
+lt(Int, Int) = error: only == and != are defined for compile-time types
+lt(Int, Box) = error: only == and != are defined for compile-time types
+lt(Box, Int) = error: only == and != are defined for compile-time types
+lt(Box, Box) = error: only == and != are defined for compile-time types
+le(Int, Int) = error: only == and != are defined for compile-time types
+le(Int, Box) = error: only == and != are defined for compile-time types
+le(Box, Int) = error: only == and != are defined for compile-time types
+le(Box, Box) = error: only == and != are defined for compile-time types
+
+# DType
+eq(DType.int, DType.int) = True : Bool
+eq(DType.int, DType.float32) = False : Bool
+eq(DType.float32, DType.int) = False : Bool
+eq(DType.float32, DType.float32) = True : Bool
+lt(DType.int, DType.int) = error: 'DType' supports only '==' and '!=' comparisons
+lt(DType.int, DType.float32) = error: 'DType' supports only '==' and '!=' comparisons
+lt(DType.float32, DType.int) = error: 'DType' supports only '==' and '!=' comparisons
+lt(DType.float32, DType.float32) = error: 'DType' supports only '==' and '!=' comparisons
+le(DType.int, DType.int) = error: 'DType' supports only '==' and '!=' comparisons
+le(DType.int, DType.float32) = error: 'DType' supports only '==' and '!=' comparisons
+le(DType.float32, DType.int) = error: 'DType' supports only '==' and '!=' comparisons
+le(DType.float32, DType.float32) = error: 'DType' supports only '==' and '!=' comparisons
+
+# UInt and its storage
+eq(v, v) = True : Bool
+lt(v, v) = v < v : Bool
+le(v, v) = v <= v : Bool
+simd_cmp_eq(v._mlir_value, raw) = raw.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.eq(v)) = v == UInt(mlir_value=raw)._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = v == UInt(mlir_value=raw)._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(raw, v._mlir_value) = raw.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.eq(v)) = v == UInt(mlir_value=raw)._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = v == UInt(mlir_value=raw)._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(v._mlir_value, v._mlir_value) = v.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, raw) = raw.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.ne(v)) = v == UInt(mlir_value=raw)._mlir_value ^ [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = v == UInt(mlir_value=raw)._mlir_value ^ [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(raw, v._mlir_value) = raw.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.ne(v)) = v == UInt(mlir_value=raw)._mlir_value ^ [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = v == UInt(mlir_value=raw)._mlir_value ^ [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, v._mlir_value) = v.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.ne(v)) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.ne(v)) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, raw) = v.lt(raw) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(raw, v._mlir_value) = raw.lt(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, v._mlir_value) = v.lt(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, raw) = v.le(raw) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(raw, v._mlir_value) = raw.le(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, v._mlir_value) = v.le(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+
+# SIMD[DType.float32, 4] and its storage
+eq(v, v) = True : Bool
+lt(v, v) = v < v : Bool
+le(v, v) = v <= v : Bool
+simd_cmp_eq(v._mlir_value, raw) = raw.eq(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_or(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(raw, v._mlir_value) = raw.eq(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_or(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(v._mlir_value, v._mlir_value) = v.eq(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.eq(v)) = reduce_or(v.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, raw) = raw.ne(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_or(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(raw, v._mlir_value) = raw.ne(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_or(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, v._mlir_value) = v.ne(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.ne(v)) = reduce_and(v.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.ne(v)) = reduce_or(v.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, raw) = v.lt(raw) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(raw)) = reduce_or(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(raw, v._mlir_value) = raw.lt(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.lt(v)) = reduce_or(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, v._mlir_value) = v.lt(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(v)) = reduce_or(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, raw) = v.le(raw) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(raw)) = reduce_or(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(raw, v._mlir_value) = raw.le(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.le(v)) = reduce_or(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, v._mlir_value) = v.le(v) : __mlir_type.`!kgen.simd<4, bool>`
+simd_reduce_and(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(v)) = reduce_or(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+
+# Scalar[dt] and its storage
+eq(v, v) = True : Bool
+lt(v, v) = v < v : Bool
+le(v, v) = v <= v : Bool
+simd_cmp_eq(v._mlir_value, raw) = raw.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(raw, v._mlir_value) = raw.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(v._mlir_value, v._mlir_value) = v.eq(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, raw) = raw.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(raw, v._mlir_value) = raw.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, v._mlir_value) = v.ne(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.ne(v)) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.ne(v)) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, raw) = v.lt(raw) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(raw, v._mlir_value) = raw.lt(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, v._mlir_value) = v.lt(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, raw) = v.le(raw) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(raw, v._mlir_value) = raw.le(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, v._mlir_value) = v.le(v) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+
+# SIMD[DType.int32, w] and its storage
+eq(v, v) = True : Bool
+lt(v, v) = v < v : Bool
+le(v, v) = v <= v : Bool
+simd_cmp_eq(v._mlir_value, raw) = raw.eq(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_or(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(raw, v._mlir_value) = raw.eq(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.eq(v)) = reduce_and(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.eq(v)) = reduce_or(raw.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_eq(v._mlir_value, v._mlir_value) = v.eq(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.eq(v)) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.eq(v)) = reduce_or(v.eq(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, raw) = raw.ne(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_or(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(raw, v._mlir_value) = raw.ne(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.ne(v)) = reduce_and(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.ne(v)) = reduce_or(raw.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_ne(v._mlir_value, v._mlir_value) = v.ne(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.ne(v)) = reduce_and(v.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.ne(v)) = reduce_or(v.ne(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, raw) = v.lt(raw) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.lt(raw)) = reduce_and(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(raw)) = reduce_or(v.lt(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(raw, v._mlir_value) = raw.lt(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.lt(v)) = reduce_and(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.lt(v)) = reduce_or(raw.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_lt(v._mlir_value, v._mlir_value) = v.lt(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.lt(v)) = reduce_and(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.lt(v)) = reduce_or(v.lt(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, raw) = v.le(raw) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.le(raw)) = reduce_and(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(raw)) = reduce_or(v.le(raw)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(raw, v._mlir_value) = raw.le(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(raw.le(v)) = reduce_and(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(raw.le(v)) = reduce_or(raw.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_cmp_le(v._mlir_value, v._mlir_value) = v.le(v) : __mlir_type.`!kgen.simd<w, bool>`
+simd_reduce_and(v.le(v)) = reduce_and(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or(v.le(v)) = reduce_or(v.le(v)) : __mlir_type.`!kgen.scalar<bool>`
+
+# masks
+simd_reduce_and([True] : SIMD[DType.bool, 1]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and([True, True, True, True] : SIMD[DType.bool, 4]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and([False, False, False, False] : SIMD[DType.bool, 4]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_and([True, False] : SIMD[DType.bool, 2]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or([True] : SIMD[DType.bool, 1]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or([True, True, True, True] : SIMD[DType.bool, 4]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or([False, False, False, False] : SIMD[DType.bool, 4]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+simd_reduce_or([True, False] : SIMD[DType.bool, 2]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+
+# by a predicate
+Eq(n, m) = n.eq(m) : __mlir_type.`!kgen.scalar<bool>`
+Ne(n, m) = n.ne(m) : __mlir_type.`!kgen.scalar<bool>`
+Lt(n, m) = n.lt(m) : __mlir_type.`!kgen.scalar<bool>`
+Le(n, m) = n.le(m) : __mlir_type.`!kgen.scalar<bool>`
+Gt(n, m) = m.lt(n) : __mlir_type.`!kgen.scalar<bool>`
+Ge(n, m) = m.le(n) : __mlir_type.`!kgen.scalar<bool>`
+Ult(n, m) = error: 'pop.cmp' takes no unsigned 'index.cmp' predicate
+Ule(n, m) = error: 'pop.cmp' takes no unsigned 'index.cmp' predicate
+Ugt(n, m) = error: 'pop.cmp' takes no unsigned 'index.cmp' predicate
+Uge(n, m) = error: 'pop.cmp' takes no unsigned 'index.cmp' predicate
+And([True] : SIMD[DType.bool, 1]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+And([True, True, True, True] : SIMD[DType.bool, 4]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+And([False, False, False, False] : SIMD[DType.bool, 4]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+And([True, False] : SIMD[DType.bool, 2]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+Or([True] : SIMD[DType.bool, 1]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+Or([True, True, True, True] : SIMD[DType.bool, 4]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+Or([False, False, False, False] : SIMD[DType.bool, 4]) = [False] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+Or([True, False] : SIMD[DType.bool, 2]) = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`

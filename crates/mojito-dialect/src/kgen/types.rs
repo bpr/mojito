@@ -1,6 +1,4 @@
-//! Upstream KGEN's types (`KGENTypes.td`), each holding every field its
-//! [`TyKind`](mojito_types::types::TyKind) holds. [`crate::types`] maps them
-//! to and from `TyKind`.
+//! Upstream KGEN's types (`KGENTypes.td`).
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
@@ -191,7 +189,7 @@ pub struct ParamType(pub ParamTypeBody);
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum ParamTypeBody {
-    /// `#kgen.param.decl.ref` to a type binder (`TyKind::Param`), with
+    /// `#kgen.param.decl.ref` to a type binder, with
     /// its trait bounds, which Mojito's decl-ref meta-type does not carry
     /// as upstream's `!lit.trait<…>` does, its callable-trait contract,
     /// and the trait-valued binder bounding it.
@@ -204,17 +202,17 @@ pub enum ParamTypeBody {
         callable_bound: Option<TypeHandle>,
         trait_param: Option<PayloadBinder>,
     },
-    /// `#kgen.param.decl.ref` to a trait's `Self` (`TyKind::SelfType`).
+    /// `#kgen.param.decl.ref` to a trait's `Self`.
     SelfType,
     /// `#kgen.get_witness`: an associated type of `base`, applied to
-    /// `args` when it is parameterized (`TyKind::Assoc`).
+    /// `args` when it is parameterized.
     #[format("`<` $base `, ` $name ` [` vec($args, CharSpace(`,`)) `]>`")]
     Assoc {
         base: TypeHandle,
         name: String,
         args: Vec<PayloadTyArg>,
     },
-    /// Any other type-valued expression (`TyKind::Dependent`): a
+    /// Any other type-valued expression: a
     /// selection, a list element, a reflected field type.
     Expr(ParamKey),
 }

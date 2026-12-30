@@ -1,0 +1,1160 @@
+//! What each constructor gives over operands of every type it takes, recorded
+//! in `folds/*.txt`: one fold a line, with its result's type or its refusal.
+//!
+//! `UPDATE_EXPECT=1` records what the constructors now give.
+
+use std::fmt::Write as _;
+
+use expect_test::{ExpectFile, expect_file};
+use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::lang_items::LangItem;
+use mojito_types::mlir::{CmpPredicate, SimdReduction};
+use mojito_types::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
+use mojito_types::param_expr::{LayoutQuery, ParamError, ParamOp};
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
+use super::super::{
+    ParamKey, ParamPayload, PayloadField, PayloadLifecycle, PayloadNode, PayloadPackPredicate,
+    PayloadPackQuery, PayloadReflect, PayloadTypeName, boolean, comparison, domain, generator,
+    list, memory, operator, proposition, scalar, struct_value, target, type_value, value,
+};
+use crate::display::source;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param_list::Parameter;
+use crate::kgen::types::{
+    DTypeType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, TargetType, TypeType,
+};
+use crate::lit::application::{simd, vector};
+use crate::mojito::IndexType;
+use crate::named_types;
+use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::registered_context;
+use crate::samples::{
+    applied, binder, function, held, infix, int, list as declared, list_type, plain, read, shown,
+    traits,
+};
+use crate::types::{PayloadDtype, PayloadTyArg};
+
+type Fold = Result<ParamKey, ParamError>;
+
+/// The folds of one test, one a line.
+struct Table<'c> {
+    ctx: &'c Context,
+    text: String,
+}
+
+impl<'c> Table<'c> {
+    const fn new(ctx: &'c Context) -> Self {
+        Self {
+            ctx,
+            text: String::new(),
+        }
+    }
+
+    fn section(&mut self, title: &str) {
+        let line = if self.text.is_empty() { "" } else { "\n" };
+        writeln!(self.text, "{line}# {title}").expect("writes");
+    }
+
+    fn line(&mut self, what: &str, result: &Fold) {
+        writeln!(self.text, "{what} = {}", shown(self.ctx, result)).expect("writes");
+    }
+
+    /// `op` over `operands`, built and, where that differs, rebuilt.
+    fn operator(&mut self, op: ParamOp, operands: &[ParamKey]) {
+        let ctx = self.ctx;
+        let spelled: Vec<_> = (operands.iter())
+            .map(|operand| source(ctx, *operand).to_string())
+            .collect();
+        let what = format!("{}({})", op.name(), spelled.join(", "));
+        let built = operator::get(ctx, op, operands);
+        self.line(&what, &built);
+        let rebuilt = operator::rebuild(ctx, op, operands);
+        if rebuilt != built {
+            self.line(&format!("  rebuilt {what}"), &rebuilt);
+        }
+    }
+
+    /// Each of `ops` over every pair of `operands`, or over each of them.
+    fn operators(&mut self, title: &str, ops: &[ParamOp], operands: &[ParamKey]) {
+        self.section(title);
+        for op in ops {
+            for left in operands {
+                if op.accepts_arity(1) {
+                    self.operator(*op, &[*left]);
+                    continue;
+                }
+                for right in operands {
+                    self.operator(*op, &[*left, *right]);
+                }
+            }
+        }
+    }
+
+    fn assert(&self, expected: &ExpectFile) {
+        expected.assert_eq(&self.text);
+    }
+}
+
+fn param(ctx: &Context, slot: usize, name: &str, ty: TypeHandle) -> ParamKey {
+    read(ctx, &binder("f", slot, name), ty)
+}
+
+fn storage(ctx: &Context, dtype: Dtype, lanes: i64) -> TypeHandle {
+    let dtype = SimdDtypeSlot::Known(PayloadDtype(dtype));
+    SimdType::get(ctx, SimdWidthSlot::Known(lanes), dtype).into()
+}
+
+/// The storage of the vector type `ty`.
+fn stored(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    let held = domain::vector(ctx, ty).expect("a vector");
+    SimdType::get(ctx, held.width, held.dtype).into()
+}
+
+/// The index a tabulation's element reads.
+fn tabulate_index(ctx: &Context) -> ParamKey {
+    let ty = named_types::int(ctx);
+    let node = PayloadNode::IndexRef { depth: 0, index: 0 };
+    ParamKey::new(ctx, ParamPayload { ty, node })
+}
+
+fn op(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> ParamKey {
+    operator::get(ctx, op, operands).expect("the operator folds")
+}
+
+fn field(ctx: &Context, base: ParamKey, ty: TypeHandle) -> ParamKey {
+    struct_value::field(ctx, base, "_mlir_value", ty).expect("a storage read")
+}
+
+fn literal(value: i64) -> PayloadValue {
+    PayloadValue::IntLiteral(value.to_string())
+}
+
+fn float_literal(text: &str) -> PayloadValue {
+    PayloadValue::FloatLiteral(text.to_string())
+}
+
+fn float(value: f64) -> PayloadValue {
+    PayloadValue::Float(value.to_bits())
+}
+
+fn lanes(dtype: Dtype, lanes: Vec<PayloadLane>) -> PayloadValue {
+    PayloadValue::Simd {
+        dtype: PayloadDtype(dtype),
+        lanes,
+    }
+}
+
+fn shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    type_value::type_shape(ctx, ty, TypeType::get(ctx).into())
+}
+
+fn text(text: &str) -> PayloadValue {
+    PayloadValue::KgenString(text.to_string())
+}
+
+/// A binder, a sum, a call kept unfolded, and constants, of `Int`.
+fn ints(ctx: &Context) -> Vec<ParamKey> {
+    let n = param(ctx, 0, "n", named_types::int(ctx));
+    vec![
+        n,
+        infix(ctx, InfixOp::Add, n, int(ctx, 1)),
+        infix(ctx, InfixOp::FloorDiv, n, int(ctx, 0)),
+        int(ctx, 0),
+        int(ctx, 2),
+        int(ctx, -7),
+    ]
+}
+
+/// One operand of each type an operator takes or refuses.
+fn mixed(ctx: &Context) -> Vec<ParamKey> {
+    vec![
+        param(ctx, 0, "n", named_types::int(ctx)),
+        param(ctx, 1, "u", named_types::uint(ctx)),
+        param(ctx, 2, "i", IndexType::get(ctx).into()),
+        param(ctx, 3, "b", named_types::bool(ctx)),
+        param(ctx, 4, "v", simd(ctx, Dtype::Float32, 4)),
+        param(ctx, 5, "raw", storage(ctx, Dtype::Int, 1)),
+        param(ctx, 6, "s", StringType::get(ctx).into()),
+        param(ctx, 7, "T", TypeType::get(ctx).into()),
+        param(ctx, 8, "p", plain(ctx, "L")),
+        held(ctx, literal(2)),
+        held(ctx, float_literal("5/2")),
+        held(ctx, PayloadValue::Str("a".to_string())),
+    ]
+}
+
+/// One value of each type a list, a proposition, or a query is asked of.
+fn values(ctx: &Context) -> Vec<ParamKey> {
+    let mut values = mixed(ctx);
+    values.extend([
+        param(ctx, 9, "Ts", list_type(ctx, TypeType::get(ctx).into())),
+        param(ctx, 10, "vs", list_type(ctx, named_types::int(ctx))),
+        shape(ctx, named_types::int(ctx)),
+        held(ctx, PayloadValue::Type(named_types::bool(ctx))),
+        held(
+            ctx,
+            PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]),
+        ),
+        held(ctx, types_value(ctx)),
+    ]);
+    values
+}
+
+fn types_value(ctx: &Context) -> PayloadValue {
+    PayloadValue::Tuple(vec![
+        PayloadValue::Type(named_types::int(ctx)),
+        PayloadValue::Type(named_types::bool(ctx)),
+    ])
+}
+
+const RING: [ParamOp; 14] = [
+    ParamOp::Add,
+    ParamOp::Mul,
+    ParamOp::Neg,
+    ParamOp::Sub,
+    ParamOp::Div,
+    ParamOp::FloorDiv,
+    ParamOp::Mod,
+    ParamOp::Pow,
+    ParamOp::Shl,
+    ParamOp::Shr,
+    ParamOp::BitAnd,
+    ParamOp::BitOr,
+    ParamOp::BitXor,
+    ParamOp::CastToBuiltin,
+];
+
+const COMPARISONS: [ParamOp; 3] = [ParamOp::Eq, ParamOp::Lt, ParamOp::Le];
+
+const LANE_COMPARES: [ParamOp; 4] = [
+    ParamOp::SimdCmpEq,
+    ParamOp::SimdCmpNe,
+    ParamOp::SimdCmpLt,
+    ParamOp::SimdCmpLe,
+];
+
+const REDUCTIONS: [ParamOp; 2] = [ParamOp::SimdReduceAnd, ParamOp::SimdReduceOr];
+
+#[test]
+fn integer_operators() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    table.operators("Int", &RING, &ints(ctx));
+    let u = param(ctx, 1, "u", named_types::uint(ctx));
+    table.operators("UInt", &RING, &[u, held(ctx, PayloadValue::UInt(3))]);
+    let i = param(ctx, 2, "i", IndexType::get(ctx).into());
+    let sum = op(ctx, ParamOp::CastToBuiltin, &[ints(ctx)[1]]);
+    let from = [ParamOp::Add, ParamOp::Mul, ParamOp::CastFromBuiltin];
+    let one = held(ctx, PayloadValue::Index(1));
+    table.operators("index", &from, &[i, sum, one]);
+    let slot = param(ctx, 3, "v", IntLiteralType::get(ctx).into());
+    let two = held(ctx, PayloadValue::PopIntLiteral("2".to_string()));
+    table.operators("!pop.int_literal", &RING, &[slot, two]);
+    let open = applied(
+        ctx,
+        LangItem::IntLiteral.linked(),
+        vec![PayloadTyArg::Val(slot)],
+    );
+    let open = param(ctx, 4, "x", open);
+    let big = PayloadValue::IntLiteral("-123456789012345678901234567890".to_string());
+    table.operators(
+        "IntLiteral",
+        &RING,
+        &[open, held(ctx, literal(2)), held(ctx, big)],
+    );
+    let half = held(ctx, float_literal("5/2"));
+    let zero = held(ctx, float_literal("0.0"));
+    table.operators("FloatLiteral", &RING, &[half, zero]);
+    let raw = param(ctx, 5, "raw", storage(ctx, Dtype::Int, 1));
+    let n = field(ctx, ints(ctx)[0], storage(ctx, Dtype::Int, 1));
+    table.operators("!kgen.scalar<index>", &RING, &[raw, n]);
+    let byte = param(ctx, 6, "byte", named_types::ui8(ctx));
+    table.operators("ui8", &[ParamOp::CastFromBuiltin], &[byte]);
+    let wide = [
+        int(ctx, i64::MAX),
+        int(ctx, i64::MIN),
+        int(ctx, 1),
+        int(ctx, 63),
+    ];
+    let ends = [
+        ParamOp::Add,
+        ParamOp::Mul,
+        ParamOp::Sub,
+        ParamOp::Shl,
+        ParamOp::Pow,
+    ];
+    table.operators("at the ends of an Int", &ends, &wide);
+    table.assert(&expect_file!["folds/integer_operators.txt"]);
+}
+
+#[test]
+fn operands_of_two_types() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let ops = [ParamOp::Add, ParamOp::Eq];
+    table.operators("every pair of types", &ops, &mixed(ctx));
+    table.assert(&expect_file!["folds/operands_of_two_types.txt"]);
+}
+
+#[test]
+fn boolean_operators() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let ops = [
+        ParamOp::BitAnd,
+        ParamOp::BitOr,
+        ParamOp::BitXor,
+        ParamOp::BoolAnd,
+        ParamOp::BoolOr,
+        ParamOp::BoolXor,
+        ParamOp::Eq,
+        ParamOp::Lt,
+        ParamOp::CastToBuiltin,
+    ];
+    let b = param(ctx, 0, "b", named_types::bool(ctx));
+    let c = param(ctx, 1, "c", named_types::bool(ctx));
+    let not = boolean::not(ctx, b).expect("negates");
+    let both = op(ctx, ParamOp::BoolAnd, &[b, c]);
+    let truth = [true, false].map(|value| held(ctx, PayloadValue::Bool(value)));
+    table.operators("Bool", &ops, &[b, not, both, truth[0], truth[1]]);
+    let scalar = storage(ctx, Dtype::Bool, 1);
+    let raw = param(ctx, 2, "raw", scalar);
+    let bit = param(ctx, 3, "bit", named_types::i1(ctx));
+    table.operators("!kgen.scalar<bool>", &ops, &[raw, field(ctx, b, scalar)]);
+    table.operators("i1", &[ParamOp::CastFromBuiltin], &[bit]);
+    table.section("cond");
+    let n = param(ctx, 4, "n", named_types::int(ctx));
+    let ty = param(ctx, 5, "T", TypeType::get(ctx).into());
+    let copyable = param(ctx, 6, "C", traits(ctx, &["Copyable"]));
+    for condition in [b, truth[0], truth[1], n] {
+        for (left, right) in [
+            (b, c),
+            (c, c),
+            (truth[0], truth[1]),
+            (n, int(ctx, 3)),
+            (n, b),
+            (ty, copyable),
+            (ty, shape(ctx, named_types::int(ctx))),
+        ] {
+            table.operator(ParamOp::Cond, &[condition, left, right]);
+        }
+    }
+    table.section("short-circuit");
+    let below = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
+    for (left, right) in [(b, c), (below, b), (truth[0], c), (truth[1], c), (n, b)] {
+        for (and, word) in [(true, "and"), (false, "or")] {
+            let what = format!("{} {word} {}", source(ctx, left), source(ctx, right));
+            table.line(&what, &boolean::short_circuit(ctx, and, left, right));
+        }
+    }
+    table.assert(&expect_file!["folds/boolean_operators.txt"]);
+}
+
+/// The vectors a rule tells apart: a scalar, a vector, one of an open dtype,
+/// and one of an open width.
+fn vectors(ctx: &Context) -> Vec<TypeHandle> {
+    let dtype = SimdDtypeSlot::Expr(param(ctx, 40, "dt", named_types::dtype(ctx)));
+    let width = SimdWidthSlot::Expr(param(ctx, 41, "w", named_types::simd_length(ctx)));
+    let int32 = SimdDtypeSlot::Known(PayloadDtype(Dtype::Int32));
+    vec![
+        named_types::uint(ctx),
+        simd(ctx, Dtype::Float32, 4),
+        vector(ctx, &dtype, &SimdWidthSlot::Known(1)).expect("a vector"),
+        vector(ctx, &int32, &width).expect("a vector"),
+    ]
+}
+
+#[test]
+fn comparisons_and_reductions() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    table.operators("Int", &COMPARISONS, &ints(ctx));
+    let texts = ["a", "b"].map(|text| held(ctx, PayloadValue::Str(text.to_string())));
+    table.operators("StringLiteral", &COMPARISONS, &texts);
+    let types = [named_types::int(ctx), plain(ctx, "Box")];
+    let types = types.map(|ty| held(ctx, PayloadValue::Type(ty)));
+    table.operators("a type", &COMPARISONS, &types);
+    let dtypes = [Dtype::Int, Dtype::Float32].map(|it| held(ctx, domain::dtype_constant(it)));
+    table.operators("DType", &COMPARISONS, &dtypes);
+    for (at, ty) in vectors(ctx).into_iter().enumerate() {
+        let title = format!("{} and its storage", source(ctx, ty));
+        let v = param(ctx, 10 + at, "v", ty);
+        table.operators(&title, &COMPARISONS, &[v]);
+        let stored = stored(ctx, ty);
+        let raw = param(ctx, 20 + at, "raw", stored);
+        let own = field(ctx, v, stored);
+        for lanes in LANE_COMPARES {
+            for (left, right) in [(own, raw), (raw, own), (own, own)] {
+                table.operator(lanes, &[left, right]);
+                let Ok(mask) = operator::get(ctx, lanes, &[left, right]) else {
+                    continue;
+                };
+                for reduction in REDUCTIONS {
+                    table.operator(reduction, &[mask]);
+                }
+            }
+        }
+    }
+    let mask = |value: &[bool]| {
+        let lanes = value.iter().map(|lane| PayloadLane::Bool(*lane)).collect();
+        let ty = storage(ctx, Dtype::Bool, value.len() as i64);
+        value::typed_constant(ctx, self::lanes(Dtype::Bool, lanes), ty).expect("a mask")
+    };
+    let masks = [
+        mask(&[true]),
+        mask(&[true; 4]),
+        mask(&[false; 4]),
+        mask(&[true, false]),
+    ];
+    table.operators("masks", &REDUCTIONS, &masks);
+    table.section("by a predicate");
+    let n = param(ctx, 0, "n", storage(ctx, Dtype::Int, 1));
+    let m = param(ctx, 1, "m", storage(ctx, Dtype::Int, 1));
+    for predicate in [
+        CmpPredicate::Eq,
+        CmpPredicate::Ne,
+        CmpPredicate::Lt,
+        CmpPredicate::Le,
+        CmpPredicate::Gt,
+        CmpPredicate::Ge,
+        CmpPredicate::Ult,
+        CmpPredicate::Ule,
+        CmpPredicate::Ugt,
+        CmpPredicate::Uge,
+    ] {
+        let what = format!("{predicate:?}(n, m)");
+        table.line(&what, &comparison::simd_cmp(ctx, predicate, n, m));
+    }
+    for reduction in [SimdReduction::And, SimdReduction::Or] {
+        for mask in masks {
+            let what = format!("{reduction:?}({})", source(ctx, mask));
+            table.line(&what, &comparison::simd_reduce(ctx, reduction, mask));
+        }
+    }
+    table.assert(&expect_file!["folds/comparisons_and_reductions.txt"]);
+}
+
+/// Constants folded without a parameter around them, each form a scalar rule
+/// tells apart.
+#[test]
+fn constant_folds() {
+    let ctx = &registered_context();
+    let int32 = |lanes: &[i64]| {
+        let lanes = lanes
+            .iter()
+            .map(|lane| PayloadLane::Int(Wide((*lane).into())));
+        self::lanes(Dtype::Int32, lanes.collect())
+    };
+    let float32 = |held: &[f64]| {
+        let lanes = held.iter().map(|lane| PayloadLane::Float(lane.to_bits()));
+        self::lanes(Dtype::Float32, lanes.collect())
+    };
+    let uint8 = lanes(
+        Dtype::UInt8,
+        [255, 1].map(|lane| PayloadLane::Int(Wide(lane))).to_vec(),
+    );
+    let mask = lanes(
+        Dtype::Bool,
+        vec![PayloadLane::Bool(true), PayloadLane::Bool(false)],
+    );
+    let pairs = [
+        [PayloadValue::Int(-7), PayloadValue::Int(2)],
+        [PayloadValue::Int(i64::MIN), PayloadValue::Int(-1)],
+        [PayloadValue::Int(1), PayloadValue::Int(0)],
+        [PayloadValue::UInt(3), PayloadValue::UInt(5)],
+        [literal(-7), literal(2)],
+        [literal(1), float_literal("5/2")],
+        [float_literal("1/3"), float_literal("0.0")],
+        [float(2.5), float(-0.0)],
+        [float(f64::NAN), float(1.0)],
+        [PayloadValue::Bool(true), PayloadValue::Bool(false)],
+        [PayloadValue::Str("a".into()), PayloadValue::Str("b".into())],
+        [int32(&[-7, 2]), int32(&[2, 2])],
+        [int32(&[3]), int32(&[7])],
+        [uint8.clone(), uint8],
+        [float32(&[2.5, 1.0]), float32(&[2.5, f64::NAN])],
+        [mask.clone(), mask],
+        [
+            domain::dtype_constant(Dtype::Int),
+            domain::dtype_constant(Dtype::Float32),
+        ],
+        [PayloadValue::Int(1), PayloadValue::Str("a".into())],
+        [PayloadValue::None, PayloadValue::None],
+    ];
+    let shown = |fold: Result<PayloadValue, ParamError>| match fold {
+        Ok(value) => value::spelled_value(ctx, &value),
+        Err(error) => format!("error: {error}"),
+    };
+    let mut text = String::new();
+    for [left, right] in &pairs {
+        let [l, r] = [left, right].map(|value| value::spelled_value(ctx, value));
+        writeln!(text, "# {l} and {r}").expect("writes");
+        for infix in [
+            InfixOp::Add,
+            InfixOp::Sub,
+            InfixOp::Mul,
+            InfixOp::Div,
+            InfixOp::FloorDiv,
+            InfixOp::Mod,
+            InfixOp::Pow,
+            InfixOp::Shl,
+            InfixOp::Shr,
+            InfixOp::BitAnd,
+            InfixOp::BitOr,
+            InfixOp::BitXor,
+            InfixOp::Eq,
+            InfixOp::Lt,
+            InfixOp::Ge,
+            InfixOp::And,
+        ] {
+            let folded = shown(scalar::fold_infix(ctx, infix, left, right));
+            let holds = scalar::comparison_holds(ctx, infix, left, right);
+            let holds = holds.map_or(String::new(), |holds| format!(" ({holds})"));
+            writeln!(text, "{infix:?} = {folded}{holds}").expect("writes");
+        }
+        for compare in LANE_COMPARES {
+            let folded = shown(scalar::fold_lane_compare(ctx, compare, left, right));
+            writeln!(text, "{} = {folded}", compare.name()).expect("writes");
+        }
+        writeln!(text, "neg = {}", shown(scalar::fold_neg(left))).expect("writes");
+        writeln!(text, "invert = {}", shown(scalar::fold_invert(left))).expect("writes");
+        for reduction in REDUCTIONS {
+            let folded = scalar::fold_mask_reduction(reduction, left).map(PayloadValue::Bool);
+            writeln!(text, "{} = {}", reduction.name(), shown(folded)).expect("writes");
+        }
+        text.push('\n');
+    }
+    expect_file!["folds/constant_folds.txt"].assert_eq(&text);
+}
+
+#[test]
+fn literal_conversions() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let mut types = vec![
+        named_types::int(ctx),
+        named_types::bool(ctx),
+        plain(ctx, "L"),
+        storage(ctx, Dtype::Int, 1),
+        storage(ctx, Dtype::UInt8, 4),
+        storage(ctx, Dtype::Bool, 4),
+    ];
+    types.extend(vectors(ctx));
+    let ints = [
+        param(ctx, 0, "i", IntLiteralType::get(ctx).into()),
+        held(ctx, PayloadValue::PopIntLiteral("300".to_string())),
+        held(ctx, PayloadValue::PopIntLiteral("0".to_string())),
+    ];
+    let floats = [
+        param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
+        held(ctx, PayloadValue::PopFloatLiteral("5/2".to_string())),
+    ];
+    for (op, literals) in [
+        (ParamOp::IntLiteralConvert, &ints[..]),
+        (ParamOp::FloatLiteralConvert, &floats[..]),
+    ] {
+        table.section(op.name());
+        for ty in &types {
+            for literal in literals {
+                table.operator(op, &[shape(ctx, *ty), *literal]);
+            }
+        }
+        let n = param(ctx, 2, "n", named_types::int(ctx));
+        table.operator(op, &[shape(ctx, types[0]), n]);
+        table.operator(op, &[n, literals[0]]);
+    }
+    let unary = [
+        ParamOp::IntToFloatLiteral,
+        ParamOp::FloatToIntLiteral,
+        ParamOp::FloatLiteralIsNan,
+        ParamOp::FloatLiteralIsNegZero,
+        ParamOp::FloatLiteralIsNormal,
+    ];
+    let zero = held(ctx, PayloadValue::PopFloatLiteral("-0.0".to_string()));
+    let operands = [ints[0], ints[1], floats[0], floats[1], zero];
+    table.operators("literal attributes", &unary, &operands);
+    table.assert(&expect_file!["folds/literal_conversions.txt"]);
+}
+
+/// A frozen `UInt8` vector of one lane.
+fn byte(value: u8) -> PayloadValue {
+    lanes(Dtype::UInt8, vec![PayloadLane::Int(Wide(value.into()))])
+}
+
+fn frozen(name: &str, fields: Vec<(&str, PayloadValue)>) -> PayloadValue {
+    let fields = fields.into_iter().map(|(name, value)| PayloadValueField {
+        name: name.to_string(),
+        value,
+    });
+    PayloadValue::Struct {
+        name: name.to_string(),
+        fields: fields.collect(),
+    }
+}
+
+fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
+    PayloadValue::Pointer {
+        memory: PayloadMemory::Slots(cells),
+        offset,
+    }
+}
+
+/// A view of `length` of the bytes `held`, from `offset`.
+fn view(held: &[u8], offset: i64, length: i64) -> PayloadValue {
+    let cells = held.iter().map(|it| PayloadCell::Written(byte(*it)));
+    let fields = vec![
+        ("_data", pointer(cells.collect(), offset)),
+        ("_len", PayloadValue::Int(length)),
+    ];
+    frozen("View", fields)
+}
+
+/// A frozen `List` whose storage is `cells`, `length` of them initialized.
+fn frozen_list(cells: Vec<PayloadCell>, length: i64) -> PayloadValue {
+    let thin = frozen("ThinAllocation", vec![("_ptr", pointer(cells, 0))]);
+    let storage = frozen("Allocation", vec![("_alloc", thin)]);
+    let fields = vec![("_storage", storage), ("_len", PayloadValue::Int(length))];
+    frozen(LangItem::List.linked(), fields)
+}
+
+#[test]
+fn strings_dtypes_targets_and_memory() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let string = param(ctx, 0, "text", StringType::get(ctx).into());
+    let texts = ["", "é"].map(|it| held(ctx, text(it)));
+    let strings = [string, texts[0], texts[1]];
+    let one = [ParamOp::StringSize, ParamOp::StringAddress];
+    table.operators("a string", &one, &strings);
+    table.operators("strings", &[ParamOp::StringConcat], &strings);
+    table.section("data_to_str");
+    let views = [
+        view(b"abc", 1, 2),
+        view(b"abc", 2, 2),
+        view(b"abc", -1, 1),
+        view(&[0xff], 0, 1),
+        PayloadValue::Tuple(vec![view(b"abc", 0, 1), view("é".as_bytes(), 0, 2)]),
+        PayloadValue::List(Vec::new()),
+    ];
+    for data in views {
+        table.operator(ParamOp::DataToStr, &[texts[0], held(ctx, data)]);
+    }
+    table.section("dtypes");
+    let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
+    let code = param(ctx, 2, "code", named_types::ui8(ctx));
+    let float32 = held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Float32)));
+    for operand in [dtype, float32, code] {
+        table.operator(ParamOp::DtypeToUi8, &[operand]);
+        if let Ok(code) = operator::get(ctx, ParamOp::DtypeToUi8, &[operand]) {
+            table.operator(ParamOp::DtypeFromUi8, &[code]);
+        }
+    }
+    table.operator(ParamOp::DtypeFromUi8, &[code]);
+    table.section("targets");
+    let target = param(ctx, 3, "target", TargetType::get(ctx).into());
+    let known = PayloadValue::KgenTarget(value::PayloadTarget {
+        triple: "x86_64-unknown-linux-gnu".to_string(),
+        stdlib_plugin: "default".to_string(),
+        arch: "x86-64".to_string(),
+        features: "+avx,-sse4a".to_string(),
+        data_layout: "e-m:e-i64:64".to_string(),
+        index_bit_width: 64,
+        simd_bit_width: 256,
+    });
+    for target in [target, held(ctx, known)] {
+        for name in ["triple", "os", "simd_bit_width", "arch"] {
+            table.operator(ParamOp::TargetGetField, &[target, held(ctx, text(name))]);
+        }
+        for name in ["avx", "sse4a", "neon"] {
+            table.operator(ParamOp::TargetHasFeature, &[target, held(ctx, text(name))]);
+        }
+        table.operator(ParamOp::TargetHasFeature, &[target, string]);
+    }
+    table.section("get_env");
+    let defines = [("DEFINED", "yes"), ("COUNT", "12")]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+    with_compile_time_defines(&CompileTimeDefines::new(defines.into()), || {
+        for ty in [
+            StringType::get(ctx).into(),
+            IndexType::get(ctx).into(),
+            named_types::i1(ctx),
+        ] {
+            for name in ["DEFINED", "COUNT", "MISSING"] {
+                let operands = [shape(ctx, ty), held(ctx, text(name))];
+                table.operator(ParamOp::GetEnv, &operands);
+            }
+            table.operator(ParamOp::GetEnv, &[shape(ctx, ty), string]);
+        }
+    });
+    table.section("memory");
+    let n = param(ctx, 4, "n", named_types::int(ctx));
+    let stored = op(ctx, ParamOp::StoreToMem, &[n]);
+    let reference = param(ctx, 5, "r", stored.get(ctx).ty);
+    for operand in [n, int(ctx, 5), dtype] {
+        table.operator(ParamOp::StoreToMem, &[operand]);
+    }
+    let kept = held(ctx, PayloadValue::StoreToMem(vec![PayloadValue::Int(5)]));
+    for operand in [reference, stored, kept, n] {
+        table.operator(ParamOp::LoadFromMem, &[operand]);
+        let what = format!("referent({})", source(ctx, operand));
+        table.line(&what, &memory::referent(ctx, operand));
+    }
+    table.assert(&expect_file!["folds/strings_dtypes_targets_and_memory.txt"]);
+}
+
+#[test]
+fn casts_and_rebinds() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let mut types: Vec<_> = (vectors(ctx).iter()).map(|ty| stored(ctx, *ty)).collect();
+    types.extend([storage(ctx, Dtype::Int, 1), storage(ctx, Dtype::UInt8, 1)]);
+    let raw = param(ctx, 0, "raw", storage(ctx, Dtype::Float32, 1));
+    let half = value::typed_constant(
+        ctx,
+        lanes(Dtype::Float32, vec![PayloadLane::Float(2.5f64.to_bits())]),
+        storage(ctx, Dtype::Float32, 1),
+    );
+    let n = param(ctx, 1, "n", named_types::int(ctx));
+    for op in [ParamOp::SimdSplat, ParamOp::Cast] {
+        table.section(op.name());
+        for ty in &types {
+            for value in [raw, half.clone().expect("a scalar"), n] {
+                table.operator(op, &[shape(ctx, *ty), value]);
+            }
+        }
+    }
+    table.section("rebind");
+    let copyable = list_type(ctx, traits(ctx, &["Copyable"]));
+    let types = list_type(ctx, TypeType::get(ctx).into());
+    let copied = param(ctx, 2, "Cs", copyable);
+    let any = param(ctx, 3, "Ts", types);
+    for (ty, value) in [
+        (named_types::bool(ctx), n),
+        (named_types::int(ctx), n),
+        (named_types::uint(ctx), int(ctx, 3)),
+        (types, copied),
+        (copyable, any),
+        (types, held(ctx, types_value(ctx))),
+    ] {
+        table.operator(ParamOp::Rebind, &[shape(ctx, ty), value]);
+    }
+    table.section("variadic_to_array");
+    let ints = param(ctx, 4, "vs", list_type(ctx, named_types::int(ctx)));
+    let known = PayloadValue::Tuple(vec![PayloadValue::Int(4), PayloadValue::Int(5)]);
+    for list in [ints, held(ctx, known), any, n] {
+        let element = shape(ctx, named_types::int(ctx));
+        table.operator(ParamOp::VariadicToArray, &[element, list]);
+    }
+    table.section("storages");
+    let bit = param(ctx, 5, "bit", named_types::i1(ctx));
+    let b = param(ctx, 6, "b", named_types::bool(ctx));
+    let width = param(ctx, 7, "w", named_types::simd_length(ctx));
+    for operand in [
+        bit,
+        b,
+        n,
+        width,
+        param(ctx, 8, "i", storage(ctx, Dtype::Int, 1)),
+    ] {
+        let what = source(ctx, operand).to_string();
+        let folds = [
+            ("bool_of_i1", struct_value::bool_of_i1(ctx, operand)),
+            ("i1_of_bool", struct_value::i1_of_bool(ctx, operand)),
+            (
+                "scalar_from_storage",
+                struct_value::scalar_from_storage(ctx, operand),
+            ),
+            ("lane_count", list::lane_count(ctx, operand)),
+        ];
+        for (name, fold) in folds {
+            table.line(&format!("{name}({what})"), &fold);
+        }
+    }
+    table.assert(&expect_file!["folds/casts_and_rebinds.txt"]);
+}
+
+/// A type as a parameter, what is asked of one, and a member of one.
+#[test]
+fn propositions_and_queries() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    table.section("identity");
+    let values = values(ctx);
+    let dtype = domain::dtype_constant(Dtype::Int);
+    let typed = value::constant(ctx, DTypeType::get(ctx).into(), dtype.clone());
+    let named = held(ctx, dtype);
+    let renamed = param(ctx, 0, "m", named_types::int(ctx));
+    for (left, right) in [
+        (values[0], values[0]),
+        (values[0], renamed),
+        (values[0], values[1]),
+        (int(ctx, 1), int(ctx, 1)),
+        (int(ctx, 1), int(ctx, 2)),
+        (int(ctx, 2), values[9]),
+        (named, typed),
+        (values[14], values[15]),
+        (values[7], values[15]),
+    ] {
+        let what = format!("{} is {}", source(ctx, left), source(ctx, right));
+        table.line(&what, &Ok(proposition::identical(ctx, left, right)));
+    }
+    let int_type = named_types::int(ctx);
+    for subject in &values {
+        table.section(&source(ctx, *subject).to_string());
+        table.line(
+            "conforms",
+            &proposition::conforms(ctx, *subject, "Copyable"),
+        );
+        for lifecycle in [
+            PayloadLifecycle::Movable,
+            PayloadLifecycle::Copyable,
+            PayloadLifecycle::Deinitable,
+        ] {
+            let fold = proposition::trivial(ctx, lifecycle, *subject);
+            table.line(&format!("{lifecycle:?}"), &fold);
+        }
+        for query in [
+            PayloadReflect::IsStruct,
+            PayloadReflect::FieldCount,
+            PayloadReflect::FieldNames,
+            PayloadReflect::FieldTypes,
+            PayloadReflect::FieldIndex("x".to_string()),
+            PayloadReflect::FieldNamed("x".to_string()),
+            PayloadReflect::TypeName(PayloadTypeName::Name {
+                qualified_builtins: true,
+            }),
+            PayloadReflect::TypeName(PayloadTypeName::Base),
+            PayloadReflect::TypeName(PayloadTypeName::Unqualified),
+        ] {
+            let what = format!("{query:?}");
+            table.line(&what, &Ok(type_value::reflect(ctx, *subject, query)));
+        }
+        let member = type_value::type_member(ctx, *subject, "K", vec![*subject], int_type);
+        table.line("member", &Ok(member));
+        let denoted = type_value::resolve(ctx, *subject);
+        writeln!(table.text, "denotes {}", source(ctx, denoted)).expect("writes");
+    }
+    table.section("the target");
+    table.line("target", &Ok(target::current_target(ctx)));
+    for query in [LayoutQuery::Size, LayoutQuery::Align] {
+        let fold = target::layout_query(ctx, query, values[7], target::current_target(ctx));
+        table.line(&format!("{query:?}"), &Ok(fold));
+    }
+    table.assert(&expect_file!["folds/propositions_and_queries.txt"]);
+}
+
+#[test]
+fn types_at_a_kind() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    for ty in shapes(ctx) {
+        for kind in kinds(ctx) {
+            let what = format!("{} at {}", source(ctx, ty), source(ctx, kind));
+            table.line(&what, &Ok(type_value::type_shape(ctx, ty, kind)));
+        }
+    }
+    table.assert(&expect_file!["folds/types_at_a_kind.txt"]);
+}
+
+/// The types a list or a selection is over: closed, open, and a function.
+fn shapes(ctx: &Context) -> Vec<TypeHandle> {
+    let int = named_types::int(ctx);
+    let t = param(ctx, 7, "T", TypeType::get(ctx).into());
+    vec![
+        int,
+        named_types::bool(ctx),
+        function(ctx, &[int], int),
+        traits(ctx, &["Copyable"]),
+        type_value::resolve(ctx, t),
+        applied(ctx, "Buf", vec![PayloadTyArg::Val(t)]),
+    ]
+}
+
+/// The kinds a type is read at: `!kgen.type`, two traits, and one no type has.
+fn kinds(ctx: &Context) -> [TypeHandle; 4] {
+    [
+        TypeType::get(ctx).into(),
+        traits(ctx, &["Copyable"]),
+        traits(ctx, &["Movable"]),
+        named_types::int(ctx),
+    ]
+}
+
+/// Lists of every form.
+fn lists(ctx: &Context) -> Vec<ParamKey> {
+    let int_type = named_types::int(ctx);
+    let any = TypeType::get(ctx).into();
+    let tuple = |values: Vec<PayloadValue>| held(ctx, PayloadValue::Tuple(values));
+    let types = param(ctx, 9, "Ts", list_type(ctx, any));
+    let copied = param(ctx, 10, "Cs", list_type(ctx, traits(ctx, &["Copyable"])));
+    let ints = param(ctx, 11, "vs", list_type(ctx, int_type));
+    let n = param(ctx, 0, "n", int_type);
+    let index = tabulate_index(ctx);
+    let twice = infix(ctx, InfixOp::Mul, index, int(ctx, 2));
+    let element = list::list_get(ctx, types, index, None, None).expect("an element");
+    let boxed = vec![PayloadTyArg::Ty(type_value::resolve(ctx, element))];
+    let boxes = shape(ctx, applied(ctx, "Box", boxed));
+    let tabulate = |count, element| list::tabulate(ctx, count, element, None).expect("a list");
+    let known = tuple([10, 20, 30].map(PayloadValue::Int).to_vec());
+    vec![
+        types,
+        copied,
+        ints,
+        tuple(Vec::new()),
+        known,
+        held(ctx, types_value(ctx)),
+        tuple(vec![literal(1), literal(2)]),
+        tuple(vec![literal(1), float_literal("5/2")]),
+        held(
+            ctx,
+            PayloadValue::List(vec![PayloadValue::Int(1), PayloadValue::Int(2)]),
+        ),
+        tabulate(n, twice),
+        tabulate(int(ctx, 3), twice),
+        tabulate(n, boxes),
+        list::concat(ctx, &[known, ints]).expect("joins"),
+        list::type_list(ctx, &shapes(ctx)),
+        list::value_list(ctx, vec![n, int(ctx, 1)]).expect("a list"),
+    ]
+}
+
+#[test]
+fn elements_and_selections() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let n = param(ctx, 0, "n", named_types::int(ctx));
+    let width = param(ctx, 41, "w", named_types::simd_length(ctx));
+    let indices = [
+        int(ctx, -1),
+        int(ctx, 0),
+        int(ctx, 1),
+        int(ctx, 13),
+        held(ctx, PayloadValue::UInt(1)),
+        held(ctx, PayloadValue::Index(1)),
+        held(ctx, literal(1)),
+        held(ctx, PayloadValue::Bool(true)),
+        held(ctx, domain::length_constant(1)),
+        n,
+        tabulate_index(ctx),
+        width,
+    ];
+    let int_type = named_types::int(ctx);
+    for (title, types) in [
+        ("types that differ", shapes(ctx)),
+        ("one type twice", vec![int_type; 2]),
+        ("no type", Vec::new()),
+    ] {
+        table.section(title);
+        for index in indices {
+            for kind in &kinds(ctx)[..2] {
+                let what = format!("[{}] at {}", source(ctx, index), source(ctx, *kind));
+                table.line(&what, &list::select(ctx, &types, index, *kind));
+            }
+        }
+    }
+    for list in lists(ctx) {
+        table.section(&shown(ctx, &Ok(list)));
+        for index in indices {
+            let what = format!("[{}]", source(ctx, index));
+            table.line(&what, &list::list_get(ctx, list, index, None, None));
+        }
+        for kind in kinds(ctx) {
+            let what = format!("[0] at {}", source(ctx, kind));
+            let element = list::list_get(ctx, list, int(ctx, 0), Some(kind), None);
+            table.line(&what, &element);
+        }
+    }
+    table.assert(&expect_file!["folds/elements_and_selections.txt"]);
+}
+
+#[test]
+fn list_operations() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let element = shape(ctx, named_types::int(ctx));
+    let lists = lists(ctx);
+    for held in &lists {
+        table.section(&shown(ctx, &Ok(*held)));
+        table.line("length", &list::length(ctx, *held));
+        table.line("reversed", &list::reverse(ctx, *held));
+        let space = crate::types::PayloadAddressSpace::GENERIC;
+        let pointers = list::pointer_map(ctx, *held, space);
+        table.line("pointers", &pointers);
+        if let Ok(pointers) = pointers {
+            table.line("pointees", &list::pointer_remove(ctx, pointers));
+        }
+        table.line("pointees of itself", &list::pointer_remove(ctx, *held));
+        match list::elements(ctx, *held, None) {
+            Ok(Some(elements)) => {
+                for element in elements {
+                    table.line("element", &Ok(element));
+                }
+            }
+            Ok(None) => table.text.push_str("elements unknown\n"),
+            Err(error) => writeln!(table.text, "elements: {error}").expect("writes"),
+        }
+        for kind in kinds(ctx) {
+            let ty = list_type(ctx, kind);
+            let what = format!("at {}", source(ctx, ty));
+            table.line(&what, &Ok(list::list_at(ctx, *held, ty)));
+        }
+        for query in [
+            PayloadPackQuery::Length,
+            PayloadPackQuery::Conforms("Copyable".to_string()),
+            PayloadPackQuery::Predicate {
+                predicate: PayloadPackPredicate::Trivial(PayloadLifecycle::Movable),
+                all: true,
+            },
+            PayloadPackQuery::Contains(element),
+            PayloadPackQuery::IndexOf(element),
+        ] {
+            let what = match &query {
+                PayloadPackQuery::Contains(_) => "contains Int".to_string(),
+                PayloadPackQuery::IndexOf(_) => "index of Int".to_string(),
+                query => format!("{query:?}"),
+            };
+            table.line(&what, &Ok(list::pack_query(ctx, *held, query, None)));
+        }
+    }
+    table.section("tabulated");
+    let index = tabulate_index(ctx);
+    for list in &lists {
+        let Ok(element) = list::list_get(ctx, *list, index, None, None) else {
+            continue;
+        };
+        let what = format!("each element of {}", source(ctx, *list));
+        let count = list::length(ctx, *list).expect("a list has a length");
+        table.line(&what, &list::tabulate(ctx, count, element, None));
+    }
+    for count in [int(ctx, -1), held(ctx, PayloadValue::Bool(true))] {
+        let what = format!("{} times", source(ctx, count));
+        table.line(&what, &list::tabulate(ctx, count, index, None));
+    }
+    table.section("joined");
+    for left in &lists {
+        for right in &lists {
+            let what = format!("{} + {}", source(ctx, *left), source(ctx, *right));
+            table.line(&what, &list::concat(ctx, &[*left, *right]));
+        }
+    }
+    table.section("of values");
+    for left in &values(ctx) {
+        for right in [int(ctx, 1), element] {
+            let what = format!("{}, {}", source(ctx, *left), source(ctx, right));
+            table.line(&what, &list::value_list(ctx, vec![*left, right]));
+        }
+    }
+    table.assert(&expect_file!["folds/list_operations.txt"]);
+}
+
+/// A field of each value, a struct value of each, and a constant generator
+/// over each.
+#[test]
+fn struct_values_and_generators() {
+    let ctx = &registered_context();
+    let mut table = Table::new(ctx);
+    let pair = held(ctx, frozen("P", vec![("v", PayloadValue::Int(1))]));
+    let mut bases = values(ctx);
+    bases.extend([int(ctx, 3), held(ctx, PayloadValue::Bool(true)), pair]);
+    let of_int = storage(ctx, Dtype::Int, 1);
+    let list = declared(
+        ctx,
+        [Parameter::of_value(
+            &binder("Twice", 0, "y"),
+            named_types::int(ctx),
+        )],
+    );
+    for base in bases {
+        table.section(&shown(ctx, &Ok(base)));
+        for name in ["_mlir_value", "v"] {
+            table.line(name, &struct_value::field(ctx, base, name, of_int));
+        }
+        for owner in [
+            named_types::int(ctx),
+            named_types::bool(ctx),
+            plain(ctx, "L"),
+        ] {
+            let spelling = struct_value::apply(ctx, "init", vec![base], owner);
+            for name in ["_mlir_value", "v"] {
+                let fields = [PayloadField {
+                    name: name.to_string(),
+                    value: base,
+                }];
+                let what = format!("{}({name})", source(ctx, owner));
+                table.line(
+                    &what,
+                    &Ok(struct_value::struct_value(ctx, &fields, spelling)),
+                );
+            }
+        }
+        let made = generator::generator_constant(ctx, list.generator(), base);
+        table.line("generator", &made);
+    }
+    table.section("collections");
+    let written = |value| PayloadCell::Written(PayloadValue::Int(value));
+    let array = PayloadValue::PopArray {
+        element: named_types::int(ctx),
+        elements: vec![PayloadValue::Int(4), PayloadValue::Int(5)],
+    };
+    for value in [
+        frozen_list(vec![written(1), PayloadCell::Empty], 1),
+        frozen_list(vec![written(1), PayloadCell::Empty], 2),
+        frozen_list(Vec::new(), 0),
+        frozen(LangItem::Array.linked(), vec![("_array", array)]),
+    ] {
+        let value = held(ctx, value);
+        let what = format!("length of {}", source(ctx, value));
+        table.line(&what, &list::length(ctx, value));
+    }
+    table.assert(&expect_file!["folds/struct_values_and_generators.txt"]);
+}
+
+/// What a fold asks of a type.
+#[test]
+fn domains() {
+    let ctx = &registered_context();
+    let mut text = String::new();
+    let mut types: Vec<_> = values(ctx).iter().map(|value| value.get(ctx).ty).collect();
+    types.extend(vectors(ctx));
+    types.extend([
+        storage(ctx, Dtype::Bool, 1),
+        storage(ctx, Dtype::Bool, 4),
+        storage(ctx, Dtype::Int, 1),
+        named_types::i1(ctx),
+        named_types::ui8(ctx),
+        IntLiteralType::get(ctx).into(),
+        traits(ctx, &["Copyable"]),
+    ]);
+    for ty in &types {
+        let int = domain::int_domain(ctx, *ty);
+        let bool = domain::bool_domain(ctx, *ty);
+        let vector = domain::vector(ctx, *ty).is_some();
+        let literal = domain::is_numeric_literal(ctx, *ty);
+        writeln!(
+            text,
+            "{}: int {int:?}, bool {bool:?}, type {}, vector {vector}, literal {literal}",
+            source(ctx, crate::display::ParameterType(*ty)),
+            domain::is_type(ctx, *ty),
+        )
+        .expect("writes");
+    }
+    let kinds = |left: TypeHandle| {
+        types
+            .iter()
+            .filter(move |it| domain::same_kind(ctx, left, **it))
+    };
+    for ty in &types {
+        let shared: Vec<_> = kinds(*ty).map(|it| source(ctx, *it).to_string()).collect();
+        writeln!(
+            text,
+            "{} shares a kind with {}",
+            source(ctx, *ty),
+            shared.join("; ")
+        )
+        .expect("writes");
+    }
+    expect_file!["folds/domains.txt"].assert_eq(&text);
+}

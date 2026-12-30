@@ -855,7 +855,6 @@ impl Checker<'_> {
         let method = target.as_deref().and_then(|target| {
             let (owner, _) = mojito_symbol::symbol::split_method_symbol(target)?;
             let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(owner, target)?;
-            let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
             let overloads = self.structs.get(owner)?.methods.get(method)?;
             let self_ty = self.self_instance_ty(owner);
             overloads
@@ -1222,9 +1221,7 @@ impl Checker<'_> {
             return Some((refined, fields.collect()));
         }
         let applied = refined.dyn_cast::<StructType>(self.ctx)?;
-        let owner = applied.symbol.as_str();
-        let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
-        let info = self.structs.get(owner)?;
+        let info = self.structs.get(&applied.symbol)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let subst = SolvedTypes::of_instance(self.ctx, &params, &applied.args);

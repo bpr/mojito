@@ -1,17 +1,21 @@
 //! The memory ops declare their effects. What each op accepts and refuses is
 //! a case under `tests/dialect_verifier/`.
 
-use mojito_types::origin::Mutability;
-use mojito_types::param_expr::{ParamContext, ParamRef};
-use mojito_types::types::{AddressSpaceSlot, Ty};
-use pliron::context::Context;
+use std::fmt::Write as _;
+
+use expect_test::expect_file;
+use mojito_types::param_expr::ParamRef;
 
 use super::pointer_struct;
+use crate::display::source;
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
-use crate::lit::origin::tests::samples;
-use crate::lit::types::OriginMutSlot;
-use crate::types::import_type;
+use crate::kgen::param::PayloadBinder;
+use crate::lit::application::pointer_over;
+use crate::lit::origin::TypedOrigin;
+use crate::lit::types::{OriginMutSlot, RefType};
+use crate::types::PayloadAddressSpace;
+use crate::{named_types, registered_context, samples};
 
 /// Each op declares its effects, and only a store and a lifetime
 /// marker are kept when nothing reads them.
@@ -44,31 +48,34 @@ fn a_lifetime_marker_naming_no_allocation_is_dead() {
 }
 
 /// A pointer lends its reference at the permission its `mut` argument
-/// decides, under every form of origin, as its `Ty` decodes one.
+/// decides, under every form of origin that holds a loan.
 #[test]
-fn a_pointer_lends_what_its_type_decodes_to() {
-    let mut ctx = Context::new();
-    crate::register(&mut ctx).expect("registers");
-    let mutabilities = [
-        Mutability::Mutable,
-        Mutability::Immutable,
-        Mutability::Param(Box::new(ParamRef::unbound("m"))),
+fn a_pointer_lends_what_its_mut_argument_decides() {
+    let mut ctx = registered_context();
+    let origins = samples::origins(&mut ctx);
+    let ctx = &ctx;
+    let deciding = PayloadBinder::from_ref(&ParamRef::unbound("m"));
+    let slots = [
+        OriginMutSlot::Known(true),
+        OriginMutSlot::Known(false),
+        OriginMutSlot::of_binder(ctx, &deciding),
     ];
-    for origin in samples(&ParamContext::shared()) {
-        for mutability in &mutabilities {
-            let ty = Ty::pointer(
-                Ty::int(),
-                origin.clone(),
-                mutability,
-                AddressSpaceSlot::GENERIC,
+    let mut text = String::new();
+    for sample in origins {
+        writeln!(text, "# {}", sample.shown()).expect("writes");
+        for slot in &slots {
+            let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+            let space = PayloadAddressSpace::GENERIC;
+            let held = RefType::get(ctx, named_types::int(ctx), origin, space);
+            let pointer = pointer_over(ctx, &held.deref(ctx)).expect("a pointer");
+            let lent = pointer_struct(ctx, pointer).and_then(|it| it.lent_mutability(ctx));
+            let lent = lent.map_or_else(
+                || "nothing".to_string(),
+                |lent| source(ctx, lent.argument(ctx)).to_string(),
             );
-            let decoded = ty
-                .pointer_lit_ref()
-                .filter(|reference| reference.origin.pointer_loan_origin().is_some())
-                .map(|reference| OriginMutSlot::import(&ctx, &reference.mutability).unwrap());
-            let handle = import_type(&ctx, &ty).unwrap();
-            let lent = pointer_struct(&ctx, handle).and_then(|it| it.lent_mutability(&ctx));
-            assert_eq!(lent, decoded, "{ty:?}");
+            let argument = source(ctx, slot.argument(ctx));
+            writeln!(text, "{argument} lends {lent}").expect("writes");
         }
     }
+    expect_file!["tests/lent.txt"].assert_eq(&text);
 }

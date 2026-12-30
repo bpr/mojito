@@ -284,9 +284,8 @@ holds them. A view result and an effect name an argument by its position
 instead (`origins::argument_slot`): the receiver at `*[0,0]` and regular
 argument `i` at `*[0,i+1]`, whether or not the signature gives that argument an
 implicit origin. Upstream has no record of either: the callee's types say it.
-The check's `Seam` (`ast_type/seam.rs`) makes a Rust origin or permission of a
-node for a diagnostic and for the `mut=` binder a slot names, and nothing below
-the check asks for one.
+No phase makes a node of a type, a parameter, a value, or an origin held in
+another form.
 
 A resolved call holds its types as handles: the selected method, the parameter
 types an argument is bound at, the result, and the error
@@ -472,8 +471,8 @@ import (every compilation that links the bundled library):
   Hello World, whose `print` reaches the library's `Writable` and `SIMD`
   code, decodes 76 declaration records and 113 bodies and lowers 110 units
   (the `package_*` counters of `run --timings`).
-- **The dialects' type section** (`dialect::bytecode`) holds every type and
-  attribute the ops of the package's declarations hold, once, as MLIR
+- **The type section** (`dialect::bytecode`) holds every type and
+  attribute the package's records hold, once, as MLIR
   bytecode's attribute and type section does. Each dialect lists the fields
   of its own (`kgen::bytecode` and its siblings), as upstream's
   `BytecodeDialectInterface`s do, and an entry names its children by the
@@ -489,20 +488,6 @@ import (every compilation that links the bundled library):
   declaration's types from (`PackageDeclarations::{forms_at, function_types}`,
   through `Declarations::function_types`), as nodes of the context it runs in,
   as upstream's importer reads them off the op.
-- **The type section** (`mojito_types::type_section`) holds every `Ty`
-  a package's record holds once. No record holds one, so the section has no
-  entry and goes with R3784. A record
-  refers to a type by its index, and an entry holds the
-  type's variant with each child an index of an earlier entry. The
-  package write runs every record encode, the checker residues included,
-  inside one `encoding_types` scope and appends the section after them, its
-  range in the header; the importer's `Payload` runs every record decode
-  inside `decoding_types`, which decodes an entry the first time a record
-  refers to it and shares the node with every later reference. An entry
-  is keyed by its own bytes, so two spellings of one struct value never
-  share an entry. The section is 0.6 MB smaller than the
-  inline types it replaced (2.54 MB to 1.98 MB), and decoding the units
-  Hello World reaches takes about 25 ms rather than 30.
 - **A unit's record** (`checked_unit::CheckedUnit`) is a package body as
   the check left it, as upstream's package holds each body's IR as its
   parser wrote it and its checks validated it, structured control flow
@@ -564,11 +549,9 @@ import (every compilation that links the bundled library):
   each with its declaration, a type by its handle: a difference refuses the
   package, so no two copies diverge. A compilation's check decodes a residue and
   joins it with the lowered part and the forms (`DeclarationInterface::join`). A
-  residue refers to each type of its rows twice, by its entry in the dialects'
-  section and by its entry in the section of `Ty`s, so the build encodes the
-  residues inside
-  `bytecode::encoding`, and an importer decodes one inside
-  `bytecode::decoding`, into the one context its `InstalledInterfaces` is made
+  residue refers to each type of its rows by its entry in the type section, so
+  the build encodes the residues inside `bytecode::encoding`, and an importer
+  decodes one inside `bytecode::decoding`, into the one context its `InstalledInterfaces` is made
   for, which is the context `join` reads the forms in.
 - **The declarations** are attached, never copied
   (`mojito_dialect::declarations::link_declarations`): the importer's
@@ -638,7 +621,7 @@ import (every compilation that links the bundled library):
   spelled (`Checker::fold_module_constant`), and every reader of a folded
   constant — the checker and the emitter's lowering — reads them
   (`checked::package::ProgramConstants`, `CheckedProgram::constants`). Every
-  symbol is spelled from a checked type (`symbol::TypeKey::from_ty`), so a
+  symbol is spelled from a checked type (`symbol::TypeKey::of`), so a
   parameter annotated by an alias spells as the type it names; the overload
   scan folds nothing. It holds no overload set: as upstream's package holds
   none, an importer's name's overload set is the reached declarations a lookup

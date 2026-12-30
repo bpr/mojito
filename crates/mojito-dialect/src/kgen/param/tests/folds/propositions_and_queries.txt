@@ -1,0 +1,321 @@
+# identity
+n is n = True : Bool
+n is m = True : Bool
+n is u = n == u : Bool
+1 is 1 = True : Bool
+1 is 2 = False : Bool
+2 is 2 = False : Bool
+DType.int is DType.int = True : Bool
+Int is Bool = False : Bool
+T is Bool = Bool == T : Bool
+
+# n
+conforms = error: parameter expression 'conforms_to' expects a type, found Int
+Movable = error: parameter expression 'IsTrivially*' expects a type, found Int
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found Int
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found Int
+IsStruct = reflect[n].is_struct() : Bool
+FieldCount = reflect[n].field_count() : Int
+FieldNames = reflect[n].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[n].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[n].field_index["x"]() : Int
+FieldNamed("x") = reflect[n].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[n].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[n].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[n].unqualified_name() : __mlir_type.`!kgen.string`
+member = n.K[n] : Int
+denotes n
+
+# u
+conforms = error: parameter expression 'conforms_to' expects a type, found UInt
+Movable = error: parameter expression 'IsTrivially*' expects a type, found UInt
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found UInt
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found UInt
+IsStruct = reflect[u].is_struct() : Bool
+FieldCount = reflect[u].field_count() : Int
+FieldNames = reflect[u].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[u].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[u].field_index["x"]() : Int
+FieldNamed("x") = reflect[u].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[u].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[u].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[u].unqualified_name() : __mlir_type.`!kgen.string`
+member = u.K[u] : Int
+denotes u
+
+# i
+conforms = error: parameter expression 'conforms_to' expects a type, found __mlir_type.index
+Movable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.index
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.index
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.index
+IsStruct = reflect[i].is_struct() : Bool
+FieldCount = reflect[i].field_count() : Int
+FieldNames = reflect[i].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[i].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[i].field_index["x"]() : Int
+FieldNamed("x") = reflect[i].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[i].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[i].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[i].unqualified_name() : __mlir_type.`!kgen.string`
+member = i.K[i] : Int
+denotes i
+
+# b
+conforms = error: parameter expression 'conforms_to' expects a type, found Bool
+Movable = error: parameter expression 'IsTrivially*' expects a type, found Bool
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found Bool
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found Bool
+IsStruct = reflect[b].is_struct() : Bool
+FieldCount = reflect[b].field_count() : Int
+FieldNames = reflect[b].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[b].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[b].field_index["x"]() : Int
+FieldNamed("x") = reflect[b].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[b].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[b].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[b].unqualified_name() : __mlir_type.`!kgen.string`
+member = b.K[b] : Int
+denotes b
+
+# v
+conforms = error: parameter expression 'conforms_to' expects a type, found SIMD[DType.float32, 4]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found SIMD[DType.float32, 4]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found SIMD[DType.float32, 4]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found SIMD[DType.float32, 4]
+IsStruct = reflect[v].is_struct() : Bool
+FieldCount = reflect[v].field_count() : Int
+FieldNames = reflect[v].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[v].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[v].field_index["x"]() : Int
+FieldNamed("x") = reflect[v].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[v].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[v].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[v].unqualified_name() : __mlir_type.`!kgen.string`
+member = v.K[v] : Int
+denotes v
+
+# raw
+conforms = error: parameter expression 'conforms_to' expects a type, found __mlir_type.`!kgen.scalar<index>`
+Movable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.scalar<index>`
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.scalar<index>`
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.scalar<index>`
+IsStruct = reflect[raw].is_struct() : Bool
+FieldCount = reflect[raw].field_count() : Int
+FieldNames = reflect[raw].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[raw].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[raw].field_index["x"]() : Int
+FieldNamed("x") = reflect[raw].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[raw].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[raw].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[raw].unqualified_name() : __mlir_type.`!kgen.string`
+member = raw.K[raw] : Int
+denotes raw
+
+# s
+conforms = error: parameter expression 'conforms_to' expects a type, found __mlir_type.`!kgen.string`
+Movable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.string`
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.string`
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found __mlir_type.`!kgen.string`
+IsStruct = reflect[s].is_struct() : Bool
+FieldCount = reflect[s].field_count() : Int
+FieldNames = reflect[s].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[s].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[s].field_index["x"]() : Int
+FieldNamed("x") = reflect[s].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[s].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[s].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[s].unqualified_name() : __mlir_type.`!kgen.string`
+member = s.K[s] : Int
+denotes s
+
+# T
+conforms = conforms_to(T, Copyable) : Bool
+Movable = IsTriviallyMovable[T] : Bool
+Copyable = IsTriviallyCopyable[T] : Bool
+Deinitable = IsTriviallyDeinitable[T] : Bool
+IsStruct = reflect[T].is_struct() : Bool
+FieldCount = reflect[T].field_count() : Int
+FieldNames = reflect[T].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[T].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[T].field_index["x"]() : Int
+FieldNamed("x") = reflect[T].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[T].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[T].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[T].unqualified_name() : __mlir_type.`!kgen.string`
+member = T.K[T] : Int
+denotes T
+
+# p
+conforms = error: parameter expression 'conforms_to' expects a type, found L
+Movable = error: parameter expression 'IsTrivially*' expects a type, found L
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found L
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found L
+IsStruct = reflect[p].is_struct() : Bool
+FieldCount = reflect[p].field_count() : Int
+FieldNames = reflect[p].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[p].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[p].field_index["x"]() : Int
+FieldNamed("x") = reflect[p].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[p].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[p].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[p].unqualified_name() : __mlir_type.`!kgen.string`
+member = p.K[p] : Int
+denotes p
+
+# 2
+conforms = error: parameter expression 'conforms_to' expects a type, found IntLiteral[2]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found IntLiteral[2]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found IntLiteral[2]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found IntLiteral[2]
+IsStruct = reflect[2].is_struct() : Bool
+FieldCount = reflect[2].field_count() : Int
+FieldNames = reflect[2].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[2].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[2].field_index["x"]() : Int
+FieldNamed("x") = reflect[2].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[2].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[2].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[2].unqualified_name() : __mlir_type.`!kgen.string`
+member = 2.K[2] : Int
+denotes 2
+
+# 5/2
+conforms = error: parameter expression 'conforms_to' expects a type, found FloatLiteral[2.5]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found FloatLiteral[2.5]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found FloatLiteral[2.5]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found FloatLiteral[2.5]
+IsStruct = reflect[5/2].is_struct() : Bool
+FieldCount = reflect[5/2].field_count() : Int
+FieldNames = reflect[5/2].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[5/2].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[5/2].field_index["x"]() : Int
+FieldNamed("x") = reflect[5/2].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[5/2].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[5/2].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[5/2].unqualified_name() : __mlir_type.`!kgen.string`
+member = 5/2.K[5/2] : Int
+denotes 5/2
+
+# "a"
+conforms = error: parameter expression 'conforms_to' expects a type, found StringLiteral["a"]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found StringLiteral["a"]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found StringLiteral["a"]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found StringLiteral["a"]
+IsStruct = reflect["a"].is_struct() : Bool
+FieldCount = reflect["a"].field_count() : Int
+FieldNames = reflect["a"].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect["a"].field_types() : ParamList[Type]
+FieldIndex("x") = reflect["a"].field_index["x"]() : Int
+FieldNamed("x") = reflect["a"].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect["a"].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect["a"].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect["a"].unqualified_name() : __mlir_type.`!kgen.string`
+member = "a".K["a"] : Int
+denotes "a"
+
+# Ts
+conforms = error: parameter expression 'conforms_to' expects a type, found ParamList[Type]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
+IsStruct = reflect[Ts].is_struct() : Bool
+FieldCount = reflect[Ts].field_count() : Int
+FieldNames = reflect[Ts].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[Ts].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[Ts].field_index["x"]() : Int
+FieldNamed("x") = reflect[Ts].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[Ts].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[Ts].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[Ts].unqualified_name() : __mlir_type.`!kgen.string`
+member = Ts.K[Ts] : Int
+denotes Ts
+
+# vs
+conforms = error: parameter expression 'conforms_to' expects a type, found ParamList[Int]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Int]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Int]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Int]
+IsStruct = reflect[vs].is_struct() : Bool
+FieldCount = reflect[vs].field_count() : Int
+FieldNames = reflect[vs].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[vs].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[vs].field_index["x"]() : Int
+FieldNamed("x") = reflect[vs].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[vs].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[vs].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[vs].unqualified_name() : __mlir_type.`!kgen.string`
+member = vs.K[vs] : Int
+denotes vs
+
+# Int
+conforms = conforms_to(Int, Copyable) : Bool
+Movable = IsTriviallyMovable[Int] : Bool
+Copyable = IsTriviallyCopyable[Int] : Bool
+Deinitable = IsTriviallyDeinitable[Int] : Bool
+IsStruct = reflect[Int].is_struct() : Bool
+FieldCount = reflect[Int].field_count() : Int
+FieldNames = reflect[Int].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[Int].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[Int].field_index["x"]() : Int
+FieldNamed("x") = reflect[Int].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[Int].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[Int].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[Int].unqualified_name() : __mlir_type.`!kgen.string`
+member = Int.K[Int] : Int
+denotes Int
+
+# Bool
+conforms = conforms_to(Bool, Copyable) : Bool
+Movable = IsTriviallyMovable[Bool] : Bool
+Copyable = IsTriviallyCopyable[Bool] : Bool
+Deinitable = IsTriviallyDeinitable[Bool] : Bool
+IsStruct = reflect[Bool].is_struct() : Bool
+FieldCount = reflect[Bool].field_count() : Int
+FieldNames = reflect[Bool].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[Bool].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[Bool].field_index["x"]() : Int
+FieldNamed("x") = reflect[Bool].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[Bool].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[Bool].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[Bool].unqualified_name() : __mlir_type.`!kgen.string`
+member = Bool.K[Bool] : Int
+denotes Bool
+
+# (1, 2)
+conforms = error: parameter expression 'conforms_to' expects a type, found ComptimeTuple[Int, Int]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
+IsStruct = reflect[(1, 2)].is_struct() : Bool
+FieldCount = reflect[(1, 2)].field_count() : Int
+FieldNames = reflect[(1, 2)].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[(1, 2)].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[(1, 2)].field_index["x"]() : Int
+FieldNamed("x") = reflect[(1, 2)].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[(1, 2)].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[(1, 2)].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[(1, 2)].unqualified_name() : __mlir_type.`!kgen.string`
+member = (1, 2).K[(1, 2)] : Int
+denotes (1, 2)
+
+# (Int, Bool)
+conforms = error: parameter expression 'conforms_to' expects a type, found ComptimeTuple[Type, Type]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
+IsStruct = reflect[(Int, Bool)].is_struct() : Bool
+FieldCount = reflect[(Int, Bool)].field_count() : Int
+FieldNames = reflect[(Int, Bool)].field_names() : ParamList[__mlir_type.`!kgen.string`]
+FieldTypes = reflect[(Int, Bool)].field_types() : ParamList[Type]
+FieldIndex("x") = reflect[(Int, Bool)].field_index["x"]() : Int
+FieldNamed("x") = reflect[(Int, Bool)].field["x"].T : Type
+TypeName(Name { qualified_builtins: true }) = reflect[(Int, Bool)].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
+TypeName(Base) = reflect[(Int, Bool)].base_name() : __mlir_type.`!kgen.string`
+TypeName(Unqualified) = reflect[(Int, Bool)].unqualified_name() : __mlir_type.`!kgen.string`
+member = (Int, Bool).K[(Int, Bool)] : Int
+denotes (Int, Bool)
+
+# the target
+target = kgen.current_target() : __mlir_type.`!kgen.target`
+Size = kgen.get_sizeof[T](kgen.current_target()) : __mlir_type.index
+Align = kgen.get_alignof[T](kgen.current_target()) : __mlir_type.index

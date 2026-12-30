@@ -3,13 +3,11 @@
 //! owner's pinned representations. Runs in the default (LLVM-free) lane; the
 //! LLVM-side halves of these checks live in `tests/pliron_backend_test.rs`.
 
-use mojito::symbol_ref::SymbolRef;
-use mojito::types::{Ty, TyKind};
 use std::mem::{align_of, offset_of, size_of};
 
+use mojito::dialect::lit::application::{application, static_pointer};
+use mojito::dialect::named_types::{int, string_literal_of, uint};
 use mojito::dialect::pliron::context::Context;
-use mojito::dialect::pliron::r#type::TypeHandle;
-use mojito::dialect::types::import_type;
 use mojito::native::layout::{Layout, LayoutCx, StructFieldIndex};
 use mojito::native::rt_abi::{self, CAbiTy};
 use mojito::native::target::{NativeTarget, Triple};
@@ -238,7 +236,7 @@ fn outcome_layout_matches_repr_c_composition() {
         target: &target,
         structs: &structs,
     };
-    let outcome = cx.outcome_layout(&ctx, imported(&ctx, &Ty::int())).unwrap();
+    let outcome = cx.outcome_layout(&ctx, int(&ctx)).unwrap();
     assert_eq!(
         (outcome.layout.size, outcome.layout.align),
         (
@@ -269,42 +267,25 @@ fn checked_types_with_specified_runtime_representations_agree() {
     // A `StringLiteral[v]` holds nothing at run time, as upstream's
     // field-less struct does: its text is its type's parameter.
     assert_eq!(
-        cx.layout_of(&ctx, imported(&ctx, &Ty::string_literal_of("s"))),
+        cx.layout_of(&ctx, string_literal_of(&ctx, "s".to_string())),
         Ok(Layout::new(0, 1))
     );
     // The nominal String struct ({ptr, Int, Int} fields) is MjString.
     let mut structs = StructFieldIndex::default();
     structs.insert(
         "String".to_string(),
-        [
-            Ty::pointer(
-                Ty::uint(),
-                mojito::origin::Origin::Static,
-                &mojito::origin::Mutability::Immutable,
-                mojito::types::AddressSpaceSlot::GENERIC,
-            ),
-            Ty::int(),
-            Ty::int(),
-        ]
-        .iter()
-        .map(|field| imported(&ctx, field))
-        .collect(),
+        vec![static_pointer(&ctx, uint(&ctx)), int(&ctx), int(&ctx)],
     );
-    let string = Ty::new(TyKind::Struct(SymbolRef::new("String"), vec![]));
+    let string = application(&ctx, "String", Vec::new());
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
     };
     assert_eq!(
-        cx.layout_of(&ctx, imported(&ctx, &string)),
+        cx.layout_of(&ctx, string),
         Ok(Layout::new(
             size_of::<mojito_runtime::MjString>() as u64,
             align_of::<mojito_runtime::MjString>() as u64
         ))
     );
-}
-
-/// The dialect type `ty` is.
-fn imported(ctx: &Context, ty: &Ty) -> TypeHandle {
-    import_type(ctx, ty).expect("the type has a dialect type")
 }

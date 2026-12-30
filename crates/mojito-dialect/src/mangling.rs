@@ -5,7 +5,7 @@
 //! Upstream's elaborator names an instance from its parameter attributes
 //! (`mangleParameterValues`). `mojito-symbol` owns the spelling
 //! ([`mojito_symbol::type_key`]), and [`HandleForm`] opens a type handle for
-//! it, as its `TyForm` opens the check's `Ty`.
+//! it.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

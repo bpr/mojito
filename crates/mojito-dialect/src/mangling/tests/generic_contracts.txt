@@ -1,0 +1,48 @@
+# G
+W$mono$H54e900be59b2f9249bcd982529b0091e
+W$mono$H4de61928e0e3136a1bc2ac29c0f7fa82
+__trait_dispatch.__call__$ov$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$Array$$u24$0$Copyable$$u24$1$Int$$u24$2$Copyable$Callable$def$$0$$thin$$$$NoneType
+called by no name
+# def[T: Copyable, n: Int, F: Copyable, *Ts: Copyable](Array[T, n], F) thin -> NoneType
+W$mono$Tdef$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+W$mono$THolder$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$Array$$u24$0$Copyable$$u24$1$Int$$u24$2$Copyable$Callable$def$$0$$thin$$$$NoneType
+called by no name
+# G
+W$mono$Hfca29389a39c7defa163de9f43cbb025
+W$mono$H308f1e8c85a8990a9c77318aeabdaf20
+__trait_dispatch.__call__$ov$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$Array$$u24$0$Copyable$$u24$1$Int$$u24$3$Copyable
+called by no name
+# def[T: Copyable, n: Int, F: Copyable, *Ts: Copyable](Array[T, n], *Ts) thin -> NoneType
+W$mono$Tdef$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+W$mono$THolder$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$Array$T$$n$$$$Ts$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$Array$$u24$0$Copyable$$u24$1$Int$$u24$3$Copyable
+called by no name
+# G
+W$mono$H70a636cccdaaafcba7c344edf33eb35c
+W$mono$H2188469de915783a5725f4dad17b0f78
+__trait_dispatch.__call__$ov$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$G$Copyable$Callable$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$variadic$$u24$3$Copyable$kwv$$u24$2$Copyable$Callable$def$$0$$thin$$$$NoneType
+called by no name
+# def[T: Copyable, n: Int, F: Copyable, *Ts: Copyable]($variadic[*Ts], **F) thin -> NoneType
+W$mono$Tdef$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType
+W$mono$Hffec7feebc53a2307bf837f2461a3b93
+__trait_dispatch.__call__$ov$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType$Int
+__trait_dispatch.__call__$ov$Int$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$kwv$def$T$$Copyable$$n$$Int$$F$$Copyable$$$Ts$$Copyable$$$variadic$$Ts$$$$$F$$thin$$$$NoneType
+__trait_dispatch.__call__$ov$$variadic$$u24$3$Copyable$kwv$$u24$2$Copyable$Callable$def$$0$$thin$$$$NoneType
+called by no name

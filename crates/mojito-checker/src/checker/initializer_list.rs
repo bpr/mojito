@@ -595,9 +595,8 @@ impl Checker<'_> {
     /// outside a struct.
     pub(super) fn self_struct_owner(&self) -> Option<String> {
         let instance = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
-        let instance = instance.symbol.as_str();
-        let owner = mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance);
-        self.structs.contains_key(owner).then(|| owner.to_string())
+        let owner = &instance.symbol;
+        self.structs.contains_key(owner).then(|| owner.clone())
     }
 
     /// Record that the sugar `expression` checked as `construction` of type
@@ -1026,10 +1025,7 @@ impl Checker<'_> {
             return None;
         };
         let applied = self.nominal_struct(owner)?;
-        let instance = applied.symbol.as_str();
-        let info = self
-            .structs
-            .get(mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance))?;
+        let info = self.structs.get(&applied.symbol)?;
         if info.methods.contains_key(field)
             || info
                 .associated
@@ -1131,8 +1127,7 @@ impl Checker<'_> {
             if self.binds("Self") {
                 return None;
             }
-            let instance = instance.as_ref()?.symbol.as_str();
-            mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance)
+            instance.as_ref()?.symbol.as_str()
         } else {
             object
                 .identifier()

@@ -315,194 +315,117 @@ const fn origin(origin: OriginKey) -> PayloadTyArg {
 mod tests {
     use super::*;
 
-    use mojito_types::origin::Origin;
-    use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-    use mojito_types::types::{
-        CollectorDecls, ParamDecl, Ty, TyArg, TyKind, bound_variadic_pack_type,
-        spread_variadic_pack_type, variadic_pack_elements, variadic_pack_owned,
+    use expect_test::expect_file;
+
+    use crate::display::{ParameterType, source};
+    use crate::kgen::param::PayloadBinder;
+    use crate::kgen::param_list::Parameter;
+    use crate::named_types;
+    use crate::registered_context;
+    use crate::samples::{
+        applied, binder, held, list, list_type, origin_param, plain, read, type_param, type_read,
     };
 
-    use crate::kgen::func::import_generator;
-    use crate::kgen::param::list::type_list;
-    use crate::kgen::types::{GeneratorType, NoneType};
-    use crate::types::import_type;
-
-    fn context() -> Context {
-        let mut ctx = Context::new();
-        crate::register(&mut ctx).expect("registers");
-        ctx
-    }
-
-    /// The parameters the test declares `VariadicPack` with, by the names the
-    /// library's struct has.
-    fn declared() -> Vec<ParamDecl> {
-        let value = |slot, name: &str, ty: Ty| ParamDecl::Value {
-            id: ParamId::new("VariadicPack", slot),
-            name: name.to_string(),
-            ty,
-            default: None,
-            callable_default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
+    /// The parameters the library declares `collector` with.
+    fn declared(ctx: &Context, collector: LangItem) -> GeneratorType {
+        let owner = collector.linked();
+        let value = |slot, name: &str, ty| Parameter::of_value(&binder(owner, slot, name), ty);
+        let mutability = binder(owner, 0, "elt_is_mutable");
+        let slot = OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&mutability));
+        let bool = named_types::bool(ctx);
+        let shared = [
+            Parameter::of_value(&mutability, bool),
+            origin_param(ctx, &binder(owner, 1, "origin"), 0, slot),
+        ];
+        let own = match collector {
+            LangItem::VariadicPack => {
+                let any = TraitType::get(ctx, vec!["AnyType".to_string()]).into();
+                vec![
+                    value(2, "element_trait", MetaType::get(ctx, any).into()),
+                    value(3, "Ts.values", list_type(ctx, any)),
+                    value(4, "is_owned", bool),
+                    value(5, "Ts", plain(ctx, LangItem::TypeList.linked())),
+                ]
+            }
+            _ => vec![
+                type_param(ctx, &binder(owner, 2, "T"), &["AnyType"]),
+                value(3, "is_owned", bool),
+            ],
         };
-        vec![
-            value(0, "elt_is_mutable", Ty::bool()),
-            value(1, "is_owned", Ty::bool()),
-            value(
-                2,
-                "element_trait",
-                TyKind::AnyTrait(vec!["AnyType".to_string()]).into(),
-            ),
-        ]
+        list(ctx, shared.into_iter().chain(own)).generator().clone()
     }
 
-    fn pack(bounds: &[&str]) -> Ty {
-        TyKind::Param {
-            binder: ParamRef {
-                id: ParamId::new("callee", 0),
-                name: "*Ts".into(),
-            },
-            bounds: bounds.iter().map(|bound| (*bound).to_string()).collect(),
-            callable_bound: None,
-            trait_param: None,
-        }
-        .into()
+    fn spread(ctx: &Context, bounds: &[&str]) -> TypeHandle {
+        type_read(ctx, &binder("callee", 0, "*Ts"), bounds)
     }
 
-    fn params(ctx: &Context) -> GeneratorType {
-        let generator =
-            import_generator(ctx, &declared(), NoneType::get(ctx).into()).expect("declares");
-        dyn_cast::<GeneratorType>(ctx, generator)
-            .expect("is a generator")
-            .clone()
+    fn spelled(ctx: &Context, ty: TypeHandle) -> String {
+        source(ctx, ParameterType(ty)).to_string()
     }
 
+    /// The pack over bound types, owned and not, and over a list still open.
     #[test]
-    fn a_pack_is_the_type_the_check_gives_it() {
-        let ctx = context();
-        let generator = params(&ctx);
+    fn a_pack_holds_its_trait_its_list_and_its_ownership() {
+        let ctx = registered_context();
+        let generator = declared(&ctx, LangItem::VariadicPack);
         let params = DeclaredParams::new(&ctx, &generator);
-        for bounds in [&[][..], &["Writable"][..]] {
-            let element = pack(bounds);
-            let handle = import_type(&ctx, &element).expect("imports");
-            let types = [Ty::int(), Ty::bool()];
-            let handles = types
-                .each_ref()
-                .map(|ty| import_type(&ctx, ty).expect("imports"));
-            let origin = Origin::Untracked { mutable: true };
-            let checked =
-                bound_variadic_pack_type(&declared(), &element, &types, true, true, origin);
-            let list = PayloadTyArg::Val(type_list(&ctx, &handles));
-            let built = variadic_pack_type(&ctx, &params, (handle, list), (true, true));
-            assert_eq!(built, import_type(&ctx, &checked).expect("imports"));
-            assert_eq!(pack_owned(&ctx, built), variadic_pack_owned(checked.kind()));
+        let types = [named_types::int(&ctx), named_types::bool(&ctx)];
+        let bound = || PayloadTyArg::Val(type_list(&ctx, &types));
+        let open = binder("caller", 0, "Us");
+        let any = TraitType::get(&ctx, vec!["AnyType".to_string()]).into();
+        let open = PayloadTyArg::Val(read(&ctx, &open, list_type(&ctx, any)));
+        let mut rows = String::new();
+        for (bounds, list, owned) in [
+            (&[][..], bound(), true),
+            (&["Writable"][..], bound(), true),
+            (&["Copyable"][..], open, false),
+        ] {
+            let element = spread(&ctx, bounds);
+            let pack = variadic_pack_type(&ctx, &params, (element, list), (owned, owned));
+            assert_eq!(pack_owned(&ctx, pack), Some(owned));
+            rows.push_str(&spelled(&ctx, pack));
+            rows.push('\n');
         }
+        expect_file!["variadic_list/packs.txt"].assert_eq(&rows);
     }
 
+    /// The collector of a plain element, of a pack, and of a bound pack, by
+    /// each convention.
     #[test]
-    fn a_spread_pack_is_the_type_the_check_gives_it() {
-        let ctx = context();
-        let generator = params(&ctx);
-        let params = DeclaredParams::new(&ctx, &generator);
-        let element = pack(&["Copyable"]);
-        let handle = import_type(&ctx, &element).expect("imports");
-        let list =
-            ParamContext::shared().decl_ref(ParamId::new("caller", 0), "Us", MetaTy::type_list());
-        let list = Ty::from(TyKind::Dependent(
-            mojito_types::types::DependentType::Parameter(list),
-        ));
-        let origin = Origin::Untracked { mutable: false };
-        let checked = spread_variadic_pack_type(&declared(), &element, &list, false, origin);
-        let list = PayloadTyArg::Ty(import_type(&ctx, &list).expect("imports"));
-        let built = variadic_pack_type(&ctx, &params, (handle, list), (false, false));
-        assert_eq!(built, import_type(&ctx, &checked).expect("imports"));
-    }
-
-    /// A `VariadicList` declared as the library's is, of the parameters
-    /// [`list_arguments`] names.
-    fn declared_list() -> Vec<ParamDecl> {
-        let mut list = declared();
-        list.truncate(2);
-        list.push(ParamDecl::Type {
-            id: ParamId::new("VariadicList", 2),
-            name: "T".to_string(),
-            bounds: vec!["AnyType".to_string()],
-            trait_param: None,
-            callable_bound: None,
-            default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: false,
-            constraints: Vec::new(),
-        });
-        list
-    }
-
-    #[test]
-    fn a_collector_is_the_type_the_check_gives_it() {
-        let ctx = context();
-        let (list, pack_params) = (declared_list(), declared());
-        let decls = CollectorDecls {
-            list: &list,
-            pack: &pack_params,
-        };
-        let generator = |collector| {
-            let declared = match collector {
-                LangItem::VariadicPack => &pack_params,
-                _ => &list,
-            };
-            let generator = import_generator(&ctx, declared, NoneType::get(&ctx).into());
-            let generator = generator.expect("declares");
-            Some(dyn_cast::<GeneratorType>(&ctx, generator)?.clone())
-        };
-        let bound = TyKind::RuntimePack(vec![Ty::int(), Ty::bool()]).into();
-        for element in [Ty::int(), pack(&["Writable"]), bound] {
-            let handle = import_type(&ctx, &element).expect("imports");
+    fn a_collector_is_mutable_and_owned_by_its_convention() {
+        let ctx = registered_context();
+        let int = named_types::int(&ctx);
+        let bound = RuntimePackType::get(&ctx, vec![int, named_types::bool(&ctx)]).into();
+        let mut rows = String::new();
+        for element in [int, spread(&ctx, &["Writable"]), bound] {
             for convention in [
                 None,
                 Some(ArgConvention::Imm),
                 Some(ArgConvention::Mut),
                 Some(ArgConvention::Var),
             ] {
-                let checked = mojito_types::types::variadic_collector_type(
-                    decls,
-                    element.clone(),
-                    convention,
-                );
-                let built = variadic_collector_type(&ctx, generator, handle, convention);
-                assert_eq!(built, import_type(&ctx, &checked).expect("imports"));
+                let generator = |collector| Some(declared(&ctx, collector));
+                let ty = variadic_collector_type(&ctx, generator, element, convention);
+                rows.push_str(&format!("{convention:?}: {}\n", spelled(&ctx, ty)));
             }
         }
+        expect_file!["variadic_list/collectors.txt"].assert_eq(&rows);
     }
 
     #[test]
     fn a_bound_pack_holds_its_elements() {
-        let ctx = context();
-        let types = [Ty::int(), Ty::bool()];
-        let ty = |list| -> Ty {
-            TyKind::Struct(
-                LangItem::VariadicPack.into(),
-                vec![list, TyArg::value(mojito_types::ct::CtValue::Bool(true))],
-            )
-            .into()
+        let ctx = registered_context();
+        let types = vec![named_types::int(&ctx), named_types::bool(&ctx)];
+        let ty = |list| {
+            let owned = PayloadTyArg::Val(held(&ctx, PayloadValue::Bool(true)));
+            applied(&ctx, LangItem::VariadicPack.linked(), vec![list, owned])
         };
-        let bound = ty(TyArg::type_list(types.to_vec()));
-        let handle = import_type(&ctx, &bound).expect("imports");
-        let elements = variadic_pack_elements(bound.kind()).expect("is a pack");
-        let elements: Vec<_> = elements
-            .iter()
-            .map(|ty| import_type(&ctx, ty).expect("imports"))
-            .collect();
-        assert_eq!(pack_element_types(&ctx, handle), Some(elements));
-        assert_eq!(pack_spread(&ctx, handle), None);
-        let element = pack(&[]);
-        let open = import_type(&ctx, &ty(TyArg::Ty(element.clone()))).expect("imports");
+        let bound = ty(PayloadTyArg::Val(type_list(&ctx, &types)));
+        assert_eq!(pack_element_types(&ctx, bound), Some(types));
+        assert_eq!(pack_spread(&ctx, bound), None);
+        let element = spread(&ctx, &[]);
+        let open = ty(PayloadTyArg::Ty(element));
         assert_eq!(pack_element_types(&ctx, open), None);
-        assert_eq!(
-            pack_spread(&ctx, open),
-            Some(import_type(&ctx, &element).expect("imports"))
-        );
+        assert_eq!(pack_spread(&ctx, open), Some(element));
     }
 }

@@ -496,7 +496,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            let references = instantiated.references(self, sig, None)?;
+            let references = instantiated.references(self, sig, None);
             let declared_ret = instantiated.bound_result(self, sig.result_ty(self.ctx));
             let accesses =
                 instantiated.bound_accesses(self.ctx, &sig.accesses, &OriginBindings::default());

@@ -54,7 +54,6 @@ use crate::lit::traits::TraitForm;
 use mojito_ast::ast::{Stmt, StmtKind};
 use mojito_common::literal::IntLiteral;
 use mojito_symbol::symbol::{LiftedOwner, OV_SEP, lifted_owner};
-use mojito_types::type_section::{TypeSection, decoding_types};
 use pliron::context::Context;
 use pliron::printable::Printable;
 use std::cmp::Ordering;
@@ -159,12 +158,9 @@ impl LibraryRoot {
 pub struct Payload {
     bytes: Arc<PackageBytes>,
     start: usize,
-    /// The section its records' types decode from, when they were written
-    /// against one.
-    types: Option<Arc<TypeSection>>,
-    /// The section its declarations' forms read their types and attributes
-    /// from, when they were written against one.
-    dialect_types: Option<Arc<bytecode::Section>>,
+    /// The section its records read their types and attributes from, when they
+    /// were written against one.
+    section: Option<Arc<bytecode::Section>>,
 }
 
 impl Payload {
@@ -173,59 +169,32 @@ impl Payload {
         Self {
             bytes: Arc::new(bytes),
             start,
-            types: None,
-            dialect_types: None,
+            section: None,
         }
     }
 
-    /// The payload with its records' types decoding from the type section
-    /// at `range` of it.
+    /// The payload with its records reading their types and attributes from the
+    /// section at `range` of it, whose files are under `root` when it names
+    /// them relative to one.
     ///
     /// # Errors
     ///
     /// When the section overruns the payload or is malformed.
-    pub fn with_types(mut self, range: &Range<usize>) -> Result<Self, String> {
-        let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = self.bytes.clone();
-        let section = self.start + range.start..self.start + range.end;
-        self.types = Some(Arc::new(TypeSection::new(bytes, section)?));
-        Ok(self)
-    }
-
-    /// The payload with its declarations' forms reading their types and
-    /// attributes from the dialects' section at `range` of it, whose files
-    /// are under `root` when it names them relative to one.
-    ///
-    /// # Errors
-    ///
-    /// When the section overruns the payload or is malformed.
-    pub fn with_dialect_types(
+    pub fn with_section(
         mut self,
         range: &Range<usize>,
         root: Option<&LibraryRoot>,
     ) -> Result<Self, String> {
         let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = self.bytes.clone();
         let section = self.start + range.start..self.start + range.end;
-        self.dialect_types = Some(Arc::new(bytecode::Section::new(bytes, section, root)?));
+        self.section = Some(Arc::new(bytecode::Section::new(bytes, section, root)?));
         Ok(self)
     }
 
-    /// Run `decode` over records of this payload: their types decode from
-    /// its type section, when it has one.
-    pub fn decoding<R>(&self, decode: impl FnOnce() -> R) -> R {
-        match &self.types {
-            Some(section) => decoding_types(section, decode),
-            None => decode(),
-        }
-    }
-
-    /// Its type section, when it has one.
-    pub fn types(&self) -> Option<&TypeSection> {
-        self.types.as_deref()
-    }
-
-    /// The dialects' section, when it has one.
-    pub const fn dialect_types(&self) -> Option<&Arc<bytecode::Section>> {
-        self.dialect_types.as_ref()
+    /// The section its records read their types and attributes from, when it has
+    /// one.
+    pub const fn section(&self) -> Option<&Arc<bytecode::Section>> {
+        self.section.as_ref()
     }
 
     /// The payload's length.
@@ -893,8 +862,7 @@ impl PackageDeclarations {
         let types = payload.len();
         payload.extend_from_slice(&section.finish());
         let types = types..payload.len();
-        let payload =
-            Payload::new(PackageBytes::Owned(payload), 0).with_dialect_types(&types, None)?;
+        let payload = Payload::new(PackageBytes::Owned(payload), 0).with_section(&types, None)?;
         Self::read(payload, &range, None)
     }
 
@@ -1134,11 +1102,8 @@ impl PackageDeclarations {
                 .get(..declaration.forms)
                 .ok_or_else(|| "its record is truncated".to_string())
                 .and_then(|lowered| {
-                    let mut lowered: LoweredDeclaration = self
-                        .directory
-                        .payload
-                        .decoding(|| postcard::from_bytes(lowered))
-                        .map_err(|error| error.to_string())?;
+                    let mut lowered: LoweredDeclaration =
+                        postcard::from_bytes(lowered).map_err(|error| error.to_string())?;
                     lowered.join(&self.directory, entry, declaration.name)?;
                     Ok(lowered)
                 })
@@ -1227,7 +1192,7 @@ impl PackageDeclarations {
             let bytes = record
                 .get(declaration.forms..declaration.residue)
                 .ok_or_else(|| "its record is truncated".to_string())?;
-            self.dialect_types()
+            self.section()
                 .ok_or_else(|| "the package holds no section of the dialects'".to_string())?
                 .record(ctx, bytes)
         };
@@ -1287,22 +1252,16 @@ impl PackageDeclarations {
         Ok(Some(form.types(ctx)))
     }
 
-    /// The dialects' section the package's forms read their types from, when
-    /// it has one.
-    pub const fn dialect_types(&self) -> Option<&Arc<bytecode::Section>> {
-        self.directory.payload.dialect_types()
+    /// The section the package's records read their types and attributes from,
+    /// when it has one.
+    pub const fn section(&self) -> Option<&Arc<bytecode::Section>> {
+        self.directory.payload.section()
     }
 
     /// The lowered part of the declaration the name `name` belongs to
     /// ([`DeclaringModules::declaration_of`]), decoded on first use.
     pub fn lowered_owning(&self, name: &str) -> Option<&LoweredDeclaration> {
         self.lowered(self.owning(name)?)
-    }
-
-    /// Run `decode` over records of this package, such as a residue: their
-    /// types decode from its type section, when it has one.
-    pub fn decoding<R>(&self, decode: impl FnOnce() -> R) -> R {
-        self.directory.payload.decoding(decode)
     }
 
     /// The checker residue of the declaration at `entry`, undecoded.

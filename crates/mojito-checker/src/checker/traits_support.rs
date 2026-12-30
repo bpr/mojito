@@ -199,11 +199,10 @@ fn parameter_packs(ctx: &Context, sig: &MethodSig) -> Vec<bool> {
 ///
 /// What [`canonical_references`] refuses.
 pub(super) fn method_satisfies_requirement(
-    seam: &Seam<'_>,
+    ctx: &Context,
     got: &MethodSig,
     required: &MethodSig,
 ) -> Result<bool, TypeError> {
-    let ctx = seam.ctx();
     if got.raises && !required.raises {
         return Ok(false);
     }
@@ -226,8 +225,8 @@ pub(super) fn method_satisfies_requirement(
         return Ok(false);
     }
     let (got_references, required_references) = (
-        held(canonical_references(seam, got))?,
-        held(canonical_references(seam, required))?,
+        held(canonical_references(ctx, got))?,
+        held(canonical_references(ctx, required))?,
     );
     let same = |got: &Option<RefType>, required: &Option<RefType>| {
         same_reference(ctx, got.as_ref(), required.as_ref())
@@ -240,8 +239,8 @@ pub(super) fn method_satisfies_requirement(
     {
         return Ok(false);
     }
-    got_shape.view_return = canonical_view_return(seam, got);
-    required_shape.view_return = canonical_view_return(seam, required);
+    got_shape.view_return = canonical_view_return(ctx, got);
+    required_shape.view_return = canonical_view_return(ctx, required);
     for shape in [&mut got_shape, &mut required_shape] {
         shape.declared.clone_from(&required.declared);
         shape.arguments.clone_from(&required.arguments);
@@ -326,13 +325,13 @@ pub(super) fn own_origins_past(ctx: &Context, requirement: &MethodSig, offset: u
 ///
 /// What [`canonical_references`] refuses.
 pub(super) fn same_ref_return(
-    seam: &Seam<'_>,
+    ctx: &Context,
     a: &MethodSig,
     b: &MethodSig,
 ) -> Result<bool, TypeError> {
-    let result = |method| Ok::<_, TypeError>(held(canonical_references(seam, method))?.result);
+    let result = |method| Ok::<_, TypeError>(held(canonical_references(ctx, method))?.result);
     Ok(same_reference(
-        seam.ctx(),
+        ctx,
         result(a)?.as_ref(),
         result(b)?.as_ref(),
     ))
@@ -348,14 +347,13 @@ pub(super) fn same_ref_return(
 ///
 /// What [`canonical_references`] refuses.
 pub(super) fn ref_return_within_subtree(
-    seam: &Seam<'_>,
+    ctx: &Context,
     got: &MethodSig,
     required: &MethodSig,
 ) -> Result<bool, TypeError> {
-    let ctx = seam.ctx();
     let (Some(got), Some(required)) = (
-        held(canonical_references(seam, got))?.result,
-        held(canonical_references(seam, required))?.result,
+        held(canonical_references(ctx, got))?.result,
+        held(canonical_references(ctx, required))?.result,
     ) else {
         return Ok(false);
     };
@@ -596,20 +594,19 @@ fn rebound_key(ctx: &Context, key: ParamKey, solved: &SolvedValues) -> ParamKey 
 /// # Errors
 ///
 /// A reference whose origin's type holds no mutability.
-fn canonical_references(seam: &Seam<'_>, method: &MethodSig) -> Result<CallReferences, String> {
-    let ctx = seam.ctx();
-    let binders = OwnBinders::of(seam.ctx(), method);
-    let references = CallReferences::of_method(seam, method, &|_| false, &|_| Ok(None))?;
+fn canonical_references(ctx: &Context, method: &MethodSig) -> Result<CallReferences, String> {
+    let binders = OwnBinders::of(ctx, method);
+    let references = CallReferences::of_method(ctx, method, &|_| false, &|_| None);
     let canonical = |reference: RefType| {
         let origin = substitute_implicit(ctx, reference.origin.origin, &|index| {
             (references.owner(index)).map(|argument| super::origins::argument_slot(ctx, argument))
         });
         let mutability = (reference.origin.mutability(ctx))
-            .map(|slot| binders.mutability(seam, &slot))
+            .map(|slot| binders.mutability(ctx, &slot))
             .ok_or("a reference's origin has a mutability")?;
         Ok(RefType {
             referent: AstType::none(ctx).0,
-            origin: TypedOrigin::new(ctx, binders.key(seam, origin), mutability),
+            origin: TypedOrigin::new(ctx, binders.key(ctx, origin), mutability),
             address_space: binders.address_space(ctx, &reference.address_space),
         })
     };
@@ -635,17 +632,16 @@ pub(super) fn same_reference(ctx: &Context, a: Option<&RefType>, b: Option<&RefT
 
 /// The origins `method`'s view result binds, its own binders named by
 /// position ([`OwnBinders`]).
-fn canonical_view_return(seam: &Seam<'_>, method: &MethodSig) -> Vec<ViewReturnOrigin> {
-    let ctx = seam.ctx();
+fn canonical_view_return(ctx: &Context, method: &MethodSig) -> Vec<ViewReturnOrigin> {
     let binders = OwnBinders::of(ctx, method);
     let canonical = |origin: &TypedOrigin| {
-        let named = binders.key(seam, origin.origin);
+        let named = binders.key(ctx, origin.origin);
         (origin.mutability(ctx)).map_or_else(
             || TypedOrigin {
                 origin: named,
                 ty: origin.ty,
             },
-            |slot| TypedOrigin::new(ctx, named, binders.mutability(seam, &slot)),
+            |slot| TypedOrigin::new(ctx, named, binders.mutability(ctx, &slot)),
         )
     };
     (method.view_return.iter())
@@ -677,24 +673,23 @@ impl<'m> OwnBinders<'m> {
         }
     }
 
-    fn key(&self, seam: &Seam<'_>, origin: OriginKey) -> OriginKey {
-        let ctx = seam.ctx();
+    fn key(&self, ctx: &Context, origin: OriginKey) -> OriginKey {
         let renumbered = super::origins::substitute_origin_params(ctx, origin, &|id| {
             (self.origins.get(&id)).map(|id| Uniqued::new(ctx, OriginPayload::Binder(id.0)))
         });
         super::origins::bind_origin_operands(ctx, renumbered, &self.values)
     }
 
-    fn mutability(&self, seam: &Seam<'_>, mutability: &OriginMutSlot) -> OriginMutSlot {
-        let own = super::mutability_binder(seam, mutability).and_then(|binder| {
-            let params = self.method.declared.generator(seam.ctx());
-            (DeclaredParams::new(seam.ctx(), &params).params().iter())
+    fn mutability(&self, ctx: &Context, mutability: &OriginMutSlot) -> OriginMutSlot {
+        let own = super::mutability_binder(ctx, mutability).and_then(|binder| {
+            let params = self.method.declared.generator(ctx);
+            (DeclaredParams::new(ctx, &params).params().iter())
                 .position(|param| param.has_id(&binder.id))
         });
         let Some(slot) = own else {
             return mutability.clone();
         };
-        let read = mutability_read(seam.ctx(), &canonical_mutability(slot));
+        let read = mutability_read(ctx, &canonical_mutability(slot));
         OriginMutSlot::Expr(read)
     }
 

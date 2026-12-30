@@ -2915,12 +2915,12 @@ impl Checker<'_> {
         // mutability each bound origin gives a parametric binder.
         let tails = super::generics::bracket_origin_keys(&origins);
         let substituted = super::generics::bind_struct_origins(
-            &self.seam,
+            self.ctx,
             solved.rebound_type(self.ctx, template),
             &tails,
             &|_, origin| self.bound_origin_mutability(origin),
         );
-        let substituted = bind_alias_origin_placeholders(&self.seam, substituted, &params, args);
+        let substituted = bind_alias_origin_placeholders(self.ctx, substituted, &params, args);
         // The symbolic template keeps canonical `Tuple[T, ...]`; a substituted
         // application must re-select the executable nominal implementation so
         // discovery can materialize it.
@@ -3106,7 +3106,7 @@ impl Checker<'_> {
         // mutability no `Mutability` spells (a cast to a value binder,
         // `o.unsafe_mut_cast[m]()`) keeps the binder's own.
         let substituted = super::generics::bind_struct_origins(
-            &self.seam,
+            self.ctx,
             solved.rebound_type(self.ctx, template),
             &origins,
             &|id, origin| {
@@ -5151,12 +5151,11 @@ fn positive_width(width: SimdWidthSlot) -> Result<SimdWidthSlot, TypeError> {
 /// The struct `name` spelled bare as shown when it declares parameters:
 /// a hole per parameter the application spells (`P[_, _]`), or `W` alone
 /// when every parameter is infer-only. `None` for a struct without
-/// parameters or a compiler-minted specialization.
+/// parameters.
 fn unbound_struct_spelling(ctx: &Context, name: &str, params: &TableParams) -> Option<String> {
     let params = params.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
-    if params.params().is_empty() || mojito_symbol::symbol::specialization_template(name).is_some()
-    {
+    if params.params().is_empty() {
         return None;
     }
     let holes = (params.params().iter())
@@ -5177,13 +5176,12 @@ fn unbound_struct_spelling(ctx: &Context, name: &str, params: &TableParams) -> O
 /// cannot prove). An unbound slot is no pointer's origin, so the first
 /// substitution leaves pointers to the second.
 fn bind_alias_origin_placeholders(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
     params: &DeclaredParams<'_>,
     args: &[mojito_ast::ast::ParamArg],
 ) -> AstType {
     use super::origins::{OriginBindings, replace_struct_origins};
-    let ctx = seam.ctx();
     let Ok(slots) = mojito_ast::call::bracket_unbound_slots(params.params(), args) else {
         return ty;
     };

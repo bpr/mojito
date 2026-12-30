@@ -253,8 +253,7 @@ pub fn bindings_of(
 /// The arguments a call through a function value binds in the defaults of
 /// `function`.
 ///
-/// `function` is the one whose defaults the value's type holds
-/// ([`mojito_types::types::FuncTy::defaults`]), and `callee`, of `shape`, is
+/// `function` is the one whose defaults the value's type holds, and `callee`, of `shape`, is
 /// its declaration. Its own binders are bound, and those in scope around it.
 ///
 /// They are the `arguments` the type names: the last ones the function's

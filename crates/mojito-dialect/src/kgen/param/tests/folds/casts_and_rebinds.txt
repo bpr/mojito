@@ -1,0 +1,75 @@
+# simd_splat
+simd_splat(__mlir_type.`!kgen.scalar<uindex>`, raw) = __mlir_type.`!kgen.scalar<uindex>` pop.simd.splat raw : __mlir_type.`!kgen.scalar<uindex>`
+simd_splat(__mlir_type.`!kgen.scalar<uindex>`, [2.5] : SIMD[DType.float32, 1]) = 2u : __mlir_type.`!kgen.scalar<uindex>`
+simd_splat(__mlir_type.`!kgen.scalar<uindex>`, n) = __mlir_type.`!kgen.scalar<uindex>` pop.simd.splat n : __mlir_type.`!kgen.scalar<uindex>`
+simd_splat(__mlir_type.`!kgen.simd<4, f32>`, raw) = __mlir_type.`!kgen.simd<4, f32>` pop.simd.splat raw : __mlir_type.`!kgen.simd<4, f32>`
+simd_splat(__mlir_type.`!kgen.simd<4, f32>`, [2.5] : SIMD[DType.float32, 1]) = [2.5, 2.5, 2.5, 2.5] : SIMD[DType.float32, 4] : __mlir_type.`!kgen.simd<4, f32>`
+simd_splat(__mlir_type.`!kgen.simd<4, f32>`, n) = __mlir_type.`!kgen.simd<4, f32>` pop.simd.splat n : __mlir_type.`!kgen.simd<4, f32>`
+simd_splat(__mlir_type.`!kgen.scalar<dt>`, raw) = __mlir_type.`!kgen.scalar<dt>` pop.simd.splat raw : __mlir_type.`!kgen.scalar<dt>`
+simd_splat(__mlir_type.`!kgen.scalar<dt>`, [2.5] : SIMD[DType.float32, 1]) = __mlir_type.`!kgen.scalar<dt>` pop.simd.splat [2.5] : SIMD[DType.float32, 1] : __mlir_type.`!kgen.scalar<dt>`
+simd_splat(__mlir_type.`!kgen.scalar<dt>`, n) = __mlir_type.`!kgen.scalar<dt>` pop.simd.splat n : __mlir_type.`!kgen.scalar<dt>`
+simd_splat(__mlir_type.`!kgen.simd<w, si32>`, raw) = __mlir_type.`!kgen.simd<w, si32>` pop.simd.splat raw : __mlir_type.`!kgen.simd<w, si32>`
+simd_splat(__mlir_type.`!kgen.simd<w, si32>`, [2.5] : SIMD[DType.float32, 1]) = __mlir_type.`!kgen.simd<w, si32>` pop.simd.splat [2.5] : SIMD[DType.float32, 1] : __mlir_type.`!kgen.simd<w, si32>`
+simd_splat(__mlir_type.`!kgen.simd<w, si32>`, n) = __mlir_type.`!kgen.simd<w, si32>` pop.simd.splat n : __mlir_type.`!kgen.simd<w, si32>`
+simd_splat(__mlir_type.`!kgen.scalar<index>`, raw) = __mlir_type.`!kgen.scalar<index>` pop.simd.splat raw : __mlir_type.`!kgen.scalar<index>`
+simd_splat(__mlir_type.`!kgen.scalar<index>`, [2.5] : SIMD[DType.float32, 1]) = 2 : __mlir_type.`!kgen.scalar<index>`
+simd_splat(__mlir_type.`!kgen.scalar<index>`, n) = __mlir_type.`!kgen.scalar<index>` pop.simd.splat n : __mlir_type.`!kgen.scalar<index>`
+simd_splat(__mlir_type.`!kgen.scalar<ui8>`, raw) = __mlir_type.`!kgen.scalar<ui8>` pop.simd.splat raw : __mlir_type.`!kgen.scalar<ui8>`
+simd_splat(__mlir_type.`!kgen.scalar<ui8>`, [2.5] : SIMD[DType.float32, 1]) = [2] : SIMD[DType.uint8, 1] : __mlir_type.`!kgen.scalar<ui8>`
+simd_splat(__mlir_type.`!kgen.scalar<ui8>`, n) = __mlir_type.`!kgen.scalar<ui8>` pop.simd.splat n : __mlir_type.`!kgen.scalar<ui8>`
+
+# cast
+cast(__mlir_type.`!kgen.scalar<uindex>`, raw) = __mlir_type.`!kgen.scalar<uindex>` pop.cast raw : __mlir_type.`!kgen.scalar<uindex>`
+cast(__mlir_type.`!kgen.scalar<uindex>`, [2.5] : SIMD[DType.float32, 1]) = 2u : __mlir_type.`!kgen.scalar<uindex>`
+cast(__mlir_type.`!kgen.scalar<uindex>`, n) = __mlir_type.`!kgen.scalar<uindex>` pop.cast n : __mlir_type.`!kgen.scalar<uindex>`
+cast(__mlir_type.`!kgen.simd<4, f32>`, raw) = __mlir_type.`!kgen.simd<4, f32>` pop.cast raw : __mlir_type.`!kgen.simd<4, f32>`
+cast(__mlir_type.`!kgen.simd<4, f32>`, [2.5] : SIMD[DType.float32, 1]) = [2.5, 2.5, 2.5, 2.5] : SIMD[DType.float32, 4] : __mlir_type.`!kgen.simd<4, f32>`
+cast(__mlir_type.`!kgen.simd<4, f32>`, n) = __mlir_type.`!kgen.simd<4, f32>` pop.cast n : __mlir_type.`!kgen.simd<4, f32>`
+cast(__mlir_type.`!kgen.scalar<dt>`, raw) = __mlir_type.`!kgen.scalar<dt>` pop.cast raw : __mlir_type.`!kgen.scalar<dt>`
+cast(__mlir_type.`!kgen.scalar<dt>`, [2.5] : SIMD[DType.float32, 1]) = __mlir_type.`!kgen.scalar<dt>` pop.cast [2.5] : SIMD[DType.float32, 1] : __mlir_type.`!kgen.scalar<dt>`
+cast(__mlir_type.`!kgen.scalar<dt>`, n) = __mlir_type.`!kgen.scalar<dt>` pop.cast n : __mlir_type.`!kgen.scalar<dt>`
+cast(__mlir_type.`!kgen.simd<w, si32>`, raw) = __mlir_type.`!kgen.simd<w, si32>` pop.cast raw : __mlir_type.`!kgen.simd<w, si32>`
+cast(__mlir_type.`!kgen.simd<w, si32>`, [2.5] : SIMD[DType.float32, 1]) = __mlir_type.`!kgen.simd<w, si32>` pop.cast [2.5] : SIMD[DType.float32, 1] : __mlir_type.`!kgen.simd<w, si32>`
+cast(__mlir_type.`!kgen.simd<w, si32>`, n) = __mlir_type.`!kgen.simd<w, si32>` pop.cast n : __mlir_type.`!kgen.simd<w, si32>`
+cast(__mlir_type.`!kgen.scalar<index>`, raw) = __mlir_type.`!kgen.scalar<index>` pop.cast raw : __mlir_type.`!kgen.scalar<index>`
+cast(__mlir_type.`!kgen.scalar<index>`, [2.5] : SIMD[DType.float32, 1]) = 2 : __mlir_type.`!kgen.scalar<index>`
+cast(__mlir_type.`!kgen.scalar<index>`, n) = __mlir_type.`!kgen.scalar<index>` pop.cast n : __mlir_type.`!kgen.scalar<index>`
+cast(__mlir_type.`!kgen.scalar<ui8>`, raw) = __mlir_type.`!kgen.scalar<ui8>` pop.cast raw : __mlir_type.`!kgen.scalar<ui8>`
+cast(__mlir_type.`!kgen.scalar<ui8>`, [2.5] : SIMD[DType.float32, 1]) = [2] : SIMD[DType.uint8, 1] : __mlir_type.`!kgen.scalar<ui8>`
+cast(__mlir_type.`!kgen.scalar<ui8>`, n) = __mlir_type.`!kgen.scalar<ui8>` pop.cast n : __mlir_type.`!kgen.scalar<ui8>`
+
+# rebind
+rebind(Bool, n) = rebind[Bool](n) : Bool
+rebind(Int, n) = n : Int
+rebind(UInt, 3) = rebind[UInt](3) : UInt
+rebind(KGENParamList[__TypeOfAllTypes], Cs) = rebind[KGENParamList[__TypeOfAllTypes]](Cs) : ParamList[Type]
+rebind(KGENParamList[Copyable], Ts) = rebind[KGENParamList[Copyable]](Ts) : ParamList[Copyable]
+rebind(KGENParamList[__TypeOfAllTypes], (Int, Bool)) = (Int, Bool) : ComptimeTuple[Type, Type]
+
+# variadic_to_array
+variadic_to_array(Int, vs) = Int pop.variadic_to_array vs : !pop.array<TypeList[vs.values]().length.__mlir_index__(), Int>
+variadic_to_array(Int, (4, 5)) = #pop.array<4, 5> : !pop.array<2, Int>
+variadic_to_array(Int, Ts) = Int pop.variadic_to_array Ts : !pop.array<TypeList[Ts.values]().length.__mlir_index__(), Int>
+variadic_to_array(Int, n) = error: parameter expression 'parameter list length' expects a parameter list, found Int
+
+# storages
+bool_of_i1(bit) = Bool(mlir_value=bit) : Bool
+i1_of_bool(bit) = bit._mlir_value.__mlir_i1__() : __mlir_type.i1
+scalar_from_storage(bit) = error: parameter expression 'struct value' expects an `Int`'s or a `UInt`'s storage, found __mlir_type.i1
+lane_count(bit) = Int(mlir_value=bit._mlir_value) : Int
+bool_of_i1(b) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found Bool
+i1_of_bool(b) = b.__mlir_i1__() : __mlir_type.i1
+scalar_from_storage(b) = error: parameter expression 'struct value' expects an `Int`'s or a `UInt`'s storage, found Bool
+lane_count(b) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found __mlir_type.`!kgen.scalar<bool>`
+bool_of_i1(n) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found Int
+i1_of_bool(n) = n.__mlir_index__() : __mlir_type.index
+scalar_from_storage(n) = error: parameter expression 'struct value' expects an `Int`'s or a `UInt`'s storage, found Int
+lane_count(n) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found __mlir_type.`!kgen.scalar<index>`
+bool_of_i1(w) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found SIMDLength
+i1_of_bool(w) = w._mlir_value.__mlir_i1__() : __mlir_type.i1
+scalar_from_storage(w) = error: parameter expression 'struct value' expects an `Int`'s or a `UInt`'s storage, found SIMDLength
+lane_count(w) = w : Int
+bool_of_i1(i) = error: parameter expression 'cast_from_builtin' expects __mlir_type.index, found __mlir_type.`!kgen.scalar<index>`
+i1_of_bool(i) = i._mlir_value.__mlir_i1__() : __mlir_type.i1
+scalar_from_storage(i) = Int(mlir_value=i) : Int
+lane_count(i) = Int(mlir_value=i._mlir_value) : Int

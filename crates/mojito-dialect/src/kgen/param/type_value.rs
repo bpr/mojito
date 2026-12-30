@@ -1,9 +1,5 @@
 //! A type as a parameter, upstream's `TypeParamAttr::get`, the type a
 //! parameter denotes, and the queries over a type the elaborator answers.
-//!
-//! `mojito_types::param_expr::ParamContext::{type_shape_as, type_expr,
-//! reflect_query, type_member}` and `mojito_types::types::DependentType::resolve` are the
-//! check's copies, and a change to one goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

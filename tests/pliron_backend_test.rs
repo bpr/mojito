@@ -1333,7 +1333,6 @@ fn locations_render_in_canonical_text() {
 /// Nothing in this module executes generated code — these are the
 /// "target-only cross checks" of the ABI milestone's acceptance.
 mod native_abi_cross_checks {
-    use mojito::symbol_ref::SymbolRef;
     use std::collections::HashMap;
     use std::ffi::{CStr, CString};
     use std::process::Command;
@@ -1354,20 +1353,21 @@ mod native_abi_cross_checks {
     use llvm_sys::target_machine::LLVMGetHostCPUName;
     use mojito::ast::Dtype;
     use mojito::dialect::kgen::module::struct_decls;
-    use mojito::dialect::kgen::types::PointerType;
+    use mojito::dialect::kgen::types::{PointerType, StructType as LiteralType};
     use mojito::dialect::kgen::utils::positional_elements;
+    use mojito::dialect::lit::application::{application, simd};
     use mojito::dialect::lit::type_decl_info::is_string_literal;
     use mojito::dialect::lit::types::{RefType, StructType};
     use mojito::dialect::materialize::lane_shape;
+    use mojito::dialect::named_types::{bool, float64, int, string_literal_of, uint};
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::pliron::printable::Printable;
     use mojito::dialect::pliron::r#type::TypeHandle;
     use mojito::dialect::type_facts::pointer_or_lit_ref;
-    use mojito::dialect::types::{dyn_cast, import_type, isa};
+    use mojito::dialect::types::{dyn_cast, isa};
     use mojito::native::layout::{LayoutCx, StructFieldIndex, StructLayout};
     use mojito::native::rt_abi::{self, CAbiTy, RtFieldTy};
     use mojito::native::target::{NativeTarget, TargetCpu, Triple, host_cpu_name};
-    use mojito::types::{Ty, TyKind, canonical_simd_ty};
     use mojito::{Compiler, ModuleStage};
 
     use super::{EXE_MAIN, FIXTURE_NAME, host_target};
@@ -1564,20 +1564,17 @@ def main() raises:
         let (ctx, module) = compiled
             .module_at(ModuleStage::Concrete)
             .expect("elaborates");
-        let import = |ty: &Ty| import_type(&ctx, ty).expect("the type has a dialect type");
+        let (int, uint, bool, float64) = (int(&ctx), uint(&ctx), bool(&ctx), float64(&ctx));
+        let text = string_literal_of(&ctx, "s".to_string());
+        let named = |name| application(&ctx, name, Vec::new());
+        let vector = |dtype, lanes| simd(&ctx, dtype, lanes);
         let mut structs: HashMap<String, Vec<TypeHandle>> = HashMap::new();
         for (name, declaration) in struct_decls(&ctx, module).expect("the structs read") {
             let fields = declaration.fields(&ctx).into_iter().map(|(_, ty)| ty);
             structs.insert(name, fields.collect());
         }
-        let pair = [Ty::int(), Ty::bool()];
-        structs.insert("Pair".to_string(), pair.iter().map(import).collect());
-        let outer = [
-            TyKind::Struct(SymbolRef::new("Pair"), vec![]).into(),
-            Ty::bool(),
-            Ty::float64(),
-        ];
-        structs.insert("Outer".to_string(), outer.iter().map(import).collect());
+        structs.insert("Pair".to_string(), vec![int, bool]);
+        structs.insert("Outer".to_string(), vec![named("Pair"), bool, float64]);
         let mut index = StructFieldIndex::default();
         for (name, fields) in &structs {
             index.insert(name.clone(), fields.clone());
@@ -1586,67 +1583,59 @@ def main() raises:
             target: &target,
             structs: &index,
         };
-        let aggregate_cases: &[(&str, Vec<Ty>)] = &[
-            ("bool_int_bool", vec![Ty::bool(), Ty::int(), Ty::bool()]),
-            ("bool_bool_int", vec![Ty::bool(), Ty::bool(), Ty::int()]),
+        let aggregate_cases: &[(&str, Vec<TypeHandle>)] = &[
+            ("bool_int_bool", vec![bool, int, bool]),
+            ("bool_bool_int", vec![bool, bool, int]),
             ("empty", vec![]),
-            (
-                "mixed",
-                vec![
-                    Ty::float64(),
-                    Ty::bool(),
-                    Ty::string_literal_of("s"),
-                    TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
-                ],
-            ),
+            ("mixed", vec![float64, bool, text, named("Outer")]),
             (
                 "simd_fields_lane_aligned",
                 vec![
-                    Ty::bool(),
-                    canonical_simd_ty(Dtype::Int32, 4),
-                    Ty::bool(),
-                    canonical_simd_ty(Dtype::Float64, 2),
-                    canonical_simd_ty(Dtype::Bool, 8),
-                    canonical_simd_ty(Dtype::UInt8, 16),
-                    canonical_simd_ty(Dtype::Int16, 1),
+                    bool,
+                    vector(Dtype::Int32, 4),
+                    bool,
+                    vector(Dtype::Float64, 2),
+                    vector(Dtype::Bool, 8),
+                    vector(Dtype::UInt8, 16),
+                    vector(Dtype::Int16, 1),
                 ],
             ),
         ];
         for (label, fields) in aggregate_cases {
-            let types = fields.iter().map(import).collect::<Vec<_>>();
-            let expected = cx.struct_layout(&ctx, &types).expect("layout");
-            let tuple = import(&Ty::new(TyKind::Tuple(fields.clone())));
+            let expected = cx.struct_layout(&ctx, fields).expect("layout");
+            let tuple = LiteralType::get(&ctx, fields.clone()).into();
             let llvm_ty = td.ty(&ctx, &structs, tuple);
             td.assert_agrees(label, llvm_ty, &expected);
         }
         let scalar_cases = [
-            canonical_simd_ty(Dtype::Int32, 4),
-            canonical_simd_ty(Dtype::Bool, 8),
-            canonical_simd_ty(Dtype::Float32, 16),
-            canonical_simd_ty(Dtype::Int, 2),
-            canonical_simd_ty(Dtype::Bool, 1),
-            Ty::int(),
-            Ty::uint(),
-            Ty::bool(),
-            Ty::float64(),
-            Ty::string_literal_of("s"),
-            Ty::error(),
-            TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
+            vector(Dtype::Int32, 4),
+            vector(Dtype::Bool, 8),
+            vector(Dtype::Float32, 16),
+            vector(Dtype::Int, 2),
+            vector(Dtype::Bool, 1),
+            int,
+            uint,
+            bool,
+            float64,
+            text,
+            named(mojito::lang_items::LangItem::Error.linked()),
+            named("Outer"),
         ];
         for ty in scalar_cases {
-            let imported = import(&ty);
-            let expected = cx.layout_of(&ctx, imported).expect("layout");
-            let llvm_ty = td.ty(&ctx, &structs, imported);
+            let expected = cx.layout_of(&ctx, ty).expect("layout");
+            let llvm_ty = td.ty(&ctx, &structs, ty);
             unsafe {
                 assert_eq!(
                     LLVMABISizeOfType(td.td, llvm_ty),
                     expected.size,
-                    "{ty}: size"
+                    "{}: size",
+                    ty.disp(&ctx)
                 );
                 assert_eq!(
                     u64::from(LLVMABIAlignmentOfType(td.td, llvm_ty)),
                     expected.align,
-                    "{ty}: align"
+                    "{}: align",
+                    ty.disp(&ctx)
                 );
             }
         }

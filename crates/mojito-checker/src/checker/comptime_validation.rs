@@ -2612,7 +2612,7 @@ impl Checker<'_> {
         // memory's, immutable, as the pin types the converted value
         // (`Span[Float64, ComptimeOrigin]`).
         let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
-            Some(id) => match self.structs.get(template_name(owner)) {
+            Some(id) => match self.structs.get(owner) {
                 Some(info) => {
                     let origin = static_at(self.ctx, false).origin;
                     self.instance_with_origin(
@@ -3146,10 +3146,7 @@ impl Checker<'_> {
         let instance_struct =
             instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
         let owner = instance_struct.as_deref().and_then(|applied| {
-            Some((
-                self.structs.get(template_name(&applied.symbol))?,
-                applied.args.as_slice(),
-            ))
+            Some((self.structs.get(&applied.symbol)?, applied.args.as_slice()))
         });
         let at_owner = |ty: AstType| {
             owner.as_ref().map_or(ty, |(info, instance_args)| {
@@ -3397,7 +3394,7 @@ impl Checker<'_> {
             instance.tuple_elements(self.ctx)?;
             self.collector_constructor(name)?
         };
-        let name = template_name(name).to_string();
+        let name = name.to_string();
         let function = self
             .listed_callee(&symbol)
             .filter(|function| function.constructs());
@@ -3691,7 +3688,7 @@ impl Checker<'_> {
     fn instance_template(&self, instance: AstType) -> Option<String> {
         instance
             .non_pointer_struct(self.ctx)
-            .map(|applied| template_name(&applied.symbol).to_string())
+            .map(|applied| applied.symbol.clone())
     }
 
     /// `function`'s folded builtin body over `arguments`, at `instance` for
@@ -3722,7 +3719,7 @@ impl Checker<'_> {
         }
         let applied = instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
         let owner = match &applied {
-            Some(applied) => match self.struct_params(template_name(&applied.symbol)) {
+            Some(applied) => match self.struct_params(&applied.symbol) {
                 Some(params) => Some(params),
                 None => return BuiltinFold::Unbound,
             },
@@ -7247,19 +7244,14 @@ fn respelled_struct_value(ctx: &Context, folded: ParamKey, application: ParamKey
     }
 }
 
-/// The name a struct was declared under, whichever instance clone `name`
-/// spells.
 /// The name a callable whose symbol's base is `owner.method` is listed
 /// under: its struct's for an initializer, else `Struct.method`.
 fn listed_member((owner, method): (&str, &str)) -> String {
-    match (template_name(owner), method) {
-        (owner, "__init__") => owner.to_string(),
-        (owner, method) => format!("{owner}.{method}"),
+    if method == "__init__" {
+        owner.to_string()
+    } else {
+        format!("{owner}.{method}")
     }
-}
-
-fn template_name(name: &str) -> &str {
-    mojito_symbol::symbol::specialization_template(name).unwrap_or(name)
 }
 
 /// Clone `expr` with every identifier that `lookup` binds replaced by its

@@ -6,9 +6,8 @@
 //! intrinsics (`llvm_intrinsic`), the typed
 //! canonical parameter-expression attributes
 //! (`param_expr`), the table that keeps one node for each type and parameter
-//! (`uniquer`), the encoding of a symbol reference (`symbol_ref`), and the
-//! package section that holds each type once (`type_section`). Sits above the
-//! AST and below every checking/lowering phase.
+//! (`uniquer`), and the encoding of a symbol reference (`symbol_ref`). Sits above
+//! the AST and below every checking/lowering phase.
 
 pub mod closure_trait;
 pub mod conformance;
@@ -19,6 +18,5 @@ pub mod mlir;
 pub mod origin;
 pub mod param_expr;
 pub mod symbol_ref;
-pub mod type_section;
 pub mod types;
 mod uniquer;

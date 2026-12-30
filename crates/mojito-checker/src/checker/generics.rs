@@ -9,11 +9,11 @@ use super::param_lists::origin_number;
 use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam, SpelledArgument};
+use mojito_checked::ast_type::{AstType, SpelledArgument};
 use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
-use mojito_dialect::kgen::param::boolean::{mutability_read, read_binder, truth};
+use mojito_dialect::kgen::param::boolean::{read_binder, truth};
 use mojito_dialect::kgen::param::domain::{bool_domain, dtype_value, holds_value};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
@@ -164,12 +164,11 @@ pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<OriginPara
 /// origin, as upstream infers the binder's `mut` with the origin its
 /// bracket binds ([`super::origins::OriginBindings::inferred`]).
 pub(super) fn bind_struct_origins(
-    seam: &Seam<'_>,
+    ctx: &Context,
     ty: AstType,
     tails: &HashMap<OriginParamId, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> AstType {
-    let ctx = seam.ctx();
     let bindings = super::origins::OriginBindings::inferred(ctx, tails.clone(), binder_mutability);
     super::origins::replace_struct_origins(ctx, ty, &bindings)
 }
@@ -837,7 +836,7 @@ impl Checker<'_> {
         let tails = bracket_origin_keys(origins);
         let Ok(bound) = callable.try_map_signature(self.ctx, |ty| {
             Ok::<_, std::convert::Infallible>(bind_struct_origins(
-                &self.seam,
+                self.ctx,
                 ty,
                 &tails,
                 &|_, origin| self.bound_origin_mutability(origin),
@@ -1422,7 +1421,7 @@ impl Checker<'_> {
         let bracket_origins = bracket_origin_keys(explicit.origins());
         let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
         let bind =
-            |ty: AstType| bind_struct_origins(&self.seam, ty, &bracket_origins, &binder_mutability);
+            |ty: AstType| bind_struct_origins(self.ctx, ty, &bracket_origins, &binder_mutability);
         let params: Vec<AstType> = params.iter().copied().map(bind).collect();
         let variadic = variadic.map(bind);
         let kw_variadic = kw_variadic.map(bind);
@@ -1633,7 +1632,7 @@ impl Checker<'_> {
             (&actuals, &pattern_arguments),
         )?;
         let bound = |ty: AstType| {
-            (origin_bindings.as_ref()).map_or(ty, |origins| origins.bind(&self.seam, ty))
+            (origin_bindings.as_ref()).map_or(ty, |origins| origins.bind(self.ctx, ty))
         };
         let variadic = variadic.map(bound);
         let declared = self.declared_call_arguments(
@@ -1789,7 +1788,7 @@ impl Checker<'_> {
                 let mutability = argument.and_then(|argument| {
                     (argument.as_bool(self.ctx).map(OriginMutSlot::Known)).or_else(|| {
                         let binder = argument.as_binder(self.ctx)?;
-                        Some(OriginMutSlot::Expr(mutability_read(self.ctx, binder)))
+                        Some(OriginMutSlot::of_binder(self.ctx, binder))
                     })
                 });
                 if let Some(mutability) = mutability {

@@ -1,5 +1,5 @@
-//! The constant payload: one [`PayloadValue`] form per [`CtValue`] form,
-//! each documented with the upstream attribute it stands for.
+//! The constant payload: one [`PayloadValue`] form per kind of compile-time
+//! value, each documented with the upstream attribute it stands for.
 //!
 //! A value is held inline rather than uniqued: the constant node holding it
 //! is itself uniqued, so equal constants already share one key. Recursion
@@ -21,13 +21,11 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, CtValue, KgenTarget};
+use mojito_types::ct::{CtLane, KgenTarget};
 use mojito_types::param_expr::ParamError;
-use mojito_types::types::{GeneratorTy, TyKind, is_nominal_instance};
+use mojito_types::types::is_nominal_instance;
 
-use super::{
-    ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator, import_key,
-};
+use super::{ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator};
 use crate::display::source;
 use crate::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, StringType, TargetType, TypeType, VariantType,
@@ -39,7 +37,7 @@ use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
 use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
+use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 
 /// A closed compile-time value.
 #[format]
@@ -122,8 +120,8 @@ pub enum PayloadValue {
     },
     /// `#kgen.gen<body> : !kgen.generator<…>`: the parameters live in the
     /// generator type, as upstream's do. The type is built over the
-    /// value's parameters as they are, not re-owned as `Ty::generator`
-    /// owns them, so its binders are the ones the body names.
+    /// value's parameters as they are, not re-owned, so its binders are the
+    /// ones the body names.
     #[format("`<` $ty `, ` $body `>`")]
     Generator { ty: TypeHandle, body: ParamKey },
     /// `#kgen.func.symbol`, with the arguments its bracket bound.
@@ -137,8 +135,7 @@ pub enum PayloadValue {
 }
 
 impl PayloadValue {
-    /// The elements a compile-time collection read sees, in order, as
-    /// [`CtValue::comptime_iteration_elements`] gives them: a list's
+    /// The elements a compile-time collection read sees, in order: a list's
     /// elements, a pack's, and those a frozen bundled collection holds.
     /// `None` for any other value.
     pub fn iteration_elements(&self) -> Option<Vec<&Self>> {
@@ -517,109 +514,7 @@ impl PayloadTarget {
     }
 }
 
-/// Save `value` as its payload in `ctx`.
-pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
-    let list = |values: &[CtValue]| {
-        values
-            .iter()
-            .map(|value| import_value(ctx, value))
-            .collect::<Result<Vec<_>>>()
-    };
-    Ok(match value {
-        CtValue::Int(value) => PayloadValue::Int(*value),
-        CtValue::UInt(value) => PayloadValue::UInt(*value),
-        CtValue::Index(value) => PayloadValue::Index(*value),
-        CtValue::Float(bits) => PayloadValue::Float(*bits),
-        CtValue::IntLiteral(literal) => PayloadValue::IntLiteral(literal.to_string()),
-        CtValue::FloatLiteral(literal) => PayloadValue::FloatLiteral(literal.to_string()),
-        CtValue::Bool(value) => PayloadValue::Bool(*value),
-        CtValue::None => PayloadValue::None,
-        CtValue::Str(text) => PayloadValue::Str(text.clone()),
-        CtValue::Tuple(values) => PayloadValue::Tuple(list(values)?),
-        CtValue::List(values) => PayloadValue::List(list(values)?),
-        CtValue::Dtype(dtype) => PayloadValue::Dtype(PayloadDtype(*dtype)),
-        CtValue::Simd { dtype, lanes } => PayloadValue::Simd {
-            dtype: PayloadDtype(*dtype),
-            lanes: lanes.iter().map(PayloadLane::import).collect(),
-        },
-        CtValue::Struct { name, fields } => PayloadValue::Struct {
-            name: name.as_str().to_string(),
-            fields: fields
-                .iter()
-                .map(|(name, value)| {
-                    Ok(PayloadValueField {
-                        name: name.clone(),
-                        value: import_value(ctx, value)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        },
-        CtValue::Variant {
-            alternatives,
-            index,
-            payload,
-        } => PayloadValue::Variant {
-            alternatives: alternatives
-                .iter()
-                .map(|ty| import_type(ctx, ty))
-                .collect::<Result<_>>()?,
-            index: *index as u64,
-            payload: payload
-                .iter()
-                .map(|value| import_value(ctx, value))
-                .collect::<Result<_>>()?,
-        },
-        CtValue::Pointer { memory, offset } => PayloadValue::Pointer {
-            memory: match memory {
-                None => PayloadMemory::Dangling,
-                Some(slots) => PayloadMemory::Slots(
-                    slots
-                        .iter()
-                        .map(|slot| {
-                            slot.as_ref().map_or(Ok(PayloadCell::Empty), |value| {
-                                import_value(ctx, value).map(PayloadCell::Written)
-                            })
-                        })
-                        .collect::<Result<_>>()?,
-                ),
-            },
-            offset: *offset,
-        },
-        CtValue::StoreToMem(referent) => {
-            PayloadValue::StoreToMem(vec![import_value(ctx, referent)?])
-        }
-        CtValue::Type(ty) => PayloadValue::Type(import_type(ctx, ty)?),
-        CtValue::Trait(traits) => PayloadValue::Trait(traits.clone()),
-        CtValue::KgenString(text) => PayloadValue::KgenString(text.clone()),
-        CtValue::PopIntLiteral(literal) => PayloadValue::PopIntLiteral(literal.to_string()),
-        CtValue::PopFloatLiteral(literal) => PayloadValue::PopFloatLiteral(literal.to_string()),
-        CtValue::MlirAttr(text) => PayloadValue::MlirAttr(text.clone()),
-        CtValue::KgenTarget(target) => PayloadValue::KgenTarget(PayloadTarget::import(target)),
-        CtValue::PopArray { element, elements } => PayloadValue::PopArray {
-            element: import_type(ctx, element)?,
-            elements: list(elements)?,
-        },
-        CtValue::Generator(generator) => {
-            let ty = TyKind::Generator(Box::new(GeneratorTy {
-                params: generator.params.clone(),
-                body: GeneratorTy::body_of(generator.result()),
-            }));
-            PayloadValue::Generator {
-                ty: import_type(ctx, &ty.into())?,
-                body: import_key(ctx, &generator.body)?,
-            }
-        }
-        CtValue::FuncSymbol(reference) => PayloadValue::FuncSymbol {
-            symbol: reference.symbol.as_str().to_string(),
-            arguments: import_ty_args(ctx, &reference.arguments)?,
-        },
-        CtValue::RemovedArg => PayloadValue::RemovedArg,
-    })
-}
-
-/// The type of `value`, as
-/// [`MetaTy::of_value`](mojito_types::param_expr::MetaTy::of_value) reads it
-/// off a constant. A frozen struct is typed by its name alone.
+/// The type of `value`, read off it. A frozen struct is typed by its name alone.
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     let types = |values: &[PayloadValue]| {
         values

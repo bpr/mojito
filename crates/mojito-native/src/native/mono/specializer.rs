@@ -2704,9 +2704,7 @@ impl<'a> Specializer<'a> {
     pub(in crate::native) fn instance_template<'n>(&'n self, instance: &'n str) -> &'n str {
         self.instance_names
             .get(instance)
-            .map(|&index| self.instances[index].0.template.as_str())
-            .or_else(|| mojito_symbol::symbol::specialization_template(instance))
-            .unwrap_or(instance)
+            .map_or(instance, |&index| self.instances[index].0.template.as_str())
     }
 
     /// Whether copying a value of the instance type `ty` runs no code: as the

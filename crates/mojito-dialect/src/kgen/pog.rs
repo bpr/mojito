@@ -14,16 +14,14 @@
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
-use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use crate::declaration::CheckedConst;
-use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
-use super::param::value::{PayloadValue, float_literal, import_value, int_literal};
-use super::param::{ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, import_key};
-use crate::types::{PayloadTyArg, import_ty_args, import_type};
+use super::param::value::{PayloadValue, float_literal, int_literal};
+use super::param::{ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate};
+use crate::types::PayloadTyArg;
 
 /// One constraint's node in a Pliron context.
 pub type ConstraintKey = Uniqued<ConstraintPayload>;
@@ -143,7 +141,7 @@ pub enum ConstraintOwner {
     Function,
 }
 
-/// A structured `where` constraint ([`GenericConstraint`]).
+/// A structured `where` constraint.
 ///
 /// Upstream's `#kgen.constraint` holds an `i1` parameter expression, a location, and an
 /// optional message; Mojito keeps the proposition's structure, and a location
@@ -229,7 +227,7 @@ pub enum PayloadOperand {
     Expr(ParamKey),
 }
 
-/// A callable parameter's default ([`CallableDefault`]).
+/// A callable parameter's default.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum CallableDefaultPayload {
@@ -388,115 +386,4 @@ pub enum OptionalType {
 pub enum OptionalNumber {
     Absent,
     Some(u32),
-}
-
-/// Save `constraint` in `ctx`, children first, as it is.
-pub fn import_constraint(ctx: &Context, constraint: &GenericConstraint) -> Result<ConstraintKey> {
-    let operand = |operand: &ConstraintOperand| import_operand(ctx, operand);
-    let child = |constraint: &GenericConstraint| import_constraint(ctx, constraint);
-    let node = match constraint {
-        GenericConstraint::WithMessage(condition, message) => ConstraintPayload::WithMessage {
-            condition: child(condition)?,
-            message: message.clone(),
-        },
-        GenericConstraint::Located(clause, location) => ConstraintPayload::Located {
-            clause: child(clause)?,
-            file: location.source.clone().unwrap_or_default(),
-            start: location.span.0 as u64,
-            end: location.span.1 as u64,
-        },
-        GenericConstraint::Conforms {
-            operand: subject,
-            trait_name,
-        } => ConstraintPayload::Conforms {
-            operand: operand(subject)?,
-            trait_name: trait_name.clone(),
-        },
-        GenericConstraint::PackPredicate {
-            operand: subject,
-            predicate,
-            all,
-        } => ConstraintPayload::PackPredicate {
-            operand: operand(subject)?,
-            predicate: PayloadPackPredicate::import(predicate),
-            all: *all,
-        },
-        GenericConstraint::PackContains {
-            operand: subject,
-            element,
-        } => ConstraintPayload::PackContains {
-            operand: operand(subject)?,
-            element: operand(element)?,
-        },
-        GenericConstraint::Trivial(lifecycle, subject) => ConstraintPayload::Trivial {
-            lifecycle: PayloadLifecycle::from_lifecycle(*lifecycle),
-            operand: operand(subject)?,
-        },
-        GenericConstraint::Eq(left, right) => {
-            ConstraintPayload::Eq(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::Ne(left, right) => {
-            ConstraintPayload::Ne(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::Lt(left, right) => {
-            ConstraintPayload::Lt(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::Le(left, right) => {
-            ConstraintPayload::Le(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::Gt(left, right) => {
-            ConstraintPayload::Gt(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::Ge(left, right) => {
-            ConstraintPayload::Ge(operand(left)?, operand(right)?)
-        }
-        GenericConstraint::And(left, right) => ConstraintPayload::And(child(left)?, child(right)?),
-        GenericConstraint::Or(left, right) => ConstraintPayload::Or(child(left)?, child(right)?),
-        GenericConstraint::Not(inner) => ConstraintPayload::Not(child(inner)?),
-        GenericConstraint::Bool(value) => ConstraintPayload::Bool(*value),
-    };
-    Ok(Uniqued::new(ctx, node))
-}
-
-/// Save `default` in `ctx`, children first.
-pub fn import_callable_default(
-    ctx: &Context,
-    default: &CallableDefault,
-) -> Result<CallableDefaultKey> {
-    let node = match default {
-        CallableDefault::Symbol(reference) => CallableDefaultPayload::Symbol {
-            symbol: reference.symbol.as_str().to_string(),
-            arguments: import_ty_args(ctx, &reference.arguments)?,
-        },
-        CallableDefault::Parameter(reference) => {
-            CallableDefaultPayload::Parameter(PayloadBinder::from_ref(reference))
-        }
-        CallableDefault::If {
-            condition,
-            then_value,
-            else_value,
-        } => CallableDefaultPayload::If {
-            condition: import_key(ctx, condition)?,
-            then_value: import_callable_default(ctx, then_value)?,
-            else_value: import_callable_default(ctx, else_value)?,
-        },
-    };
-    Ok(Uniqued::new(ctx, node))
-}
-
-fn import_operand(ctx: &Context, operand: &ConstraintOperand) -> Result<PayloadOperand> {
-    Ok(match operand {
-        ConstraintOperand::Param(reference) => {
-            PayloadOperand::Param(PayloadBinder::from_ref(reference))
-        }
-        ConstraintOperand::Value(value) => PayloadOperand::Value(import_value(ctx, value)?),
-        ConstraintOperand::Type(ty) => PayloadOperand::Type(import_type(ctx, ty)?),
-        ConstraintOperand::PackLength(inner) => {
-            PayloadOperand::PackLength(vec![import_operand(ctx, inner)?])
-        }
-        ConstraintOperand::Values(inner) => {
-            PayloadOperand::Values(vec![import_operand(ctx, inner)?])
-        }
-        ConstraintOperand::Expr(expr) => PayloadOperand::Expr(import_key(ctx, expr)?),
-    })
 }

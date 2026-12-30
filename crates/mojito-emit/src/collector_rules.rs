@@ -415,13 +415,14 @@ fn leaves_unbound(
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
     use mojito_dialect::kgen::param::list::{concat, type_list};
-    use mojito_dialect::kgen::param::{ParamKey, import_param};
-    use mojito_dialect::kgen::types::{ParamType, ParamTypeBody};
+    use mojito_dialect::kgen::param::value::decl_ref;
+    use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
+    use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
+    use mojito_dialect::lit::types::TraitType;
     use mojito_dialect::named_types;
     use mojito_dialect::place::{Place, Proj};
-    use mojito_dialect::types::{PayloadTyArg, import_type};
-    use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-    use mojito_types::types::{Ty, TyKind};
+    use mojito_dialect::types::PayloadTyArg;
+    use mojito_types::param_expr::{ParamId, ParamRef};
     use pliron::context::Context;
     use pliron::r#type::TypeHandle;
 
@@ -470,18 +471,23 @@ mod tests {
         assert_eq!(collected(&["a", "b"], &[true, false], 2, (1, &[])), None);
     }
 
+    /// The first parameter of `owner`, `name`.
+    fn binder(owner: &str, name: &str) -> PayloadBinder {
+        PayloadBinder::from_ref(&ParamRef {
+            id: ParamId::new(owner, 0),
+            name: name.into(),
+        })
+    }
+
     /// The element `*Ts` of a collector, and bindings of `Ts` to the
     /// concatenation of `lists`.
     fn concatenating(ctx: &Context, lists: &[ParamKey]) -> (TypeHandle, DefaultBindings) {
-        let element = Ty::from(TyKind::Param {
-            binder: ParamRef {
-                id: ParamId::new("callee", 0),
-                name: "*Ts".into(),
-            },
+        let element = ParamTypeBody::Binder {
+            binder: binder("callee", "*Ts"),
             bounds: Vec::new(),
             callable_bound: None,
             trait_param: None,
-        });
+        };
         let list = concat(ctx, lists).expect("the lists concatenate");
         let list = ParamType::get(ctx, ParamTypeBody::Expr(list)).into();
         let bindings = DefaultBindings {
@@ -493,13 +499,13 @@ mod tests {
             }],
             self_type: None,
         };
-        (import_type(ctx, &element).expect("imports"), bindings)
+        (ParamType::get(ctx, element).into(), bindings)
     }
 
     fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
-        let list =
-            ParamContext::shared().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list());
-        import_param(ctx, &list).expect("imports").0
+        let any = TraitType::get(ctx, vec!["AnyType".to_string()]).into();
+        let list = ParamListType::get(ctx, any).into();
+        decl_ref(ctx, binder(owner, "Us"), list)
     }
 
     fn known(ctx: &Context, types: &[fn(&Context) -> TypeHandle]) -> ParamKey {

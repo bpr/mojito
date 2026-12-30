@@ -3,9 +3,6 @@
 //! [`is_parametric`] asks whether an instantiation still has something to
 //! resolve in a type, and [`mentions`] whether any type within one is of a
 //! kind.
-//!
-//! `mojito_types::types` has the check's copies (`is_symbolic`, `mentions`),
-//! and a change to one goes in both.
 
 use std::cell::Cell;
 

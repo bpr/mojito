@@ -4,9 +4,6 @@
 //! `ParamIdenticalAttr::get`), whether a type conforms to a trait
 //! (`TypeConformsToTraitAttr::get`), and whether a lifecycle member of a type
 //! does nothing.
-//!
-//! `mojito_types::param_expr::ParamContext::{identical, conforms, trivial}`
-//! are the check's copies, and a change to one goes in both.
 
 use pliron::context::Context;
 use pliron::uniqued_any::Uniqued;

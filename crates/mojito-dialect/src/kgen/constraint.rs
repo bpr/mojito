@@ -4,9 +4,6 @@
 //! Upstream's `#kgen.constraint` holds one `i1` parameter expression, a
 //! location, and a message. A [`ConstraintPayload`] keeps the proposition's
 //! structure, so what upstream asks of the expression is asked of it here.
-//!
-//! `mojito_types::types::GenericConstraint` holds the check's copy of these
-//! rules, and a change to one goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;

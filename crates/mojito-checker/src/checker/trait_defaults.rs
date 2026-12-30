@@ -737,7 +737,7 @@ impl Checker<'_> {
             source
         };
         let (declared, renaming) = (sig.declared.list(self.ctx))
-            .owned_by(self.ctx, &super::annotations::binder_owner(&lowered))
+            .owned_by(self.ctx, &lowered)
             .map_err(super::annotations::param_error)?;
         let reowned = |ty: AstType| renaming.ty(self.ctx, ty.0).map_or(ty, AstType);
         sig = sig
@@ -837,16 +837,15 @@ impl Checker<'_> {
         m: &Method,
         symbol: &str,
     ) -> Result<(), TypeError> {
-        let owner = super::annotations::binder_owner(symbol);
         let (self_ty, saved) = self.enter_trait_scope(trait_name);
         let checked = self
-            .register_trait_member(module, (trait_name, index), m, (&owner, symbol))
+            .register_trait_member(module, (trait_name, index), m, (symbol, symbol))
             .and_then(|signature| {
                 self.check_member(
                     self_ty,
                     m,
                     (module, trait_name, index),
-                    &owner,
+                    symbol,
                     &signature,
                     symbol.to_string(),
                 )
@@ -1040,9 +1039,7 @@ impl Checker<'_> {
                 initializing: false,
                 effect_key,
                 declared: &signature.declared,
-                ref_return: (signature.returns_reference)
-                    .then(|| signature.references(&self.seam))
-                    .transpose()?,
+                ref_return: (signature.returns_reference).then(|| signature.references(self.ctx)),
                 return_annotation: None,
                 generic: signature.declared.takes_arguments(self.ctx),
                 ret_ty: signature.result_ty(self.ctx),

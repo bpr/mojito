@@ -912,69 +912,47 @@ fn callable_bound(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 mod tests {
     use super::*;
     use mojito_symbol::symbol::{SignatureKey, TRAIT_DISPATCH, method_symbol};
-    use mojito_types::origin::CallableEnvironment;
     use mojito_types::param_expr::ParamRef;
-    use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{FuncTy, Ty, TyKind};
 
-    use crate::types::import_type;
+    use crate::kgen::func::PayloadConvention;
+    use crate::kgen::param::PayloadBinder;
+    use crate::kgen::types::{NoneType, ParamListType, ParamType, ParamTypeBody, TypeType};
+    use crate::named_types;
+    use crate::samples::{function_of, plain, signature};
 
     /// The thin function type taking one `Int` by `convention`.
-    fn thin(convention: Option<ArgConvention>) -> Ty {
-        TyKind::Func(Box::new(FuncTy {
-            environment: CallableEnvironment::Thin,
-            params: vec![Ty::int()],
-            names: vec!["x".to_string()],
-            ret: Ty::none(),
-            required: vec![true],
-            variadic: None,
-            variadic_convention: None,
-            kw_variadic: None,
-            positional_only: None,
-            keyword_only: None,
-            raises: false,
-            error: None,
-            conventions: vec![convention],
-            returns_reference: false,
-            implicit_origins: 0,
-            defaults: None,
-        }))
-        .into()
+    fn thin(ctx: &Context, convention: PayloadConvention) -> TypeHandle {
+        let mut signature = signature(&[named_types::int(ctx)], NoneType::get(ctx).into());
+        signature.arguments[0].convention = convention;
+        function_of(ctx, signature)
     }
 
-    fn param(bounds: &[&str], callable_bound: Option<Ty>) -> Ty {
-        Ty::new(TyKind::Param {
-            binder: ParamRef::unbound("T"),
+    fn param(ctx: &Context, bounds: &[&str], callable_bound: Option<TypeHandle>) -> TypeHandle {
+        let body = ParamTypeBody::Binder {
+            binder: PayloadBinder::from_ref(&ParamRef::unbound("T")),
             bounds: bounds.iter().map(ToString::to_string).collect(),
             callable_bound,
             trait_param: None,
-        })
-    }
-
-    fn structure() -> Ty {
-        Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))
+        };
+        ParamType::get(ctx, body).into()
     }
 
     fn dispatch(method: &str) -> String {
-        method_symbol(TRAIT_DISPATCH, method, &SignatureKey::from_tys([]))
-    }
-
-    fn handle(ctx: &Context, ty: &Ty) -> TypeHandle {
-        import_type(ctx, ty).expect("imports")
+        method_symbol(TRAIT_DISPATCH, method, &SignatureKey::default())
     }
 
     /// The witness of a call of `method` on `receiver`, found among the
     /// compiler-known traits.
     fn witness(
         ctx: &Context,
-        receiver: &Ty,
+        receiver: TypeHandle,
         (method, dispatch): (&str, &str),
         refined: Option<&[String]>,
     ) -> Option<(TypeHandle, String)> {
         let module = KgenModule::default();
         method_witness(
             ctx,
-            handle(ctx, receiver),
+            receiver,
             (method, dispatch),
             refined,
             |bounds, dispatch| {
@@ -989,32 +967,34 @@ mod tests {
     fn compile_time_values_and_thin_functions_are_not_owned() {
         let ctx = &Context::new();
         let info = TypeDeclInfo::default();
-        let owned = |ty: &Ty| owned_register(ctx, handle(ctx, ty), &info).expect("judges");
-        assert!(!owned(&thin(None)));
-        assert!(!owned(&Ty::new(TyKind::TypeType)));
-        assert!(!owned(&Ty::new(TyKind::ParamList(structure()))));
-        assert!(owned(&structure()));
+        let owned = |ty| owned_register(ctx, ty, &info).expect("judges");
+        let structure = plain(ctx, "S");
+        assert!(!owned(thin(ctx, PayloadConvention::Unspelled)));
+        assert!(!owned(TypeType::get(ctx).into()));
+        assert!(!owned(ParamListType::get(ctx, structure).into()));
+        assert!(owned(structure));
     }
 
     #[test]
     fn a_call_through_a_bound_calls_its_declaring_traits_witness() {
         let ctx = &Context::new();
         let copy = dispatch("copy");
+        let structure = plain(ctx, "S");
         let copyable = "Copyable".to_string();
         let refined = vec!["ImplicitlyCopyable".to_string()];
         assert_eq!(
-            witness(ctx, &structure(), ("copy", &copy), Some(&refined)),
-            Some((handle(ctx, &structure()), copyable.clone())),
+            witness(ctx, structure, ("copy", &copy), Some(&refined)),
+            Some((structure, copyable.clone())),
             "the refined bound's parent declares `copy`"
         );
-        let own = param(&["Copyable"], None);
+        let own = param(ctx, &["Copyable"], None);
         assert_eq!(
-            witness(ctx, &own, ("copy", &copy), None),
-            Some((handle(ctx, &own), copyable)),
+            witness(ctx, own, ("copy", &copy), None),
+            Some((own, copyable)),
             "the parameter's own bound declares `copy`"
         );
         assert_eq!(
-            witness(ctx, &structure(), ("copy", &copy), None),
+            witness(ctx, structure, ("copy", &copy), None),
             None,
             "a concrete receiver selected through no bound has no witness"
         );
@@ -1023,32 +1003,27 @@ mod tests {
     #[test]
     fn a_direct_target_and_a_callable_bounds_call_have_no_witness() {
         let ctx = &Context::new();
-        let receiver = param(&["Copyable"], None);
-        assert_eq!(witness(ctx, &receiver, ("copy", "S.copy"), None), None);
-        let callable = param(&[], Some(thin(None)));
+        let receiver = param(ctx, &["Copyable"], None);
+        assert_eq!(witness(ctx, receiver, ("copy", "S.copy"), None), None);
+        let callable = param(ctx, &[], Some(thin(ctx, PayloadConvention::Unspelled)));
         let call = dispatch("__call__");
-        let calls = |method: &str| calls_bound_callee(ctx, handle(ctx, &callable), method, &call);
+        let calls = |method: &str| calls_bound_callee(ctx, callable, method, &call);
         assert!(calls("__call__"));
         assert!(!calls("copy"));
-        assert_eq!(witness(ctx, &callable, ("__call__", &call), None), None);
+        assert_eq!(witness(ctx, callable, ("__call__", &call), None), None);
     }
 
     #[test]
     fn a_callable_bounds_call_binds_the_bounds_signature() {
         let ctx = &Context::new();
         let module = KgenModule::default();
-        let callable = param(&[], Some(thin(Some(ArgConvention::Var))));
-        let signature = CalleeSignature::resolve(
-            ctx,
-            &module,
-            &dispatch("__call__"),
-            Some(handle(ctx, &callable)),
-            None,
-        )
-        .expect("reads")
-        .expect("the bound's requirement");
+        let callable = param(ctx, &[], Some(thin(ctx, PayloadConvention::OwnedInMem)));
+        let signature =
+            CalleeSignature::resolve(ctx, &module, &dispatch("__call__"), Some(callable), None)
+                .expect("reads")
+                .expect("the bound's requirement");
         assert_eq!(signature.receiver, None);
         assert!(signature.consumes(0));
-        assert_eq!(signature.parameters[0].ty, handle(ctx, &Ty::int()));
+        assert_eq!(signature.parameters[0].ty, named_types::int(ctx));
     }
 }

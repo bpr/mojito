@@ -1329,7 +1329,7 @@ package's checked syntax.
 | W7.20b | R3781 (landed 2026-12-29) | A lowered declaration holds its parameter list, its members' values, and its receiver's reference as Rust values. Landed with every reader of a list below the check asking the declaration's op. What was found is below. | `declaration.rs` names no type of `mojito-types`'s lattice. | W7.14d |
 | W7.20c | R3782 (landed 2026-12-29) | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. Landed with one module of the types a rule names. What was found is below. | `kgen::param::domain::closed_type` is gone. | Nothing |
 | W7.20d | R3783 (landed 2026-12-29) | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. Landed with one module that spells a type's handle as syntax, which the check asks too. What was found is below. | `mojito-comptime` names no type of the lattice. | Nothing |
-| W7.20e | R3784 | The seam, the second type section, and each `import_*` stay for their last callers. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
+| W7.20e | R3784 (landed 2026-12-29) | The seam, the second type section, and each `import_*` stay for their last callers. Landed with all three deleted, and with the names of a specialization that no phase wrote. What was found is below. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
 
@@ -2236,7 +2236,7 @@ package's checked syntax.
   - `mojito_types::type_section` could not move to the dialects: `Ty`'s own
     encoding calls it from below them. The dialects have a section of their
     own, in the shape of MLIR's `BytecodeDialectInterface`, and the old one
-    goes with its last reader, which R3784 ends.
+    goes with its last reader, which R3784 ended.
   - The table of what is read is one per context for the dialects' section. A
     `Ty` belongs to no context, so its table stays one per process.
   - `hello_world.mojo` decodes 76 declarations to `Ty`, from 469. The package
@@ -2303,7 +2303,7 @@ package's checked syntax.
   - A rule cannot move alone while its callers hold a `Ty`, and moving them all
     at once is the rest of the stage. So the check has a way from a handle back
     to its `Ty`, `Seam`, which each later slice can use. It is in
-    `mojito-checked`: the dialects still have none. R3784 deletes it.
+    `mojito-checked`: the dialects still have none. R3784 deleted it.
   - A node holds all its `Ty` does. The 1,360,732 types that the check of 3,811
     fixtures held came back equal, but for a constraint's syntax id, which no
     rule reads. Only an overload set has no node.
@@ -2914,6 +2914,24 @@ package's checked syntax.
     entry, and the format is 386.
   - `check` over the 3,846 fixtures and `emit-mir` over the 558 programs sampled
     print what they did.
+- What R3784 (W7.20e) found, on 2026-12-29:
+  - Tests were nearly all that still imported a node. A test that compared an
+    import with the check's form had nothing left to compare. A test that needed
+    a sample builds it with the dialects' constructors or reads it from dialect
+    text.
+  - The names `mojito_symbol::symbol::mangle` gave a specialization were written
+    by no phase. A clone's name is `mojito_dialect::mangling`'s, so the 17
+    callers of `specialization_template` got back the name they gave, and the
+    pair is gone with them.
+  - A key has one form that production reads,
+    `mojito_dialect::mangling::HandleForm`. `KeyForm` stays a trait, since
+    `mojito-symbol` is below the dialects.
+  - The table of what a package's type section has decoded belongs to
+    `dialect::bytecode` now, beside its one reader. The format is 387.
+  - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs sampled
+    print what they did, but for two diagnostics. A constructor's origin mismatch
+    printed the number of the place it found (`origin_of(#368)`) and now names it
+    (`origin_of(x)`), as the check's printer does everywhere else.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

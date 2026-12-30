@@ -119,8 +119,8 @@ const fn lane_size(dtype: Dtype) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_dialect::types::import_type;
-    use mojito_types::types::{Ty, TyKind};
+    use mojito_dialect::mojito::IndexType;
+    use mojito_dialect::named_types;
 
     fn shape(dtype: Dtype, width: usize) -> Shape {
         Shape { dtype, width }
@@ -189,10 +189,11 @@ mod tests {
     #[test]
     fn a_lane_type_has_its_shape() {
         let ctx = Context::new();
-        let shape_of = |ty: &Ty| Shape::of(&ctx, import_type(&ctx, ty).expect("imports"));
-        assert_eq!(shape_of(&Ty::int()), Some(shape(Dtype::Int, 1)));
-        assert_eq!(shape_of(&Ty::bool()), Some(shape(Dtype::Bool, 1)));
-        assert_eq!(shape_of(&TyKind::Index.into()), Some(shape(Dtype::Int, 1)));
-        assert_eq!(shape_of(&Ty::none_type()), None);
+        let shape_of = |ty| Shape::of(&ctx, ty);
+        let (int, bool) = (shape(Dtype::Int, 1), shape(Dtype::Bool, 1));
+        assert_eq!(shape_of(named_types::int(&ctx)), Some(int));
+        assert_eq!(shape_of(named_types::bool(&ctx)), Some(bool));
+        assert_eq!(shape_of(IndexType::get(&ctx).into()), Some(int));
+        assert_eq!(shape_of(named_types::none_type(&ctx)), None);
     }
 }

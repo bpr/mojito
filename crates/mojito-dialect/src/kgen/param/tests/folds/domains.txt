@@ -1,0 +1,58 @@
+Int: int Some(Int), bool None, type false, vector true, literal false
+UInt: int Some(UInt), bool None, type false, vector true, literal false
+__mlir_type.index: int Some(Index), bool None, type false, vector false, literal false
+Bool: int None, bool Some(Bool), type false, vector false, literal false
+SIMD[DType.float32, 4]: int None, bool None, type false, vector true, literal false
+__mlir_type.`!kgen.scalar<index>`: int Some(IntStorage), bool None, type false, vector false, literal false
+__mlir_type.`!kgen.string`: int None, bool None, type false, vector false, literal false
+Type: int None, bool None, type true, vector false, literal false
+L: int None, bool None, type false, vector false, literal false
+IntLiteral[2]: int Some(Literal), bool None, type false, vector false, literal true
+FloatLiteral[2.5]: int None, bool None, type false, vector false, literal true
+StringLiteral["a"]: int None, bool None, type false, vector false, literal false
+ParamList[Type]: int None, bool None, type false, vector false, literal false
+ParamList[Int]: int None, bool None, type false, vector false, literal false
+Type: int None, bool None, type true, vector false, literal false
+Type: int None, bool None, type true, vector false, literal false
+ComptimeTuple[Int, Int]: int None, bool None, type false, vector false, literal false
+ComptimeTuple[Type, Type]: int None, bool None, type false, vector false, literal false
+UInt: int Some(UInt), bool None, type false, vector true, literal false
+SIMD[DType.float32, 4]: int None, bool None, type false, vector true, literal false
+Scalar[dt]: int None, bool None, type false, vector true, literal false
+SIMD[DType.int32, w]: int None, bool None, type false, vector true, literal false
+__mlir_type.`!kgen.scalar<bool>`: int None, bool Some(Storage), type false, vector false, literal false
+__mlir_type.`!kgen.simd<4, bool>`: int None, bool None, type false, vector false, literal false
+__mlir_type.`!kgen.scalar<index>`: int Some(IntStorage), bool None, type false, vector false, literal false
+__mlir_type.i1: int None, bool None, type false, vector false, literal false
+__mlir_type.ui8: int None, bool None, type false, vector false, literal false
+__mlir_type.`!pop.int_literal`: int None, bool None, type false, vector false, literal false
+Copyable: int None, bool None, type true, vector false, literal false
+Int shares a kind with Int
+UInt shares a kind with UInt; UInt
+__mlir_type.index shares a kind with __mlir_type.index
+Bool shares a kind with Bool
+SIMD[DType.float32, 4] shares a kind with SIMD[DType.float32, 4]; SIMD[DType.float32, 4]
+__mlir_type.`!kgen.scalar<index>` shares a kind with __mlir_type.`!kgen.scalar<index>`; __mlir_type.`!kgen.scalar<index>`
+__mlir_type.`!kgen.string` shares a kind with __mlir_type.`!kgen.string`
+__TypeOfAllTypes shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable
+L shares a kind with L
+IntLiteral[2] shares a kind with IntLiteral[2]
+FloatLiteral[2.5] shares a kind with FloatLiteral[2.5]
+StringLiteral["a"] shares a kind with StringLiteral["a"]
+KGENParamList[__TypeOfAllTypes] shares a kind with KGENParamList[__TypeOfAllTypes]
+KGENParamList[Int] shares a kind with KGENParamList[Int]
+__TypeOfAllTypes shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable
+__TypeOfAllTypes shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable
+mojito.meta_tuple <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> shares a kind with mojito.meta_tuple <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>
+mojito.meta_tuple <(kgen.type , kgen.type )> shares a kind with mojito.meta_tuple <(kgen.type , kgen.type )>
+UInt shares a kind with UInt; UInt
+SIMD[DType.float32, 4] shares a kind with SIMD[DType.float32, 4]; SIMD[DType.float32, 4]
+Scalar[dt] shares a kind with Scalar[dt]
+SIMD[DType.int32, w] shares a kind with SIMD[DType.int32, w]
+__mlir_type.`!kgen.scalar<bool>` shares a kind with __mlir_type.`!kgen.scalar<bool>`
+__mlir_type.`!kgen.simd<4, bool>` shares a kind with __mlir_type.`!kgen.simd<4, bool>`
+__mlir_type.`!kgen.scalar<index>` shares a kind with __mlir_type.`!kgen.scalar<index>`; __mlir_type.`!kgen.scalar<index>`
+__mlir_type.i1 shares a kind with __mlir_type.i1
+__mlir_type.ui8 shares a kind with __mlir_type.ui8
+__mlir_type.`!pop.int_literal` shares a kind with __mlir_type.`!pop.int_literal`
+Copyable shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable

@@ -869,21 +869,20 @@ impl Checker<'_> {
         let referent = instantiate(signature.result_ty(self.ctx));
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
-        let reference_result = (signature
-            .references_at(&self.seam, &info.params, receiver_arguments)
-            .ok()?)
-        .receiver_result(self.ctx)
-        .map(|reference| {
-            instantiate_iterator_reference(
-                &self.seam,
-                &reference,
-                referent,
-                (&info.params, &semantic_arguments),
-                &info.instance_origin_bindings(self.ctx, receiver_arguments),
-                signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                &|origin| self.rooted_binder_mutability(origin),
-            )
-        });
+        let reference_result =
+            (signature.references_at(self.ctx, &info.params, receiver_arguments))
+                .receiver_result(self.ctx)
+                .map(|reference| {
+                    instantiate_iterator_reference(
+                        self.ctx,
+                        &reference,
+                        referent,
+                        (&info.params, &semantic_arguments),
+                        &info.instance_origin_bindings(self.ctx, receiver_arguments),
+                        signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
+                        &|origin| self.rooted_binder_mutability(origin),
+                    )
+                });
         let result = (reference_result.as_ref())
             .map_or(referent, |reference| AstType(reference.handle(self.ctx)));
         Some(IterationMethod {
@@ -1142,7 +1141,7 @@ fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
 /// The reference `declared`, an iterator method's `ref` result over its own
 /// receiver, is at an iterator whose origin arguments are `receiver_tail`.
 fn instantiate_iterator_reference(
-    seam: &Seam<'_>,
+    ctx: &Context,
     declared: &RefType,
     referent: AstType,
     (params, arguments): (&TableParams, &[PayloadTyArg]),
@@ -1150,12 +1149,11 @@ fn instantiate_iterator_reference(
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
 ) -> RefType {
-    let ctx = seam.ctx();
     let origin = iterator_result_origin(ctx, declared.origin.origin, receiver_tail);
     let slot = (declared.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
     let mutability = if slot.known().is_some() {
         slot
-    } else if let Some(binder) = mutability_binder(seam, &slot) {
+    } else if let Some(binder) = mutability_binder(ctx, &slot) {
         match iterator_mutability_argument(ctx, params, arguments, &binder) {
             Some(mutability) => mutability,
             None => rooted_mutability(origin).unwrap_or(OriginMutSlot::Known(false)),

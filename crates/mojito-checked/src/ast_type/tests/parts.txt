@@ -1,0 +1,53 @@
+list_element
+  List[IntLiteral[7]]: IntLiteral[7]
+  std$collections$list$List[Bool]: Bool
+set_element
+  Set[Int]: Int
+  Set[Int, Bool]: Int
+optional_element
+  Optional[Int]: Int
+owned_pointer_element
+  OwnedPointer[Int]: Int
+dict_elements
+  Dict[Int, Bool]: Bool
+tuple_elements
+  Tuple[Int, Bool]: Bool
+array_element
+  Array[Bool, 3]: Bool
+  Array[Bool, n]: Bool
+simd_storage
+  Int: __mlir_type.`!kgen.scalar<index>`
+  UInt: __mlir_type.`!kgen.scalar<uindex>`
+  Float64: __mlir_type.`!kgen.scalar<f64>`
+  SIMD[DType.bool, 1]: __mlir_type.`!kgen.scalar<bool>`
+  SIMD[DType.float32, 4]: __mlir_type.`!kgen.simd<4, f32>`
+  Scalar[dt]: __mlir_type.`!kgen.scalar<dt>`
+pointer_element
+  Pointer[Int, ImmStaticOrigin]: Int
+address_parts
+  Pointer[Int, ImmStaticOrigin]: Int
+  __mlir_type.`!kgen.pointer<Bool>`: Bool
+  ref[ImmStaticOrigin] Int: Int
+kgen_pointee
+  __mlir_type.`!kgen.pointer<Bool>`: Bool
+pointer_or_lit_ref
+  Pointer[Int, ImmStaticOrigin]: Int
+  ref[ImmStaticOrigin] Int: Int
+callable_contract
+  def(Int) -> None: def(Int) -> None
+  def(Int) thin -> None: def(Int) thin -> None
+  def(Int) -> None: def(Int) -> None
+  def(Int) -> None: def(Int) -> None
+  def(Int) -> None: def(Int) -> None
+  F: def(Int) -> None
+collector_pack_spread
+  $variadic[*Ts]: *Ts
+  VariadicPack[true, *Ts]: *Ts
+conditional_parts
+  Int if b else Float64: Int
+default_literal
+  IntLiteral[7]: Int
+  FloatLiteral[7]: Float64
+  List[IntLiteral[7]]: List[Int]
+erase_origins
+  Holder: Holder

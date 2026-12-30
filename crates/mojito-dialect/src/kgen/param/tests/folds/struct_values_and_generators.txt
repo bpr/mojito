@@ -1,0 +1,236 @@
+# n : Int
+_mlir_value = n._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = n.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(n) : Int
+Int(v) = init(n) : Int
+Bool(_mlir_value) = init(n) : Bool
+Bool(v) = init(n) : Bool
+L(_mlir_value) = init(n) : L
+L(v) = init(n) : L
+generator = __gen[y: Int] n : __generator_type[y: Int] Int
+
+# u : UInt
+_mlir_value = u._mlir_value : __mlir_type.`!kgen.scalar<uindex>`
+v = u.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(u) : Int
+Int(v) = init(u) : Int
+Bool(_mlir_value) = init(u) : Bool
+Bool(v) = init(u) : Bool
+L(_mlir_value) = init(u) : L
+L(v) = init(u) : L
+generator = __gen[y: Int] u : __generator_type[y: Int] UInt
+
+# i : __mlir_type.index
+_mlir_value = i._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = i.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(i) : Int
+Int(v) = init(i) : Int
+Bool(_mlir_value) = init(i) : Bool
+Bool(v) = init(i) : Bool
+L(_mlir_value) = init(i) : L
+L(v) = init(i) : L
+generator = __gen[y: Int] i : __generator_type[y: Int] __mlir_type.index
+
+# b : Bool
+_mlir_value = b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+v = b.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(b) : Int
+Int(v) = init(b) : Int
+Bool(_mlir_value) = init(b) : Bool
+Bool(v) = init(b) : Bool
+L(_mlir_value) = init(b) : L
+L(v) = init(b) : L
+generator = __gen[y: Int] b : __generator_type[y: Int] Bool
+
+# v : SIMD[DType.float32, 4]
+_mlir_value = v._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = v.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(v) : Int
+Int(v) = init(v) : Int
+Bool(_mlir_value) = init(v) : Bool
+Bool(v) = init(v) : Bool
+L(_mlir_value) = init(v) : L
+L(v) = init(v) : L
+generator = __gen[y: Int] v : __generator_type[y: Int] SIMD[DType.float32, 4]
+
+# raw : __mlir_type.`!kgen.scalar<index>`
+_mlir_value = raw._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = raw.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(raw) : Int
+Int(v) = init(raw) : Int
+Bool(_mlir_value) = init(raw) : Bool
+Bool(v) = init(raw) : Bool
+L(_mlir_value) = init(raw) : L
+L(v) = init(raw) : L
+generator = __gen[y: Int] raw : __generator_type[y: Int] __mlir_type.`!kgen.scalar<index>`
+
+# s : __mlir_type.`!kgen.string`
+_mlir_value = s._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = s.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(s) : Int
+Int(v) = init(s) : Int
+Bool(_mlir_value) = init(s) : Bool
+Bool(v) = init(s) : Bool
+L(_mlir_value) = init(s) : L
+L(v) = init(s) : L
+generator = __gen[y: Int] s : __generator_type[y: Int] __mlir_type.`!kgen.string`
+
+# T : Type
+_mlir_value = T._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = T.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init[T]() : Int
+Int(v) = init[T]() : Int
+Bool(_mlir_value) = init[T]() : Bool
+Bool(v) = init[T]() : Bool
+L(_mlir_value) = init[T]() : L
+L(v) = init[T]() : L
+generator = __gen[y: Int] T : __generator_type[y: Int] AnyType
+
+# p : L
+_mlir_value = p._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = p.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(p) : Int
+Int(v) = init(p) : Int
+Bool(_mlir_value) = init(p) : Bool
+Bool(v) = init(p) : Bool
+L(_mlir_value) = init(p) : L
+L(v) = init(p) : L
+generator = __gen[y: Int] p : __generator_type[y: Int] L
+
+# 2 : IntLiteral[2]
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found 2
+v = error: parameter expression 'field `v`' expects a struct value, found 2
+Int(_mlir_value) = 2 : IntLiteral[2]
+Int(v) = init(2) : Int
+Bool(_mlir_value) = init(2) : Bool
+Bool(v) = init(2) : Bool
+L(_mlir_value) = init(2) : L
+L(v) = init(2) : L
+generator = __gen[y: Int] 2 : __generator_type[y: Int] IntLiteral[2]
+
+# 5/2 : FloatLiteral[2.5]
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found 5/2
+v = error: parameter expression 'field `v`' expects a struct value, found 5/2
+Int(_mlir_value) = 5/2 : FloatLiteral[2.5]
+Int(v) = init(5/2) : Int
+Bool(_mlir_value) = init(5/2) : Bool
+Bool(v) = init(5/2) : Bool
+L(_mlir_value) = init(5/2) : L
+L(v) = init(5/2) : L
+generator = __gen[y: Int] 5/2 : __generator_type[y: Int] FloatLiteral[2.5]
+
+# "a" : StringLiteral["a"]
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found "a"
+v = error: parameter expression 'field `v`' expects a struct value, found "a"
+Int(_mlir_value) = "a" : StringLiteral["a"]
+Int(v) = init("a") : Int
+Bool(_mlir_value) = init("a") : Bool
+Bool(v) = init("a") : Bool
+L(_mlir_value) = init("a") : L
+L(v) = init("a") : L
+generator = __gen[y: Int] "a" : __generator_type[y: Int] StringLiteral["a"]
+
+# Ts : ParamList[Type]
+_mlir_value = Ts._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = Ts.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(Ts) : Int
+Int(v) = init(Ts) : Int
+Bool(_mlir_value) = init(Ts) : Bool
+Bool(v) = init(Ts) : Bool
+L(_mlir_value) = init(Ts) : L
+L(v) = init(Ts) : L
+generator = __gen[y: Int] Ts : __generator_type[y: Int] AnyType
+
+# vs : ParamList[Int]
+_mlir_value = vs._mlir_value : __mlir_type.`!kgen.scalar<index>`
+v = vs.v : __mlir_type.`!kgen.scalar<index>`
+Int(_mlir_value) = init(vs) : Int
+Int(v) = init(vs) : Int
+Bool(_mlir_value) = init(vs) : Bool
+Bool(v) = init(vs) : Bool
+L(_mlir_value) = init(vs) : L
+L(v) = init(vs) : L
+generator = __gen[y: Int] vs : __generator_type[y: Int] KGENParamList[Int]
+
+# Int : Type
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found Int
+v = error: parameter expression 'field `v`' expects a struct value, found Int
+Int(_mlir_value) = Int : Type
+Int(v) = init[Int]() : Int
+Bool(_mlir_value) = init[Int]() : Bool
+Bool(v) = init[Int]() : Bool
+L(_mlir_value) = init[Int]() : L
+L(v) = init[Int]() : L
+generator = __gen[y: Int] Int : __generator_type[y: Int] AnyType
+
+# Bool : Type
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found Bool
+v = error: parameter expression 'field `v`' expects a struct value, found Bool
+Int(_mlir_value) = Bool : Type
+Int(v) = init[Bool]() : Int
+Bool(_mlir_value) = init[Bool]() : Bool
+Bool(v) = init[Bool]() : Bool
+L(_mlir_value) = init[Bool]() : L
+L(v) = init[Bool]() : L
+generator = __gen[y: Int] Bool : __generator_type[y: Int] AnyType
+
+# (1, 2) : ComptimeTuple[Int, Int]
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found (1, 2)
+v = error: parameter expression 'field `v`' expects a struct value, found (1, 2)
+Int(_mlir_value) = (1, 2) : ComptimeTuple[Int, Int]
+Int(v) = init((1, 2)) : Int
+Bool(_mlir_value) = init((1, 2)) : Bool
+Bool(v) = init((1, 2)) : Bool
+L(_mlir_value) = init((1, 2)) : L
+L(v) = init((1, 2)) : L
+generator = __gen[y: Int] (1, 2) : __generator_type[y: Int] AnyType
+
+# (Int, Bool) : ComptimeTuple[Type, Type]
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found (Int, Bool)
+v = error: parameter expression 'field `v`' expects a struct value, found (Int, Bool)
+Int(_mlir_value) = (Int, Bool) : ComptimeTuple[Type, Type]
+Int(v) = init((Int, Bool)) : Int
+Bool(_mlir_value) = init((Int, Bool)) : Bool
+Bool(v) = init((Int, Bool)) : Bool
+L(_mlir_value) = init((Int, Bool)) : L
+L(v) = init((Int, Bool)) : L
+generator = __gen[y: Int] (Int, Bool) : __generator_type[y: Int] AnyType
+
+# 3 : Int
+_mlir_value = 3 : __mlir_type.`!kgen.scalar<index>`
+v = error: parameter expression 'field `v`' expects a struct value, found 3
+Int(_mlir_value) = 3 : Int
+Int(v) = init(3) : Int
+Bool(_mlir_value) = init(3) : Bool
+Bool(v) = init(3) : Bool
+L(_mlir_value) = init(3) : L
+L(v) = init(3) : L
+generator = __gen[y: Int] 3 : __generator_type[y: Int] Int
+
+# True : Bool
+_mlir_value = [True] : SIMD[DType.bool, 1] : __mlir_type.`!kgen.scalar<bool>`
+v = error: parameter expression 'field `v`' expects a struct value, found true
+Int(_mlir_value) = True : Bool
+Int(v) = init(True) : Int
+Bool(_mlir_value) = init(True) : Bool
+Bool(v) = init(True) : Bool
+L(_mlir_value) = init(True) : L
+L(v) = init(True) : L
+generator = __gen[y: Int] True : __generator_type[y: Int] Bool
+
+# P(1) : P
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a field of `P`, found _mlir_value
+v = 1 : Int
+Int(_mlir_value) = P(1) : P
+Int(v) = init(P(1)) : Int
+Bool(_mlir_value) = init(P(1)) : Bool
+Bool(v) = init(P(1)) : Bool
+L(_mlir_value) = init(P(1)) : L
+L(v) = init(P(1)) : L
+generator = __gen[y: Int] P(1) : __generator_type[y: Int] P
+
+# collections
+length of List(Allocation(ThinAllocation(ptr(0, [1, _]))), 1) = 1 : Int
+length of List(Allocation(ThinAllocation(ptr(0, [1, _]))), 2) = error: parameter expression 'parameter list length' expects a parameter list, found List
+length of List(Allocation(ThinAllocation(ptr(0, []))), 0) = 0 : Int
+length of Array(#pop.array<4, 5>) = 2 : Int

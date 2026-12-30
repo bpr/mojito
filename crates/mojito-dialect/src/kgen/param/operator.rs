@@ -5,9 +5,6 @@
 //! be a constant or one of the operands. [`Uniqued::new`] is the raw
 //! builder.
 //!
-//! `mojito_types::param_expr::ParamContext` holds the check's copy of these
-//! rules, over expressions, and a change to one goes in both.
-//!
 //! The integer operators are here: `+`, `*`, `-`, `<<` by a constant, and a
 //! cast fold over the canonical polynomial ([`Polynomial`]), and the rest
 //! fold constants. [`boolean`], [`comparison`], [`literal`], [`dtype`],

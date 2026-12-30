@@ -1437,33 +1437,9 @@ some 1,800 mentions of an origin, and what still holds a parameter or a value as
 a Rust value. The checked facts hold the dialects' attributes (R3585,
 2026-12-29), and so does a lowered declaration (R3781, 2026-12-29). The rules of
 the dialects build the types they name (R3782, 2026-12-29), and
-`mojito-comptime` names none of the lattice (R3783, 2026-12-29). The `waist-w7a`
-track's intro holds the stage's rules.
-
-- [ ] **R3784 The way between a Rust type and its node stays for its last
-  callers**
-
-  Slice W7.20e of `docs/pliron-backend-pivot-plan.md`. Delete what the slices
-  before it leave with no caller.
-  - `mojito_checked::ast_type::Seam`, `Checker::seam`, and `seam/`. Most
-    functions that take a `Seam` read its context alone.
-  - Three callers in the checker still convert: a diagnostic that prints an
-    origin (`origins/construct.rs`), and the `mut=` binder a slot names
-    (`checker.rs::mutability_binder`, `param_lists.rs`, and `declarations.rs`
-    over `origin_mut_argument`).
-  - `import_type`, `import_param`, `import_value`, `import_origin`,
-    `import_generator`, `import_reference`, `import_ty_args`, `import_meta`, and
-    `import_constraint`, with the tests that compare an import with the check's
-    form.
-  - `mojito_types::type_section`, a package's second type section, which has no
-    entry since R3766 (2026-12-29). The package format changes.
-  - `TableParams::new` and `declaration/tests.rs`, whose callers are tests that
-    write a declaration's parameters and types as Rust ones.
-  - The entry points of `mojito-symbol` that take a `Ty` or a `CtValue`
-    (`symbol.rs`, and `TyForm` in `type_key.rs`).
-  - Done when no `import_*` of a type or an attribute has a caller.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+`mojito-comptime` names none of the lattice (R3783, 2026-12-29). Nothing makes a
+node of a Rust type, parameter, value, or origin, or the reverse (R3784,
+2026-12-29). The `waist-w7a` track's intro holds the stage's rules.
 
 - [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
 
@@ -1473,19 +1449,20 @@ track's intro holds the stage's rules.
     pins a rule moves to that rule's owner.
   - `closure_trait.rs` goes too: `Ty`'s own `Display` is all that reads its
     table, since a handle's printer reads the struct's row
-    (`Checker::printer`), and only a test fills it since R3761 (2026-12-29).
+    (`Checker::printer`), and nothing fills it but the lattice's own tests.
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
     `ParamId` and `ParamRef` are left too: they name a parameter, and the
     checker and the dialects both read them.
-  - Probe: no phase names a clone with `mojito_symbol::symbol::{mangle,
-    mangle_parts}` any more, so the callers of `specialization_template` in the
-    checker, the emitter, the elaborator, and the dialects ask about names that
-    do not exist, and `demangle_specialization` has none but a test since R3782
-    (2026-12-29). Delete all four.
+  - Outside `mojito-types` three places name one: the re-exports of
+    `src/lib.rs`, the interner counts `src/compiler.rs` reports
+    (`ParamContext::stats`), and `ct_value_can_carry_a_type`
+    (`tests/comptime_test.rs`).
+  - `FuncTy::keyword_only_start` and `types::OriginMutability` are read by the
+    checker, the emitter, and the dialects, so they stay under another owner.
   - `param_expr::domain::{IntDomain, BoolDomain}` serve the dialects' folds, but
     their `of`, `ty`, `meta`, `name`, and `constant` serve a `ParamExpr` alone.
   - Done when a type, a parameter, a value, and an origin each have one form.
-  - Depends on R3784 (W7.20e).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3587 Every parameter expression is one attribute class, where
@@ -5726,7 +5703,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `checker/method_calls/resolution.rs` and `checker/traits.rs`) should
     synthesize the requirement's `MethodSig` from the `callable_bound`;
     its `method_lowered_name("__trait_dispatch", …)` must equal
-    `callable_contract_target`.
+    `mojito_dialect::mangling::contract_target`.
   - Then `infer_call_method` drops its `callable_bound: None` restriction,
     so the checker spells `f(x)` as `f.__call__(x)`, as upstream's
     `CallNode` does, and the emitter's `value_target`
@@ -6307,7 +6284,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - The lever is `SignatureKey` (`crates/mojito-symbol/src/symbol.rs`),
     which must mark the collector on the declaration side and at every call
     side that builds a key (`method_lowered_name`, `callable_lowered_name`,
-    `callable_contract_target`).
+    `mojito_dialect::mangling::contract_target`).
   - Probe: `def f[a: Int](x: Int)` beside `def f[T: AnyType](x: Int)` fails
     MIR verification ("required compile-time value parameter 'a' is
     missing"), where
@@ -12526,12 +12503,11 @@ Track: `divergences`.
   - Upstream: `mangleParameterValues`
     (`Mojo/lib/TransformUtils/ManglingUtils.cpp`).
   - Mojito: `mojito_symbol::type_key::{type_key, instance_name}`, the one walk
-    both the check and the dialects spell through. An instance spelled in more
+    every type handle is spelled through. An instance spelled in more
     than 96 characters is named by a digest there.
   - The names show in a native object, in its debug information, and in some
     diagnostics. No program's output depends on them.
-  - Readers that take a symbol apart move with it: `specialization_template`,
-    `demangle_specialization`, `split_method_symbol`, and
+  - Readers that take a symbol apart move with it: `split_method_symbol` and
     `removed_argument_generator` (`crates/mojito-symbol/src/symbol.rs`), and the
     `mj_` escapes of `native/mangle.rs`.
   - Done when an instance's symbol in `mojito emit-dialect` has upstream's form.
@@ -15910,9 +15886,9 @@ follow-ups the landed producer stages filed come last.
     resolves a `read` argument to `imm` for a register-passable type whose
     destructor is trivial and to `imm_mem` otherwise (`Signatures.cpp`,
     `kConventionImm`, since `41855e6ffa5`).
-  - Probe: a function type's collectors carry no convention (`import_func`
-    writes `Unspelled`). Upstream's collector passes its list `imm_mem`,
-    `owned_in_mem` for `var`, with a `mut *args` list's element convention
+  - Probe: a function type's collectors carry no convention (each is
+    `PayloadConvention::Unspelled`). Upstream's collector passes its list
+    `imm_mem`, `owned_in_mem` for `var`, with a `mut *args` list's element convention
     kept as `origVariadicConvention`, and a pack `pack_*`
     (`Signatures.cpp:2376-2403`).
   - Probe: a `ref` argument whose clause is statically mutable is
@@ -16510,7 +16486,7 @@ follow-ups the landed producer stages filed come last.
   - The refusal is `verify_call_indirect`'s
     (`mojito-dialect/src/kgen/call/verify.rs`).
   - Lever: hold no name on the op where the callee's type decides it, as
-    `callable_contract_target` does.
+    `mojito_dialect::mangling::contract_target` does.
   - Found while planning R3717 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.

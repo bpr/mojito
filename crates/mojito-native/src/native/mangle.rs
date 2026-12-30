@@ -35,7 +35,6 @@ pub fn mangle(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::mangle;
-    use mojito_types::symbol_ref::SymbolRef;
 
     /// Inverse of [mangle], for round-trip tests only.
     fn demangle(symbol: &str) -> Option<String> {
@@ -84,25 +83,27 @@ mod tests {
         // Overload spellings come from the canonical symbol module — never
         // hand-built (see `symbol_test`'s repository hygiene guard).
         use mojito_ast::ast::ArgConvention;
+        use mojito_dialect::lit::types::StructType;
+        use mojito_dialect::mangling::HandleForm;
+        use mojito_dialect::pliron::r#type::TypeHandle;
+        use mojito_dialect::{named_types, registered_context};
         use mojito_symbol::symbol::{
             SignatureKey, function_symbol, iterator_method_symbol, method_symbol,
         };
-        use mojito_types::types::{Ty, TyKind};
-        let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
+        let ctx = registered_context();
+        let int = named_types::int(&ctx);
+        let pair = StructType::get(&ctx, "Pair".to_string(), Vec::new()).into();
+        let signature = |tys: &[TypeHandle]| SignatureKey::of(&HandleForm(&ctx), tys, None);
         let names = [
             method_symbol(
                 "Array",
                 "__init__",
-                &SignatureKey::from_tys([&Ty::int()]).with_keyword_names(vec!["fill".to_string()]),
+                &signature(&[int]).with_keyword_names(vec!["fill".to_string()]),
             ),
-            iterator_method_symbol(
-                "Array",
-                Some(ArgConvention::Ref),
-                &SignatureKey::from_tys([]),
-            ),
+            iterator_method_symbol("Array", Some(ArgConvention::Ref), &signature(&[])),
             "__module$std$range$_SequentialRange$dint;".to_string(),
-            method_symbol("Box", "__init__", &SignatureKey::from_tys([&Ty::int()])),
-            function_symbol("pick", &SignatureKey::from_tys([&pair, &Ty::int()])),
+            method_symbol("Box", "__init__", &signature(&[int])),
+            function_symbol("pick", &signature(&[pair, int])),
         ];
         for name in &names {
             let mangled = mangle(name);

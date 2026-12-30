@@ -1,0 +1,287 @@
+# Bool
+and(b, b) = b : Bool
+and(b, not b) = False : Bool
+and(b, b and c) = b & (b and c) : Bool
+and(b, True) = b : Bool
+and(b, False) = False : Bool
+and(not b, b) = False : Bool
+and(not b, not b) = not b : Bool
+and(not b, b and c) = (b and c) & (not b) : Bool
+and(not b, True) = not b : Bool
+and(not b, False) = False : Bool
+and(b and c, b) = b & (b and c) : Bool
+and(b and c, not b) = (b and c) & (not b) : Bool
+and(b and c, b and c) = b and c : Bool
+and(b and c, True) = b and c : Bool
+and(b and c, False) = False : Bool
+and(True, b) = b : Bool
+and(True, not b) = not b : Bool
+and(True, b and c) = b and c : Bool
+and(True, True) = True : Bool
+and(True, False) = False : Bool
+and(False, b) = False : Bool
+and(False, not b) = False : Bool
+and(False, b and c) = False : Bool
+and(False, True) = False : Bool
+and(False, False) = False : Bool
+or(b, b) = b : Bool
+or(b, not b) = b | (not b) : Bool
+or(b, b and c) = b | (b and c) : Bool
+or(b, True) = True : Bool
+or(b, False) = b : Bool
+or(not b, b) = b | (not b) : Bool
+or(not b, not b) = not b : Bool
+or(not b, b and c) = (b and c) | (not b) : Bool
+or(not b, True) = True : Bool
+or(not b, False) = not b : Bool
+or(b and c, b) = b | (b and c) : Bool
+or(b and c, not b) = (b and c) | (not b) : Bool
+or(b and c, b and c) = b and c : Bool
+or(b and c, True) = True : Bool
+or(b and c, False) = b and c : Bool
+or(True, b) = True : Bool
+or(True, not b) = True : Bool
+or(True, b and c) = True : Bool
+or(True, True) = True : Bool
+or(True, False) = True : Bool
+or(False, b) = b : Bool
+or(False, not b) = not b : Bool
+or(False, b and c) = b and c : Bool
+or(False, True) = True : Bool
+or(False, False) = False : Bool
+xor(b, b) = b ^ b : Bool
+xor(b, not b) = b ^ b ^ True : Bool
+xor(b, b and c) = b ^ (b and c) : Bool
+xor(b, True) = not b : Bool
+xor(b, False) = b : Bool
+xor(not b, b) = b ^ b ^ True : Bool
+xor(not b, not b) = b ^ b : Bool
+xor(not b, b and c) = b ^ (b and c) ^ True : Bool
+xor(not b, True) = b : Bool
+xor(not b, False) = not b : Bool
+xor(b and c, b) = b ^ (b and c) : Bool
+xor(b and c, not b) = b ^ (b and c) ^ True : Bool
+xor(b and c, b and c) = (b and c) ^ (b and c) : Bool
+xor(b and c, True) = not (b and c) : Bool
+xor(b and c, False) = b and c : Bool
+xor(True, b) = not b : Bool
+xor(True, not b) = b : Bool
+xor(True, b and c) = not (b and c) : Bool
+xor(True, True) = False : Bool
+xor(True, False) = True : Bool
+xor(False, b) = b : Bool
+xor(False, not b) = not b : Bool
+xor(False, b and c) = b and c : Bool
+xor(False, True) = True : Bool
+xor(False, False) = False : Bool
+bool_and(b, b) = b : Bool
+bool_and(b, not b) = b and not b : Bool
+bool_and(b, b and c) = b and c : Bool
+bool_and(b, True) = b : Bool
+bool_and(b, False) = False : Bool
+bool_and(not b, b) = b and not b : Bool
+bool_and(not b, not b) = not b : Bool
+bool_and(not b, b and c) = b and c and not b : Bool
+bool_and(not b, True) = not b : Bool
+bool_and(not b, False) = False : Bool
+bool_and(b and c, b) = b and c : Bool
+bool_and(b and c, not b) = b and c and not b : Bool
+bool_and(b and c, b and c) = b and c : Bool
+bool_and(b and c, True) = b and c : Bool
+bool_and(b and c, False) = False : Bool
+bool_and(True, b) = b : Bool
+bool_and(True, not b) = not b : Bool
+bool_and(True, b and c) = b and c : Bool
+bool_and(True, True) = True : Bool
+bool_and(True, False) = False : Bool
+bool_and(False, b) = False : Bool
+bool_and(False, not b) = False : Bool
+bool_and(False, b and c) = False : Bool
+bool_and(False, True) = False : Bool
+bool_and(False, False) = False : Bool
+bool_or(b, b) = b : Bool
+bool_or(b, not b) = b or not b : Bool
+bool_or(b, b and c) = b or b and c : Bool
+bool_or(b, True) = True : Bool
+bool_or(b, False) = b : Bool
+bool_or(not b, b) = b or not b : Bool
+bool_or(not b, not b) = not b : Bool
+bool_or(not b, b and c) = b and c or not b : Bool
+bool_or(not b, True) = True : Bool
+bool_or(not b, False) = not b : Bool
+bool_or(b and c, b) = b or b and c : Bool
+bool_or(b and c, not b) = b and c or not b : Bool
+bool_or(b and c, b and c) = b and c : Bool
+bool_or(b and c, True) = True : Bool
+bool_or(b and c, False) = b and c : Bool
+bool_or(True, b) = True : Bool
+bool_or(True, not b) = True : Bool
+bool_or(True, b and c) = True : Bool
+bool_or(True, True) = True : Bool
+bool_or(True, False) = True : Bool
+bool_or(False, b) = b : Bool
+bool_or(False, not b) = not b : Bool
+bool_or(False, b and c) = b and c : Bool
+bool_or(False, True) = True : Bool
+bool_or(False, False) = False : Bool
+bool_xor(b, b) = b ^ b : Bool
+bool_xor(b, not b) = b ^ b ^ True : Bool
+bool_xor(b, b and c) = b ^ (b and c) : Bool
+bool_xor(b, True) = not b : Bool
+bool_xor(b, False) = b : Bool
+bool_xor(not b, b) = b ^ b ^ True : Bool
+bool_xor(not b, not b) = b ^ b : Bool
+bool_xor(not b, b and c) = b ^ (b and c) ^ True : Bool
+bool_xor(not b, True) = b : Bool
+bool_xor(not b, False) = not b : Bool
+bool_xor(b and c, b) = b ^ (b and c) : Bool
+bool_xor(b and c, not b) = b ^ (b and c) ^ True : Bool
+bool_xor(b and c, b and c) = (b and c) ^ (b and c) : Bool
+bool_xor(b and c, True) = not (b and c) : Bool
+bool_xor(b and c, False) = b and c : Bool
+bool_xor(True, b) = not b : Bool
+bool_xor(True, not b) = b : Bool
+bool_xor(True, b and c) = not (b and c) : Bool
+bool_xor(True, True) = False : Bool
+bool_xor(True, False) = True : Bool
+bool_xor(False, b) = b : Bool
+bool_xor(False, not b) = not b : Bool
+bool_xor(False, b and c) = b and c : Bool
+bool_xor(False, True) = True : Bool
+bool_xor(False, False) = False : Bool
+eq(b, b) = True : Bool
+eq(b, not b) = b == (not b) : Bool
+eq(b, b and c) = b == (b and c) : Bool
+eq(b, True) = True == b : Bool
+eq(b, False) = False == b : Bool
+eq(not b, b) = b == (not b) : Bool
+eq(not b, not b) = True : Bool
+eq(not b, b and c) = (b and c) == (not b) : Bool
+eq(not b, True) = True == (not b) : Bool
+eq(not b, False) = False == (not b) : Bool
+eq(b and c, b) = b == (b and c) : Bool
+eq(b and c, not b) = (b and c) == (not b) : Bool
+eq(b and c, b and c) = True : Bool
+eq(b and c, True) = True == (b and c) : Bool
+eq(b and c, False) = False == (b and c) : Bool
+eq(True, b) = True == b : Bool
+eq(True, not b) = True == (not b) : Bool
+eq(True, b and c) = True == (b and c) : Bool
+eq(True, True) = True : Bool
+eq(True, False) = False : Bool
+eq(False, b) = False == b : Bool
+eq(False, not b) = False == (not b) : Bool
+eq(False, b and c) = False == (b and c) : Bool
+eq(False, True) = False : Bool
+eq(False, False) = True : Bool
+lt(b, b) = b < b : Bool
+lt(b, not b) = b < (not b) : Bool
+lt(b, b and c) = b < (b and c) : Bool
+lt(b, True) = b < True : Bool
+lt(b, False) = b < False : Bool
+lt(not b, b) = (not b) < b : Bool
+lt(not b, not b) = (not b) < (not b) : Bool
+lt(not b, b and c) = (not b) < (b and c) : Bool
+lt(not b, True) = (not b) < True : Bool
+lt(not b, False) = (not b) < False : Bool
+lt(b and c, b) = (b and c) < b : Bool
+lt(b and c, not b) = (b and c) < (not b) : Bool
+lt(b and c, b and c) = (b and c) < (b and c) : Bool
+lt(b and c, True) = (b and c) < True : Bool
+lt(b and c, False) = (b and c) < False : Bool
+lt(True, b) = True < b : Bool
+lt(True, not b) = True < (not b) : Bool
+lt(True, b and c) = True < (b and c) : Bool
+lt(True, True) = error: unsupported compile-time Bool operator
+lt(True, False) = error: unsupported compile-time Bool operator
+lt(False, b) = False < b : Bool
+lt(False, not b) = False < (not b) : Bool
+lt(False, b and c) = False < (b and c) : Bool
+lt(False, True) = error: unsupported compile-time Bool operator
+lt(False, False) = error: unsupported compile-time Bool operator
+cast_to_builtin(b) = b.__mlir_i1__() : __mlir_type.i1
+cast_to_builtin(not b) = (b._mlir_value ^ [True] : SIMD[DType.bool, 1]).__mlir_i1__() : __mlir_type.i1
+cast_to_builtin(b and c) = (b and c).__mlir_i1__() : __mlir_type.i1
+cast_to_builtin(True) = True : __mlir_type.i1
+cast_to_builtin(False) = False : __mlir_type.i1
+
+# !kgen.scalar<bool>
+and(raw, raw) = raw : __mlir_type.`!kgen.scalar<bool>`
+and(raw, b._mlir_value) = raw & b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+and(b._mlir_value, raw) = raw & b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+and(b._mlir_value, b._mlir_value) = b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+or(raw, raw) = raw : __mlir_type.`!kgen.scalar<bool>`
+or(raw, b._mlir_value) = raw | b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+or(b._mlir_value, raw) = raw | b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+or(b._mlir_value, b._mlir_value) = b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+xor(raw, raw) = raw ^ raw : __mlir_type.`!kgen.scalar<bool>`
+xor(raw, b._mlir_value) = raw ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+xor(b._mlir_value, raw) = raw ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+xor(b._mlir_value, b._mlir_value) = b._mlir_value ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+bool_and(raw, raw) = error: parameter expression 'bool_and' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_and(raw, b._mlir_value) = error: parameter expression 'bool_and' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_and(b._mlir_value, raw) = error: parameter expression 'bool_and' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_and(b._mlir_value, b._mlir_value) = error: parameter expression 'bool_and' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_or(raw, raw) = error: parameter expression 'bool_or' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_or(raw, b._mlir_value) = error: parameter expression 'bool_or' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_or(b._mlir_value, raw) = error: parameter expression 'bool_or' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_or(b._mlir_value, b._mlir_value) = error: parameter expression 'bool_or' expects Bool, found __mlir_type.`!kgen.scalar<bool>`
+bool_xor(raw, raw) = raw ^ raw : __mlir_type.`!kgen.scalar<bool>`
+bool_xor(raw, b._mlir_value) = raw ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+bool_xor(b._mlir_value, raw) = raw ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+bool_xor(b._mlir_value, b._mlir_value) = b._mlir_value ^ b._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+eq(raw, raw) = True : Bool
+eq(raw, b._mlir_value) = raw == b._mlir_value : Bool
+eq(b._mlir_value, raw) = raw == b._mlir_value : Bool
+eq(b._mlir_value, b._mlir_value) = True : Bool
+lt(raw, raw) = raw < raw : Bool
+lt(raw, b._mlir_value) = raw < b._mlir_value : Bool
+lt(b._mlir_value, raw) = b._mlir_value < raw : Bool
+lt(b._mlir_value, b._mlir_value) = b._mlir_value < b._mlir_value : Bool
+cast_to_builtin(raw) = raw.__mlir_i1__() : __mlir_type.i1
+cast_to_builtin(b._mlir_value) = b.__mlir_i1__() : __mlir_type.i1
+
+# i1
+cast_from_builtin(bit) = Bool(value=bit)._mlir_value : __mlir_type.`!kgen.scalar<bool>`
+
+# cond
+cond(b, b, c) = b or c : Bool
+cond(b, c, c) = c if b else c : Bool
+cond(b, True, False) = True if b else False : Bool
+cond(b, n, 3) = n if b else 3 : Int
+cond(b, n, b) = error: parameter expression 'cond' expects Int, found Bool
+cond(b, T, C) = T if b else C : Type
+cond(b, T, Int) = T if b else Int : Type
+cond(True, b, c) = b : Bool
+cond(True, c, c) = c : Bool
+cond(True, True, False) = True : Bool
+cond(True, n, 3) = n : Int
+cond(True, n, b) = error: parameter expression 'cond' expects Int, found Bool
+cond(True, T, C) = T : Type
+cond(True, T, Int) = T : Type
+cond(False, b, c) = c : Bool
+cond(False, c, c) = c : Bool
+cond(False, True, False) = False : Bool
+cond(False, n, 3) = 3 : Int
+cond(False, n, b) = error: parameter expression 'cond' expects Int, found Bool
+cond(False, T, C) = C : Copyable
+cond(False, T, Int) = Int : Type
+cond(n, b, c) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, c, c) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, True, False) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, n, 3) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, n, b) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, T, C) = error: parameter expression 'cond' expects Bool, found Int
+cond(n, T, Int) = error: parameter expression 'cond' expects Bool, found Int
+
+# short-circuit
+b and c = b and c : Bool
+b or c = b or c : Bool
+n < 2 and b = n < 2 and b : Bool
+n < 2 or b = n < 2 or b : Bool
+True and c = c : Bool
+True or c = True : Bool
+False and c = False : Bool
+False or c = c : Bool
+n and b = error: parameter expression 'cond' expects Bool, found Int
+n or b = error: parameter expression 'cond' expects Bool, found Int

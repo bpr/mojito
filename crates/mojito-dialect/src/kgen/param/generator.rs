@@ -1,10 +1,7 @@
 //! A generator applied to its parameters, upstream's `BindParamsAttr::get`.
 //!
-//! `mojito_types::param_expr::ParamContext::bind_params` and
-//! `mojito_types::types::Ty::generator` are the check's copies, and a change
-//! to one goes in both. An origin argument binds its declaration's binder in
-//! the one [`ParameterEvaluator`] the values do, which the check does apart
-//! (`ParamContext::{bind_shape_origins, bind_value_origins}`).
+//! An origin argument binds its declaration's binder in the one
+//! [`ParameterEvaluator`] the values do.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -231,8 +228,7 @@ pub fn closed(ctx: &Context, signature: GeneratorType) -> GeneratorType {
 ///
 /// A parameter's name, default, and inference marker govern a call through the
 /// contract, and a clause's message and location its diagnostic, so none is
-/// kept. `mojito_types::types::erase_generic_callable_binders` is the check's
-/// copy.
+/// kept.
 pub fn contract_identity(ctx: &Context, signature: GeneratorType) -> GeneratorType {
     let mut contract = reowned(ctx, signature, true);
     for (pog, position) in contract.params.pogs.iter_mut().zip(0..) {
@@ -266,7 +262,6 @@ pub fn declared_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
 ///
 /// A function type is a generator of no parameters over it, where a generic
 /// function's body is the function itself.
-/// `mojito_types::types::GeneratorTy::body_of` is the check's copy.
 pub fn body_of(ctx: &Context, yielded: TypeHandle) -> Result<TypeHandle, ParamError> {
     if !isa::<FuncType>(ctx, yielded) {
         return Ok(yielded);
@@ -299,7 +294,6 @@ pub fn signature_of(ctx: &Context, ty: TypeHandle) -> Option<GeneratorType> {
 /// or a literal that materializes at it. The parameters of each are its own by
 /// position ([`generator_type`]), so none is renamed to compare them, and no
 /// origin of a result is compared, which the check has proved.
-/// `mojito_types::types::generator_converts` is the check's copy.
 pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
     let generator =
         |ty| signature_of(ctx, ty).filter(|generator| !isa::<FuncType>(ctx, generator.body));
@@ -317,7 +311,6 @@ pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle
 /// Position by position, they are of one kind, one type or set of bounds, and
 /// the same infer-only and variadic markers. Names are the declarations' own
 /// and take no part.
-/// `mojito_types::types::same_generator_signature` is the check's copy.
 pub fn same_signature(ctx: &Context, left: &GeneratorType, right: &GeneratorType) -> bool {
     let bounds = |input| dyn_cast::<TraitType>(ctx, input);
     let inputs = |(left, right): (&TypeHandle, &TypeHandle)| match (bounds(*left), bounds(*right)) {

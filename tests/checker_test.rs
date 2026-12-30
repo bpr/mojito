@@ -1,14 +1,20 @@
-use mojito::ast_type::{AstType, Seam};
+use mojito::ast_type::AstType;
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect::call_contract::reference_contracts;
+use mojito::dialect::display::PrinterContext;
+use mojito::dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito::dialect::kgen::param::boolean::read_binder;
+use mojito::dialect::kgen::param::value::PayloadValue;
+use mojito::dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
 use mojito::dialect::kgen::types::GeneratorType;
 use mojito::dialect::lit::origin::{
-    OriginPayload, PayloadSeg, PayloadTag, place_parts, places, uncast,
+    OriginPayload, PayloadSeg, PayloadTag, place_parts, places, root_and_path, uncast,
 };
+use mojito::dialect::lit::types::{OriginMutSlot, OriginSetType, OriginType, RefType, StructType};
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadTyArg;
 use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
-use mojito::{Ty, TyArg};
 
 /// The prelude functions whose call makes a snippet link the library.
 const LIBRARY_CALLS: &[&str] = &["print(", "len(", "range(", "abs(", "min(", "max(", "input("];
@@ -78,31 +84,94 @@ fn checked_source_with_std(source: &str, file: &str) -> Result<CheckedSource, Ty
     }
 }
 
-/// `ty`, a checked fact's type, as a test reads it.
-fn held_type(ctx: &Context, ty: AstType) -> Ty {
-    Seam::new(ctx).ty(ty).expect("a checked fact's type")
+/// A parameter a declaration declares, as a test reads it.
+#[derive(Debug)]
+struct Declared {
+    id: (String, u64),
+    name: String,
+    decl: DeclExtra,
+    /// An origin parameter's mutability; `None` for any other.
+    mutability: Option<DeclaredMutability>,
+    infer_only: bool,
+    /// Whether an application binds it by position.
+    is_argument: bool,
+    /// Whether an origin parameter beside it is as mutable as it says.
+    is_mutability: bool,
+}
+
+/// What decides an origin parameter's mutability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DeclaredMutability {
+    Fixed(bool),
+    /// The `mut=` parameter with this identity.
+    Binder((String, u64)),
+    /// An `OriginSet` parameter has none.
+    Set,
+}
+
+impl Declared {
+    fn new(ctx: &Context, param: &DeclaredParam<'_>) -> Self {
+        let input = AstType(param.input);
+        let mutability = param.is_origin().then(|| {
+            if input.isa::<OriginSetType>(ctx) {
+                return DeclaredMutability::Set;
+            }
+            let ty = input.dyn_cast::<OriginType>(ctx).expect("an origin's type");
+            match &ty.0 {
+                OriginMutSlot::Known(mutable) => DeclaredMutability::Fixed(*mutable),
+                OriginMutSlot::Expr(read) => {
+                    let binder = read_binder(ctx, *read).expect("a `mut=` parameter");
+                    DeclaredMutability::Binder((binder.owner.clone(), binder.slot))
+                }
+            }
+        });
+        let (owner, slot) = param.id();
+        Self {
+            id: (owner.to_string(), slot),
+            name: param.pog.name.clone(),
+            decl: param.decl.clone(),
+            mutability,
+            infer_only: param.pog.passing == PassingKind::Inferred,
+            is_argument: param.is_argument(),
+            is_mutability: param.is_mutability,
+        }
+    }
+
+    const fn slot(&self) -> u64 {
+        self.id.1
+    }
 }
 
 /// The parameters the declaration at `site` declares.
-fn declared_params(
-    checked: &CheckedSource,
-    site: &mojito::checked::GenericSite,
-) -> Vec<mojito::types::ParamDecl> {
+fn declared_params(checked: &CheckedSource, site: &mojito::checked::GenericSite) -> Vec<Declared> {
+    let ctx = checked.context();
     let list = (checked.checked().generic_parameters_at(site))
         .unwrap_or_else(|| panic!("{site:?} declares a list"));
-    let generator = held_type(checked.context(), list);
-    (generator.generator_params().expect("a list is a generator")).to_vec()
+    let generator = (list.dyn_cast::<GeneratorType>(ctx)).expect("a list is a generator");
+    DeclaredParams::new(ctx, &generator)
+        .params()
+        .iter()
+        .map(|param| Declared::new(ctx, param))
+        .collect()
 }
 
-/// `argument`, a checked fact's compile-time one, as a test reads it.
-fn held_argument(ctx: &Context, argument: &PayloadTyArg) -> TyArg {
-    let held = Seam::new(ctx).arguments(std::slice::from_ref(argument));
-    held.expect("a checked fact's argument").remove(0)
+/// The names of the parameters of `decls` an application binds by position.
+fn argument_names(decls: &[Declared]) -> Vec<&str> {
+    decls
+        .iter()
+        .filter(|decl| decl.is_argument)
+        .map(|decl| decl.name.as_str())
+        .collect()
+}
+
+/// `ty` as a diagnostic spells it.
+fn spelled(ctx: &Context, ty: AstType) -> String {
+    ty.display(PrinterContext::new(ctx)).to_string()
 }
 
 /// Whether `argument` is a parameter expression that did not fold.
 fn is_symbolic(ctx: &Context, argument: &PayloadTyArg) -> bool {
-    held_argument(ctx, argument).as_residual().is_some()
+    matches!(argument, PayloadTyArg::Val(_)) && argument.as_constant(ctx).is_none()
 }
 
 /// The callable the check resolved each node of `checked` to, by the
@@ -1678,8 +1747,7 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
             [mojito::checked::CheckedParamArg::Attribute {
                 value: Some(argument),
                 ..
-            }] if held_argument(ctx, argument).as_value()
-                == Some(&mojito::CtValue::Int(3))
+            }] if argument.as_constant(ctx) == Some(&PayloadValue::Int(3))
         )),
         "{scalar:#?}"
     );
@@ -4436,7 +4504,7 @@ fn display_argument_to_generic_constructor_constructs_its_parameter() {
                     .op
                     .callee()
                     .and_then(|callee| callee.target.clone()),
-                expression.ty.map(|ty| held_type(ctx, ty).to_string()),
+                expression.ty.map(|ty| spelled(ctx, ty)),
             )
         })
         .collect::<Vec<_>>();
@@ -7162,7 +7230,6 @@ fn own_iteration_protocols(
 
 #[test]
 fn borrowed_loop_element_reference_names_the_source_place() {
-    use mojito::origin::Origin;
     let element = PayloadSeg::Interior(PayloadTag::Known("element".to_string()));
     for (source, owner) in [
         (
@@ -7196,18 +7263,17 @@ fn borrowed_loop_element_reference_names_the_source_place() {
             "{owner}: element origin {:?}",
             reference.origin
         );
-        let iterator = held_type(ctx, protocol.iterator_ty);
-        let (_, arguments) = iterator
-            .kind()
-            .as_non_pointer_struct()
-            .expect("struct iterator");
+        let iterator = (protocol.iterator_ty.non_pointer_struct(ctx)).expect("struct iterator");
         assert!(
-            !arguments.iter().any(|argument| matches!(
+            !iterator.args.iter().any(|argument| matches!(
                 argument,
-                mojito::TyArg::Origin(origin, ..)
-                    if matches!(origin.uncast().projection_base(), Origin::Param(_) | Origin::SelfParam)
+                PayloadTyArg::Origin { origin, .. } if matches!(
+                    root_and_path(ctx, uncast(ctx, *origin)).0.get(ctx),
+                    OriginPayload::Binder(_) | OriginPayload::SelfRef
+                )
             )),
-            "{owner}: iterator {iterator}"
+            "{owner}: iterator {}",
+            spelled(ctx, protocol.iterator_ty)
         );
         if owner == "xs" {
             assert!(
@@ -10068,10 +10134,16 @@ fn overloads_of_one_generic_method_own_distinct_binders() {
                 method: index,
             };
             let decls = declared_params(&checked, &site);
-            let [mojito::types::ParamDecl::Type { id, .. }] = decls.as_slice() else {
+            let [
+                Declared {
+                    decl: DeclExtra::Type { owner, .. },
+                    ..
+                },
+            ] = decls.as_slice()
+            else {
                 panic!("one type binder: {decls:?}");
             };
-            (method.params[1].name.clone(), id.owner.to_string())
+            (method.params[1].name.clone(), owner.clone())
         })
         .collect();
     let owner_of = |param: &str| -> Vec<&str> {
@@ -11235,7 +11307,7 @@ fn importing_context(
 ) -> mojito::dialect::pliron::context::Context {
     let mut ctx = registered_context();
     declarations
-        .dialect_types()
+        .section()
         .expect("the package holds a section")
         .attach(&mut ctx);
     ctx
@@ -11823,13 +11895,16 @@ fn struct_callable_parameter_instance_carries_function_symbol() {
     let source = format!("{CALLABLE_STRUCT}def main():\n    var s = S[seven](1)\n");
     let program = checked_with_std(&source).expect("check");
     let (ctx, checked) = (program.context(), program.checked());
-    let symbol = mojito::types::TyArg::value(mojito::ct::CtValue::FuncSymbol(
-        mojito::ct::FuncSymbolRef::bare("seven"),
-    ));
+    let seven = PayloadValue::FuncSymbol {
+        symbol: "seven".to_string(),
+        arguments: Vec::new(),
+    };
     assert!(own_expressions(checked).any(|expression| {
-        expression.ty.is_some_and(|ty| {
-            matches!(held_type(ctx, ty).kind(), mojito::types::TyKind::Struct(name, arguments)
-                if name == "S" && arguments.as_slice() == std::slice::from_ref(&symbol))
+        let instance = (expression.ty).and_then(|ty| ty.dyn_cast::<StructType>(ctx));
+        instance.is_some_and(|instance| {
+            instance.symbol == "S"
+                && matches!(instance.args.as_slice(), [argument]
+                    if argument.as_constant(ctx) == Some(&seven))
         })
     }));
     let e = err(&format!(
@@ -11876,35 +11951,43 @@ fn struct_param_list_declares_origin_binders_in_place() {
         },
     );
     let [
-        mutability @ mojito::types::ParamDecl::Value {
-            infer_only: true, ..
-        },
-        mojito::types::ParamDecl::Origin {
-            id: raw_id,
-            origin: raw,
+        mutability @ Declared {
+            decl: DeclExtra::Value { .. },
             infer_only: true,
-            lit: true,
             ..
         },
-        mojito::types::ParamDecl::Origin {
-            id,
-            origin,
-            mutability: mojito::types::OriginMutability::Binder(binder),
-            mlir_origin: Some(named),
+        raw @ Declared {
+            decl:
+                DeclExtra::Origin {
+                    origin: raw_number,
+                    lit: true,
+                    ..
+                },
+            infer_only: true,
             ..
         },
-        n @ mojito::types::ParamDecl::Value { .. },
+        o @ Declared {
+            decl:
+                DeclExtra::Origin {
+                    origin,
+                    mlir_origin: OptionalNumber::Some(named),
+                    ..
+                },
+            mutability: Some(DeclaredMutability::Binder(binder)),
+            ..
+        },
+        n @ Declared {
+            decl: DeclExtra::Value { .. },
+            ..
+        },
     ] = decls.as_slice()
     else {
         panic!("mut, _mlir_origin, origin, n in declared order: {decls:?}");
     };
-    assert_eq!(binder.id, *mutability.id());
-    assert_eq!(named, raw);
-    assert_eq!((raw_id.slot, id.slot, origin.0, n.id().slot), (1, 2, 2, 3));
-    let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(&decls)
-        .map(mojito::types::ParamDecl::name)
-        .collect();
-    assert_eq!(arguments, ["n"]);
+    assert_eq!(*binder, mutability.id);
+    assert_eq!(named, raw_number);
+    assert_eq!((raw.slot(), o.slot(), *origin, n.slot()), (1, 2, 2, 3));
+    assert_eq!(argument_names(&decls), ["n"]);
 }
 
 #[test]
@@ -11933,17 +12016,20 @@ fn raw_origin_binders_classify_as_lit_origins() {
         },
     );
     let [
-        mutability @ mojito::types::ParamDecl::Value { .. },
-        mojito::types::ParamDecl::Origin {
-            mutability: mojito::types::OriginMutability::Binder(binder),
-            lit: true,
+        mutability @ Declared {
+            decl: DeclExtra::Value { .. },
+            ..
+        },
+        Declared {
+            decl: DeclExtra::Origin { lit: true, .. },
+            mutability: Some(DeclaredMutability::Binder(binder)),
             ..
         },
     ] = decls.as_slice()
     else {
         panic!("mut, then a raw origin binder: {decls:?}");
     };
-    assert_eq!(binder.id, *mutability.id());
+    assert_eq!(*binder, mutability.id);
 
     let rejected = "from std.origin import _LitOriginTypeOfMut\n\nstruct R[n: Int, raw: _LitOriginTypeOfMut[n], //]:\n    def __init__(out self):\n        pass\n\ndef main():\n    print(1)\n";
     let error = checked_source_with_std(rejected, "raw_origin_non_bool.mojo")
@@ -11982,8 +12068,8 @@ fn named_origins_are_declared_origin_values() {
     assert!(
         matches!(
             decls.as_slice(),
-            [mojito::types::ParamDecl::Origin {
-                mutability: mojito::types::OriginMutability::Set,
+            [Declared {
+                mutability: Some(DeclaredMutability::Set),
                 ..
             }]
         ),
@@ -12023,7 +12109,7 @@ fn origin_values_outside_the_named_ones_are_rejected() {
 
 #[test]
 fn alias_typed_origin_binders_classify_as_origins() {
-    use mojito::types::OriginMutability::{Binder, Fixed};
+    use DeclaredMutability::{Binder, Fixed};
 
     // A binder typed by an alias of `Origin` is an origin binder, as
     // upstream resolves the alias like any other type: an imported alias,
@@ -12047,24 +12133,17 @@ fn alias_typed_origin_binders_classify_as_origins() {
     let mutability = |wanted: &str| {
         decls
             .iter()
-            .find_map(|decl| match decl {
-                mojito::types::ParamDecl::Origin {
-                    name, mutability, ..
-                } if name == wanted => Some(mutability.clone()),
-                _ => None,
-            })
+            .find(|decl| decl.name == wanted)
+            .and_then(|decl| decl.mutability.clone())
             .unwrap_or_else(|| panic!("'{wanted}' is an origin binder: {decls:?}"))
     };
     assert_eq!(mutability("o1"), Fixed(false));
     assert_eq!(mutability("o2"), Fixed(true));
     assert_eq!(mutability("o3"), Fixed(false));
-    let mm = decls.iter().find(|decl| decl.name() == "mm").expect("mm");
-    assert!(matches!(mm, mojito::types::ParamDecl::Value { .. }));
-    assert!(mm.is_origin_mutability_binder(&decls));
-    let Binder(binder) = mutability("o4") else {
-        panic!("o4's mutability is a binder");
-    };
-    assert_eq!(&binder.id, mm.id());
+    let mm = decls.iter().find(|decl| decl.name == "mm").expect("mm");
+    assert!(matches!(mm.decl, DeclExtra::Value { .. }));
+    assert!(mm.is_mutability);
+    assert_eq!(mutability("o4"), Binder(mm.id.clone()));
 }
 
 /// A struct's `mut=` binder reads through `Self` as the mutability its
@@ -12153,54 +12232,51 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
     for site in [site_of("pick"), method] {
         let decls = declared_params(&checked, &site);
         let [
-            mojito::types::ParamDecl::Origin {
-                id: raw,
+            raw @ Declared {
+                decl: DeclExtra::Origin { .. },
                 infer_only: true,
                 ..
             },
-            mojito::types::ParamDecl::Origin { id, .. },
-            n @ mojito::types::ParamDecl::Value { .. },
+            o @ Declared {
+                decl: DeclExtra::Origin { .. },
+                ..
+            },
+            n @ Declared {
+                decl: DeclExtra::Value { .. },
+                ..
+            },
         ] = decls.as_slice()
         else {
             panic!("_mlir_origin, o, n in declared order: {decls:?}");
         };
-        assert_eq!((raw.slot, id.slot, n.id().slot), (0, 1, 2));
-        let arguments: Vec<&str> = mojito::types::ParamDecl::argument_binders(&decls)
-            .map(mojito::types::ParamDecl::name)
-            .collect();
-        assert_eq!(arguments, ["n"]);
+        assert_eq!((raw.slot(), o.slot(), n.slot()), (0, 1, 2));
+        assert_eq!(argument_names(&decls), ["n"]);
     }
     let types: Vec<_> = ["pick", "only"]
         .into_iter()
         .map(|name| {
             let statement = def_of(name);
-            checked
+            *checked
                 .checked()
                 .checked_type_at(&mojito::checked::AnnotationSite::FunctionType {
                     module: statement.module.clone(),
                     declaration: statement.span,
                     syntax: statement.syntax_id,
                 })
-                .map_or_else(
-                    || panic!("'{name}' has a type"),
-                    |ty| held_type(checked.context(), *ty),
-                )
+                .unwrap_or_else(|| panic!("'{name}' has a type"))
         })
         .collect();
-    let Some(generic) = types[0].as_generic_func() else {
-        panic!("pick is generic: {}", types[0]);
+    let ctx = checked.context();
+    let Some(generic) = types[0].generic_func(ctx) else {
+        panic!("pick is generic: {}", spelled(ctx, types[0]));
     };
+    let params = DeclaredParams::new(ctx, &generic);
+    assert!((params.params().first()).is_some_and(DeclaredParam::is_origin));
+    assert_eq!(params.argument_view().params().len(), 1);
     assert!(
-        generic
-            .decls
-            .first()
-            .is_some_and(mojito::ParamDecl::is_origin)
-    );
-    assert_eq!(generic.argument_view().len(), 1);
-    assert!(
-        types[1].is_runtime_function(),
+        types[1].is_runtime_function(ctx),
         "only is a runtime function value: {}",
-        types[1]
+        spelled(ctx, types[1])
     );
 }
 
@@ -12221,29 +12297,29 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
                 mojito::checked::CheckedStmtOp::Def(_) => checked.function_type(node).copied(),
                 _ => node.binding_ty,
             })
-            .map_or_else(|| panic!("declaration '{name}'"), |ty| held_type(ctx, ty))
+            .unwrap_or_else(|| panic!("declaration '{name}'"))
     };
     let pick = declared("pick");
-    let func = pick.as_generic_func().map_or_else(
-        || panic!("'pick' has type {pick:?}"),
-        |generic| generic.func,
-    );
-    let binder = mojito::origin::Origin::Param(mojito::origin::OriginParamId(2));
+    let func = pick
+        .callable(ctx)
+        .unwrap_or_else(|| panic!("'pick' has type {}", spelled(ctx, pick)));
+    let contracts = reference_contracts(ctx, &func);
+    assert_eq!(contracts.len(), 3);
     assert!(
-        (0..func.params.len())
-            .map(|at| func.ref_argument(at))
-            .chain(std::iter::once(func.ref_result()))
-            .all(|reference| reference.is_some_and(|reference| reference.origin == binder)),
-        "'pick' has type {pick:?}"
+        contracts.iter().all(|reference| {
+            reference.as_ref().is_some_and(|reference| {
+                *reference.origin.origin.get(ctx) == OriginPayload::Binder(2)
+            })
+        }),
+        "'pick' has type {}",
+        spelled(ctx, pick)
     );
     let both = declared("both");
+    let lent = both.dyn_cast::<RefType>(ctx).expect("a reference");
     assert!(
-        matches!(
-            both.kind(),
-            mojito::TyKind::Ref(reference)
-                if matches!(&reference.origin, mojito::origin::Origin::Union(members) if members.len() == 2)
-        ),
-        "'both' has type {both:?}"
+        matches!(lent.origin.origin.get(ctx), OriginPayload::Union(members) if members.len() == 2),
+        "'both' has type {}",
+        spelled(ctx, both)
     );
 }
 
@@ -12259,14 +12335,12 @@ fn a_callee_origin_binder_bound_from_an_argument_roots_its_reference_result() {
         let binding = *own_declaring(checked, name)
             .first()
             .unwrap_or_else(|| panic!("binding '{name}'"));
-        let binding_ty = binding.binding_ty.map(|ty| held_type(ctx, ty));
+        let binding_ty = binding.binding_ty.expect("a binding's type");
+        let lent = binding_ty.dyn_cast::<RefType>(ctx).expect("a reference");
         assert!(
-            matches!(
-                binding_ty.as_ref().map(Ty::kind),
-                Some(mojito::TyKind::Ref(reference))
-                    if matches!(reference.origin, mojito::origin::Origin::Place(_))
-            ),
-            "'{name}' has type {binding_ty:?}"
+            place_parts(ctx, lent.origin.origin).is_some(),
+            "'{name}' has type {}",
+            spelled(ctx, binding_ty)
         );
     }
 }
@@ -12276,23 +12350,20 @@ fn an_interior_tag_binder_takes_the_tag_its_call_binds() {
     // `o._get_owned_interior[name]` names its `StringLiteral` binder: a
     // function's and a method's on a parametric struct, which each call
     // binds to the literal its bracket supplies.
-    use mojito::origin::{InteriorTag, Origin, OriginSeg};
     let source = "from std.os import abort\n\nstruct S[n: Int]:\n    var x: Int\n    def __init__(out self):\n        self.x = Self.n\n    def at[name: StringLiteral](ref self) -> ref[origin_of(self)._get_owned_interior[name]] Int:\n        abort(\"x\")\n\ndef at[name: StringLiteral, o: Origin]() -> ref[o._get_owned_interior[name]] Int:\n    abort(\"x\")\n\ndef main():\n    var l = List[Int]()\n    l.append(1)\n    var s = S[1]()\n    ref function = at[\"tag\", origin_of(l)]()\n    ref method = s.at[\"tag\"]()\n    print(function, method)\n";
     let program = checked_with_std(source).expect("check interior tag binders");
     let (ctx, checked) = (program.context(), program.checked());
-    let tag = OriginSeg::Interior(InteriorTag::Known("tag".into()));
+    let tag = PayloadSeg::Interior(PayloadTag::Known("tag".to_string()));
     for name in ["function", "method"] {
         let binding = *own_declaring(checked, name)
             .first()
             .unwrap_or_else(|| panic!("binding '{name}'"));
-        let binding_ty = binding.binding_ty.map(|ty| held_type(ctx, ty));
+        let binding_ty = binding.binding_ty.expect("a binding's type");
+        let lent = binding_ty.dyn_cast::<RefType>(ctx).expect("a reference");
         assert!(
-            matches!(
-                binding_ty.as_ref().map(Ty::kind),
-                Some(mojito::TyKind::Ref(reference))
-                    if matches!(&reference.origin, Origin::Place(place) if place.path.last() == Some(&tag))
-            ),
-            "'{name}' has type {binding_ty:?}"
+            place_parts(ctx, lent.origin.origin).is_some_and(|(_, path)| path.last() == Some(&tag)),
+            "'{name}' has type {}",
+            spelled(ctx, binding_ty)
         );
     }
 }

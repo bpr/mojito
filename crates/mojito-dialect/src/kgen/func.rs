@@ -1,4 +1,4 @@
-//! Callable types as upstream KGEN's: a function type ([`FuncTy`]) is
+//! Callable types as upstream KGEN's: a function type is
 //! `!kgen.func`, and a generic function's or a generator's declared parameters
 //! over what applying them yields are `!kgen.generator`.
 //!
@@ -23,8 +23,6 @@
 //! when it is a generic function's. One that yields a function type is over
 //! a generator of no parameters over that function
 //! ([`crate::kgen::param::generator::body_of`]).
-//!
-//! Import refuses a shape the type does not keep.
 
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
@@ -35,20 +33,12 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_types::origin::Mutability;
-use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl, Ty};
 
-use super::pog::{
-    BodyConstraint, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber, OptionalType,
-    PassingKind, PogDefault, PogList, PogMetadata, VariadicKind, import_callable_default,
-    import_constraint,
-};
-use super::types::{FuncType, GeneratorType};
-use crate::kgen::param::{PayloadBinder, import_key};
-use crate::lit::origin::origin_type;
+use super::pog::{PassingKind, PogDefault, PogList, PogMetadata, VariadicKind};
+use super::types::FuncType;
 use crate::lit::signature::FnOriginMetadata;
-use crate::lit::types::{OriginSetType, RefType, TraitType};
-use crate::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
+use crate::lit::types::RefType;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -292,234 +282,6 @@ impl FuncSignature {
                 body_constraints: Vec::new(),
             },
         })
-    }
-}
-
-/// The `!kgen.func` standing for `func` in `ctx`. A shape the
-/// type does not keep is refused by name.
-pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
-    let count = func.params.len();
-    if [
-        func.names.len(),
-        func.required.len(),
-        func.conventions.len(),
-    ] != [count; 3]
-    {
-        return input_err_noloc!(
-            "a function type holds one name, `required` flag, and convention per parameter"
-        );
-    }
-    if func.variadic.is_none() && func.variadic_convention.is_some() {
-        return input_err_noloc!("a positional collector's convention comes with a collector");
-    }
-    let default = |required| -> Result<_> {
-        if required {
-            return Ok(PogDefault::Absent);
-        }
-        func.defaults
-            .as_deref()
-            .map_or(Ok(PogDefault::Elided), |source| {
-                Ok(PogDefault::Declared {
-                    symbol: source.symbol.to_string(),
-                    arguments: import_ty_args(ctx, &source.arguments)?,
-                })
-            })
-    };
-    let arguments = (func.params.iter().zip(&func.names))
-        .zip(func.required.iter().zip(&func.conventions))
-        .map(|((ty, name), (required, convention))| {
-            Ok(RegularArgument {
-                name: name.clone(),
-                ty: import_type(ctx, ty)?,
-                convention: PayloadConvention::import(*convention),
-                default: default(*required)?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    let optional = |ty: &Option<Ty>| ty.as_ref().map(|ty| import_type(ctx, ty)).transpose();
-    let signature = FuncSignature {
-        arguments,
-        variadic: optional(&func.variadic)?
-            .map(|ty| (ty, PayloadConvention::import(func.variadic_convention))),
-        kw_variadic: optional(&func.kw_variadic)?.map(|ty| (ty, PayloadConvention::Unspelled)),
-        positional_only: func.positional_only,
-        keyword_only: func.keyword_only,
-        result: import_type(ctx, &func.ret)?,
-        effects: FnEffects {
-            throws: func.raises,
-            refresult: func.returns_reference,
-        },
-        error: optional(&func.error)?,
-        origins: FnOriginMetadata::import(ctx, &func.environment, func.implicit_origins)?,
-    };
-    let func = signature.build(ctx)?;
-    Ok(FuncType::get(ctx, func.values, func.metadata, func.args).into())
-}
-
-/// The `!kgen.generator` of `decls` over `body`, which is a `!kgen.func`
-/// for a generic function.
-pub fn import_generator(
-    ctx: &Context,
-    decls: &[ParamDecl],
-    body: TypeHandle,
-) -> Result<TypeHandle> {
-    let mut inputs = Vec::new();
-    let mut pogs = Vec::new();
-    let mut extras = Vec::new();
-    let mut body_constraints = Vec::new();
-    for (index, decl) in decls.iter().enumerate() {
-        let (input, default, variadic, extra, constraints) = match decl {
-            ParamDecl::Type {
-                id,
-                bounds,
-                trait_param,
-                callable_bound,
-                default,
-                variadic,
-                constraints,
-                ..
-            } => (
-                TraitType::get(ctx, bounds.clone()).into(),
-                default
-                    .as_ref()
-                    .map(|ty| import_type(ctx, ty).map(PogDefault::Type))
-                    .transpose()?,
-                if *variadic {
-                    VariadicKind::PackVararg
-                } else {
-                    VariadicKind::NotVararg
-                },
-                DeclExtra::Type {
-                    owner: id.owner.to_string(),
-                    slot: id.slot as u64,
-                    trait_param: trait_param
-                        .as_ref()
-                        .map_or(OptionalBinder::Absent, |binder| {
-                            OptionalBinder::Some(PayloadBinder::from_ref(binder))
-                        }),
-                    callable_bound: match callable_bound {
-                        Some(bound) => OptionalType::Some(import_type(ctx, bound)?),
-                        None => OptionalType::Absent,
-                    },
-                },
-                constraints.as_slice(),
-            ),
-            ParamDecl::Value {
-                id,
-                ty,
-                default,
-                callable_default,
-                variadic,
-                constraints,
-                ..
-            } => (
-                import_type(ctx, ty)?,
-                match (default, callable_default) {
-                    (Some(_), Some(_)) => {
-                        return input_err_noloc!(
-                            "parameter `{}` has one default, a value or a callable",
-                            decl.name()
-                        );
-                    }
-                    (Some(default), None) => Some(PogDefault::Value(import_key(ctx, default)?)),
-                    (None, Some(default)) => {
-                        Some(PogDefault::Callable(import_callable_default(ctx, default)?))
-                    }
-                    (None, None) => None,
-                },
-                if *variadic {
-                    VariadicKind::PosVararg
-                } else {
-                    VariadicKind::NotVararg
-                },
-                DeclExtra::Value {
-                    owner: id.owner.to_string(),
-                    slot: id.slot as u64,
-                },
-                constraints.as_slice(),
-            ),
-            ParamDecl::Origin {
-                id,
-                origin,
-                mutability,
-                lit,
-                mlir_origin,
-                ..
-            } => (
-                match mutability {
-                    OriginMutability::Fixed(mutable) => {
-                        origin_type(ctx, &LitOriginMut::Known(*mutable))?
-                    }
-                    OriginMutability::Binder(binder) => origin_type(
-                        ctx,
-                        &LitOriginMut::Expr(Mutability::param(binder.clone()).mut_argument()),
-                    )?,
-                    OriginMutability::Set => OriginSetType::get(ctx).into(),
-                },
-                None,
-                VariadicKind::NotVararg,
-                DeclExtra::Origin {
-                    owner: id.owner.to_string(),
-                    slot: id.slot as u64,
-                    origin: origin.0,
-                    lit: *lit,
-                    mlir_origin: mlir_origin
-                        .map_or(OptionalNumber::Absent, |id| OptionalNumber::Some(id.0)),
-                },
-                &[][..],
-            ),
-        };
-        let (infer_only, keyword_only) = decl_passing(decl);
-        let passing = match (infer_only, keyword_only) {
-            (true, true) => {
-                return input_err_noloc!(
-                    "parameter `{}` is either infer-only or keyword-only",
-                    decl.name()
-                );
-            }
-            (true, false) => PassingKind::Inferred,
-            (false, true) => PassingKind::Kw,
-            (false, false) => PassingKind::PosOrKw,
-        };
-        inputs.push(input);
-        pogs.push(PogMetadata {
-            name: decl.name().to_string(),
-            passing,
-            variadic,
-            default: default.unwrap_or(PogDefault::Absent),
-        });
-        extras.push(extra);
-        for constraint in constraints {
-            body_constraints.push(BodyConstraint {
-                decl: ConstraintOwner::Decl(index as u64),
-                constraint: import_constraint(ctx, constraint)?,
-            });
-        }
-    }
-    let params = PogList {
-        pogs,
-        body_constraints,
-    };
-    Ok(GeneratorType::get(ctx, inputs, body, params, extras).into())
-}
-
-const fn decl_passing(decl: &ParamDecl) -> (bool, bool) {
-    match decl {
-        ParamDecl::Type {
-            infer_only,
-            keyword_only,
-            ..
-        }
-        | ParamDecl::Value {
-            infer_only,
-            keyword_only,
-            ..
-        }
-        | ParamDecl::Origin {
-            infer_only,
-            keyword_only,
-            ..
-        } => (*infer_only, *keyword_only),
     }
 }
 

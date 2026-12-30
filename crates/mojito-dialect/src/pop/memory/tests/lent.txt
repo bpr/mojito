@@ -1,0 +1,84 @@
+# origin#0
+True lends True
+False lends False
+m lends m
+# origin#131072
+True lends True
+False lends False
+m lends m
+# origin_of(self)
+True lends True
+False lends False
+m lends m
+# origin_of(origin#1)
+True lends True
+False lends False
+m lends m
+# origin_of(#3)
+True lends True
+False lends False
+m lends m
+# origin_of(#3.names[_].[2].<element>~)
+True lends True
+False lends False
+m lends m
+# origin#0 | origin_of(#4) | ImmStaticOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# (nothing)
+True lends True
+False lends False
+m lends m
+# ImmStaticOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# MutUntrackedOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# ImmUntrackedOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# _
+True lends nothing
+False lends nothing
+m lends nothing
+# ImmOrigin(origin#0)
+True lends False
+False lends False
+m lends False
+# ImmStaticOrigin.unsafe_mut_cast[m]()
+True lends nothing
+False lends nothing
+m lends nothing
+# origin#0._get_owned_interior[name]._get_element[i]
+True lends True
+False lends False
+m lends m
+# origin_of(self)._subtree
+True lends True
+False lends False
+m lends m
+# origin_of(origin#1).x
+True lends nothing
+False lends nothing
+m lends nothing
+# MutUnsafeAnyOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# ImmUnsafeAnyOrigin
+True lends nothing
+False lends nothing
+m lends nothing
+# *[0,2]
+True lends True
+False lends False
+m lends m
+# *[1,0]
+True lends True
+False lends False
+m lends m

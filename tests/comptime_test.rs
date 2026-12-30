@@ -1771,8 +1771,8 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
         .module_at(mojito::compiler::ModuleStage::Lifetimes)
         .expect("the program's module");
     let other = checked.checked_type_at(&site(0)).expect("a checked type");
-    let seam = mojito::ast_type::Seam::new(&ctx);
-    assert_eq!(seam.ty(*other).expect("a type").to_string(), "_Self");
+    let printer = mojito::dialect::display::PrinterContext::new(&ctx);
+    assert_eq!(other.display(printer).to_string(), "_Self");
     let body = mojito::comptime::prepare(parse(src).unwrap())
         .unwrap()
         .into_iter()

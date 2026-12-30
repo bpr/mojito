@@ -5,9 +5,6 @@
 //! the text, and a symbol holds that of each part its spelling gives no form
 //! of its own ([`mangling`](crate::mangling)). A type or an attribute outside
 //! the vocabulary shows as Pliron prints it.
-//!
-//! `mojito-types` has the check's copies, the `Display` of a `Ty`, a
-//! `CtValue`, a `ParamExpr`, and an `Origin`, and a change to one goes in both.
 
 use std::fmt::{self, Display, Formatter};
 

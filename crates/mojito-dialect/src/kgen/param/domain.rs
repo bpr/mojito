@@ -1,7 +1,6 @@
 //! What a fold asks of the type of a parameter, over type handles.
 //!
-//! [`mojito_types::types`] answers the same questions of a `Ty`, and
-//! [`MetaTy`](mojito_types::param_expr::MetaTy) of a meta-type. The type a
+//! The type a
 //! parameter names ([`named_type`]) is the first operand of an operator
 //! whose result the operands do not type.
 
@@ -251,8 +250,7 @@ pub fn is_type(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// Whether a value of the type `ty` is no type and no compile-time
-/// aggregate, as
-/// [`MetaTy::as_value`](mojito_types::param_expr::MetaTy::as_value) asks it.
+/// aggregate.
 pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
     !(is_type(ctx, ty)
         || isa::<ParamListType>(ctx, ty)
@@ -263,8 +261,6 @@ pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
 /// The type a declaration spells for a value of the type `ty`. `None` for a
 /// type, a compile-time tuple or list, and a list of `!kgen.type`s, whose types
 /// no source spells.
-///
-/// `mojito_types::param_expr::MetaTy::value_ty` is the check's copy.
 pub fn spellable_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     let spelled = match dyn_cast::<ParamListType>(ctx, ty) {
         Some(list) => is_trait(ctx, list.0) || spellable_type(ctx, list.0).is_some(),
@@ -338,9 +334,7 @@ pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// Whether a type binder types a value of the type `ty`, at any depth: a bare
-/// `T`, or one inside a callable's signature, as
-/// [`MetaTy::has_free_parameters`](mojito_types::param_expr::MetaTy::has_free_parameters)
-/// asks it.
+/// `T`, or one inside a callable's signature.
 pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
     let any = |held: &[TypeHandle]| held.iter().any(|ty| typed_by_binder(ctx, *ty));
     if is_trait(ctx, ty) {
@@ -362,8 +356,7 @@ pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values
-/// are types, and `ty` for any other type, as
-/// [`MetaTy::value`](mojito_types::param_expr::MetaTy::value) spells it.
+/// are types, and `ty` for any other type.
 pub fn value_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     if is_trait(ctx, ty) {
         TypeType::get(ctx).into()

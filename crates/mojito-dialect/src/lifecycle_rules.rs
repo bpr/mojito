@@ -20,7 +20,6 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HSet;
 
-use mojito_symbol::symbol::specialization_template;
 use mojito_types::types::binds_pack_elementwise;
 
 use crate::call_contract::CalleeResults;
@@ -114,10 +113,9 @@ pub fn initializer_arguments(
         return applied.args.clone();
     };
     let declared = DeclaredParams::new(ctx, &callee);
-    let owner = specialization_template(&applied.symbol).unwrap_or(&applied.symbol);
     let own: Vec<&DeclaredParam<'_>> = declared
         .arguments_params()
-        .take_while(|param| param.id().0 == owner)
+        .take_while(|param| param.id().0 == applied.symbol)
         .collect();
     let mut arguments =
         lone_pack_arguments(ctx, &own, &applied.args).unwrap_or_else(|| applied.args.clone());

@@ -572,13 +572,7 @@ impl Checker<'_> {
         if !self.requirement_overloaded(name, m) {
             return Ok((sig, owner, all_types));
         }
-        let symbol = method_lowered_name(
-            self.ctx,
-            &binder_owner(name),
-            &binder_owner(&m.name),
-            &sig,
-            None,
-        );
+        let symbol = method_lowered_name(self.ctx, name, &m.name, &sig, None);
         Ok((sig, symbol, all_types))
     }
 
@@ -654,7 +648,7 @@ impl Checker<'_> {
     /// requirement of its parameter count, so its symbol spells its
     /// signature.
     fn requirement_overloaded(&self, name: &str, m: &mojito_ast::ast::TraitMethod) -> bool {
-        let source = format!("{}.{}", binder_owner(name), binder_owner(&m.name));
+        let source = format!("{name}.{}", m.name);
         self.overload_sets
             .method_is_overloaded(&source, m.params.len())
     }
@@ -667,7 +661,7 @@ impl Checker<'_> {
         m: &mojito_ast::ast::TraitMethod,
         index: usize,
     ) -> String {
-        let source = format!("{}.{}", binder_owner(name), binder_owner(&m.name));
+        let source = format!("{name}.{}", m.name);
         if self.requirement_overloaded(name, m) {
             mojito_symbol::symbol::declaration_owner(&source, index)
         } else {
@@ -1810,7 +1804,7 @@ impl Checker<'_> {
         self_ty: AstType,
     ) -> Result<MethodSig, TypeError> {
         let implicit = self.method_implicit_origins(sig, self_ty);
-        let references = implicit.redeclared((&self.seam, self.printer()), sig, self_ty)?;
+        let references = implicit.redeclared((self.ctx, self.printer()), sig, self_ty)?;
         Ok(sig
             .clone()
             .by_value(self.ctx)
@@ -2359,7 +2353,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(&self.seam, decls, body.key(), *expected) {
+                    if !generator_witnesses(self.ctx, decls, body.key(), *expected) {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -2501,8 +2495,8 @@ impl Checker<'_> {
                 normalized.set_argument_value(self.ctx, index, bound);
             }
         }
-        if !ref_return_within_subtree(&self.seam, &normalized, required)?
-            && !same_ref_return(&self.seam, &normalized, required)?
+        if !ref_return_within_subtree(self.ctx, &normalized, required)?
+            && !same_ref_return(self.ctx, &normalized, required)?
         {
             // The concrete reference ABI is observed as the abstract value ABI
             // through an explicit checked result adapter.
@@ -2519,7 +2513,7 @@ impl Checker<'_> {
                 return Ok(false);
             }
         }
-        method_satisfies_requirement(&self.seam, &normalized, required)
+        method_satisfies_requirement(self.ctx, &normalized, required)
     }
 
     /// A trait requirement as struct `Self` type `self_ty` must satisfy it:
@@ -3549,7 +3543,7 @@ impl Checker<'_> {
         let mut owners = Vec::new();
         let mut pending = vec![trait_name];
         while let Some(name) = pending.pop() {
-            let owner = requirement_binder_owner(name, member);
+            let owner = requirement_owner(name, member);
             if owners.contains(&owner) {
                 continue;
             }
@@ -5032,12 +5026,11 @@ fn is_lifecycle_trait(name: &str) -> bool {
 /// generator conversion converts the body (`comptime get[idx: Int] = 8`
 /// for `comptime get[idx: Int]: Int`).
 fn generator_witnesses(
-    seam: &Seam<'_>,
+    ctx: &Context,
     params: &TableParams,
     body: ParamKey,
     expected: AstType,
 ) -> bool {
-    let ctx = seam.ctx();
     let params = params.generator(ctx);
     let constant = generator_constant(ctx, &params, body).ok();
     let Some(PayloadValue::Generator { ty: actual, .. }) =
@@ -5211,12 +5204,7 @@ fn declared_condition(ctx: &Context, info: &StructInfo, declared: &str) -> Optio
 /// The declaration name owning trait `trait_name`'s `comptime` member
 /// `member`'s parameters.
 fn requirement_owner(trait_name: &str, member: &str) -> String {
-    format!("{}.{member}", binder_owner(trait_name))
-}
-
-/// The owner of the binders [`requirement_owner`]'s declaration classifies.
-fn requirement_binder_owner(trait_name: &str, member: &str) -> String {
-    binder_owner(&requirement_owner(trait_name, member))
+    format!("{trait_name}.{member}")
 }
 
 /// The reason `not trait_name else "reason"` gives, read back from its
