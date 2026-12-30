@@ -22,14 +22,21 @@ use crate::kgen::param::attrs::{
     ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr, ParamListTabulateAttr,
     ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
+use crate::kgen::param::type_attrs::{
+    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, IsStructTypeAttr,
+    StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
+    StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
+};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
 use crate::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, TypeType};
 use crate::kgen::utils;
+use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 use crate::lit::origin::OriginPayload;
 use crate::lit::types::OriginType;
 use crate::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
+    TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
 use crate::named_types;
 use crate::pop::attrs::{
@@ -88,24 +95,31 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<SIMDNegAttr>(ctx) => "SIMDNeg",
             () if key.isa::<SIMDSubAttr>(ctx) => "SIMDSub",
             () if key.isa::<StoreToMemAttr>(ctx) => "StoreToMem",
+            () if key.isa::<TypeParamAttr>(ctx) => "TypeParam",
+            () if key.isa::<BindParamsAttr>(ctx) => "BindParams",
+            () if key.isa::<TypeConformsToTraitAttr>(ctx) => "TypeConformsToTrait",
+            () if key.isa::<IsStructTypeAttr>(ctx) => "IsStructType",
+            () if key.isa::<StructFieldNamesAttr>(ctx) => "StructFieldNames",
+            () if key.isa::<StructFieldTypesAttr>(ctx) => "StructFieldTypes",
+            () if key.isa::<StructFieldIndexByNameAttr>(ctx) => "StructFieldIndexByName",
+            () if key.isa::<StructFieldTypeByNameAttr>(ctx) => "StructFieldTypeByName",
+            () if key.isa::<GetTypeNameAttr>(ctx) => "GetTypeName",
+            () if key.isa::<GetBaseTypeNameAttr>(ctx) => "GetBaseTypeName",
+            () if key.isa::<LITStructAttr>(ctx) => "LITStruct",
+            () if key.isa::<StructExtractAttr>(ctx) => "StructExtract",
+            () if key.isa::<TypeIsTrivialAttr>(ctx) => "TypeIsTrivial",
+            () if key.isa::<UnqualifiedTypeNameAttr>(ctx) => "UnqualifiedTypeName",
             () => panic!("no sample names the class of {key:?}"),
         };
     };
     match node {
         PayloadNode::Constant(_) => "Constant",
-        PayloadNode::Conforms { .. } => "Conforms",
-        PayloadNode::Trivial { .. } => "Trivial",
-        PayloadNode::TypeShape(_) => "TypeShape",
         PayloadNode::Origin(_) => "Origin",
-        PayloadNode::Field { .. } => "Field",
-        PayloadNode::Reflect { .. } => "Reflect",
         PayloadNode::TypeMember { .. } => "TypeMember",
-        PayloadNode::BindParams { .. } => "BindParams",
-        PayloadNode::StructValue { .. } => "StructValue",
     }
 }
 
-const NODES: usize = 48;
+const NODES: usize = 55;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {

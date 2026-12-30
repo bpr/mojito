@@ -496,10 +496,7 @@ fn a_construction_of_a_values_own_fields_is_the_value() {
         built(length, &mixed),
         built(length, &misnamed),
     ] {
-        assert!(matches!(
-            kept.node(ctx),
-            Some(PayloadNode::StructValue { .. })
-        ));
+        assert!(kept.isa::<LITStructAttr>(ctx));
     }
 }
 

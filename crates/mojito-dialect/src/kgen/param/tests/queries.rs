@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use super::*;
+use crate::kgen::param::type_value::ReflectionQuery;
 use crate::kgen::parameter_evaluation_context::{
     CallEvaluation, Evaluation, QueryEvaluationContext,
 };
@@ -36,15 +37,11 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     let three = int(ctx, 3);
     let queries: Vec<_> = (keys.iter().copied())
         .filter(|key| {
-            matches!(
-                key.node(ctx),
-                Some(
-                    PayloadNode::Reflect { .. }
-                        | PayloadNode::Conforms { .. }
-                        | PayloadNode::Trivial { .. }
-                        | PayloadNode::TypeMember { .. }
-                )
-            ) || key.is_elaborated(ctx)
+            matches!(key.node(ctx), Some(PayloadNode::TypeMember { .. }))
+                || type_value::reflection_of(ctx, *key).is_some()
+                || key.isa::<TypeConformsToTraitAttr>(ctx)
+                || key.isa::<TypeIsTrivialAttr>(ctx)
+                || key.is_elaborated(ctx)
                 || asks_of_list(ctx, *key)
         })
         .collect();
@@ -66,7 +63,11 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
         keys.push(value::constant(ctx, of_query, empty));
         keys.push(struct_value::apply(ctx, "g", Vec::new(), of_query));
         keys.push(shape(of_query));
-        keys.push(type_value::reflect(ctx, query, PayloadReflect::FieldCount));
+        keys.push(type_value::reflect(
+            ctx,
+            query,
+            &ReflectionQuery::FieldCount,
+        ));
         keys.push(struct_value::apply(ctx, "f", vec![query], int_type));
     }
     // A division closed, one with no value, and one that only a type holds.
@@ -114,9 +115,9 @@ fn reflections_are_answered() {
     let context = QueryEvaluationContext {
         reflection: Some(&|_, query| {
             Ok(match query {
-                PayloadReflect::IsStruct => Some(PayloadValue::Bool(true)),
-                PayloadReflect::FieldCount => Some(PayloadValue::Int(2)),
-                PayloadReflect::FieldTypes => {
+                ReflectionQuery::IsStruct => Some(PayloadValue::Bool(true)),
+                ReflectionQuery::FieldCount => Some(PayloadValue::Int(2)),
+                ReflectionQuery::FieldTypes => {
                     Some(PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec()))
                 }
                 _ => None,
@@ -145,23 +146,23 @@ fn a_reflection_over_a_parameter_is_open() {
         };
         answered(
             ctx,
-            type_value::reflect(ctx, subject, query),
+            type_value::reflect(ctx, subject, &query),
             Some(&context),
         )
         .expect("answers")
     };
     let fields = PayloadValue::Tuple([closed, open].map(PayloadValue::Type).to_vec());
     assert_eq!(
-        ask(PayloadReflect::FieldTypes, fields),
+        ask(ReflectionQuery::FieldTypes, fields),
         list::type_list(ctx, &[closed, open])
     );
-    let named = PayloadReflect::FieldNamed("x".to_string());
+    let named = ReflectionQuery::FieldNamed("x".to_string());
     assert_eq!(
         ask(named, PayloadValue::Type(open)),
         type_value::type_expr(ctx, open)
     );
     let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
-    let names = ask(PayloadReflect::FieldNames, names);
+    let names = ask(ReflectionQuery::FieldNames, names);
     assert!(names.ty(ctx) == list_type(ctx, StringType::get(ctx).into()));
 }
 
@@ -171,7 +172,7 @@ fn propositions_are_answered() {
     let ctx = &mut registered_context();
     let keys = asked(ctx);
     let ctx = &*ctx;
-    let conforms = |key: ParamKey| matches!(key.node(ctx), Some(PayloadNode::Conforms { .. }));
+    let conforms = |key: ParamKey| key.isa::<TypeConformsToTraitAttr>(ctx);
     let mut text = String::new();
     for holds in [true, false] {
         for every in [true, false] {

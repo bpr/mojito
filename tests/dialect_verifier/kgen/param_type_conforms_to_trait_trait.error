@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a type is asked to conform to a value of type `__mlir_type.`!kgen.string``, not to a trait

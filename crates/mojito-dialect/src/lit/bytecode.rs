@@ -2,6 +2,7 @@
 //! `LITDialectBytecode.td`, and of what its declaration ops hold: each one's
 //! fields, in the order they are written.
 
+use super::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 use super::origin::{OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
 use super::signature::{
     AccessContract, FnOriginMetadata, NestedOriginAccess, OriginAccessSet, PayloadCapture,
@@ -12,7 +13,7 @@ use super::traits::{RequirementForm, TraitForm};
 use super::types::{
     MetaType, OriginMutSlot, OriginSetType, OriginType, RefPackType, RefType, StructType, TraitType,
 };
-use crate::bytecode::{attributes, bytecode, types};
+use crate::bytecode::{attributes, bytecode, expressions, types};
 use crate::declaration::Witness;
 
 types! {
@@ -28,6 +29,11 @@ types! {
 attributes! {
     crate::LIT;
     0x80 OriginPayload,
+}
+
+expressions! {
+    0x81 LITStructAttr { fields, spelling, ty },
+    0x82 StructExtractAttr { struct_value, field, ty },
 }
 
 bytecode! {
@@ -58,6 +64,7 @@ bytecode! {
 }
 
 bytecode! {
+    struct PayloadField { name, value }
     struct TypedOrigin { origin, ty }
     struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }

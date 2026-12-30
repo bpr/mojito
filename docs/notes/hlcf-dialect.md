@@ -1006,9 +1006,15 @@ it an interface over a class per kind
      `true` (R3803). A `//`, `%`, or `**` over a `SIMD` value is the `apply` of
      its dunder (R3804), so `floor_div_s` and `mod` are over an `index` or a
      storage alone.
-   - Every other kind is a `PayloadNode` variant in one class,
-     `mojito.param`, whose documentation names the class it stands for. R3789
-     to R3795 give each its own.
+   - A type that names a parameter is `kgen.type`, a struct value
+     `lit.struct`, a field's read `lit.struct_extract`, a partial binding
+     `kgen.bind_params`, a conformance `kgen.type_conforms_to_trait`, and each
+     reflection query the class upstream has for it (R3789). A triviality and
+     an unqualified type name have none upstream, so theirs are
+     `mojito.type_is_trivial` and `mojito.unqualified_type_name`.
+   - Every other kind, a constant, an origin, or a type's member, is a
+     `PayloadNode` variant in one class, `mojito.param`, whose documentation
+     names the class it stands for. R3808 and R3790 to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

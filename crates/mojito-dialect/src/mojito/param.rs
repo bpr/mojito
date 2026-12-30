@@ -9,6 +9,10 @@
 //!   [`ParamListIndexOfAttr`] ask something of a list of types that upstream's
 //!   library computes over it: `TypeList.any`, `all`, and `contains` reduce the
 //!   list, and `_get_type_index` is a function.
+//! - [`TypeIsTrivialAttr`] asks whether a lifecycle member of a type does
+//!   nothing, which upstream reads as a witness of the member's trait.
+//! - [`UnqualifiedTypeNameAttr`] is a type's name without its modules, which
+//!   upstream's library cuts out of the text of `#kgen.get_type_name`.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,17 +30,20 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
 
+use crate::conformance::{TrivialLifecycle, trivial_predicate_spelling};
 use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
 use crate::kgen::param::domain::{is_type, lists_types, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::order::{self, Term, form, number, param, predicate};
-use crate::kgen::param::type_value::{self, type_shape};
+use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
+use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
+use crate::kgen::param::type_value::{self, ReflectionQuery, TypeNameForm, type_shape};
 use crate::kgen::param::value::{PayloadValue, constant, type_of};
 use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackPredicate, PayloadSlot,
-    generator, proposition, struct_value,
+    ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
 };
+use crate::kgen::types::StringType;
 use crate::named_types;
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
@@ -80,12 +87,7 @@ impl ParameterAttr for ParamNodeAttr {
     }
 
     fn is_closed(&self, ctx: &Context) -> bool {
-        let node = self.node(ctx);
-        !matches!(node, PayloadNode::TypeShape(_))
-            && node
-                .operands()
-                .iter()
-                .all(|part| generator::is_closed(ctx, *part))
+        (self.node(ctx).operands().iter()).all(|part| generator::is_closed(ctx, *part))
     }
 
     fn replace_sub_elements(
@@ -110,10 +112,10 @@ impl ParameterAttr for ParamNodeAttr {
         &self,
         f: &mut fmt::Formatter<'_>,
         printer: PrinterContext<'_>,
-        key: ParamKey,
-        parent: u8,
+        _: ParamKey,
+        _: u8,
     ) -> fmt::Result {
-        print_node(f, printer, (key, self.node(printer.ctx)), parent)
+        print_node(f, printer, self.node(printer.ctx))
     }
 }
 
@@ -500,6 +502,105 @@ impl ParameterAttr for ParamListIndexOfAttr {
     }
 }
 
+/// `mojito.type_is_trivial`: whether the member `lifecycle` of the type
+/// `type_value` does nothing, a `Bool`.
+#[pliron_attr(
+    name = "mojito.type_is_trivial",
+    format = "`<` $lifecycle `, ` $type_value `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct TypeIsTrivialAttr {
+    pub lifecycle: TrivialLifecycle,
+    pub type_value: ParamKey,
+}
+
+impl Verify for TypeIsTrivialAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        verify_type_value(ctx, "mojito.type_is_trivial", self.type_value)
+    }
+}
+
+impl TypeQuery for TypeIsTrivialAttr {
+    const RANK: u8 = 6;
+
+    fn parts(&self) -> Vec<ParamKey> {
+        vec![self.type_value]
+    }
+
+    fn answer_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+
+    fn over(
+        &self,
+        ctx: &Context,
+        parts: &[ParamKey],
+        _: TypeHandle,
+    ) -> Result<ParamKey, ParamError> {
+        proposition::trivial(ctx, self.lifecycle, parts[0])
+    }
+
+    fn terms(&self) -> Vec<Term> {
+        vec![number(self.lifecycle as u8), param(self.type_value)]
+    }
+
+    fn print(&self, f: &mut fmt::Formatter<'_>, printer: PrinterContext<'_>) -> fmt::Result {
+        let predicate = trivial_predicate_spelling(self.lifecycle);
+        write!(f, "{predicate}[{}]", printer.source(self.type_value))
+    }
+}
+
+/// `mojito.unqualified_type_name`: the name of the type `type_value` with its
+/// parameters, no struct in it qualified by its module, a `!kgen.string`.
+#[pliron_attr(name = "mojito.unqualified_type_name", format = "`<` $type_value `>`")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct UnqualifiedTypeNameAttr {
+    pub type_value: ParamKey,
+}
+
+impl Verify for UnqualifiedTypeNameAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        verify_type_value(ctx, "mojito.unqualified_type_name", self.type_value)
+    }
+}
+
+impl TypeQuery for UnqualifiedTypeNameAttr {
+    const RANK: u8 = REFLECTION_RANK;
+
+    fn parts(&self) -> Vec<ParamKey> {
+        vec![self.type_value]
+    }
+
+    fn answer_type(&self, ctx: &Context) -> TypeHandle {
+        StringType::get(ctx).into()
+    }
+
+    fn over(
+        &self,
+        ctx: &Context,
+        parts: &[ParamKey],
+        _: TypeHandle,
+    ) -> Result<ParamKey, ParamError> {
+        let type_value = parts[0];
+        Ok(ParamKey::new(ctx, Self { type_value }))
+    }
+
+    fn terms(&self) -> Vec<Term> {
+        vec![param(self.type_value), form(8, [])]
+    }
+
+    fn print(&self, f: &mut fmt::Formatter<'_>, printer: PrinterContext<'_>) -> fmt::Result {
+        let query = ReflectionQuery::TypeName(TypeNameForm::Unqualified);
+        write_reflection(f, printer, self.type_value, &query)
+    }
+}
+
+type_queries!(TypeIsTrivialAttr, UnqualifiedTypeNameAttr);
+
 /// Which slot a hole stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
@@ -536,71 +637,16 @@ fn replace_node(
             let node = PayloadNode::Origin(walk.origin(*origin)?);
             ParamNodeAttr::get(ctx, walk.declared(ty)?, node)
         }
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => {
-            let subject = walk.param(*subject)?;
-            proposition::conforms(ctx, subject, trait_name, walk.evaluation_context())?
-        }
-        PayloadNode::Trivial { lifecycle, subject } => {
-            proposition::trivial(ctx, *lifecycle, walk.param(*subject)?)?
-        }
-        PayloadNode::TypeShape(shape) => {
-            let (replaced, kind) = (walk.ty(*shape)?, walk.declared(ty)?);
-            if (replaced, kind) == (*shape, ty) {
-                key
-            } else {
-                type_shape(ctx, replaced, kind)
-            }
-        }
-        PayloadNode::Field { base, name } => {
-            let (replaced, declared) = (walk.param(*base)?, walk.declared(ty)?);
-            if (replaced, declared) == (*base, ty) {
-                key
-            } else {
-                struct_value::field(ctx, replaced, name, declared)?
-            }
-        }
-        PayloadNode::Reflect { subject, query } => {
-            type_value::reflect(ctx, walk.param(*subject)?, query.clone())
-        }
         PayloadNode::TypeMember {
             subject,
             name,
             args,
         } => {
-            let args = each(args, |arg| walk.param(*arg))?;
+            let args = (args.iter())
+                .map(|arg| walk.param(*arg))
+                .collect::<Result<_, _>>()?;
             let (subject, declared) = (walk.param(*subject)?, walk.declared(ty)?);
             type_value::type_member(ctx, subject, name, args, declared)
-        }
-        PayloadNode::BindParams { generator, args } => {
-            let replaced = walk.param(*generator)?;
-            let bound = each(args, |slot| {
-                Ok(match slot {
-                    PayloadSlot::Bound(arg) => PayloadSlot::Bound(walk.param(*arg)?),
-                    PayloadSlot::Unbound => PayloadSlot::Unbound,
-                })
-            })?;
-            if replaced == *generator && bound == *args {
-                key
-            } else {
-                generator::bind_params(ctx, replaced, &bound, walk.evaluation_context())?
-            }
-        }
-        PayloadNode::StructValue { fields, spelling } => {
-            let replaced = each(fields, |field| {
-                Ok(PayloadField {
-                    name: field.name.clone(),
-                    value: walk.param(field.value)?,
-                })
-            })?;
-            let spelled = walk.param(*spelling)?;
-            if replaced == *fields && spelled == *spelling {
-                key
-            } else {
-                struct_value::struct_value(ctx, &replaced, spelled)
-            }
         }
     })
 }
@@ -628,12 +674,4 @@ fn replace_constant(
         walk.declared(ty)?
     };
     Ok(constant(ctx, ty, replaced))
-}
-
-/// Each of `parts` through `replace`.
-fn each<T, U>(
-    parts: &[T],
-    replace: impl FnMut(&T) -> Result<U, ParamError>,
-) -> Result<Vec<U>, ParamError> {
-    parts.iter().map(replace).collect()
 }

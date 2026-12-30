@@ -21,9 +21,7 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
-use crate::kgen::param::{
-    ParamKey, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
-};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, operator, struct_value};
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
 use crate::kgen::types::{
@@ -31,6 +29,7 @@ use crate::kgen::types::{
     SimdWidthSlot, StructType as LiteralType,
 };
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::lit::attrs::PayloadField;
 use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};

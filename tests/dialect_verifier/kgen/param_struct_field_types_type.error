@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a struct's field types have type `ParamList[__mlir_type.`!kgen.string`]`, not a list of types'

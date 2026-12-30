@@ -43,6 +43,24 @@ W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2efield$5fcount$28$29
 # reflect[T].field_index["x"]()
 W$mono$Vreflect$5bT$5d$2efield$5findex$5b$22x$22$5d$28$29
 W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2efield$5findex$5b$22x$22$5d$28$29
+# reflect[T].is_struct()
+W$mono$Vreflect$5bT$5d$2eis$5fstruct$28$29
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2eis$5fstruct$28$29
+# reflect[T].field_names()
+W$mono$Vreflect$5bT$5d$2efield$5fnames$28$29
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2efield$5fnames$28$29
+# reflect[T].field_types()
+W$mono$Vreflect$5bT$5d$2efield$5ftypes$28$29
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2efield$5ftypes$28$29
+# reflect[T].field["x"].T
+W$mono$Vreflect$5bT$5d$2efield$5b$22x$22$5d$2eT
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2efield$5b$22x$22$5d$2eT
+# reflect[T].base_name()
+W$mono$Vreflect$5bT$5d$2ebase$5fname$28$29
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2ebase$5fname$28$29
+# reflect[T].unqualified_name()
+W$mono$Vreflect$5bT$5d$2eunqualified$5fname$28$29
+W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2eunqualified$5fname$28$29
 # reflect[T].name[qualified_builtins=True]()
 W$mono$Vreflect$5bT$5d$2ename$5bqualified$5fbuiltins$3dTrue$5d$28$29
 W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2ename$5bqualified$5fbuiltins$3dTrue$5d$28$29

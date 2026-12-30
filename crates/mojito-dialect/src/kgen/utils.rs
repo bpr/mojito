@@ -15,8 +15,9 @@ use super::declared_params::is_open;
 use super::param::boolean::as_bool;
 use super::param::domain::declared_struct;
 use super::param::generator::is_closed_application;
+use super::param::type_value::open_type;
 use super::param::value::{PayloadValue, is_symbolic};
-use super::param::{ParamKey, PayloadBinder, PayloadNode};
+use super::param::{ParamKey, PayloadBinder};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{
     FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
@@ -61,10 +62,10 @@ pub fn is_elaborated_parametric(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, keyed: bool) -> bool {
     match argument {
         PayloadTyArg::Ty(ty) => parametric_in(ctx, *ty, keyed),
-        PayloadTyArg::Val(key) => match key.node(ctx) {
-            Some(PayloadNode::Constant(value)) => is_symbolic(ctx, value, keyed),
-            Some(PayloadNode::TypeShape(ty)) => parametric_in(ctx, *ty, keyed),
-            _ => !(keyed && is_closed_application(ctx, *key)),
+        PayloadTyArg::Val(key) => match (key.value(ctx), open_type(ctx, *key)) {
+            (Some(value), _) => is_symbolic(ctx, value, keyed),
+            (None, Some(ty)) => parametric_in(ctx, ty, keyed),
+            (None, None) => !(keyed && is_closed_application(ctx, *key)),
         },
         PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
             .iter()
@@ -405,10 +406,10 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
 
 /// [`mentions`] of the types within the parameter `key`.
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
-    let held = match key.node(ctx) {
-        Some(PayloadNode::TypeShape(ty)) => mentions(ctx, *ty, holds),
-        Some(PayloadNode::Constant(value)) => value_mentions(ctx, value, holds),
-        _ => (key.given_type(ctx)).is_some_and(|ty| mentions(ctx, ty, holds)),
+    let held = match key.value(ctx) {
+        Some(value) => value_mentions(ctx, value, holds),
+        None => (open_type(ctx, key).or_else(|| key.given_type(ctx)))
+            .is_some_and(|ty| mentions(ctx, ty, holds)),
     };
     held || key
         .operands(ctx)

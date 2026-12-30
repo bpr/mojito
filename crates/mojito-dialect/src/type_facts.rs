@@ -14,6 +14,8 @@
 //! ([`nests_unbound_origin`]).
 
 use crate::kgen::attr_interfaces::replace_type;
+use crate::kgen::param::type_attrs::TypeParamAttr;
+use crate::kgen::param::type_value::{as_type, open_type};
 use std::cell::Cell;
 
 use pliron::context::Context;
@@ -37,7 +39,7 @@ use crate::kgen::param::order::{
     same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
 };
 use crate::kgen::param::value::{PayloadLane, PayloadValue};
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{DeclExtra, PassingKind, PogDefault, VariadicKind};
@@ -577,11 +579,9 @@ pub fn contains_type_param(ctx: &Context, ty: TypeHandle) -> bool {
             PayloadTyArg::Ty(held) => contains_type_param(ctx, *held),
             // A symbolic value argument (`Counter[Self.length]` in an erased
             // method's signature) is an ABI slot the instance binds.
-            PayloadTyArg::Val(key) => match key.node(ctx) {
-                Some(
-                    PayloadNode::Constant(PayloadValue::Type(held)) | PayloadNode::TypeShape(held),
-                ) => contains_type_param(ctx, *held),
-                _ => key.value(ctx).is_none(),
+            PayloadTyArg::Val(key) => match as_type(ctx, *key) {
+                Some(held) => contains_type_param(ctx, held),
+                None => key.value(ctx).is_none(),
             },
             PayloadTyArg::Origin { .. } => false,
         });
@@ -922,12 +922,8 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
                 PayloadTyArg::Ty(held) => collect_named_origins(ctx, *held, out),
                 PayloadTyArg::Origin { origin, .. } => out.push(*origin),
                 PayloadTyArg::Val(key) => {
-                    if let Some(
-                        PayloadNode::TypeShape(held)
-                        | PayloadNode::Constant(PayloadValue::Type(held)),
-                    ) = key.node(ctx)
-                    {
-                        collect_named_origins(ctx, *held, out);
+                    if let Some(held) = as_type(ctx, *key) {
+                        collect_named_origins(ctx, held, out);
                     }
                 }
             }
@@ -1008,17 +1004,13 @@ impl ParameterReplacer for UnboundOrigins {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        match key.node(ctx) {
-            Some(PayloadNode::Constant(value)) => {
-                walk.value(value)?;
-            }
-            Some(PayloadNode::TypeShape(ty)) => {
-                walk.ty(*ty)?;
-            }
-            _ => {
-                for ty in known_types(ctx, key, None).unwrap_or_default() {
-                    walk.ty(ty)?;
-                }
+        if let Some(value) = key.value(ctx) {
+            walk.value(value)?;
+        } else if let Some(ty) = open_type(ctx, key) {
+            walk.ty(ty)?;
+        } else {
+            for ty in known_types(ctx, key, None).unwrap_or_default() {
+                walk.ty(ty)?;
             }
         }
         Ok(Some(key))
@@ -1151,14 +1143,11 @@ impl ParameterReplacer for ErasedOrigins {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        match key.node(ctx) {
-            Some(
-                PayloadNode::TypeShape(_)
-                | PayloadNode::Constant(PayloadValue::Type(_) | PayloadValue::Tuple(_)),
-            ) => Ok(None),
-            Some(PayloadNode::Constant(_)) => replace_type(ctx, key, walk).map(Some),
-            None if key.is_elaborated(ctx) => Ok(None),
-            _ => Ok(Some(key)),
+        match key.value(ctx) {
+            Some(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
+            Some(_) => replace_type(ctx, key, walk).map(Some),
+            None if key.isa::<TypeParamAttr>(ctx) || key.is_elaborated(ctx) => Ok(None),
+            None => Ok(Some(key)),
         }
     }
 }
@@ -1434,10 +1423,9 @@ fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> b
             types_compatible(ctx, *found, *expected)
         });
     }
-    let spelled = |key: ParamKey| match key.node(ctx) {
-        Some(PayloadNode::Constant(value)) => Some(value.clone()),
-        Some(PayloadNode::TypeShape(ty)) => Some(PayloadValue::Type(*ty)),
-        _ => None,
+    let spelled = |key: ParamKey| {
+        let open = || open_type(ctx, key).map(PayloadValue::Type);
+        key.value(ctx).cloned().or_else(open)
     };
     match (spelled(found), spelled(expected)) {
         (Some(found), Some(expected)) => values_compatible(ctx, &found, &expected),
@@ -1528,7 +1516,7 @@ fn keeps_every_argument_of(ctx: &Context, erased: TypeHandle, concrete: TypeHand
 
 /// Whether a type is written into the parameter `key`, an operand's included.
 fn over_type_pattern(ctx: &Context, key: ParamKey) -> bool {
-    matches!(key.node(ctx), Some(PayloadNode::TypeShape(_)))
+    key.isa::<TypeParamAttr>(ctx)
         || (key.given_type(ctx)).is_some_and(|ty| is_parametric(ctx, ty))
         || key
             .operands(ctx)

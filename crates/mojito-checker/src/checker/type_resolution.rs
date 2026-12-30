@@ -21,8 +21,9 @@ use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_converts, signature_of,
 };
 use mojito_dialect::kgen::param::struct_value::{apply, scalar_from_storage};
+use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, list, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{folded, parameter_references};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
@@ -691,8 +692,7 @@ impl Checker<'_> {
         // upstream's `#kgen.bind_params`), is a compile-time reference, in
         // a signature as in a body, where no run-time binding names it.
         if let Ok(binder) = self.fold_ct_expr(expr)
-            && (reads_binder(self.ctx, binder)
-                || matches!(binder.node(self.ctx), Some(PayloadNode::BindParams { .. })))
+            && (reads_binder(self.ctx, binder) || binder.isa::<BindParamsAttr>(self.ctx))
             && let Some(actual) = self.value_type(binder)
         {
             if !self.value_coerces(actual, ty) {

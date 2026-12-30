@@ -25,11 +25,14 @@ use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
-use mojito_dialect::kgen::param::type_value::reflection_value;
+use mojito_dialect::kgen::param::type_attrs::TypeParamAttr;
+use mojito_dialect::kgen::param::type_value::{
+    ReflectionQuery, as_type, open_type, reflection_value,
+};
 use mojito_dialect::kgen::param::value::{
     PayloadTarget, constant_of, is_symbolic as value_is_symbolic, spelled_value,
 };
-use mojito_dialect::kgen::param::{PayloadNode, PayloadReflect, PayloadSlot};
+use mojito_dialect::kgen::param::{PayloadNode, PayloadSlot};
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
 };
@@ -418,16 +421,6 @@ pub(super) fn member_body(
     Ok(Some((member.body, member_bindings)))
 }
 
-/// The type the parameter `key` names, closed or not; `None` for a value.
-pub(super) fn named_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    match key.node(ctx) {
-        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
-            Some(*ty)
-        }
-        _ => None,
-    }
-}
-
 /// Whether `key` applies a function `applications` lowers.
 fn applies_lowered(ctx: &Context, key: ParamKey, applications: &Applications) -> bool {
     key.application(ctx)
@@ -487,7 +480,7 @@ impl InstanceContext<'_> {
         &self,
         ctx: &Context,
         subject: ParamKey,
-        query: &PayloadReflect,
+        query: &ReflectionQuery,
     ) -> Replaced<PayloadValue> {
         let Some(subject) = closed_subject(ctx, subject, self.bindings) else {
             return Ok(None);
@@ -501,7 +494,7 @@ impl InstanceContext<'_> {
         // A type name spells any closed type, a struct's with its arguments
         // as they stand.
         let applied = dyn_cast::<StructType>(ctx, subject)
-            .filter(|_| !matches!(query, PayloadReflect::TypeName(_)));
+            .filter(|_| !matches!(query, ReflectionQuery::TypeName(_)));
         let answer = if let Some(applied) = applied {
             let Some(instance) =
                 declared_struct_instance(ctx, subject, self.bindings).map_err(unsupported)?
@@ -551,12 +544,14 @@ impl InstanceContext<'_> {
         // which may be keyed by an application (`G[_current_target()]`).
         let args = args
             .iter()
-            .map(|arg| match arg.node(ctx) {
-                Some(PayloadNode::TypeShape(_)) => closed_subject(ctx, *arg, self.bindings)
-                    .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty))),
-                _ => frozen(ctx, *arg)
+            .map(|arg| {
+                if arg.isa::<TypeParamAttr>(ctx) {
+                    return closed_subject(ctx, *arg, self.bindings)
+                        .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty)));
+                }
+                frozen(ctx, *arg)
                     .and_then(|value| constant_of(ctx, value).ok())
-                    .or(Some(*arg)),
+                    .or(Some(*arg))
             })
             .collect::<Option<Vec<_>>>();
         args.map_or(Ok(None), |args| applications.answer(ctx, function, &args))
@@ -598,7 +593,7 @@ impl InstanceContext<'_> {
         let Some(PayloadValue::KgenTarget(target)) = target.value(ctx) else {
             return Ok(None);
         };
-        let Some(ty) = named_type(ctx, *subject) else {
+        let Some(ty) = as_type(ctx, *subject) else {
             return Ok(None);
         };
         let ty = close_type(ctx, ty, self.bindings)?;
@@ -694,10 +689,9 @@ impl ParameterEvaluationContext for InstanceContext<'_> {
 /// The closed type the parameter `subject` names at the instance; `None` for
 /// a value, and while the bindings leave the type symbolic.
 fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Option<TypeHandle> {
-    let ty = match subject.node(ctx) {
-        Some(PayloadNode::TypeShape(ty)) => close_type(ctx, *ty, bindings).ok()?,
-        Some(PayloadNode::Constant(PayloadValue::Type(ty))) => *ty,
-        _ => return None,
+    let ty = match open_type(ctx, subject) {
+        Some(ty) => close_type(ctx, ty, bindings).ok()?,
+        None => as_type(ctx, subject)?,
     };
     (!is_elaborated_parametric(ctx, ty)).then_some(ty)
 }
@@ -706,7 +700,7 @@ fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Opti
 /// reader's `bindings`; `None` for a type they leave symbolic.
 fn member_argument(ctx: &Context, arg: ParamKey, bindings: &Bindings) -> Replaced<PayloadTyArg> {
     let unsupported = |error: MonoError| ParamError::Unsupported(error.construct);
-    if let Some(ty) = named_type(ctx, arg) {
+    if let Some(ty) = as_type(ctx, arg) {
         let ty = close_type(ctx, ty, bindings).map_err(unsupported)?;
         return Ok((!is_elaborated_parametric(ctx, ty)).then_some(PayloadTyArg::Ty(ty)));
     }

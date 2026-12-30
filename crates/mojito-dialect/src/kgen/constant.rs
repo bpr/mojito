@@ -903,7 +903,7 @@ fn is_string_list(ctx: &Context, meta: TypeHandle) -> bool {
 }
 
 /// Whether `ty` is an `Array[T, n]` application.
-fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
+pub(crate) fn is_array(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<StructType>(ctx, ty).is_some_and(|array| {
         array.symbol == LangItem::Array.linked()
             && matches!(

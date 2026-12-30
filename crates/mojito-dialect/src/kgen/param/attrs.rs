@@ -34,9 +34,11 @@ use super::order::{
 };
 use super::param_op::{OperationPlace, ParamOp};
 use super::struct_value::apply;
+use super::type_attrs::{StructFieldTypesAttr, TypeConformsToTraitAttr, write_reflection};
+use super::type_value::ReflectionQuery;
 use super::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
 use super::value::PayloadValue;
-use super::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, operator, proposition};
+use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
     print_operator, write_applied, write_parameters,
@@ -641,11 +643,12 @@ impl ContextuallyEvaluatedAttrInterface for ParamOperatorAttr {
             return Ok(None);
         }
         let answered = (self.operands.iter())
-            .map(|operand| match operand.node(ctx) {
-                Some(PayloadNode::Conforms { .. }) => context
-                    .evaluate_expression(ctx, *operand)
-                    .map(|answer| answer.unwrap_or(*operand)),
-                _ => Ok(*operand),
+            .map(|operand| {
+                if !operand.isa::<TypeConformsToTraitAttr>(ctx) {
+                    return Ok(*operand);
+                }
+                let answer = context.evaluate_expression(ctx, *operand)?;
+                Ok(answer.unwrap_or(*operand))
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if answered == self.operands {
@@ -927,6 +930,15 @@ impl ParameterAttr for ParamListSizeAttr {
         _: ParamKey,
         _: u8,
     ) -> fmt::Result {
+        // A struct's field count is the length of its field types, as upstream's
+        // library reads it, and shows as the call that asks it.
+        if let Some(fields) = self
+            .param_list
+            .dyn_cast::<StructFieldTypesAttr>(printer.ctx)
+        {
+            let query = ReflectionQuery::FieldCount;
+            return write_reflection(f, printer, fields.type_value, &query);
+        }
         let name = LangItem::TypeList.name();
         write!(f, "{name}[{}]().length", PackList(printer, self.param_list))
     }

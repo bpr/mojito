@@ -123,27 +123,33 @@ SIMDReduceOr: reduce_or(mask)
 VariadicToArray: Int pop.variadic_to_array vs
 IntLiteralCmp: l > l
 Identical: n == k
-Conforms: conforms_to(T, Copyable)
-Conforms: conforms_to(Ts.values, Copyable)
-Trivial: IsTriviallyCopyable[T]
-TypeShape: Buf[n + 1]
+TypeConformsToTrait: conforms_to(T, Copyable)
+TypeConformsToTrait: conforms_to(Ts.values, Copyable)
+TypeIsTrivial: IsTriviallyCopyable[T]
+TypeParam: Buf[n + 1]
 ParamListGet: type_sequence[Int, Bool][n]
 ParamListGet: Ts[n]
-Reflect: reflect[T].field_count()
-Reflect: reflect[T].field_index["x"]()
-Reflect: reflect[T].name[qualified_builtins=True]()
+IsStructType: reflect[T].is_struct()
+StructFieldNames: reflect[T].field_names()
+StructFieldTypes: reflect[T].field_types()
+StructFieldIndexByName: reflect[T].field_index["x"]()
+StructFieldTypeByName: reflect[T].field["x"].T
+GetTypeName: reflect[T].name[qualified_builtins=True]()
+GetBaseTypeName: reflect[T].base_name()
+UnqualifiedTypeName: reflect[T].unqualified_name()
 ParamListSize: TypeList[Ts.values]().length
 ParamListSatisfies: TypeList[Ts.values]().all[IsTriviallyMovable]()
 ParamListContains: TypeList[Ts.values]().contains[T]()
 ParamListIndexOf: _get_type_index[T, *Ts]()
+ParamListSize: reflect[T].field_count()
 Apply: f(n, n + 1)
 Hole: ?unknown0
-Field: s.v
+StructExtract: s.v
 ParamListTabulate: param_list.tabulate(n, [idx] $0.0)
 ParamListConcat: param_list.concat(vs, vs)
 TypeMember: T.K[n]
 BindParams: G[n, _]
-StructValue: L(n, 0)
+LITStruct: L(n, 0)
 Origin: origin#0
 Origin: origin#131072
 Origin: origin_of(self)

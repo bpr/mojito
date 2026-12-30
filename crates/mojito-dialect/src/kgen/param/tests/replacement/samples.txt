@@ -39,6 +39,24 @@ reflect[T].field_count()
 reflect[T].field_index["x"]()
   closed: reflect[Bool].field_index["x"]() : Int
   open: reflect[U].field_index["x"]() : Int
+reflect[T].is_struct()
+  closed: reflect[Bool].is_struct() : Bool
+  open: reflect[U].is_struct() : Bool
+reflect[T].field_names()
+  closed: reflect[Bool].field_names() : ParamList[__mlir_type.`!kgen.string`]
+  open: reflect[U].field_names() : ParamList[__mlir_type.`!kgen.string`]
+reflect[T].field_types()
+  closed: reflect[Bool].field_types() : ParamList[Type]
+  open: reflect[U].field_types() : ParamList[Type]
+reflect[T].field["x"].T
+  closed: reflect[Bool].field["x"].T : Type
+  open: reflect[U].field["x"].T : Type
+reflect[T].base_name()
+  closed: reflect[Bool].base_name() : __mlir_type.`!kgen.string`
+  open: reflect[U].base_name() : __mlir_type.`!kgen.string`
+reflect[T].unqualified_name()
+  closed: reflect[Bool].unqualified_name() : __mlir_type.`!kgen.string`
+  open: reflect[U].unqualified_name() : __mlir_type.`!kgen.string`
 reflect[T].name[qualified_builtins=True]()
   closed: reflect[Bool].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
   open: reflect[U].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`

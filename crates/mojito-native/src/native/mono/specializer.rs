@@ -20,6 +20,7 @@ use mojito_dialect::kgen::param::domain::{
     declared_struct, is_function, is_numeric_literal, known, vector,
 };
 use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::{constant_of, spelled_value};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
@@ -1399,7 +1400,7 @@ impl<'a> Specializer<'a> {
         (variadic, arg): (bool, ParamKey),
         bindings: &Bindings,
     ) -> Result<Option<TypeHandle>, MonoError> {
-        if let Some(ty) = evaluator::named_type(ctx, arg) {
+        if let Some(ty) = as_type(ctx, arg) {
             let closed =
                 self.attempted(ctx, template, bindings, |_| close_type(ctx, ty, bindings))?;
             return Ok(closed.ok());
@@ -2986,7 +2987,7 @@ pub(super) fn elaboration_counts(
 
 /// Whether `arg` is a type naming an instance of the struct `owner`.
 fn names_instance_of(ctx: &Context, arg: ParamKey, owner: &str) -> bool {
-    evaluator::named_type(ctx, arg)
+    as_type(ctx, arg)
         .and_then(|ty| declared_struct(ctx, ty))
         .is_some_and(|applied| nominal_template(&applied.symbol) == owner)
 }

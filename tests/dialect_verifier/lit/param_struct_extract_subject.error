@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the field `v` is read of a value of type `__mlir_type.`!kgen.string``, not a struct's

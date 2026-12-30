@@ -14,9 +14,10 @@ use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::generator::bind_params;
+use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{constant, spelled_value};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, PayloadSlot, list, order};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadSlot, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, OptionalBinder, OptionalNumber,
@@ -5952,11 +5953,9 @@ impl Checker<'_> {
         if declared.value_generator(ctx).is_some() {
             return Some(declared);
         }
-        let Some(PayloadNode::BindParams { generator, .. }) = declared.expression(ctx)?.node(ctx)
-        else {
-            return None;
-        };
-        let binder = read_binder(ctx, *generator)?;
+        let bound_to = declared.expression(ctx)?;
+        let generator = bound_to.dyn_cast::<BindParamsAttr>(ctx)?.generator;
+        let binder = read_binder(ctx, generator)?;
         let (param, arguments) =
             (params.params().iter().zip(bound)).find(|(param, _)| param.is(binder))?;
         let (_, argument) = arguments.first()?;

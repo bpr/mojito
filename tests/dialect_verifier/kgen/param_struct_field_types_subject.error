@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`kgen.struct_field_types` is asked of a value of type `Int`, not of a type

@@ -3,9 +3,10 @@
 //! A [`ParamKey`] is the handle of any expression, and every child expression
 //! is a key too, so equal subexpressions are one attribute. Upstream has one
 //! attribute class per kind of expression, over one interface
-//! ([`ParameterAttr`]). The kinds here that are such a class are in [`attrs`],
-//! and the others are the variants of [`PayloadNode`], each naming the class it
-//! stands for, in one class of its own ([`ParamNodeAttr`]).
+//! ([`ParameterAttr`]). The kinds here that are such a class are in [`attrs`]
+//! and [`type_attrs`] and in the other dialects' own modules, and the others are
+//! the variants of [`PayloadNode`], each naming the class it stands for, in one
+//! class of its own ([`ParamNodeAttr`]).
 //!
 //! Identity is finer than the equality of parameters ([`order::same`]): a
 //! struct value's spelling and a binder's name are kept, so a node is spelled
@@ -75,6 +76,8 @@ pub mod scalar;
 pub mod string;
 pub mod struct_value;
 pub mod target;
+pub mod type_attrs;
+pub mod type_query;
 pub mod type_value;
 pub mod unary;
 pub mod value;
@@ -332,52 +335,15 @@ impl PayloadBinder {
 pub enum PayloadNode {
     /// The value's own attribute ([`PayloadValue`]).
     Constant(PayloadValue),
-    /// `#kgen.type_conforms_to_trait`, over a type or an open list of types.
-    #[format("`<` $subject `, ` $trait_name `>`")]
-    Conforms {
-        subject: ParamKey,
-        trait_name: String,
-    },
-    /// No upstream attribute: upstream asks the trait conformance.
-    #[format("`<` $lifecycle `, ` $subject `>`")]
-    Trivial {
-        lifecycle: TrivialLifecycle,
-        subject: ParamKey,
-    },
-    /// `#kgen.type`.
-    TypeShape(TypeHandle),
     /// A `lit` origin attribute ([`crate::lit::origin`]), typed by the
     /// node's meta-type.
     Origin(OriginKey),
-    /// `#kgen.struct.extract`, by name where upstream extracts by index.
-    #[format("`<` $base `, ` $name `>`")]
-    Field { base: ParamKey, name: String },
-    /// One attribute per query upstream (`#kgen.struct_field_types`,
-    /// `#kgen.is_struct_type`, `#kgen.get_type_name`, …).
-    #[format("`<` $subject `, ` $query `>`")]
-    Reflect {
-        subject: ParamKey,
-        query: PayloadReflect,
-    },
     /// `#kgen.get_witness`: a type's member from its witness table.
     #[format("`<` $subject `, ` $name ` [` vec($args, CharSpace(`,`)) `]>`")]
     TypeMember {
         subject: ParamKey,
         name: String,
         args: Vec<ParamKey>,
-    },
-    /// `#kgen.bind_params`.
-    #[format("`<` $generator ` [` vec($args, CharSpace(`,`)) `]>`")]
-    BindParams {
-        generator: ParamKey,
-        args: Vec<PayloadSlot>,
-    },
-    /// `#kgen.struct`: a folded construction's fields, with the
-    /// construction it was spelled as.
-    #[format("`<[` vec($fields, CharSpace(`,`)) `], ` $spelling `>`")]
-    StructValue {
-        fields: Vec<PayloadField>,
-        spelling: ParamKey,
     },
 }
 
@@ -394,25 +360,10 @@ impl PayloadNode {
     /// within its types are none.
     pub fn operands(&self) -> Vec<ParamKey> {
         match self {
-            Self::Conforms { subject, .. }
-            | Self::Trivial { subject, .. }
-            | Self::Reflect { subject, .. }
-            | Self::Field { base: subject, .. } => vec![*subject],
             Self::TypeMember { subject, args, .. } => {
                 std::iter::once(subject).chain(args).copied().collect()
             }
-            Self::BindParams { generator, args } => std::iter::once(*generator)
-                .chain(args.iter().filter_map(|slot| match slot {
-                    PayloadSlot::Bound(arg) => Some(*arg),
-                    PayloadSlot::Unbound => None,
-                }))
-                .collect(),
-            Self::StructValue { fields, spelling } => fields
-                .iter()
-                .map(|field| field.value)
-                .chain(std::iter::once(*spelling))
-                .collect(),
-            Self::Constant(_) | Self::TypeShape(_) | Self::Origin(_) => Vec::new(),
+            Self::Constant(_) | Self::Origin(_) => Vec::new(),
         }
     }
 }
@@ -429,59 +380,6 @@ spelled_leaf!(
     ParamOp::from_name
 );
 
-/// What a reflection asks of a type.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadReflect {
-    IsStruct,
-    FieldCount,
-    FieldNames,
-    FieldTypes,
-    FieldIndex(String),
-    FieldNamed(String),
-    TypeName(PayloadTypeName),
-}
-
-/// The call that asks it, as source spells it.
-impl fmt::Display for PayloadReflect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::IsStruct => f.write_str("is_struct()"),
-            Self::FieldCount => f.write_str("field_count()"),
-            Self::FieldNames => f.write_str("field_names()"),
-            Self::FieldTypes => f.write_str("field_types()"),
-            Self::FieldIndex(name) => write!(f, "field_index[{name:?}]()"),
-            Self::FieldNamed(name) => write!(f, "field[{name:?}].T"),
-            Self::TypeName(form) => f.write_str(match form {
-                PayloadTypeName::Name {
-                    qualified_builtins: false,
-                } => "name()",
-                PayloadTypeName::Name {
-                    qualified_builtins: true,
-                } => "name[qualified_builtins=True]()",
-                PayloadTypeName::Base => "base_name()",
-                PayloadTypeName::Unqualified => "unqualified_name()",
-            }),
-        }
-    }
-}
-
-/// Which spelling of a type a type-name query asks for.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadTypeName {
-    /// `name[qualified_builtins=…]()`: the module-qualified name with its
-    /// parameters, the library's most common types (`SIMD`, `Bool`,
-    /// `String`, `List`) bare unless `qualified_builtins`.
-    #[format("`<` $qualified_builtins `>`")]
-    Name { qualified_builtins: bool },
-    /// `base_name()`: the unqualified name of the type's base type.
-    Base,
-    /// `_unqualified_type_name[T]()`: the name with its parameters, each
-    /// struct unqualified by its module.
-    Unqualified,
-}
-
 /// What an `any` or `all` over a type pack asks of each element: a trivial
 /// lifecycle facet, or a declared predicate alias by name.
 #[format]
@@ -491,7 +389,8 @@ pub enum PayloadPackPredicate {
     Alias(String),
 }
 
-/// One slot of a [`PayloadNode::BindParams`]: bound, or upstream's `?`.
+/// One slot of a [`BindParamsAttr`](type_attrs::BindParamsAttr): bound, or
+/// upstream's `?`.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadSlot {
@@ -499,12 +398,14 @@ pub enum PayloadSlot {
     Unbound,
 }
 
-/// One field of a [`PayloadNode::StructValue`].
-#[format("$name `: ` $value")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadField {
-    pub name: String,
-    pub value: ParamKey,
+impl PayloadSlot {
+    /// The value bound; `None` for a slot left open.
+    pub const fn value(&self) -> Option<ParamKey> {
+        match self {
+            Self::Bound(value) => Some(*value),
+            Self::Unbound => None,
+        }
+    }
 }
 
 /// Visit `key` and every parameter below it ([`ParameterAttr::operands`]), each

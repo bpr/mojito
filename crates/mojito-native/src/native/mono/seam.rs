@@ -35,6 +35,7 @@ use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::spelled_value;
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
@@ -1491,14 +1492,10 @@ fn variant_position(
         Some(PayloadNode::Constant(_)) => known_types(ctx, pack, None),
         _ => None,
     };
-    let (
-        Some(alternatives),
-        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))),
-    ) = (alternatives, element.node(ctx))
-    else {
+    let Some((alternatives, ty)) = alternatives.zip(as_type(ctx, element)) else {
         return Ok(None);
     };
-    let wanted = close_type(ctx, *ty, bindings)?;
+    let wanted = close_type(ctx, ty, bindings)?;
     let alternatives = alternatives
         .into_iter()
         .map(|alternative| close_type(ctx, alternative, bindings))

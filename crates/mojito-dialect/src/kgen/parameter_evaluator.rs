@@ -30,7 +30,7 @@ use super::param::list::{elements, list_at};
 use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
 use super::param::value::{PayloadValue, constant_of};
-use super::param::{ParamKey, PayloadBinder, PayloadField, PayloadNode, order, spelled_param};
+use super::param::{ParamKey, PayloadBinder, PayloadNode, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
@@ -39,6 +39,7 @@ use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr};
 use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
+use crate::lit::attrs::{LITStructAttr, PayloadField};
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
@@ -585,11 +586,10 @@ fn constructed<R: ParameterReplacer>(
     key: ParamKey,
 ) -> Replaced<ParamKey> {
     let ctx = walk.context();
-    let Some(PayloadNode::StructValue { fields, spelling }) = key.node(ctx) else {
+    let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) else {
         return Ok(None);
     };
-    let fields = fields
-        .iter()
+    let fields = (held.fields.iter())
         .map(|field| {
             Ok(PayloadField {
                 name: field.name.clone(),
@@ -597,7 +597,7 @@ fn constructed<R: ParameterReplacer>(
             })
         })
         .collect::<Result<Vec<_>, ParamError>>()?;
-    let built = struct_value(ctx, &fields, *spelling);
+    let built = struct_value(ctx, &fields, held.spelling);
     if built.value(ctx).is_some() {
         return Ok(Some(built));
     }

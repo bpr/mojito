@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a field is named by a value of type `Int`, not `!kgen.string`

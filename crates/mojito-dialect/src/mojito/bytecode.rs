@@ -6,7 +6,7 @@ use pliron::uniqued_any::Uniqued;
 
 use super::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
-    PayloadHole,
+    PayloadHole, TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
 use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
@@ -33,6 +33,8 @@ expressions! {
     0x82 ParamListSatisfiesAttr { param_list, predicate, all },
     0x83 ParamListContainsAttr { param_list, element },
     0x84 ParamListIndexOfAttr { param_list, element },
+    0x85 TypeIsTrivialAttr { lifecycle, type_value },
+    0x86 UnqualifiedTypeNameAttr { type_value },
 }
 
 bytecode! {

@@ -29,8 +29,9 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
+use crate::kgen::param::type_value::open_type;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{DeclExtra, OptionalType, PassingKind, VariadicKind};
@@ -166,13 +167,13 @@ impl HandleForm<'_> {
             PayloadTyArg::Origin { .. } => return KeyArg::Origin,
             PayloadTyArg::Val(key) => *key,
         };
-        let known = match key.node(ctx) {
-            Some(PayloadNode::Constant(value)) => Some(value.clone()),
-            Some(PayloadNode::TypeShape(ty)) => Some(PayloadValue::Type(*ty)),
-            _ => known_types(ctx, key, None).map(|types| {
-                PayloadValue::Tuple(types.into_iter().map(PayloadValue::Type).collect())
-            }),
+        let open = || open_type(ctx, key).map(PayloadValue::Type);
+        let listed = || {
+            let types = known_types(ctx, key, None)?;
+            let types = types.into_iter().map(PayloadValue::Type);
+            Some(PayloadValue::Tuple(types.collect()))
         };
+        let known = (key.value(ctx).cloned()).or_else(open).or_else(listed);
         KeyArg::Value(known.map_or(KeyValue::Residual(key), KeyValue::Known))
     }
 

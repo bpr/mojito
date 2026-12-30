@@ -11,7 +11,8 @@ use super::domain::{is_type, spellable_type, spelled, value_type};
 use super::error::ParamError;
 use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
-use super::type_value::{resolve, type_member};
+use super::type_attrs::BindParamsAttr;
+use super::type_value::{open_type, resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, PayloadNode, PayloadSlot};
 use crate::kgen::constraint::condition_and_message;
@@ -24,7 +25,6 @@ use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogL
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
-use crate::mojito::param::ParamNodeAttr;
 use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
@@ -60,7 +60,7 @@ pub fn bind_params(
         return Err(mismatch(arity(), args.len().to_string()));
     }
     let function = isa::<FuncType>(ctx, ty.body);
-    let complete: Option<Vec<ParamKey>> = args.iter().map(slot_value).collect();
+    let complete: Option<Vec<ParamKey>> = args.iter().map(PayloadSlot::value).collect();
     if function && complete.is_none() {
         return Err(mismatch(
             arity(),
@@ -69,7 +69,7 @@ pub fn bind_params(
     }
     let closed = args
         .iter()
-        .filter_map(slot_value)
+        .filter_map(PayloadSlot::value)
         .all(|arg| is_closed(ctx, arg));
     // The arguments are named outside the generator, whose parameter types and
     // body are its own scope, so each is bound as that scope names it and what
@@ -133,13 +133,12 @@ pub fn bind_params(
             let result = value_type(ctx, applied_type()?);
             return Ok(type_member(ctx, *subject, name, complete.clone(), result));
         }
-        (
-            Some(PayloadNode::BindParams {
-                generator: inner,
-                args: bound,
-            }),
-            _,
-        ) => {
+        _ if let Some(BindParamsAttr {
+            generator: inner,
+            params: bound,
+            ..
+        }) = generator.dyn_cast::<BindParamsAttr>(ctx) =>
+        {
             // A bound slot may read an open one (`D[_]` over `D[a: Int, b:
             // Int = a]` binds `b` to `a`), so what fills the open ones is
             // replaced in it.
@@ -172,11 +171,15 @@ pub fn bind_params(
     } else {
         generator_type(ctx, bindings.rebound_signature(ctx, &unbound(&ty, args))?)
     };
-    let node = PayloadNode::BindParams {
-        generator,
-        args: args.to_vec(),
-    };
-    Ok(ParamNodeAttr::get(ctx, ty, node))
+    let params = args.to_vec();
+    Ok(ParamKey::new(
+        ctx,
+        BindParamsAttr {
+            generator,
+            params,
+            ty,
+        },
+    ))
 }
 
 /// The constant generator over the parameters `list` declares whose body is
@@ -381,13 +384,15 @@ pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
 /// or hole occurs in it, nor in a type it holds.
 pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
     let closed = |ty: TypeHandle| !is_elaborated_parametric(ctx, ty);
-    match key.node(ctx) {
-        Some(PayloadNode::TypeShape(ty)) => closed(*ty),
-        None if key.given_type(ctx).is_some_and(|ty| !closed(ty)) => false,
-        _ => match key.operands(ctx).as_slice() {
-            [] => is_closed(ctx, key),
-            parts => parts.iter().all(|part| names_no_parameter(ctx, *part)),
-        },
+    if let Some(ty) = open_type(ctx, key) {
+        return closed(ty);
+    }
+    if key.given_type(ctx).is_some_and(|ty| !closed(ty)) {
+        return false;
+    }
+    match key.operands(ctx).as_slice() {
+        [] => is_closed(ctx, key),
+        parts => parts.iter().all(|part| names_no_parameter(ctx, *part)),
     }
 }
 
@@ -412,7 +417,7 @@ fn bindings<'c>(
     let mut bindings = ParameterEvaluator::new();
     bindings.set_evaluation_context(context);
     for (decl, value) in decls.iter().zip(args) {
-        let Some(value) = slot_value(value) else {
+        let Some(value) = value.value() else {
             continue;
         };
         let (owner, slot) = decl.id();
@@ -465,12 +470,5 @@ fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
         },
         _ if is_type(ctx, value.ty(ctx)) => PayloadTyArg::Ty(resolve(ctx, value)),
         _ => PayloadTyArg::Val(value),
-    }
-}
-
-const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {
-    match slot {
-        PayloadSlot::Bound(value) => Some(*value),
-        PayloadSlot::Unbound => None,
     }
 }

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a struct value has type `__mlir_type.index`, not a struct's

@@ -18,9 +18,9 @@ use super::{
 };
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
-use crate::kgen::param::type_value::{reflect, type_expr};
+use crate::kgen::param::ParamKey;
+use crate::kgen::param::type_value::{ReflectionQuery, reflect, type_expr};
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadReflect};
 use crate::kgen::types::StringType;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
@@ -58,8 +58,8 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let subject = type_expr(ctx, int_type);
     let names = ["x", "y"].map(|name| PayloadValue::Str(name.to_string()));
     let names = held(ctx, PayloadValue::Tuple(names.to_vec()));
-    let query = reflect(ctx, subject, PayloadReflect::FieldNames);
-    let count = reflect(ctx, subject, PayloadReflect::FieldCount);
+    let query = reflect(ctx, subject, &ReflectionQuery::FieldNames);
+    let count = reflect(ctx, subject, &ReflectionQuery::FieldCount);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);
     for (k, ty, gap) in [
         (Const::Int(7), int_type, false),

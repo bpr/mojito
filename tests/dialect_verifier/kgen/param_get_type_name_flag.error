@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+whether a type's name qualifies the builtins has type `Int`, not `Bool`

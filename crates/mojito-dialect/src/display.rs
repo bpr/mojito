@@ -34,7 +34,10 @@ use crate::kgen::param::param_op::{
     CALL_PRECEDENCE, NOT_PRECEDENCE, PREFIX_PRECEDENCE, ParamOp, infix_precedence,
 };
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
-use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
+use crate::kgen::param::struct_value::{
+    SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field, storage_read,
+};
+use crate::kgen::param::type_attrs::TypeConformsToTraitAttr;
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
 use crate::kgen::param::{ParamKey, PayloadNode, PayloadPackPredicate, PayloadSlot, order};
 use crate::kgen::parameter_replacer::is_pack_value;
@@ -44,8 +47,8 @@ use crate::kgen::pog::{
 };
 use crate::kgen::types as kgen;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
-use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::address_space_slot;
+use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_static,
     pointer_parts, root_and_path, uncast,
@@ -120,15 +123,12 @@ pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
     PrinterContext::new(ctx).source(part)
 }
 
-/// The expression `key`, which is `node`, where an operator of precedence
-/// `parent` holds it.
+/// The expression of the kind `node`.
 pub(crate) fn print_node(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    (key, node): (ParamKey, &PayloadNode),
-    parent: u8,
+    node: &PayloadNode,
 ) -> fmt::Result {
-    let ctx = printer.ctx;
     let show = |key: &ParamKey| printer.source(*key);
     match node {
         PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
@@ -136,35 +136,7 @@ pub(crate) fn print_node(
             write_list(f, referent.iter().map(|value| printer.source(value)))
         }
         PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
-        // A `SIMDLength`'s lane count shows as the length, as the pin spells a
-        // width (`SIMD[DType.int32, w]`).
-        _ if let Some(length) = counted_length(ctx, key) => {
-            write_parameter(f, printer, length, parent)
-        }
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } if is_list(ctx, subject.ty(ctx)) => {
-            write!(
-                f,
-                "conforms_to({}, {trait_name})",
-                PackList(printer, *subject)
-            )
-        }
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
-        PayloadNode::Trivial { lifecycle, subject } => {
-            let predicate = trivial_predicate_spelling(*lifecycle);
-            write!(f, "{predicate}[{}]", show(subject))
-        }
-        PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
         PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
-        PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
-        PayloadNode::Reflect { subject, query } => {
-            write!(f, "reflect[{}].{}", show(subject), query)
-        }
         PayloadNode::TypeMember {
             subject,
             name,
@@ -173,43 +145,80 @@ pub(crate) fn print_node(
             write!(f, "{}.{name}", show(subject))?;
             write_brackets(f, args.iter().map(show))
         }
-        // A numeric literal of no field is its type's `value`.
-        PayloadNode::StructValue { fields, .. }
-            if fields.is_empty()
-                && let Some((LiteralKind::Int | LiteralKind::Float, slot)) =
-                    literal_slot(ctx, key.ty(ctx)) =>
-        {
-            write_parameter(f, printer, slot, parent)
+    }
+}
+
+/// The struct value `held`, which `key` is, where an operator of precedence
+/// `parent` holds it: as the construction it folded from.
+pub(crate) fn print_struct_value(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    (key, held): (ParamKey, &LITStructAttr),
+    parent: u8,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    // A `SIMDLength`'s lane count shows as the length, as the pin spells a
+    // width (`SIMD[DType.int32, w]`).
+    if let Some(length) = counted_length(ctx, key) {
+        return write_parameter(f, printer, length, parent);
+    }
+    // A numeric literal of no field is its type's `value`.
+    if held.fields.is_empty()
+        && let Some((LiteralKind::Int | LiteralKind::Float, slot)) = literal_slot(ctx, held.ty)
+    {
+        return write_parameter(f, printer, slot, parent);
+    }
+    // A scalar created from a storage atom shows as the `__init__` that
+    // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
+    let created = matches!(
+        held.spelling.application(ctx),
+        Some((SCALAR_FROM_STORAGE_FUNCTION, _))
+    );
+    let scalar = matches!(
+        int_domain(ctx, held.ty),
+        Some(IntDomain::Int | IntDomain::UInt)
+    ) || bool_domain(ctx, held.ty) == Some(BoolDomain::Bool);
+    match one_field(&held.fields).filter(|_| created && scalar) {
+        Some(storage) => write_creation(f, printer, held.ty, storage),
+        None => write_parameter(f, printer, held.spelling, parent),
+    }
+}
+
+/// The generator `generator` with `params` bound, `_` in a slot left open.
+pub(crate) fn print_bind_params(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    generator: ParamKey,
+    params: &[PayloadSlot],
+) -> fmt::Result {
+    write!(f, "{}[", printer.source(generator))?;
+    for (position, slot) in params.iter().enumerate() {
+        if position > 0 {
+            f.write_str(", ")?;
         }
-        // A scalar created from a storage atom shows as the `__init__` that
-        // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
-        PayloadNode::StructValue { fields, spelling } => {
-            let created = matches!(
-                spelling.application(ctx),
-                Some((SCALAR_FROM_STORAGE_FUNCTION, _))
-            );
-            let scalar = matches!(
-                int_domain(ctx, key.ty(ctx)),
-                Some(IntDomain::Int | IntDomain::UInt)
-            ) || bool_domain(ctx, key.ty(ctx)) == Some(BoolDomain::Bool);
-            let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
-                return write_parameter(f, printer, *spelling, parent);
-            };
-            write_creation(f, printer, key.ty(ctx), storage)
+        match slot {
+            PayloadSlot::Bound(value) => write!(f, "{}", printer.source(*value))?,
+            PayloadSlot::Unbound => f.write_str("_")?,
         }
-        PayloadNode::BindParams { generator, args } => {
-            write!(f, "{}[", show(generator))?;
-            for (position, slot) in args.iter().enumerate() {
-                if position > 0 {
-                    f.write_str(", ")?;
-                }
-                match slot {
-                    PayloadSlot::Bound(arg) => write!(f, "{}", show(arg))?,
-                    PayloadSlot::Unbound => f.write_str("_")?,
-                }
-            }
-            f.write_str("]")
-        }
+    }
+    f.write_str("]")
+}
+
+/// The test `asked`, as the `conforms_to` that asks it.
+pub(crate) fn print_conformance(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    asked: &TypeConformsToTraitAttr,
+) -> fmt::Result {
+    f.write_str("conforms_to(")?;
+    if is_list(printer.ctx, asked.type_value.ty(printer.ctx)) {
+        write!(f, "{}", PackList(printer, asked.type_value))?;
+    } else {
+        write!(f, "{}", printer.source(asked.type_value))?;
+    }
+    match asked.trait_name(printer.ctx) {
+        Some(name) => write!(f, ", {name})"),
+        None => write!(f, ", {})", printer.source(asked.trait_type)),
     }
 }
 
@@ -315,7 +324,7 @@ pub(crate) fn print_cast_to_builtin(
             write!(f, "__mlir_op.`pop.cast_to_builtin`({operand})")
         });
     }
-    let read = stored(ctx, operand).filter(|base| {
+    let read = storage_read(ctx, operand).filter(|base| {
         if bit {
             bool_domain(ctx, ty(*base)) == Some(BoolDomain::Bool)
         } else {
@@ -1626,28 +1635,18 @@ fn write_projection(
 /// The `SIMDLength` whose lane count the parameter `key` is: the `Int` created
 /// from the storage cast from its field ([`lane_count`]).
 fn counted_length(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) else {
-        return None;
-    };
-    let cast = BuiltinCast::FromBuiltin.operand(ctx, one_field(fields)?)?;
+    let held = key.dyn_cast::<LITStructAttr>(ctx)?;
+    let cast = BuiltinCast::FromBuiltin.operand(ctx, one_field(&held.fields)?)?;
     if int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Int) {
         return None;
     }
-    stored(ctx, cast).filter(|base| is_simd_length(ctx, base.ty(ctx)))
-}
-
-/// The value whose `_mlir_value` the parameter `key` reads.
-fn stored(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match key.node(ctx) {
-        Some(PayloadNode::Field { base, name }) if name == MLIR_VALUE_FIELD => Some(*base),
-        _ => None,
-    }
+    storage_read(ctx, cast).filter(|base| is_simd_length(ctx, base.ty(ctx)))
 }
 
 /// The value a lane operation over the storage `key` reads: the one whose
 /// storage it is, or itself.
 fn owner(ctx: &Context, key: ParamKey) -> ParamKey {
-    stored(ctx, key).unwrap_or(key)
+    storage_read(ctx, key).unwrap_or(key)
 }
 
 /// What `write` writes, an operator of the precedence `level`, in parentheses
@@ -1810,10 +1809,7 @@ fn write_operands(
 /// What the struct value `key` is spelled as the negation of
 /// ([`construction_spelling`]).
 fn negated_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match key.node(ctx)? {
-        PayloadNode::StructValue { spelling, .. } => negated(ctx, *spelling),
-        _ => None,
-    }
+    negated(ctx, key.dyn_cast::<LITStructAttr>(ctx)?.spelling)
 }
 
 /// The exclusive-or of `operands`, of precedence `level`, each negated operand

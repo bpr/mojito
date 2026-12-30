@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`mojito.unqualified_type_name` is asked of a value of type `Int`, not of a type

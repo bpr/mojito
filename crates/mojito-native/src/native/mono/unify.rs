@@ -9,10 +9,10 @@ use mojito_dialect::instantiation::{default_literal, materialize_nested_literals
 use mojito_dialect::kgen::declared_params::{
     DeclaredParam, DeclaredParams, is_removed, type_arguments,
 };
-use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
+use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
 use mojito_dialect::kgen::pog::{
@@ -272,7 +272,7 @@ pub(super) fn bind_ty_args(
                     let other = held.and_then(|elements| {
                         elements
                             .into_iter()
-                            .find(|element| type_value(ctx, *element).is_none())
+                            .find(|element| as_type(ctx, *element).is_none())
                     });
                     return Err(other.map_or_else(
                         || wrong_kind(param),
@@ -455,17 +455,6 @@ fn bind_mutability_args(
         {
             bindings.values.insert(binder, binding);
         }
-    }
-}
-
-/// The type the element `element` of a list is, closed or not; `None` for a
-/// value.
-fn type_value(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
-    match element.node(ctx) {
-        Some(PayloadNode::Constant(PayloadValue::Type(ty)) | PayloadNode::TypeShape(ty)) => {
-            Some(*ty)
-        }
-        _ => None,
     }
 }
 

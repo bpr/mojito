@@ -30,6 +30,7 @@ use pliron::utils::table::HSet;
 use crate::declaration::SlotParameter;
 use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::type_value::open_type;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
@@ -1045,8 +1046,8 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             Some(PayloadNode::Constant(value)) => {
                 walk.value(value)?;
             }
-            Some(PayloadNode::TypeShape(shape)) => {
-                walk.ty(*shape)?;
+            None if let Some(ty) = open_type(ctx, key) => {
+                walk.ty(ty)?;
             }
             None if let Some((function, args)) = key.application(ctx) => {
                 self.census.refer(function)?;

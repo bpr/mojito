@@ -1,10 +1,11 @@
 //! Upstream LIT's attributes, types, and `try` ops.
 //!
-//! The origin attributes ([`origin`]) and a function type's origin metadata
-//! ([`signature`]) are `LITAttrs.td`'s. Nominal structs, traits, metatypes,
-//! origins, and references ([`types`]) are `LITTypes.td`'s, and a struct is
-//! applied to its arguments by [`application`]. `lit.try` and
-//! its terminators ([`ops`]) and its canonicalization patterns
+//! A struct value and its field ([`attrs`]), the origin attributes
+//! ([`origin`]), and a function type's origin metadata ([`signature`]) are
+//! `LITAttrs.td`'s. Nominal structs, traits, metatypes, origins, and references
+//! ([`types`]) are `LITTypes.td`'s, and a struct is applied to its arguments by
+//! [`application`]. `lit.try` and its terminators ([`ops`]) and its
+//! canonicalization patterns
 //! (`canonicalizers`), the struct declaration ([`structs`]), and the
 //! trait declaration with its `lit.fn` requirements ([`traits`]), what the
 //! declarations say of a type ([`type_decl_info`]), and a
@@ -14,6 +15,7 @@
 //! ([`ownership`]) are `LITOps.td`'s.
 
 pub mod application;
+pub mod attrs;
 pub(crate) mod bytecode;
 pub(crate) mod canonicalizers;
 pub mod ops;

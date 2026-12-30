@@ -60,12 +60,13 @@ use crate::declaration::{
     spells_function_type,
 };
 
+use super::attrs::PayloadField;
 use super::types::{StructType, TraitType};
 use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::declared_signature::verify_declared_parameters;
-use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder, PayloadField};
+use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::param_list::ParamList;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;

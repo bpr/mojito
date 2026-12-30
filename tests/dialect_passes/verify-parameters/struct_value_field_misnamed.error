@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`made`: `kgen.generator`: a value of struct `Width` has the field `seen` where it declares `checked`

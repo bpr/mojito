@@ -8,16 +8,19 @@
 use pliron::context::Context;
 
 use super::attrs::ParamIdenticalAttr;
-use super::boolean::{bool_constant, domain_type};
+use super::boolean::bool_constant;
 use super::domain::{BoolDomain, is_list, is_type, lists_types, spelled};
 use super::error::ParamError;
 use super::list::known_types;
 use super::param_op::ParamOp;
+use super::type_attrs::TypeConformsToTraitAttr;
 use super::type_value::type_shape;
-use super::{ParamKey, PayloadNode, TrivialLifecycle, operator, order};
+use super::value::{PayloadValue, constant_of};
+use super::{ParamKey, operator, order};
+use crate::conformance::TrivialLifecycle;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::types::TypeType;
-use crate::mojito::param::ParamNodeAttr;
+use crate::mojito::param::TypeIsTrivialAttr;
 
 /// Whether `left` and `right` are one parameter value, a `Bool`. Two
 /// constants compare by value, whatever types them. This is not the numeric
@@ -51,12 +54,29 @@ pub fn conforms(
     trait_name: &str,
     context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
-    let test = |subject: ParamKey| {
-        let node = PayloadNode::Conforms {
-            subject,
-            trait_name: trait_name.to_string(),
-        };
-        proposition(ctx, node)
+    let trait_type = constant_of(ctx, PayloadValue::Trait(vec![trait_name.to_string()]))?;
+    conforms_to(ctx, subject, trait_type, context)
+}
+
+/// [`conforms`] of the trait the parameter `trait_type` is.
+///
+/// # Errors
+///
+/// As [`conforms`].
+pub fn conforms_to(
+    ctx: &Context,
+    subject: ParamKey,
+    trait_type: ParamKey,
+    context: Evaluation<'_>,
+) -> Result<ParamKey, ParamError> {
+    let test = |type_value: ParamKey| {
+        ParamKey::new(
+            ctx,
+            TypeConformsToTraitAttr {
+                type_value,
+                trait_type,
+            },
+        )
     };
     let ty = subject.ty(ctx);
     let known = is_list(ctx, ty).then(|| known_types(ctx, subject, context));
@@ -73,6 +93,13 @@ pub fn conforms(
         .unwrap_or_else(|| Ok(bool_constant(ctx, BoolDomain::Bool, true)))
 }
 
+/// The type, or the list of types, the test `key` asks of, and the trait it asks
+/// for. `None` for any other parameter.
+pub fn conformance(ctx: &Context, key: ParamKey) -> Option<(ParamKey, &str)> {
+    let asked = key.dyn_cast::<TypeConformsToTraitAttr>(ctx)?;
+    Some((asked.type_value, asked.trait_name(ctx)?))
+}
+
 /// `IsTrivially{Movable,Copyable,Deinitable}[subject]` over a type, a `Bool`
 /// the elaborator answers.
 pub fn trivial(
@@ -81,15 +108,14 @@ pub fn trivial(
     subject: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     require_type(ctx, "IsTrivially*", subject)?;
-    Ok(proposition(
+    let type_value = subject;
+    Ok(ParamKey::new(
         ctx,
-        PayloadNode::Trivial { lifecycle, subject },
+        TypeIsTrivialAttr {
+            lifecycle,
+            type_value,
+        },
     ))
-}
-
-fn proposition(ctx: &Context, node: PayloadNode) -> ParamKey {
-    let ty = domain_type(ctx, BoolDomain::Bool);
-    ParamNodeAttr::get(ctx, ty, node)
 }
 
 fn require_type(ctx: &Context, operation: &str, subject: ParamKey) -> Result<(), ParamError> {

@@ -24,8 +24,8 @@ use mojito_dialect::kgen::declared_params::DeclaredParam;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::binder::ParamRef;
 use mojito_dialect::kgen::param::boolean::read_binder;
-use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, visit};
+use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, visit};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -330,13 +330,9 @@ impl NodeNames {
                 value: Some(value), ..
             } => match value {
                 PayloadTyArg::Ty(ty) => self.types.push(AstType(*ty)),
-                PayloadTyArg::Val(key) => match key.node(ctx) {
-                    Some(
-                        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
-                    ) => {
-                        self.types.push(AstType(*ty));
-                    }
-                    _ => self.expression(ctx, *key),
+                PayloadTyArg::Val(key) => match as_type(ctx, *key) {
+                    Some(ty) => self.types.push(AstType(ty)),
+                    None => self.expression(ctx, *key),
                 },
                 PayloadTyArg::Origin { .. } => {}
             },
@@ -356,13 +352,8 @@ impl NodeNames {
     fn expression_and_types(&mut self, ctx: &Context, key: ParamKey) {
         self.expression(ctx, key);
         visit(ctx, key, &mut |key| {
-            if let Some(
-                PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
-            ) = key.node(ctx)
-            {
-                self.types.push(AstType(*ty));
-            }
-            self.types.extend(key.given_type(ctx).map(AstType));
+            let held = as_type(ctx, key).or_else(|| key.given_type(ctx));
+            self.types.extend(held.map(AstType));
         });
     }
 }

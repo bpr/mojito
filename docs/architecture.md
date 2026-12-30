@@ -2243,7 +2243,7 @@ vector value, or a struct-typed value is an ordinary generic struct, a
 generator: the executable check types its members with the binder symbolic, its
 template is emitted, and `native::mono` mints each instance, folding a read of
 a closed vector, struct, or tuple binder to a `Const::Value` and a field of a
-struct-typed one (`PayloadNode::Field`) to its constant. A `Const::Value` tuple
+struct-typed one (`StructExtractAttr`) to its constant. A `Const::Value` tuple
 is the nominal `Tuple` its register's checked type names, over the private pack
 storage (the shared materializer, `mojito_dialect::materialize`, which both
 backends store); a tuple-typed value parameter (`g[p: Tuple[Int, Int]]`) reads
@@ -2273,7 +2273,8 @@ parameter — a `def`'s type parameter, or `Self` in a generic struct's method �
 is validated like any other (`checker/reflection.rs`). A query over a
 registered struct, at concrete or symbolic arguments, is answered from the
 struct table as the elaborator answers it; a query over a subject that is still
-a parameter is a `PayloadNode::Reflect` node: `field_count()`,
+a parameter is the attribute of its query, such as a
+`StructFieldIndexByNameAttr`: `field_count()`,
 `field_index[name]()`, and `len(field_names())` are compile-time `Int`s,
 `is_struct()` a `Bool`, `field_names()[i]` a string literal, and a field type —
 `types[i]`, `r.field_at[i].T`, `r.field["x"].T` — the dependent element
@@ -2435,7 +2436,13 @@ one of the four. The difference of two signed integers is the sum
 `lhs + rhs * -1`, and any other is a `SIMDSubAttr`. A comparison of two values is a
 `Bool`, and the same opcode over two `!kgen.simd` storages is the mask of their
 lanes, whose `!=` is `xor(eq(x, y), true)`. One given its type apart from
-its operands, such as a cast, holds it as its own type. Every other kind is a `PayloadNode` in
+its operands, such as a cast, holds it as its own type. A type that names a
+parameter is a `TypeParamAttr`, a struct value a `lit::attrs::LITStructAttr`, the
+read of a struct's field a `StructExtractAttr`, a generator bound to some of its
+parameters a `BindParamsAttr`, and a conformance a `TypeConformsToTraitAttr`
+(`kgen::param::type_attrs`). Each reflection query is a class too: a field count
+is the `ParamListSizeAttr` of a `StructFieldTypesAttr`. Every other kind, a
+constant, an origin, or a type's member, is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
@@ -5409,8 +5416,8 @@ proposition, and is otherwise reported as lacking evidence rather than as
 false. A conformance leaf asks `Checker::conformance`, upstream's three-valued
 `doesConformTo`: an archetype (a type parameter or an associated projection)
 conforms to what its bounds provide and is otherwise unknown, and an unknown
-leaf stays its `conforms_to` atom (an archetype's `IsTrivially*` its `Trivial`
-atom), so a caller whose own `where` states the same clause discharges it by
+leaf stays its `conforms_to` atom (an archetype's `IsTrivially*` its
+`TypeIsTrivialAttr`), so a caller whose own `where` states the same clause discharges it by
 canonical identity and any other caller lacks evidence. A `comptime if
 conforms_to(S[T], Tr)` over a symbolic struct is likewise the atom, which the
 elaborator decides per instance. The enclosing scopes' knowledge is one store,
@@ -6153,7 +6160,7 @@ P(2)`) is first expanded to that application, closed over the instance's
 bindings (`QueryEvaluationContext` with `type_member_application`,
 from `Specializer::applied`), which the elaborator then runs on the VM like any
 application, as upstream's substitution reads the witness's attribute. A field
-read off such a member (`T.V.a`) is a `PayloadNode::Field` over the read, as for
+read off such a member (`T.V.a`) is a `StructExtractAttr` over the read, as for
 a compile-time binding, so only the field crosses. A read on a closed type
 (`A.K`, `B[4].K`, `Self.K`) folds in the checker. A parameterized value member,
 upstream's generator, rides in `StructTypes::parameterized_values`

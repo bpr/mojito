@@ -28,17 +28,17 @@ use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
-use mojito_dialect::kgen::param::type_value::{as_type, resolve};
+use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
+use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
 use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, typed_constant};
-use mojito_dialect::kgen::param::{
-    self, PayloadBinder, PayloadField, PayloadNode, PayloadSlot, list, operator, proposition,
-};
+use mojito_dialect::kgen::param::{self, PayloadBinder, PayloadNode, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, SimdDtypeSlot, SimdWidthSlot, StringType,
     StructType as LiteralStructType, TargetType, TypeType,
 };
+use mojito_dialect::lit::attrs::PayloadField;
 use mojito_dialect::lit::origin::{root_and_path, static_at, uncast};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
@@ -4230,11 +4230,9 @@ impl Checker<'_> {
                                 return;
                             }
                             None if let Some((types, _)) = list::selection(self.ctx, part) => types,
-                            Some(
-                                PayloadNode::TypeShape(ty)
-                                | PayloadNode::Constant(PayloadValue::Type(ty)),
-                            ) => vec![*ty],
-                            _ => part.given_type(self.ctx).into_iter().collect(),
+                            _ => (as_type(self.ctx, part).or_else(|| part.given_type(self.ctx)))
+                                .into_iter()
+                                .collect(),
                         };
                         for embedded in embedded {
                             typed |= !self.read_type_binder(AstType(embedded), &mut read);
@@ -6542,8 +6540,7 @@ impl Checker<'_> {
     /// is what its capabilities are read from.
     pub(super) fn opaque_element(&self, ty: AstType) -> Option<AstType> {
         let read = ty.expression(self.ctx)?;
-        let reflected =
-            |node: ParamKey| matches!(node.node(self.ctx), Some(PayloadNode::Reflect { .. }));
+        let reflected = |node: ParamKey| reflection_of(self.ctx, node).is_some();
         let list = ty.pack_element(self.ctx).map(|(list, _)| list);
         let pack = list.and_then(|list| read_binder(self.ctx, list));
         let member_traits = list
@@ -6571,11 +6568,10 @@ impl Checker<'_> {
             .unwrap_or_default();
         let spelled = self.printer().source(read).to_string();
         for known in self.assumptions.borrow().iter().flatten() {
-            let guaranteed = match known.node(self.ctx) {
-                Some(PayloadNode::Conforms {
-                    subject,
-                    trait_name,
-                }) if same(self.ctx, *subject, read) => Some(trait_name.clone()),
+            let guaranteed = match proposition::conformance(self.ctx, *known) {
+                Some((subject, trait_name)) if same(self.ctx, subject, read) => {
+                    Some(trait_name.to_string())
+                }
                 _ => self
                     .binder_fact(*known)
                     .filter(|(id, _)| pack.is_some_and(|reference| reference.param_id() == *id))
@@ -6787,10 +6783,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        let Some(PayloadNode::TypeShape(subject)) = subject.node(self.ctx) else {
-            return None;
-        };
-        let subject = AstType(*subject);
+        let subject = AstType(open_type(self.ctx, *subject)?);
         subject.type_binder(self.ctx)?;
         let bounds = self.refined_bound(subject)?;
         let declared = args
@@ -6807,18 +6800,13 @@ impl Checker<'_> {
     /// (`G[Int]` over `G: __generator_type[T: AnyType] Copyable`) yields a type
     /// of: its generator type's result. `None` for any other node.
     fn generator_result_traits(&self, expr: ParamKey) -> Option<Vec<String>> {
-        let Some(PayloadNode::BindParams { generator, args }) = expr.node(self.ctx) else {
-            return None;
-        };
+        let bound = expr.dyn_cast::<BindParamsAttr>(self.ctx)?;
         let body = self
-            .value_type(*generator)?
+            .value_type(bound.generator)?
             .value_generator(self.ctx)
             .map(|generator| AstType(generator.body))?;
         body.dyn_cast::<TraitType>(self.ctx)
-            .filter(|_| {
-                args.iter()
-                    .all(|slot| matches!(slot, PayloadSlot::Bound(_)))
-            })
+            .filter(|_| bound.params.iter().all(|slot| slot.value().is_some()))
             .map(|composed| composed.0.clone())
     }
 

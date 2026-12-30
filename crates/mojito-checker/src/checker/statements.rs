@@ -13,6 +13,7 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::timing;
 use mojito_dialect::kgen::param::domain::is_type;
+use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
@@ -3875,7 +3876,7 @@ impl Checker<'_> {
             })
         };
         !AstType(key.ty(self.ctx)).isa::<TraitType>(self.ctx)
-            && !matches!(key.node(self.ctx), Some(PayloadNode::BindParams { .. }))
+            && !key.isa::<BindParamsAttr>(self.ctx)
             && !ty.is_conditional(self.ctx)
             && !of_known_list()
     }

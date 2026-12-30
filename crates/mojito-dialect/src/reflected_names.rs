@@ -15,12 +15,13 @@ use mojito_symbol::symbol::{is_nominal_instance, struct_template, unqualified_st
 
 use crate::display::{Member, PrinterContext, source, storage_closure_trait};
 use crate::kgen::declared_params::type_arguments;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{
     LiteralKind, dtype_value, is_struct, known_dtype, literal_slot, vector,
 };
 use crate::kgen::param::list::known_types;
+use crate::kgen::param::type_value::{TypeNameForm, open_type};
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadNode, PayloadTypeName};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, VariantType};
 use crate::kgen::utils::positional_elements;
@@ -41,18 +42,18 @@ pub type ModuleOf<'a> = dyn Fn(&str) -> Option<String> + 'a;
 pub fn reflected_type_name(
     ctx: &Context,
     ty: TypeHandle,
-    form: &PayloadTypeName,
+    form: &TypeNameForm,
     module_of: &ModuleOf<'_>,
 ) -> String {
     match form {
-        PayloadTypeName::Name { qualified_builtins } => TypeNameSpeller {
+        TypeNameForm::Name { qualified_builtins } => TypeNameSpeller {
             ctx,
             qualified_builtins: *qualified_builtins,
             module_of,
         }
         .name(ty),
-        PayloadTypeName::Base => base_name(ctx, ty),
-        PayloadTypeName::Unqualified => UnqualifiedSpeller {
+        TypeNameForm::Base => base_name(ctx, ty),
+        TypeNameForm::Unqualified => UnqualifiedSpeller {
             printer: PrinterContext::new(ctx),
             whole_instance: true,
         }
@@ -391,11 +392,8 @@ impl UnqualifiedSpeller<'_> {
 /// The value a name spells the argument `key` by: the constant it is, or the
 /// type of a type node.
 fn spelled_value(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    match key.node(ctx) {
-        Some(PayloadNode::Constant(value)) => Some(value.clone()),
-        Some(PayloadNode::TypeShape(ty)) => Some(PayloadValue::Type(*ty)),
-        _ => None,
-    }
+    let open = || open_type(ctx, key).map(PayloadValue::Type);
+    key.value(ctx).cloned().or_else(open)
 }
 
 /// The position among a struct's `arguments` of the list its pack binds, which
@@ -526,14 +524,14 @@ mod tests {
         ] {
             let name = |form| reflected_type_name(ctx, ty, &form, &module_of);
             let names = [
-                name(PayloadTypeName::Name {
+                name(TypeNameForm::Name {
                     qualified_builtins: false,
                 }),
-                name(PayloadTypeName::Name {
+                name(TypeNameForm::Name {
                     qualified_builtins: true,
                 }),
-                name(PayloadTypeName::Base),
-                name(PayloadTypeName::Unqualified),
+                name(TypeNameForm::Base),
+                name(TypeNameForm::Unqualified),
             ];
             assert_eq!(names, expected);
         }

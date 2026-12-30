@@ -13,9 +13,8 @@ use pliron::r#type::TypeHandle;
 
 use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
 use super::super::{
-    ParamKey, PayloadField, PayloadPackPredicate, PayloadReflect, PayloadTypeName,
-    TrivialLifecycle, boolean, comparison, domain, generator, list, memory, operator, proposition,
-    scalar, struct_value, target, type_value, value,
+    ParamKey, PayloadPackPredicate, TrivialLifecycle, boolean, comparison, domain, generator, list,
+    memory, operator, proposition, scalar, struct_value, target, type_value, value,
 };
 use super::{
     ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr, ParamListIndexOfAttr,
@@ -29,12 +28,14 @@ use crate::kgen::param::attrs::{
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
+use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{
     DTypeType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, TargetType, TypeType,
 };
 use crate::lit::application::{simd, vector};
+use crate::lit::attrs::PayloadField;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::named_types;
@@ -976,20 +977,20 @@ fn propositions_and_queries() {
             table.line(&format!("{lifecycle:?}"), &fold);
         }
         for query in [
-            PayloadReflect::IsStruct,
-            PayloadReflect::FieldCount,
-            PayloadReflect::FieldNames,
-            PayloadReflect::FieldTypes,
-            PayloadReflect::FieldIndex("x".to_string()),
-            PayloadReflect::FieldNamed("x".to_string()),
-            PayloadReflect::TypeName(PayloadTypeName::Name {
+            ReflectionQuery::IsStruct,
+            ReflectionQuery::FieldCount,
+            ReflectionQuery::FieldNames,
+            ReflectionQuery::FieldTypes,
+            ReflectionQuery::FieldIndex("x".to_string()),
+            ReflectionQuery::FieldNamed("x".to_string()),
+            ReflectionQuery::TypeName(TypeNameForm::Name {
                 qualified_builtins: true,
             }),
-            PayloadReflect::TypeName(PayloadTypeName::Base),
-            PayloadReflect::TypeName(PayloadTypeName::Unqualified),
+            ReflectionQuery::TypeName(TypeNameForm::Base),
+            ReflectionQuery::TypeName(TypeNameForm::Unqualified),
         ] {
             let what = format!("{query:?}");
-            table.line(&what, &Ok(type_value::reflect(ctx, *subject, query)));
+            table.line(&what, &Ok(type_value::reflect(ctx, *subject, &query)));
         }
         let member = type_value::type_member(ctx, *subject, "K", vec![*subject], int_type);
         table.line("member", &Ok(member));

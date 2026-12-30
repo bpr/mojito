@@ -18,11 +18,13 @@ use mojito_dialect::conformance::{
     Conformance, StructTraitRule, TrivialLifecycle, leaf_conforms, modeled_declares, refines,
     struct_trait_rule, trivial_predicate_spelling,
 };
+use mojito_dialect::kgen::param::PayloadPackPredicate;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_list, vector};
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::{same, same_value};
+use mojito_dialect::kgen::param::proposition::conformance;
 use mojito_dialect::kgen::param::scalar;
-use mojito_dialect::kgen::param::{PayloadNode, PayloadPackPredicate};
+use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
 };
@@ -30,7 +32,9 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
-use mojito_dialect::mojito::param::{ParamListContainsAttr, ParamListSatisfiesAttr};
+use mojito_dialect::mojito::param::{
+    ParamListContainsAttr, ParamListSatisfiesAttr, TypeIsTrivialAttr,
+};
 use std::borrow::Cow;
 
 /// The verdict of a member's availability clauses under an instance's
@@ -159,22 +163,14 @@ impl Specializer<'_> {
             let types = types(asked.param_list)?;
             return Some(contains(ctx, &types, subject(asked.element)?));
         }
-        match key.node(ctx) {
-            Some(PayloadNode::Conforms {
-                subject: ty,
-                trait_name,
-            }) => {
-                if is_list(ctx, ty.ty(ctx)) {
-                    return self.each_conforms(ctx, &types(*ty)?, trait_name, visiting);
-                }
-                self.type_conforms(ctx, subject(*ty)?, trait_name, visiting)
+        if let Some((ty, trait_name)) = conformance(ctx, key) {
+            if is_list(ctx, ty.ty(ctx)) {
+                return self.each_conforms(ctx, &types(ty)?, trait_name, visiting);
             }
-            Some(PayloadNode::Trivial {
-                lifecycle,
-                subject: ty,
-            }) => self.trivially(ctx, *lifecycle, subject(*ty)?, visiting),
-            _ => None,
+            return self.type_conforms(ctx, subject(ty)?, trait_name, visiting);
         }
+        let asked = key.dyn_cast::<TypeIsTrivialAttr>(ctx)?;
+        self.trivially(ctx, asked.lifecycle, subject(asked.type_value)?, visiting)
     }
 
     fn constraint_holds(
@@ -451,10 +447,8 @@ impl Specializer<'_> {
         bindings: &Bindings,
         visiting: &Visiting,
     ) -> Option<PayloadTyArg> {
-        if let Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) =
-            key.node(ctx)
-        {
-            return closed_type(ctx, *ty, bindings).map(PayloadTyArg::Ty);
+        if let Some(ty) = as_type(ctx, key) {
+            return closed_type(ctx, ty, bindings).map(PayloadTyArg::Ty);
         }
         let holds = |key| self.proposition_holds(ctx, key, bindings, visiting);
         let folded =

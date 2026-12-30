@@ -27,15 +27,17 @@ use super::param::boolean::bool_constant;
 use super::param::conversion::constant_as;
 use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
-use super::param::type_value::type_shape;
+use super::param::type_attrs::TypeConformsToTraitAttr;
+use super::param::type_value::{ReflectionQuery, reflection_of, type_shape};
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
-use super::param::{ParamKey, PayloadNode, PayloadReflect, list};
+use super::param::{ParamKey, PayloadNode, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::kgen::param::domain::BoolDomain;
+use crate::lit::attrs::LITStructAttr;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::types::StructType;
-use crate::mojito::param::{ParamListContainsAttr, ParamListSatisfiesAttr};
+use crate::mojito::param::{ParamListContainsAttr, ParamListSatisfiesAttr, TypeIsTrivialAttr};
 use crate::types::dyn_cast;
 
 /// The context an evaluator asks, if it has one.
@@ -123,7 +125,7 @@ impl ParameterEvaluationContext for CallEvaluation {
 }
 
 /// The answer for a `reflect[T]` query: its subject, and what is asked of it.
-pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &PayloadReflect) -> Replaced<PayloadValue>;
+pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &ReflectionQuery) -> Replaced<PayloadValue>;
 
 /// The answer for an unevaluated application: its function, and its
 /// arguments.
@@ -169,18 +171,19 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
             Some(bool_constant(ctx, BoolDomain::Bool, holds))
         };
         match key.node(ctx) {
-            None if key.isa::<ParamListSatisfiesAttr>(ctx)
+            None if key.isa::<TypeConformsToTraitAttr>(ctx)
+                || key.isa::<TypeIsTrivialAttr>(ctx)
+                || key.isa::<ParamListSatisfiesAttr>(ctx)
                 || key.isa::<ParamListContainsAttr>(ctx) =>
             {
                 Ok(holds())
             }
-            Some(PayloadNode::Reflect { subject, query }) => {
+            None if let Some((subject, query)) = reflection_of(ctx, key) => {
                 let Some(answer) = self.reflection else {
                     return Ok(None);
                 };
-                Ok(answer(*subject, query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
+                Ok(answer(subject, &query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
             }
-            Some(PayloadNode::Conforms { .. } | PayloadNode::Trivial { .. }) => Ok(holds()),
             Some(PayloadNode::TypeMember {
                 subject,
                 name,
@@ -244,15 +247,16 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
 /// constant a construction's spelling is answered by. An operation with no value
 /// (a division by zero) stays.
 pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-    let folded = match key.node(ctx) {
-        None if let Some(operation) = key.operation(ctx) => {
-            operation.fold_over(ctx, &operation.operands(ctx), key.ty(ctx))?
+    let folded = if let Some(operation) = key.operation(ctx) {
+        operation.fold_over(ctx, &operation.operands(ctx), key.ty(ctx))?
+    } else if let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) {
+        if held.spelling.value(ctx).is_some() {
+            held.spelling
+        } else {
+            struct_value(ctx, &held.fields, held.spelling)
         }
-        Some(PayloadNode::StructValue { spelling, .. }) if spelling.value(ctx).is_some() => {
-            *spelling
-        }
-        Some(PayloadNode::StructValue { fields, spelling }) => struct_value(ctx, fields, *spelling),
-        _ => return Ok(None),
+    } else {
+        return Ok(None);
     };
     Ok(Some(folded).filter(|folded| *folded != key))
 }

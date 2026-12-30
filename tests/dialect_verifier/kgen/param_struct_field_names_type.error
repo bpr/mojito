@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a struct's field names have type `ParamList[Type]`, not a list of strings'

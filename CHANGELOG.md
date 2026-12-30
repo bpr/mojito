@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type that names a parameter, a struct value, a field's read, a partial
+  binding, a conformance, and a reflection query are attribute classes of their own,
+  each with a verifier (R3789), as upstream's are: `kgen.type`, `lit.struct`,
+  `lit.struct_extract`, `kgen.bind_params`, `kgen.type_conforms_to_trait`, and seven
+  such as `kgen.struct_field_types`. All were kinds of `mojito.param`. A triviality
+  and an unqualified type name, which have no class upstream, are
+  `mojito.type_is_trivial` and `mojito.unqualified_type_name`. `verify-parameters`
+  checks a struct value and a field's read against the struct's declaration. The
+  artifact format is 15.0 and the package format 395, so an older artifact must be
+  written again. No program's output changes.
+
 - A `//`, `%`, or `**` of an `Int` parameter is a call of `SIMD`'s dunder in a type
   (R3804), as upstream holds it, where each was an opcode of `kgen.param_expr`.
   The opcode `pow` is gone. The artifact format is 14.0 and the package format

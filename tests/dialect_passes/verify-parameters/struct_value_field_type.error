@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`made`: `kgen.generator`: field `checked` of struct `Width` has type `Int`, not `Bool`

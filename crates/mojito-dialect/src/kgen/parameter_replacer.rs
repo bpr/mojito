@@ -30,7 +30,7 @@ use super::func::FnMetadata;
 use super::param::boolean::{bool_constant, truth};
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
-use super::param::type_value::resolve;
+use super::param::type_value::{as_type, resolve};
 use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
@@ -373,10 +373,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(self.ty(*ty)?),
             PayloadTyArg::Val(key) => {
                 let replaced = self.param(*key)?;
-                let names_type = matches!(
-                    replaced.node(self.ctx),
-                    Some(PayloadNode::TypeShape(_) | PayloadNode::Constant(PayloadValue::Type(_)))
-                );
+                let names_type = as_type(self.ctx, replaced).is_some();
                 PayloadTyArg::Val(if replaced != *key && names_type {
                     replaced.retyped(self.ctx, TypeType::get(self.ctx).into())
                 } else {
@@ -915,20 +912,18 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// The operand the parameter `key` is: a type, a value, a binder's name,
     /// or an expression.
     fn operand_of(&self, key: ParamKey) -> PayloadOperand {
-        match key.node(self.ctx) {
-            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
-                match dyn_cast::<ParamType>(self.ctx, *ty).as_deref() {
-                    Some(ParamType(ParamTypeBody::Binder { binder, .. })) => {
-                        PayloadOperand::Param(binder.clone())
-                    }
-                    _ => PayloadOperand::Type(*ty),
+        if let Some(ty) = as_type(self.ctx, key) {
+            return match dyn_cast::<ParamType>(self.ctx, ty).as_deref() {
+                Some(ParamType(ParamTypeBody::Binder { binder, .. })) => {
+                    PayloadOperand::Param(binder.clone())
                 }
-            }
-            Some(PayloadNode::Constant(value)) => PayloadOperand::Value(value.clone()),
-            None if let Some(binder) = key.decl_ref(self.ctx) => {
-                PayloadOperand::Param(binder.clone())
-            }
-            _ => PayloadOperand::Expr(key),
+                _ => PayloadOperand::Type(ty),
+            };
+        }
+        match (key.value(self.ctx), key.decl_ref(self.ctx)) {
+            (Some(value), _) => PayloadOperand::Value(value.clone()),
+            (None, Some(binder)) => PayloadOperand::Param(binder.clone()),
+            (None, None) => PayloadOperand::Expr(key),
         }
     }
 

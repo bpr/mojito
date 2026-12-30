@@ -9,13 +9,15 @@ use super::param::attrs::{
     ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
     ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
+use super::param::type_attrs::{
+    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, IsStructTypeAttr,
+    StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
+    StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
+};
 use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
 };
-use super::param::{
-    PayloadBinder, PayloadField, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadReflect,
-    PayloadSlot, PayloadTypeName,
-};
+use super::param::{PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadSlot};
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
     DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind, PayloadOperand,
@@ -69,6 +71,16 @@ expressions! {
     0x8d CastToBuiltinAttr { arg, ty },
     0x8e CastFromBuiltinAttr { arg, ty },
     0x8f SIMDSplatAttr { arg, ty },
+    0x90 TypeParamAttr { type_value, ty },
+    0x91 BindParamsAttr { generator, params, ty },
+    0x92 TypeConformsToTraitAttr { type_value, trait_type },
+    0x93 IsStructTypeAttr { type_value },
+    0x94 StructFieldNamesAttr { type_value, ty },
+    0x95 StructFieldTypesAttr { type_value, ty },
+    0x96 StructFieldIndexByNameAttr { type_value, field_name },
+    0x97 StructFieldTypeByNameAttr { type_value, field_name, ty },
+    0x98 GetTypeNameAttr { type_value, qualified_builtins },
+    0x99 GetBaseTypeNameAttr { type_value },
 }
 
 bytecode! {
@@ -142,27 +154,10 @@ bytecode! {
     enum OptionalNumber { 0 Absent, 1 Some(number) }
     enum PayloadNode {
         0 Constant(value),
-        3 Conforms { subject, trait_name },
-        4 Trivial { lifecycle, subject },
-        5 TypeShape(ty),
         6 Origin(origin),
-        7 Field { base, name },
-        8 Reflect { subject, query },
         9 TypeMember { subject, name, args },
-        11 BindParams { generator, args },
-        12 StructValue { fields, spelling },
     }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
-    enum PayloadReflect {
-        0 IsStruct,
-        1 FieldCount,
-        2 FieldNames,
-        3 FieldTypes,
-        4 FieldIndex(name),
-        5 FieldNamed(name),
-        6 TypeName(form),
-    }
-    enum PayloadTypeName { 0 Name { qualified_builtins }, 1 Base, 2 Unqualified }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
@@ -216,7 +211,6 @@ bytecode! {
     struct PogMetadata { name, passing, variadic, default }
     struct BodyConstraint { decl, constraint }
     struct PayloadBinder { owner, slot, name }
-    struct PayloadField { name, value }
     struct PayloadValueField { name, value }
     struct PayloadTarget {
         triple,

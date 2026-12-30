@@ -19,10 +19,7 @@ use mojito_symbol::symbol::struct_template;
 use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
 };
-use super::{
-    ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadReflect, PayloadSlot,
-    PayloadTypeName,
-};
+use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
     DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PayloadOperand, PogDefault,
@@ -152,14 +149,7 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 pub const fn node_rank(node: &PayloadNode) -> u8 {
     match node {
         PayloadNode::Constant(_) => 0,
-        PayloadNode::Conforms { .. } => 5,
-        PayloadNode::Trivial { .. } => 6,
-        PayloadNode::TypeShape(_) => 7,
-        PayloadNode::Reflect { .. } => 10,
-        PayloadNode::Field { .. } => 14,
         PayloadNode::TypeMember { .. } => 17,
-        PayloadNode::BindParams { .. } => 18,
-        PayloadNode::StructValue { .. } => 19,
         PayloadNode::Origin(_) => 20,
     }
 }
@@ -168,39 +158,12 @@ pub const fn node_rank(node: &PayloadNode) -> u8 {
 pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
     match node {
         PayloadNode::Constant(value) => vec![value_term(ctx, value)],
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => vec![param(*subject), text(trait_name)],
-        PayloadNode::Trivial { lifecycle, subject } => {
-            vec![number(*lifecycle as u8), param(*subject)]
-        }
-        PayloadNode::TypeShape(shape) => vec![ty(*shape)],
         PayloadNode::Origin(origin) => vec![origin_term(ctx, *origin)],
-        PayloadNode::Field { base, name } => vec![text(name), param(*base)],
-        PayloadNode::Reflect { subject, query } => {
-            vec![param(*subject), reflect_term(query)]
-        }
         PayloadNode::TypeMember {
             subject,
             name,
             args,
         } => vec![param(*subject), text(name), params(args)],
-        PayloadNode::BindParams { generator, args } => vec![
-            param(*generator),
-            list(args, |slot| {
-                optional(match slot {
-                    PayloadSlot::Bound(arg) => Some(param(*arg)),
-                    PayloadSlot::Unbound => None,
-                })
-            }),
-        ],
-        PayloadNode::StructValue { fields, .. } => vec![Term::Parts(
-            fields
-                .iter()
-                .map(|field| parts([text(&field.name), param(field.value)]))
-                .collect(),
-        )],
     }
 }
 
@@ -330,9 +293,29 @@ pub const fn param(key: ParamKey) -> Term {
     Term::Node(Node::Param(key))
 }
 
+/// The type `handle`.
+pub const fn ty(handle: TypeHandle) -> Term {
+    Term::Node(Node::Type(handle))
+}
+
 /// `keys`, as one list.
 pub fn params(keys: &[ParamKey]) -> Term {
     list(keys, |key| param(*key))
+}
+
+/// `keys`, each a slot left open where it is `None`, as one list.
+pub fn optional_params(keys: impl IntoIterator<Item = Option<ParamKey>>) -> Term {
+    list(keys, |key| optional(key.map(param)))
+}
+
+/// `fields`, each a value under its name, in order.
+pub fn named_params<'n>(fields: impl IntoIterator<Item = (&'n str, ParamKey)>) -> Term {
+    let fields = fields.into_iter();
+    Term::Parts(
+        fields
+            .map(|(name, value)| parts([text(name), param(value)]))
+            .collect(),
+    )
 }
 
 /// The form numbered `tag` over `parts`.
@@ -383,10 +366,6 @@ fn same_term(ctx: &Context, left: &Term, right: &Term) -> bool {
     compare_terms(&KeyOrder::new(ctx), left, right).is_eq()
 }
 
-const fn ty(handle: TypeHandle) -> Term {
-    Term::Node(Node::Type(handle))
-}
-
 fn parts<const COUNT: usize>(parts: [Term; COUNT]) -> Term {
     Term::Parts(parts.into())
 }
@@ -410,22 +389,6 @@ fn key_term(ctx: &Context, key: ParamKey) -> Term {
     held.extend(expression.terms(ctx));
     held.push(ty(expression.get_type(ctx)));
     Term::Parts(held)
-}
-
-fn reflect_term(query: &PayloadReflect) -> Term {
-    match query {
-        PayloadReflect::IsStruct => form(0, []),
-        PayloadReflect::FieldCount => form(1, []),
-        PayloadReflect::FieldNames => form(2, []),
-        PayloadReflect::FieldTypes => form(3, []),
-        PayloadReflect::FieldIndex(name) => form(4, [text(name)]),
-        PayloadReflect::FieldNamed(name) => form(5, [text(name)]),
-        PayloadReflect::TypeName(PayloadTypeName::Name { qualified_builtins }) => {
-            form(6, [number(*qualified_builtins)])
-        }
-        PayloadReflect::TypeName(PayloadTypeName::Base) => form(7, []),
-        PayloadReflect::TypeName(PayloadTypeName::Unqualified) => form(8, []),
-    }
 }
 
 /// An exact integer from its digits; text that is none, which import never

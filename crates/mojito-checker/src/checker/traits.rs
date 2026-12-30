@@ -26,9 +26,10 @@ use mojito_dialect::kgen::param::domain::{is_list, spellable_type};
 use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_type, same_signature, signature_of,
 };
-use mojito_dialect::kgen::param::type_value::{as_type, resolve};
+use mojito_dialect::kgen::param::proposition::conformance;
+use mojito_dialect::kgen::param::type_value::{as_type, open_type, resolve};
 use mojito_dialect::kgen::param::value::{is_symbolic, type_of};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
+use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
@@ -39,6 +40,7 @@ use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::untracked;
 use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mangling::requirement_target;
+use mojito_dialect::mojito::param::TypeIsTrivialAttr;
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::type_facts::replace_abstract_self;
@@ -3040,26 +3042,19 @@ impl Checker<'_> {
     /// states: a `conforms_to` or `IsTrivially*` atom (under the predicate's
     /// spelling) over a type parameter, or a pack's `conforms_to`.
     pub(super) fn binder_fact(&self, known: ParamKey) -> Option<(ParamId, String)> {
-        let binder = |subject: ParamKey| match subject.node(self.ctx) {
-            Some(PayloadNode::TypeShape(ty)) => {
-                Some(AstType(*ty).type_binder(self.ctx)?.param_id())
-            }
-            _ if is_list(self.ctx, subject.ty(self.ctx)) => {
+        let binder = |subject: ParamKey| match open_type(self.ctx, subject) {
+            Some(ty) => Some(AstType(ty).type_binder(self.ctx)?.param_id()),
+            None if is_list(self.ctx, subject.ty(self.ctx)) => {
                 Some(PayloadTyArg::Val(subject).as_binder(self.ctx)?.param_id())
             }
             _ => None,
         };
-        match known.node(self.ctx) {
-            Some(PayloadNode::Conforms {
-                subject,
-                trait_name,
-            }) => Some((binder(*subject)?, trait_name.clone())),
-            Some(PayloadNode::Trivial { lifecycle, subject }) => Some((
-                binder(*subject)?,
-                mojito_dialect::conformance::trivial_predicate_spelling(*lifecycle).to_string(),
-            )),
-            _ => None,
+        if let Some((subject, trait_name)) = conformance(self.ctx, known) {
+            return Some((binder(subject)?, trait_name.to_string()));
         }
+        let asked = known.dyn_cast::<TypeIsTrivialAttr>(self.ctx)?;
+        let predicate = mojito_dialect::conformance::trivial_predicate_spelling(asked.lifecycle);
+        Some((binder(asked.type_value)?, predicate.to_string()))
     }
 
     /// The conformance facts the elaborator decides a `where` clause or a

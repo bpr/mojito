@@ -33,8 +33,8 @@ use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::read_binder;
-use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{self, ParamKey, PayloadNode};
+use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::{self, ParamKey};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
@@ -1044,15 +1044,10 @@ fn binder_uses(
                 for argument in param_args.into_iter().filter_map(attribute) {
                     match argument {
                         PayloadTyArg::Ty(ty) => types.push(AstType(*ty)),
-                        PayloadTyArg::Val(key) => match key.node(ctx) {
-                            Some(
-                                PayloadNode::TypeShape(ty)
-                                | PayloadNode::Constant(PayloadValue::Type(ty)),
-                            ) => {
-                                types.push(AstType(*ty));
-                            }
-                            Some(PayloadNode::Constant(_)) => {}
-                            _ => exprs.push(*key),
+                        PayloadTyArg::Val(key) => match as_type(ctx, *key) {
+                            Some(ty) => types.push(AstType(ty)),
+                            None if key.value(ctx).is_some() => {}
+                            None => exprs.push(*key),
                         },
                         PayloadTyArg::Origin { .. } => {}
                     }

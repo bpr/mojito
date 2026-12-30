@@ -4,6 +4,8 @@
 //! Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::scopes::ScopeValue;
+use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, StructFieldTypesAttr};
+use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
 use mojito_dialect::lit::origin::binder_origin;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -32,13 +34,14 @@ use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
 };
 use mojito_dialect::kgen::param::target::{KgenTarget, LayoutQuery, layout_query};
-use mojito_dialect::kgen::param::type_value::{as_type, resolve, type_member, type_shape};
+use mojito_dialect::kgen::param::type_value::{
+    ReflectionQuery, as_type, open_type, reflection_of, resolve, type_member, type_shape,
+};
 use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadReflect, PayloadSlot, operator,
-    proposition, scalar,
+    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -52,6 +55,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::lit::types::{OriginType, StructType, TraitType};
 use mojito_dialect::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
+    TypeIsTrivialAttr,
 };
 use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::attrs::{
@@ -2397,7 +2401,7 @@ impl Checker<'_> {
                 // A field type is the list's element type, which over a
                 // generic struct's own fields is their selection.
                 let index = build(index)?;
-                if query == PayloadReflect::FieldTypes {
+                if query == ReflectionQuery::FieldTypes {
                     let element = self.reflection_list_get(list, index)?;
                     return Ok(self.shape(element));
                 }
@@ -4637,11 +4641,11 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<Result<ParamKey, TypeError>> {
         let ctx = self.ctx;
-        if let Some(PayloadNode::StructValue { fields, .. }) = base.node(ctx) {
+        if let Some(held) = base.dyn_cast::<LITStructAttr>(ctx) {
             // A name no stored field holds is a struct parameter, read off
             // the value's type ([`Self::value_type_argument`]): `self.value`
             // of a field-less `IntLiteral[value]`.
-            if fields.iter().all(|stored| stored.name != field)
+            if held.fields.iter().all(|stored| stored.name != field)
                 && self.value_type_argument(base, field).is_some()
             {
                 return None;
@@ -4806,8 +4810,9 @@ impl Checker<'_> {
     pub(super) fn substitute_self_members(&self, ty: AstType, subject: AstType) -> AstType {
         let substituted = self.substitute_self(ty, subject);
         self.answer_member_reads(substituted, |shape| {
-            matches!(shape.node(self.ctx), Some(PayloadNode::TypeShape(shape)) if AstType(*shape).is_self_type(self.ctx))
-            .then_some(subject)
+            open_type(self.ctx, shape)
+                .is_some_and(|shape| AstType(shape).is_self_type(self.ctx))
+                .then_some(subject)
         })
     }
 
@@ -7196,24 +7201,17 @@ impl Checker<'_> {
             let needle = closed(asked.element)?;
             return Some(types.iter().any(|ty| same_type(ctx, *ty, needle.0)));
         }
-        match key.node(ctx) {
-            Some(PayloadNode::Trivial { lifecycle, subject }) => {
-                closed(*subject).map(|ty| self.is_trivially(*lifecycle, ty))
-            }
-            Some(PayloadNode::Conforms {
-                subject,
-                trait_name,
-            }) => {
-                if is_list(ctx, subject.ty(ctx)) {
-                    let conforms = |ty: &TypeHandle| self.conforms_to(AstType(*ty), trait_name);
-                    return Some(closed_types(*subject)?.iter().all(conforms));
-                }
-                match self.conformance(closed(*subject)?, trait_name) {
-                    Conformance::Unknown => None,
-                    answer => Some(answer.is_proven()),
-                }
-            }
-            _ => None,
+        if let Some(asked) = key.dyn_cast::<TypeIsTrivialAttr>(ctx) {
+            return closed(asked.type_value).map(|ty| self.is_trivially(asked.lifecycle, ty));
+        }
+        let (subject, trait_name) = proposition::conformance(ctx, key)?;
+        if is_list(ctx, subject.ty(ctx)) {
+            let conforms = |ty: &TypeHandle| self.conforms_to(AstType(*ty), trait_name);
+            return Some(closed_types(subject)?.iter().all(conforms));
+        }
+        match self.conformance(closed(subject)?, trait_name) {
+            Conformance::Unknown => None,
+            answer => Some(answer.is_proven()),
         }
     }
 
@@ -7532,22 +7530,31 @@ impl Checker<'_> {
         };
         let closed = |ty: &TypeHandle| !AstType(*ty).mentions(ctx, &opens);
         let asks_of_list = |part: ParamKey| {
-            part.isa::<ParamListSizeAttr>(ctx)
+            (part.dyn_cast::<ParamListSizeAttr>(ctx))
+                .is_some_and(|size| !size.param_list.isa::<StructFieldTypesAttr>(ctx))
                 || part.isa::<ParamListSatisfiesAttr>(ctx)
                 || part.isa::<ParamListContainsAttr>(ctx)
                 || part.isa::<ParamListIndexOfAttr>(ctx)
         };
+        let is_answered = |part: ParamKey| {
+            part.isa::<TypeIsTrivialAttr>(ctx)
+                || reflection_of(ctx, part).is_some()
+                || part.isa::<LITStructAttr>(ctx)
+                || part.isa::<StructExtractAttr>(ctx)
+                || part.isa::<BindParamsAttr>(ctx)
+        };
         !reads(ctx, *body, &|part| match part.node(ctx) {
+            _ if let Some(ty) = as_type(ctx, part) => !closed(&ty),
+            None if let Some((subject, _)) = proposition::conformance(ctx, part) => {
+                is_list(ctx, subject.ty(ctx))
+            }
+            None if is_answered(part) => false,
             None if let Some(binder) = part.decl_ref(ctx) => !owned(binder),
             None if part.operation(ctx).is_some() => {
                 (part.given_type(ctx)).is_some_and(|ty| !closed(&ty))
             }
             None if part.is_elaborated(ctx) => false,
             None => part.operands(ctx).is_empty() || asks_of_list(part),
-            Some(PayloadNode::Conforms { subject, .. }) => is_list(ctx, subject.ty(ctx)),
-            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
-                !closed(ty)
-            }
             Some(_) => false,
         })
     }
@@ -8369,11 +8376,10 @@ fn target_field_read(shape: &str) -> Option<&str> {
 /// (`H(mk(3)).c.n`), or the `kgen.rebind` a builtin body folds to that its
 /// instance judges (`rebind[Int](v)` over `v: T`).
 fn applies_through_fields(ctx: &Context, expression: ParamKey) -> bool {
-    match expression.node(ctx) {
-        Some(PayloadNode::Field { base, .. }) => applies_through_fields(ctx, *base),
-        _ => (expression.operator(ctx))
-            .is_some_and(|(op, _)| op.is_elaborated() || op == ParamOp::Rebind),
+    if let Some(read) = expression.dyn_cast::<StructExtractAttr>(ctx) {
+        return applies_through_fields(ctx, read.struct_value);
     }
+    (expression.operator(ctx)).is_some_and(|(op, _)| op.is_elaborated() || op == ParamOp::Rebind)
 }
 
 /// Whether `expression` is an application or the struct value one folded to.

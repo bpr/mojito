@@ -991,8 +991,8 @@ const INTERFACES: [DialectInterface; 6] = [
         name: crate::LIT,
         write_type: crate::lit::bytecode::write_type,
         read_type: crate::lit::bytecode::read_type,
-        write_expression: |_, _| Ok(false),
-        read_expression: |_, _| Ok(None),
+        write_expression: crate::lit::bytecode::write_expression,
+        read_expression: crate::lit::bytecode::read_expression,
     },
     DialectInterface {
         name: crate::POP,

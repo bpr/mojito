@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3808**.
+Next free ID: **R3814**.
 
 ## Ordered Work
 
@@ -1452,29 +1452,45 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   literals, a negation, and a difference since R3802 (2026-12-29). An
   exclusive-or and a lane comparison have upstream's opcodes since R3803
   (2026-12-29), and a `//`, `%`, or `**` of an `Int` is the application of its
-  dunder since R3804 (2026-12-29). Every other kind is still a variant of
-  `PayloadNode` in one class, `ParamNodeAttr`.
+  dunder since R3804 (2026-12-29). A type, a struct value, a field's read, a
+  partial binding, a conformance, and each reflection query have theirs since
+  R3789 (2026-12-30). A constant, an origin, and a type's member are still
+  variants of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3789 A type, struct, or reflection expression is one variant of
-  `PayloadNode`**
+- [ ] **R3808 A type's member is a variant of `PayloadNode`, which names no trait**
 
-  Slice W7.22e of `docs/pliron-backend-pivot-plan.md`.
-  - `TypeShape` is `TypeParamAttr`, `StructValue` `#lit.struct`, `Field`
-    `#lit.struct.extract`, `TypeMember` `GetWitnessAttr`, `BindParams`
-    `BindParamsAttr`, and `Conforms` `TypeConformsToTraitAttr`, whose subject
-    is a type or a list of types.
-  - `Reflect` is a class per query, such as `StructFieldNamesAttr`.
-  - `kgen.get_witness` already names an op's attribute. Merge the two, as
-    upstream has one.
-  - `Trivial`, a `StructValue`'s spelling, and the reflection queries for a
-    field count and an unqualified name have no class upstream. File each as a
-    divergence. Try `ParamListSizeAttr` over `StructFieldTypesAttr` for the
-    count first.
-  - Done when the variants are gone, each class has a verifier with refused
-    cases, and no program's output changes.
-  - Depends on R3803 (W7.22m).
+  Slice W7.22o of `docs/pliron-backend-pivot-plan.md`. `T.K` over a type parameter
+  is `PayloadNode::TypeMember`, where upstream's is `#kgen.get_witness`: the type,
+  the trait's symbol, the member's name, and its type.
+  - A member with parameters (`T.get[3]`) is upstream's `BindParamsAttr` over the
+    witness, so `TypeMember`'s `args` go.
+  - `kgen.get_witness` already names an op's attribute, `GetWitnessAttr`
+    (`crates/mojito-dialect/src/kgen/call.rs`), which holds its subject as a bare
+    type. Merge the two, with one typed subject.
+  - The trait is part of the member's identity. `trait A` and `trait C` both
+    declare `comptime K: Int`, and `Buf[T.K]` is passed on:
+
+    | From | To | Pin | Mojito |
+    |---|---|---|---|
+    | `T: A & C` or `T: C & A` | `f[T: A]` | rejects | accepts |
+    | `T: A & C` or `T: C & A` | `f[T: C]` | accepts | accepts |
+    | `T: R`, where `R(P)` declares `K` again | `f[T: P]` | rejects | accepts |
+    | `K` inherited by `B(A)`, not declared again | `f[T: A]` | accepts | accepts |
+
+  - So a witness names the trait that declares the member, a second declaration names
+    the refining trait, and the order of a bound does not matter. Of unrelated
+    traits the pin takes the last by name. Probe more than this one pair of names.
+  - The class and the rule for its trait land together: naming the first bound
+    would refuse a call the pin accepts.
+  - `Checker::lookup_trait_assoc_value_ty` and `lookup_trait_generator`
+    (`checker/traits.rs`) read a table that forgets which trait declared a member.
+    `KgenModule::declaring_trait` (`kgen/module.rs`) is a model.
+  - Done when `PayloadNode::TypeMember` is gone, one class serves ops and
+    parameters, the pin's rejections above are `assets/type_error` fixtures, and
+    its acceptances run.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3790 An origin is one payload, where upstream has a `lit` class for
@@ -1487,7 +1503,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
     each class has a verifier with refused cases, and no program's output
     changes.
-  - Depends on R3789 (W7.22e), R3068 (every origin is typed first).
+  - Depends on R3808 (W7.22o), R3068 (every origin is typed first).
   - Model: Opus, Planned.
 
 ### Every Compile-Time Value Is An Attribute Class
@@ -1553,6 +1569,9 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - Probe: `Type`, `Trait`, `Generator`, `FuncSymbol`, `Pointer`, `StoreToMem`,
     and `RemovedArg`. `kgen.func_symbol` already names an op's attribute. Merge
     the two.
+  - A closed type is a `Type` constant and an open one a `TypeParamAttr`, where
+    upstream has the one class for both, with a second type, `mlirType`, that
+    Mojito's leaves out.
   - The order of a commutative operator's operands is Mojito's own numbering of
     the classes (`ParameterAttr::rank`). Adopt upstream's
     `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`).
@@ -5230,7 +5249,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     reports "violated constraint" where the pin says "lacking evidence to
     prove correctness".
   - `constraint_proposition`'s `Trivial` arm (`constraints.rs`) already
-    keeps an archetype operand as its `PayloadNode::Trivial` atom; only a
+    keeps an archetype operand as its `TypeIsTrivialAttr` atom; only a
     struct operand folds through the Bool.
   - The lever: `trivial_lifecycle` answers a
     `mojito_dialect::conformance::Conformance`, a field over an archetype
@@ -8938,7 +8957,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `reflection.rs`), which the closed list's
     `StringLiteral` element answers once the elaborator binds `T`
     (`assets/ok/reflection_field_name_materialize.mojo`); upstream reads
-    the element itself (found while landing R1861, 2026-11-06).
+    the element itself (found while landing R1861, 2026-11-06). The verifier of
+    `StructExtractAttr` admits that read (`lit/attrs.rs`), and the admission goes
+    with it.
   - The whole list's type is `reflected_names_array_ty`'s `Array[String,
     N]`, and `reject_bound_list_crossing` spells it (`reflection.rs`).
   - Probe: `var a = materialize[names]()` then
@@ -9688,7 +9709,8 @@ Track: `divergences`.
   expression as written. Upstream's `#kgen.sugar` (`KGENAttrs.td`) holds both, and
   a comparison reads the canonical one.
   - Mojito keeps a spelling on a struct value alone
-    (`PayloadNode::StructValue`), so an operator that folds has none.
+    (`LITStructAttr::spelling`), so an operator that folds has none. The class
+    then loses that field, as upstream's `#lit.struct` has none.
   - `boolean::construction_spelling` recovers the call a lane's `!=` folded from,
     a rule that a `SugarAttr` makes unnecessary.
   - Probe: `Tag[a != b]` over `Bool`s shows `Tag[a ^ b]`.
@@ -9720,6 +9742,80 @@ Track: `divergences`.
   - Found while landing R3803 (2026-12-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3809 A type's triviality is a query of Mojito's own, where upstream reads a
+  witness of the trait**
+
+  `IsTriviallyCopyable[T]` over a type parameter is `mojito.type_is_trivial`
+  (`TypeIsTrivialAttr`, `crates/mojito-dialect/src/mojito/param.rs`), a class
+  upstream does not have.
+  - Upstream's predicate is library code: `conforms_to(T, Copyable)` and the
+    trait's member `__unsafe_is_trivially_copyable` (`std/traits/copyable.mojo`),
+    which the compiler answers for a struct (`ASTType.cpp`).
+  - So the class goes once the predicate is a `comptime` alias over a member read,
+    which R2130 asks of its declaration.
+  - Found while landing R3789 (2026-12-30).
+  - Depends on R3808 (a member's read names its trait), R3662 (the predicates take
+    the pin's names).
+  - Model: Opus, Planned.
+
+- [ ] **R3810 A type's unqualified name is a query of Mojito's own, where upstream's
+  library splits a string**
+
+  `_unqualified_type_name[T]()` over a type parameter is
+  `mojito.unqualified_type_name` (`UnqualifiedTypeNameAttr`,
+  `crates/mojito-dialect/src/mojito/param.rs`), a class upstream does not have.
+  - Upstream's function (`std/reflection/type_info.mojo`) reads
+    `#kgen.get_type_name` and takes what follows the last `.` of each name in it.
+  - Closing it means bundling that body, beside the `Reflected` struct R324 asks for.
+  - Found while landing R3789 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3811 A reflection query refuses a field name or a flag that is a parameter**
+
+  `reflect[S].field_index[name]()` over `name: StringLiteral` and
+  `reflect[S].name[qualified_builtins=q]()` over `q: Bool` run at the pin. Mojito
+  reports "takes one String parameter" and "over a Bool that is not a constant".
+  - The attributes hold an expression for both since R3789
+    (`StructFieldIndexByNameAttr`, `StructFieldTypeByNameAttr`, `GetTypeNameAttr`).
+  - `ReflectionQuery` (`kgen/param/type_value.rs`) still names a field by a
+    `String` and the flag by a `bool`, and the checker reads the source for each
+    (`reflection_field_name`, `qualified_builtins`, `checker/reflection.rs`).
+  - Probe: `def at[S: AnyType, name: StringLiteral]() -> Int: return
+    reflect[S].field_index[name]()` at `P` and `"y"`.
+  - Found while planning R3789 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3812 The field count of a type that is no struct is refused**
+
+  `reflect[__mlir_type.index].field_count()` prints 1 at the pin, and Mojito
+  reports "requires a struct type".
+  - `reflection_value` (`crates/mojito-dialect/src/kgen/param/type_value.rs`) and
+    `Checker::reflection_answer` (`checker/reflection.rs`) answer from a struct's
+    fields alone.
+  - Probe the pin first for `field_types()` and `field_names()` of the same type,
+    and for what `assets/type_error/reflection_mlir_field_type_has_no_fields.mojo`
+    pins.
+  - Found while planning R3789 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3813 `!kgen.param` has forms of its own for a parameter, `Self`, and a
+  member, where upstream's holds one expression**
+
+  A type that is a parameter is `ParamTypeBody::{Binder, SelfType, Assoc}`
+  (`crates/mojito-dialect/src/kgen/types.rs`), beside `Expr`, the one form
+  upstream's type has.
+  - `Binder` is `#kgen.param.decl.ref` with its bounds beside it, which upstream
+    reads off the reference's own type, a trait.
+  - `SelfType` is the reference to a trait's own parameter `_Self`.
+  - `Assoc` is `#kgen.get_witness` again, so a member's type has two spellings.
+  - Start with `Assoc`, and split the rest off if one session cannot land all three.
+  - Found while planning R3789 (2026-12-30).
+  - Depends on R3808 (a member is one class).
+  - Model: Opus, Planned.
 
 - [ ] **R3796 An unknown compile-time value carries a token, where upstream's
   `#kgen.unknown` carries none**
@@ -14963,8 +15059,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `field_index[name]()` is `#kgen.struct_field_index_by_name`.
   - The shared policy is one function today (`reflection_value`,
     `mojito_dialect::kgen::param::type_value`), so the answers agree; the shape does not.
-  - Closing it means a bundled `Reflected` over intrinsics that lower to
-    `PayloadNode::Reflect`, with the built-in rules deleted.
+  - Closing it means a bundled `Reflected` over intrinsics that lower to the
+    query classes of `kgen::param::type_attrs`, with the built-in rules deleted.
   - `std/reflection/__init__.mojo` exports the builtin from a
     docstring-only `reflect.mojo`; the rest of upstream's root
     (`Reflected`, `reflect_fn`, the locations) is not bundled.

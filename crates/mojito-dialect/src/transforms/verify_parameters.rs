@@ -49,7 +49,7 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
-use mojito_symbol::symbol::is_inflated_function_name;
+use mojito_symbol::symbol::{is_inflated_function_name, struct_template};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::{body_removals, param_id};
@@ -68,10 +68,9 @@ use crate::kgen::param::domain::{
     same_kind, spelled, vector,
 };
 use crate::kgen::param::order::same_type;
+use crate::kgen::param::type_value::{as_type, open_type};
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{
-    ParamKey, PayloadBinder, PayloadNode, canonical_operation, spelled_param,
-};
+use crate::kgen::param::{ParamKey, PayloadBinder, canonical_operation, spelled_param};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalNumber, OptionalType,
@@ -83,6 +82,7 @@ use crate::kgen::types::{
 };
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
 use crate::library_names::binds_pack_elementwise;
+use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType};
@@ -958,11 +958,11 @@ impl<'a> ParameterCollector<'a> {
     /// The value argument `value`, of the type `expected` when its
     /// parameter's declaration gives one.
     fn value_argument(&mut self, value: ParamKey, expected: Option<TypeHandle>) -> Held {
-        match (value.node(self.ctx), expected) {
-            (Some(PayloadNode::TypeShape(ty)), _) => self.ty(*ty),
-            (Some(PayloadNode::Constant(value)), _) => self.value(value),
-            (_, Some(expected)) => self.slot("value argument", value, &[expected]),
-            (_, None) => self.expression(value),
+        match (value.value(self.ctx), expected) {
+            (Some(held), _) => self.value(held),
+            (None, _) if let Some(ty) = open_type(self.ctx, value) => self.ty(ty),
+            (None, Some(expected)) => self.slot("value argument", value, &[expected]),
+            (None, None) => self.expression(value),
         }
     }
 
@@ -1052,18 +1052,91 @@ impl<'a> ParameterCollector<'a> {
                     spelled(ctx, ty)
                 ));
             }
+            _ if let Some(ty) = as_type(ctx, value) => self.ty(ty)?,
+            None if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) => {
+                self.struct_value(held)?;
+            }
+            None if let Some(read) = value.dyn_cast::<StructExtractAttr>(ctx) => {
+                self.struct_field(read)?;
+            }
             None => {
                 canonical_operation(ctx, value)?;
                 if let Some(given) = value.given_type(ctx) {
                     self.ty(given)?;
                 }
             }
-            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
-                self.ty(*ty)?;
-            }
             _ => {}
         }
         (value.operands(ctx).into_iter()).try_for_each(|operand| self.expression(operand))
+    }
+
+    /// The struct value `held` as a use of its struct's declaration, upstream's
+    /// `LITStructAttr::verifySymbolUses`: it has the fields declared, in order,
+    /// each of the type declared.
+    fn struct_value(&self, held: &LITStructAttr) -> Held {
+        let ctx = self.ctx;
+        let Some((symbol, declared)) = self.declared_fields(held.ty)? else {
+            return Ok(());
+        };
+        if declared.len() != held.fields.len() {
+            return Err(format!(
+                "a value of struct `{symbol}` has {} fields where it declares {}",
+                held.fields.len(),
+                declared.len()
+            ));
+        }
+        for ((name, ty), field) in declared.iter().zip(&held.fields) {
+            if *name != field.name {
+                return Err(format!(
+                    "a value of struct `{symbol}` has the field `{}` where it declares `{name}`",
+                    field.name
+                ));
+            }
+            let found = field.value.ty(ctx);
+            if !same_kind(ctx, found, *ty) {
+                return Err(field_mismatch(ctx, (&symbol, name), found, *ty));
+            }
+        }
+        Ok(())
+    }
+
+    /// The field read `read` as a use of its struct's declaration: the field is
+    /// declared, of the type the read has.
+    fn struct_field(&self, read: &StructExtractAttr) -> Held {
+        let ctx = self.ctx;
+        let Some((symbol, declared)) = self.declared_fields(read.struct_value.ty(ctx))? else {
+            return Ok(());
+        };
+        let Some((name, ty)) = declared.iter().find(|(name, _)| *name == read.field) else {
+            return Err(format!(
+                "struct `{symbol}` declares no field `{}`",
+                read.field
+            ));
+        };
+        if !same_kind(ctx, read.ty, *ty) {
+            return Err(field_mismatch(ctx, (&symbol, name), read.ty, *ty));
+        }
+        Ok(())
+    }
+
+    /// The symbol of the struct type `ty` and its declared fields, their types
+    /// at its arguments. `None` for any other type.
+    fn declared_fields(&self, ty: TypeHandle) -> DeclaredFields {
+        let ctx = self.ctx;
+        let Some(held) = dyn_cast::<StructType>(ctx, ty) else {
+            return Ok(None);
+        };
+        let symbol = held.symbol.clone();
+        let declared = (self.types.module().lookup_struct(struct_template(&symbol)))
+            .and_then(|declared| Some((declared.fields(ctx), declared.generator(ctx)?)));
+        let Some((fields, generator)) = declared else {
+            return Err(format!("struct `{symbol}` of a value is not declared"));
+        };
+        let types = ArgumentTypes::new(ctx, &generator, &held.args);
+        let fields = (fields.into_iter())
+            .map(|(name, ty)| (name, types.evaluator.rebound_type(ctx, ty).unwrap_or(ty)))
+            .collect();
+        Ok(Some((symbol, fields)))
     }
 
     /// The use of `binder`, at the type `used` when the use spells one.
@@ -1134,6 +1207,24 @@ impl<'a> ParameterCollector<'a> {
             _ => Ok(()),
         }
     }
+}
+
+/// A struct's symbol with its fields and their types, or why there are none.
+type DeclaredFields = std::result::Result<Option<(String, Vec<(String, TypeHandle)>)>, String>;
+
+/// That the field `name` of the struct `symbol` is used at the type `found`,
+/// where it is declared of the type `declared`, in words.
+fn field_mismatch(
+    ctx: &Context,
+    (symbol, name): (&str, &str),
+    found: TypeHandle,
+    declared: TypeHandle,
+) -> String {
+    format!(
+        "field `{name}` of struct `{symbol}` has type `{}`, not `{}`",
+        spelled(ctx, found),
+        spelled(ctx, declared)
+    )
 }
 
 /// The type of a list of types.

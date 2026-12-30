@@ -39,8 +39,9 @@ use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, listed, selection, type_list};
+use crate::kgen::param::type_attrs::TypeParamAttr;
 use crate::kgen::param::value::{PayloadValue, constant_of};
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, spelled_param};
+use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{DeclExtra, PogDefault, PogMetadata};
@@ -763,10 +764,9 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
 /// Whether `key` is a constant, a type, an open list of types, or a selection
 /// among listed ones, whose types are read as a type argument's are.
 fn holds_types(ctx: &Context, key: ParamKey) -> bool {
-    matches!(
-        key.node(ctx),
-        Some(PayloadNode::Constant(_) | PayloadNode::TypeShape(_))
-    ) || key.isa::<ParamListTabulateAttr>(ctx)
+    key.value(ctx).is_some()
+        || key.isa::<TypeParamAttr>(ctx)
+        || key.isa::<ParamListTabulateAttr>(ctx)
         || listed(ctx, key).is_some()
         || selection(ctx, key).is_some()
 }

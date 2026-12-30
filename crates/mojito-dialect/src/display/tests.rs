@@ -10,8 +10,10 @@ use crate::kgen::param::attrs::{
 use crate::kgen::param::struct_value::{apply, struct_value};
 use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::constant;
-use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp, boolean, comparison};
+use crate::kgen::param::{PayloadBinder, PayloadOp, boolean, comparison};
+use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
+use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
 use crate::mlir::CmpPredicate;
 use crate::named_types;
@@ -29,7 +31,7 @@ use crate::pop::enums::{
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
 use crate::samples::{
-    self, applied, binder, held, int, length_of, origin, origin_argument, plain, read, stored,
+    self, applied, binder, held, int, length_of, origin, origin_argument, plain, read,
 };
 use crate::types::PayloadDtype;
 
@@ -56,12 +58,12 @@ fn operands(ctx: &Context) -> Vec<ParamKey> {
     let index = mojito::IndexType::get(ctx).into();
     let named = |slot, name, ty| read(ctx, &binder("f", slot, name), ty);
     let storage = |base, dtype| {
-        let name = MLIR_VALUE_FIELD.to_string();
-        stored(
-            ctx,
-            storage_type(ctx, dtype),
-            PayloadNode::Field { base, name },
-        )
+        let read = StructExtractAttr {
+            struct_value: base,
+            field: MLIR_VALUE_FIELD.to_string(),
+            ty: storage_type(ctx, dtype),
+        };
+        ParamKey::new(ctx, read)
     };
     let n = named(0, "n", named_types::int(ctx));
     let b = named(1, "b", named_types::bool(ctx));
@@ -327,7 +329,12 @@ fn an_application_shows_the_source_that_spells_it() {
         for args in &arguments {
             let spelling = apply(ctx, function, args.clone(), int_type);
             let fields = vec![field.clone()];
-            let made = stored(ctx, int_type, PayloadNode::StructValue { fields, spelling });
+            let made = LITStructAttr {
+                fields,
+                spelling,
+                ty: int_type,
+            };
+            let made = ParamKey::new(ctx, made);
             let [made, spelling] = [made, spelling].map(|key| text(ctx, key));
             writeln!(shown, "{function}: {spelling} | {made}").expect("writes");
         }

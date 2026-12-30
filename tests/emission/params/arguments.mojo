@@ -103,7 +103,7 @@ struct View[view_mut: Bool, //, view_origin: Origin[mut=view_mut]]:
 # method's implicit `self_is_mut`. A `mut self` or a read `self` closes the
 # slot.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(mojito.param <lit.struct <"Bool" []> | StructValue<["_mlir_value": kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>], kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"$scalar_from_storage" []>)>, kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>]> : lit.struct <"Bool" []>>>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(lit.struct <["_mlir_value": kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>], kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"$scalar_from_storage" []>)>, kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>]> : lit.struct <"Bool" []>> : lit.struct <"Bool" []>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
 # CHECK-SAME: , Origin<Field<[[SELF]], "items">, Origin>] : kgen.generator
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view_mut"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>), Origin<Field<[[SELF:Local\([0-9]+\)]], "items">, Origin>
@@ -229,10 +229,10 @@ def pick[
 
 
 # An arm of it that specializes over the caller's parameter (`twice[k]` at
-# `k = j`) is a `BindParams` over `twice`'s symbol, upstream's
+# `k = j`) is a `kgen.bind_params` of `twice`'s symbol, upstream's
 # `#kgen.bind_params`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "open_condition_over_binders"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pick", [{{.*}}kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition_over_binders", 1, "b"> : {{.*}}, mojito.param <{{.*}} | BindParams<{{.*}}"twice"{{.*}}kgen.param_decl_ref <"open_condition_over_binders", 0, "j">{{.*}}, mojito.param <{{.*}} | Constant(FuncSymbol<"twice" [Val(mojito.param <{{.*}} | Constant(Int(0))>)]>)>]> : {{.*}})] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pick", [{{.*}}kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition_over_binders", 1, "b"> : {{.*}}, kgen.bind_params <{{.*}}"twice"{{.*}}kgen.param_decl_ref <"open_condition_over_binders", 0, "j">{{.*}}, mojito.param <{{.*}} | Constant(FuncSymbol<"twice" [Val(mojito.param <{{.*}} | Constant(Int(0))>)]>)>]> : {{.*}})] : kgen.generator
 def open_condition_over_binders[j: Int, b: Bool]() -> Int:
     return pick[j, b]()
 

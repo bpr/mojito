@@ -13,6 +13,7 @@ use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 
+use super::ParamKey;
 use super::arithmetic::{ExactNumber, fold_float_literal, fold_int_literal};
 use super::attrs::SIMDSplatAttr;
 use super::domain::{held_vector, int_domain, known, require_lanes, spelled, spelled_type, vector};
@@ -23,10 +24,10 @@ use super::type_value::type_shape;
 use super::value::{
     PayloadValue, constant, constant_of, float_literal, int_literal, spelled_value, typed_constant,
 };
-use super::{ParamKey, PayloadField};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::lit::attrs::PayloadField;
 use crate::pop::attrs::{
     CastAttr, FloatLiteralBinAttr, FloatLiteralCmpAttr, FloatLiteralConvertAttr,
     FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr, IntLiteralCmpAttr,

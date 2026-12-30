@@ -15,7 +15,8 @@ use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{construction_spelling, read_binder, truth};
 use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, dtype_value, holds_value};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
+use mojito_dialect::kgen::param::type_value::{as_type, open_type};
+use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
@@ -204,18 +205,12 @@ fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &
         return;
     }
     for (arg, actual) in args.iter().zip(actuals) {
-        match (arg.node(ctx), actual.node(ctx)) {
-            _ if let Some(binder) = arg.decl_ref(ctx) => {
-                out.bind_open(binder.param_id(), argument_key(ctx, *actual));
-            }
-            (
-                Some(PayloadNode::TypeShape(pattern)),
-                Some(
-                    PayloadNode::TypeShape(actual)
-                    | PayloadNode::Constant(PayloadValue::Type(actual)),
-                ),
-            ) => ValueSolver { ctx, out }.solve(AstType(*pattern), AstType(*actual)),
-            _ => solve_applied_args(ctx, *arg, *actual, out),
+        if let Some(binder) = arg.decl_ref(ctx) {
+            out.bind_open(binder.param_id(), argument_key(ctx, *actual));
+        } else if let Some((pattern, actual)) = open_type(ctx, *arg).zip(as_type(ctx, *actual)) {
+            ValueSolver { ctx, out }.solve(AstType(pattern), AstType(actual));
+        } else {
+            solve_applied_args(ctx, *arg, *actual, out);
         }
     }
 }

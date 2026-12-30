@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 14.0
+# Mojito Artifact Format, Version 15.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <14, 0>]
+  [mojito_artifact_version: mojito.artifact_version <15, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -53,9 +53,15 @@ same two of `float_literal`, `pop.int_to_float_literal<x>`,
 `pop.float_to_int_literal<x>`, `pop.simd_neg<x>`, and `pop.simd_sub<a, b>`, major 12 wrote the opcodes
 `bool_xor`, `simd_cmp_eq`, `simd_cmp_lt`, `simd_cmp_le`, and `floordiv`, where 13
 writes `xor`, `eq`, `lt`, `le`, and `floor_div_s`, and `simd_cmp_ne`, where 13
-writes the `xor` of an `eq` with `true`, and major 13 wrote the opcode `pow`,
+writes the `xor` of an `eq` with `true`, major 13 wrote the opcode `pow`,
 and `floor_div_s` and `mod` over an `Int`, where 14 writes the `apply` of
-`SIMD`'s dunder. A reader refuses a module without the attribute
+`SIMD`'s dunder, and major 14 wrote a type that names a parameter, a struct
+value, a field's read, a partial binding, a conformance, a triviality, and a
+reflection query as kinds of `mojito.param`, where 15 writes each under its
+class's name (`kgen.type<T> : TYPE`, `lit.struct<[fields], call> : TYPE`,
+`lit.struct_extract<x, "field"> : TYPE`, `kgen.bind_params<g [args]> : TYPE`,
+`kgen.type_conforms_to_trait<T, trait>`, `mojito.type_is_trivial<Copyable, T>`,
+`kgen.struct_field_types<T> : TYPE`, and the like). A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito
 import-mojo` print and the pass goldens under `tests/dialect_passes` hold.

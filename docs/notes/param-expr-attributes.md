@@ -16,7 +16,9 @@ keep them. The sections spell the types as they were when each was written:
 | In this note | Now, in `mojito-dialect` |
 |---|---|
 | `ParamExpr` | `kgen::param::ParamKey` |
-| `ParamKind` | The classes of `kgen::param::attrs` and `mojito::param`, with a `PayloadNode` for each kind with no class yet (R3587) |
+| `ParamKind` | The classes of `kgen::param::{attrs, type_attrs}`, `lit::attrs`, and `mojito::param`, with a `PayloadNode` for a constant, an origin, and a type's member, which have no class yet (R3587) |
+| `TypeShape`, `StructValue`, `Field`, `BindParams`, `Conforms`, `Trivial` | `TypeParamAttr`, `LITStructAttr`, `StructExtractAttr`, `BindParamsAttr`, `TypeConformsToTraitAttr`, `TypeIsTrivialAttr` (R3789) |
+| `Reflect`, `ReflectQuery` | A class per query (R3789), such as `StructFieldNamesAttr`; `kgen::param::type_value::ReflectionQuery` names one |
 | `ParamKind::Op`, `ParamKind::Apply` | `ParamOperatorAttr`, an application its opcode `apply` (R3787), and a class of `pop::attrs`, `kgen::param::attrs`, or `interp` for each operation upstream has one for (R3788, R3802) |
 | `ParamContext`'s constructors | The module of `kgen::param` for each kind: `operator`, `boolean`, `comparison`, `list`, `generator`, `struct_value`, `proposition`, `target`, `type_value`, `memory`, `value` |
 | `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |

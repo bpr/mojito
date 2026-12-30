@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`made`: `kgen.generator`: struct `Width` declares no field `u`

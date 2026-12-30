@@ -1338,8 +1338,9 @@ package's checked syntax.
 | W7.22l | R3802 (landed 2026-12-29) | An operator over literals, a negation, or a difference is an opcode. Landed as eight classes, each with a verifier. What was found is below. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
 | W7.22m | R3803 (landed 2026-12-29) | An exclusive-or or a lane comparison has an opcode of its own. Landed as `xor`, `eq`, `lt`, and `le`. What was found is below. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
 | W7.22n | R3804 (landed 2026-12-29) | `**` over parameters is an operator, where upstream applies `__pow__`. Landed as the application, for `//` and `%` over an `Int` too. What was found is below. | `Pow` and `is_unfolded_call` are gone. | W7.22m |
-| W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22m |
-| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
+| W7.22e | R3789 (landed 2026-12-30) | A type, struct, or reflection expression is a variant. Landed as 14 classes, each with a verifier. A type's member is W7.22o. What was found is below. | Seven of the eight variants are gone. | W7.22m |
+| W7.22o | R3808 | A type's member is a variant, which names no trait. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
+| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22o, R3068 (every origin is typed) |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |
@@ -3093,6 +3094,28 @@ package's checked syntax.
     `w` converts to, so `Buf[2 * w]` was not `Buf[2 * Int(w)]`.
   - `check` and `run` over 3,850 fixtures print what they did.
   - The artifact is version 14.0 and the package format is 394.
+- What R3789 (W7.22e) found, on 2026-12-30:
+  - Seven variants became 14 classes: `TypeParamAttr`, `BindParamsAttr`,
+    `TypeConformsToTraitAttr`, and seven reflection queries in `kgen`,
+    `LITStructAttr` and `StructExtractAttr` in `lit`, and `TypeIsTrivialAttr` and
+    `UnqualifiedTypeNameAttr` in `mojito`, the two with no class upstream.
+  - A field count needs no class. It is upstream's `ParamListSizeAttr` over
+    `StructFieldTypesAttr`.
+  - A type's member did not land with them. Upstream's names the trait that declares
+    it, which rejects programs Mojito accepts, so it is R3808.
+  - The three queries whose answer is a list or a type hold their type, as
+    upstream's do. The plan gave each a fixed one, but a list of names is also read
+    at its `Array`, and a list of types at a trait's.
+  - The name of a field, the flag of a type's name, and the trait of a conformance
+    are expressions, as upstream's are, where the variants held Rust values. The
+    checker still gives constants alone (R3811).
+  - `verify-parameters` reads a struct value and a field's read as uses of the
+    struct's declaration, as `LITStructAttr::verifySymbolUses` does. No site broke
+    the rule.
+  - `run` over the 3,853 fixtures of `assets/ok`, `extensions`, `runtime_error`,
+    `type_error`, `ownership_ok`, and `ownership_error` prints what it did, and the
+    old `emit-mir` of 436 of them, respelled, is the new one byte for byte.
+  - The artifact is version 15.0 and the package format is 395.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

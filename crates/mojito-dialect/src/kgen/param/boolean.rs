@@ -19,13 +19,14 @@ use super::lane::CtLane;
 use super::operator::node;
 use super::param_op::ParamOp;
 use super::struct_value::{
-    SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, read, struct_value,
+    SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, storage_read, struct_value,
 };
 use super::value::{PayloadLane, PayloadValue, constant};
-use super::{ParamKey, PayloadBinder, PayloadNode, order};
+use super::{ParamKey, PayloadBinder, order};
 use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::types::SimdType;
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
 use crate::mlir::CmpPredicate;
 use crate::named_types;
 use crate::types::PayloadDtype;
@@ -265,22 +266,23 @@ pub fn image(
                 [*condition, mapped(*then_value)?, mapped(*else_value)?],
             )
         }
-        Some(PayloadNode::StructValue { fields, .. })
-            if from == BoolDomain::Bool
-                && let Some(storage) = one_field(fields)
-                && whole(storage) =>
+        None if from == BoolDomain::Bool
+            && let Some(held) = key.dyn_cast::<LITStructAttr>(ctx)
+            && let Some(storage) = one_field(&held.fields)
+            && whole(storage) =>
         {
             Ok(storage)
         }
-        Some(PayloadNode::Field { base, name })
-            if from == BoolDomain::Storage && name == MLIR_VALUE_FIELD && whole(*base) =>
+        None if from == BoolDomain::Storage
+            && let Some(base) = storage_read(ctx, key)
+            && whole(base) =>
         {
-            Ok(*base)
+            Ok(base)
         }
         _ => {
             let ty = domain_type(ctx, to);
             Ok(match from {
-                BoolDomain::Bool => read(ctx, ty, key, MLIR_VALUE_FIELD),
+                BoolDomain::Bool => StructExtractAttr::unfolded(ctx, key, MLIR_VALUE_FIELD, ty),
                 BoolDomain::Storage => {
                     let spelling = spelling.unwrap_or_else(|| created(key));
                     creation(ctx, ty, key, spelling)
@@ -294,10 +296,7 @@ pub fn image(
 /// spelling, or that of the `Bool` of a lane compare's `!=`
 /// ([`unequal_lanes`]). `None` for any other parameter.
 pub fn construction_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let spelled = |key: ParamKey| match key.node(ctx)? {
-        PayloadNode::StructValue { spelling, .. } => Some(*spelling),
-        _ => None,
-    };
+    let spelled = |key: ParamKey| (key.dyn_cast::<LITStructAttr>(ctx)).map(|held| held.spelling);
     spelled(key).or_else(|| negated(ctx, spelled(negated(ctx, key)?)?))
 }
 
@@ -313,8 +312,8 @@ pub fn respelled(ctx: &Context, key: ParamKey, spelling: ParamKey) -> ParamKey {
     if !is_construction(ctx, key) {
         return key;
     }
-    if let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) {
-        return struct_value(ctx, fields, spelling);
+    if let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) {
+        return struct_value(ctx, &held.fields, spelling);
     }
     image(ctx, BoolDomain::Bool, key, None)
         .and_then(|storage| image(ctx, BoolDomain::Storage, storage, Some(spelling)))
@@ -344,11 +343,9 @@ pub fn reads_binder(ctx: &Context, key: ParamKey) -> bool {
 /// the `Bool` a storage binder's read creates, which upstream prints as the
 /// binder.
 pub fn read_binder(ctx: &Context, key: ParamKey) -> Option<&PayloadBinder> {
-    let read = match key.node(ctx) {
-        Some(PayloadNode::StructValue { fields, .. })
-            if bool_domain(ctx, key.ty(ctx)) == Some(BoolDomain::Bool) =>
-        {
-            one_field(fields)
+    let read = match key.dyn_cast::<LITStructAttr>(ctx) {
+        Some(held) if bool_domain(ctx, held.ty) == Some(BoolDomain::Bool) => {
+            one_field(&held.fields)
                 .filter(|held| bool_domain(ctx, held.ty(ctx)) == Some(BoolDomain::Storage))
         }
         _ => Some(key),
