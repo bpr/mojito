@@ -1289,6 +1289,7 @@ assets/ok/pointer_augmented_literal_offset.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/pointer_bound_copy.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_bracket_declared_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_byte_view_kept_bytes.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/pointer_converts_to_mixed_union_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_declared_casts.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_declared_comparisons.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_declared_import.mojo	-	ineligible	no-scalar-entry-shape
@@ -1456,6 +1457,7 @@ assets/ok/reference_call_assignment_target.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/reference_carrier_collection.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_element_chained_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_iteration_temporary_list.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/reference_mutability_is_its_origins.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_read_owner_dies_at_call_setup.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_result_binds_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_result_view_conversion.mojo	-	ineligible	no-scalar-entry-shape

@@ -78,7 +78,7 @@ impl AstType {
         }
         if let Some((from, to)) = self.pair::<RefPackType>(ctx, to) {
             return elements_coerce(ctx, &from.elements, &to.elements)
-                && origin::provenance_coerces(ctx, &from.origin, &to.origin);
+                && origin::provenance_coerces(ctx, from.origin, to.origin);
         }
         if let Some((from, to)) = self.pair::<FuncType>(ctx, to) {
             return function_coerces(ctx, &from, &to);
@@ -132,21 +132,20 @@ impl AstType {
         if let Some((from, to)) = self.pair::<RefType>(ctx, to) {
             return Self(from.referent).coerces(ctx, Self(to.referent))
                 && (!to.is_mutable(ctx) || from.is_mutable(ctx))
-                && if untracked(to.origin.origin) {
-                    same_origin(ctx, from.origin.origin, to.origin.origin)
+                && if untracked(to.origin.uncast(ctx)) {
+                    same_origin(ctx, from.origin.uncast(ctx), to.origin.uncast(ctx))
                 } else {
-                    !untracked(from.origin.origin)
+                    !untracked(from.origin.uncast(ctx))
                 };
         }
         if let Some((from, to)) = self.pointer_lit_ref(ctx).zip(to.pointer_lit_ref(ctx)) {
-            let binds_parameter = origin::place_owner(ctx, origin::uncast(ctx, from.origin.origin))
-                .is_some()
-                && origin::is_binder_projection(ctx, origin::uncast(ctx, to.origin.origin));
+            let binds_parameter = origin::place_owner(ctx, from.origin.uncast(ctx)).is_some()
+                && origin::is_binder_projection(ctx, to.origin.uncast(ctx));
             return Self(from.referent).coerces(ctx, Self(to.referent))
                 && if binds_parameter {
                     from.is_mutable(ctx) || !to.is_mutable(ctx)
                 } else {
-                    origin::provenance_coerces(ctx, &from.origin, &to.origin)
+                    origin::provenance_coerces(ctx, from.origin, to.origin)
                 };
         }
         if let Some((from, to)) = self.tuple_elements(ctx).zip(to.tuple_elements(ctx)) {
@@ -404,7 +403,7 @@ const fn environment(func: &FuncType) -> &PayloadEnvironment {
 fn reference_coerces(ctx: &Context, from: &RefType, to: &RefType) -> bool {
     same_space(ctx, &from.address_space, &to.address_space)
         && AstType(from.referent).coerces(ctx, AstType(to.referent))
-        && origin::provenance_coerces(ctx, &from.origin, &to.origin)
+        && origin::provenance_coerces(ctx, from.origin, to.origin)
 }
 
 /// Whether a type parameter is the parameter `to`, or an associated type of one
@@ -546,8 +545,8 @@ fn same_contracts(ctx: &Context, left: &FuncType, right: &FuncType) -> bool {
     left.len() == right.len()
         && left.iter().zip(&right).all(|pair| match pair {
             (Some(left), Some(right)) => {
-                same_origin(ctx, left.origin.origin, right.origin.origin)
-                    && same_type(ctx, left.origin.ty, right.origin.ty)
+                same_origin(ctx, left.origin.uncast(ctx), right.origin.uncast(ctx))
+                    && same_type(ctx, left.origin.ty(ctx), right.origin.ty(ctx))
                     && left.address_space == right.address_space
             }
             (None, None) => true,

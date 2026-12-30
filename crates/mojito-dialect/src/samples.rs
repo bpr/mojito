@@ -30,7 +30,7 @@ use crate::kgen::types::{
 };
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::attrs::PayloadField;
-use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin, unbound_origin};
+use crate::lit::origin::{OriginKey, binder_origin, mut_cast, unbound_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::param::ParamNodeAttr;
@@ -314,7 +314,7 @@ pub fn reference(
     slot: OriginMutSlot,
     space: PayloadAddressSpace,
 ) -> TypeHandle {
-    RefType::get(ctx, referent, TypedOrigin::new(ctx, origin, slot), space).into()
+    RefType::get(ctx, referent, mut_cast(ctx, origin, slot), space).into()
 }
 
 /// The parameter `node` of the type `ty` as it is stored, folded or not.

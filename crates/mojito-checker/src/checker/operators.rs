@@ -11,7 +11,7 @@ use mojito_dialect::kgen::param::domain::LiteralKind;
 use mojito_dialect::kgen::param::{list, operator};
 use mojito_dialect::kgen::types::{SimdDtypeSlot, SimdWidthSlot, StringType};
 use mojito_dialect::lit::origin::{
-    PayloadSeg, TypedOrigin, place_owner, place_parts, root_and_path, same_step, step, uncast,
+    OriginKey, PayloadSeg, mut_cast, place_owner, place_parts, root_and_path, same_step, step,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::pop::attrs::StringConcatAttr;
@@ -1265,7 +1265,7 @@ impl Checker<'_> {
             self.record_place_address(span.clone(), mutability.known() == Some(true));
             Ok(RefType {
                 referent: referent.0,
-                origin: TypedOrigin::new(ctx, origin, mutability),
+                origin: mut_cast(ctx, origin, mutability),
                 address_space: self.place_address_space(value),
             })
         };
@@ -1306,7 +1306,7 @@ impl Checker<'_> {
             // loan the owned case gets.
             let reference = self.reference_actual(value)?;
             let mutability = super::origins::or_immutable(reference.origin.mutability(ctx));
-            let origin = reference.origin.origin;
+            let origin = reference.origin.uncast(ctx);
             let base = match origin.get(ctx) {
                 OriginPayload::Binder(_) | OriginPayload::SelfRef => origin,
                 _ if place_owner(ctx, origin).is_some() => origin,
@@ -1535,7 +1535,7 @@ fn left_convention(call: &CheckedCallContract, reflected: bool) -> Option<ArgCon
 fn common_place(ctx: &Context, members: &[OriginKey]) -> Option<OriginKey> {
     let places = (members.iter())
         .map(|member| {
-            let place = uncast(ctx, *member);
+            let place = member.uncast(ctx);
             let (owner, path) = place_parts(ctx, place)?;
             Some((owner, path, root_and_path(ctx, place).0))
         })

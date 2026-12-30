@@ -2173,7 +2173,9 @@ fn alias_binder_hole(
 mod tests {
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_dialect::kgen::decl::FunctionForm;
-    use mojito_dialect::lit::origin::{PayloadSeg, binder_origin, implicit_origin, stepped, union};
+    use mojito_dialect::lit::origin::{
+        PayloadSeg, binder_origin, implicit_origin, mut_cast, stepped, union,
+    };
     use mojito_dialect::lit::structs::StructForm;
     use mojito_dialect::types::PayloadAddressSpace;
 
@@ -2393,7 +2395,7 @@ mod tests {
         let float64 = AstType::scalar(&ctx, Dtype::Float64);
         let over = |referent: AstType, origin: OriginKey, mutable: bool| RefType {
             referent: referent.0,
-            origin: TypedOrigin::new(&ctx, origin, OriginMutSlot::Known(mutable)),
+            origin: mut_cast(&ctx, origin, OriginMutSlot::Known(mutable)),
             address_space: PayloadAddressSpace::GENERIC,
         };
         let implicit = |index| implicit_origin(&ctx, 0, index, OriginMutSlot::Known(index == 0));

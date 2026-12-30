@@ -146,7 +146,7 @@ impl Checker<'_> {
         }
         let mut carried = self.carried_argument_origins(arg);
         if let Some(reference) = self.infer_reference_value(arg) {
-            append_origins(self.ctx, &mut carried, [reference.origin.origin]);
+            append_origins(self.ctx, &mut carried, [reference.origin.uncast(self.ctx)]);
         }
         for origin in carried.into_iter().filter(|origin| named(*origin)) {
             match self.abstract_body_origin(origin, param_owners, self_owner) {
@@ -422,7 +422,7 @@ impl Checker<'_> {
                     // origin; a plain moved value transfers ownership and
                     // adds no loan of its own storage.
                     if let Some(reference) = reference {
-                        append_origins(self.ctx, &mut sources, [reference.origin.origin]);
+                        append_origins(self.ctx, &mut sources, [reference.origin.uncast(self.ctx)]);
                     }
                     // A borrowed-parameter source loans the actual's own
                     // storage.
@@ -761,9 +761,9 @@ fn named_place_origins(ctx: &Context, ty: AstType) -> Vec<OriginKey> {
     let _ = ty.mentions(ctx, &|ty| {
         let name = |origin| append_origins(ctx, &mut found.borrow_mut(), places(ctx, origin));
         if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
-            name(reference.origin.origin);
+            name(reference.origin.uncast(ctx));
         } else if let Some(reference) = ty.pointer_lit_ref(ctx) {
-            loan_origin(ctx, reference.origin.origin).map(name);
+            loan_origin(ctx, reference.origin.uncast(ctx)).map(name);
         } else if let Some(applied) = ty.non_pointer_struct(ctx) {
             for argument in &applied.args {
                 if let PayloadTyArg::Origin { origin, .. } = argument {

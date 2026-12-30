@@ -25,7 +25,7 @@ use super::types::{
 };
 use crate::kgen::param::attrs::ParamIndexRefAttr;
 use crate::kgen::param::binder::{signature_depth, signature_owner};
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
+use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, union_operands};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::pointer_struct;
@@ -375,7 +375,9 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
                 pending.push(*operand);
                 params.extend(Parts::of(ctx, origin.ty(ctx)).params);
             }
-            OriginPayload::Union(members) => pending.extend(members.iter().rev()),
+            OriginPayload::Union(members) => {
+                pending.extend(union_operands(ctx, origin, members).into_iter().rev());
+            }
             OriginPayload::Element { base, index } => {
                 pending.push(*base);
                 if let PayloadIndex::Expr(index) = index {

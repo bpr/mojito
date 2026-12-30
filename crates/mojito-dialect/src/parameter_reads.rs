@@ -985,7 +985,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         // as its origin is none, since both erase from the layout.
         if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
             walk.ty(reference.referent)?;
-            walk.origin(reference.origin.origin)?;
+            walk.origin(reference.origin.uncast(ctx))?;
             if let Some(space) = space_expr(&reference.address_space) {
                 walk.param(space)?;
             }
@@ -995,7 +995,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             for element in &pack.elements {
                 walk.ty(*element)?;
             }
-            walk.origin(pack.origin.origin)?;
+            walk.origin(pack.origin.uncast(ctx))?;
             return Ok(Some(ty));
         }
         if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {

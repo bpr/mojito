@@ -54,9 +54,9 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::types::PointerType;
 use crate::lit::application::address_space_slot;
 use crate::lit::origin::{
-    OriginKey, TypedOrigin, holds_loan, is_symbolic_cast, pointer_parts, reference_mutability,
+    OriginKey, holds_loan, is_symbolic_cast, mut_cast, pointer_parts, reference_mutability,
 };
-use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
+use crate::lit::types::{OriginMutSlot, RefType, StructType};
 use crate::mlir::AtomicOp;
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
 use crate::pop::scalar::index_scalar;
@@ -715,10 +715,7 @@ impl PointerStruct {
         let (origin, mutability) = pointer_parts(ctx, self.origin, mutability)?;
         Some(RefType {
             referent: self.element,
-            origin: TypedOrigin {
-                origin,
-                ty: OriginType::get(ctx, mutability).into(),
-            },
+            origin: mut_cast(ctx, origin, mutability),
             address_space: address_space_slot(ctx, *space).ok()?,
         })
     }

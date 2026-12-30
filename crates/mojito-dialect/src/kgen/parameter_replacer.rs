@@ -49,9 +49,8 @@ use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
 use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, binder_origin,
-    mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability,
-    symbolic_cast, type_mutability, union, union_mutability,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, binder_origin, cast_to,
+    mut_cast, projected, static_mutability, symbolic_cast, type_mutability, union, union_operands,
 };
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
@@ -248,8 +247,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             | OriginPayload::Unbound
             | OriginPayload::Implicit { .. } => return self.root_type(origin),
             OriginPayload::Union(members) => {
-                let replaced = self.each(members, Self::origin)?;
-                return Ok(if replaced == *members {
+                let members = union_operands(ctx, origin, members);
+                let replaced = self.each(&members, Self::origin)?;
+                return Ok(if replaced == members {
                     origin
                 } else {
                     union(ctx, replaced)
@@ -489,13 +489,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         }
         if let Some(held) = dyn_cast::<lit::RefType>(ctx, ty) {
             let referent = self.ty(held.referent)?;
-            let origin = self.typed_origin(&held.origin)?;
+            let origin = self.reference_origin(held.origin)?;
             let space = self.address_space(&held.address_space)?;
             return Ok(lit::RefType::get(ctx, referent, origin, space).into());
         }
         if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, ty) {
             let elements = self.elements(&held.elements)?;
-            let origin = self.typed_origin(&held.origin)?;
+            let origin = self.reference_origin(held.origin)?;
             return Ok(lit::RefPackType::get(ctx, elements, origin).into());
         }
         if let Some(held) = dyn_cast::<ArrayType>(ctx, ty) {
@@ -638,7 +638,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// Give a pointer whose binder's origin was replaced the mutability the
     /// new origin alone decides: a known one, or a symbolic cast's own. One at
-    /// a known mutability casts the origin to it ([`recast`]).
+    /// a known mutability casts the origin to it ([`mut_cast`]).
     fn pointer_mutability(&self, before: &[PayloadTyArg], args: &mut [PayloadTyArg]) {
         let ctx = self.ctx;
         let [
@@ -665,7 +665,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             return;
         }
         if let Some(known) = truth(ctx, *mutability) {
-            *origin = recast(ctx, *origin, &OriginMutSlot::Known(known));
+            *origin = mut_cast(ctx, *origin, OriginMutSlot::Known(known));
             return;
         }
         if let Some(mutable) = static_mutability(ctx, *origin) {
@@ -981,42 +981,16 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         })
     }
 
-    /// A reference's origin and its mutability. A mutability that became
-    /// neither known, a binder's read, nor an `and` of them is kept, and so is
-    /// an origin replaced by an unbound slot. One a pointer holds is spelled
-    /// as the pointer spells it. An origin that was
-    /// replaced decides a binder's mutability where it alone can.
-    fn typed_origin(&mut self, held: &TypedOrigin) -> Result<TypedOrigin, ParamError> {
+    /// A reference's origin. One an unbound slot replaces is kept, at the
+    /// mutability that replaces its own.
+    fn reference_origin(&mut self, held: OriginKey) -> Result<OriginKey, ParamError> {
         let ctx = self.ctx;
-        let origin = self.origin(held.origin)?;
-        let mut slot = held.mutability(ctx).ok_or_else(|| self.unlisted(held.ty))?;
-        if let OriginMutSlot::Expr(read) = &slot {
-            let replaced = self.param(*read)?;
-            if replaced != *read {
-                slot = reference_mutability(ctx, replaced)
-                    .or_else(|| union_mutability(ctx, replaced))
-                    .unwrap_or(slot);
-            }
+        let origin = self.origin(held)?;
+        if matches!(origin.get(ctx), OriginPayload::Unbound) {
+            let ty = self.ty(held.ty(ctx))?;
+            return Ok(cast_to(ctx, held, ty));
         }
-        let typed = |origin, slot| TypedOrigin {
-            origin,
-            ty: OriginType::get(ctx, slot).into(),
-        };
-        if origin == held.origin {
-            return Ok(typed(origin, slot));
-        }
-        let decided = match slot.known() {
-            Some(_) => slot.clone(),
-            None => {
-                static_mutability(ctx, origin).map_or_else(|| slot.clone(), OriginMutSlot::Known)
-            }
-        };
-        let origin = recast(ctx, origin, &decided);
-        Ok(match pointer_parts(ctx, origin, decided.clone()) {
-            Some((origin, slot)) => typed(origin, slot),
-            None if matches!(origin.get(ctx), OriginPayload::Unbound) => typed(held.origin, slot),
-            None => typed(origin, decided),
-        })
+        Ok(origin)
     }
 
     fn address_space(

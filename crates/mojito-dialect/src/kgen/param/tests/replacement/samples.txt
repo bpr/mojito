@@ -178,8 +178,8 @@ LITOrigin[mut]
   bound: LITMutOrigin
 ref[ImmStaticOrigin, ?unbound2] T
   bound: ref[ImmStaticOrigin, ?unbound2] Int
-__mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
-  bound: __mlir_type.`!lit.ref.pack<[Int, Int], ImmStaticOrigin>`
+__mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`
+  bound: __mlir_type.`!lit.ref.pack<[Int, Int], ImmStaticOrigin.unsafe_mut_cast[True]()>`
 def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
   bound: def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
 def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int

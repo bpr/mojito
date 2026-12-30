@@ -998,11 +998,7 @@ mod tests {
         let arguments = [
             PayloadTyArg::Ty(application(ctx, LangItem::List.linked(), vec![int])),
             PayloadTyArg::Val(constant_of(ctx, PayloadValue::Bool(true)).expect("a constant")),
-            PayloadTyArg::origin(
-                ctx,
-                static_at(ctx, false).origin,
-                OriginMutSlot::Known(false),
-            ),
+            PayloadTyArg::origin(ctx, static_at(ctx, false), OriginMutSlot::Known(false)),
         ];
         let callee = CheckedCallee {
             instantiated_args: Some(arguments.to_vec()),

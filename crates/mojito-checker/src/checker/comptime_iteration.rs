@@ -9,7 +9,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
-use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at, uncast};
+use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at};
 use mojito_dialect::mojito::VariadicPackType;
 use mojito_dialect::types::PayloadTyArg;
 
@@ -152,9 +152,9 @@ impl Checker<'_> {
         );
         // The iterator borrows the compile-time value, whose storage is
         // static: no binding of the body it is checked in holds it.
-        let storage = static_at(self.ctx, false).origin;
+        let storage = static_at(self.ctx, false).uncast(self.ctx);
         let iterator = super::origins::map_type_origins(self.ctx, self.infer(&call)?, &|origin| {
-            let (root, _) = root_and_path(self.ctx, uncast(self.ctx, origin));
+            let (root, _) = root_and_path(self.ctx, origin.uncast(self.ctx));
             place_owner(self.ctx, root).map(|_| storage)
         });
         let known = self

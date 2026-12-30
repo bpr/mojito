@@ -535,7 +535,7 @@ fn a_loaded_store_is_the_stored_value() {
     let ty = samples::reference(
         ctx,
         named_types::int(ctx),
-        static_at(ctx, false).origin,
+        static_at(ctx, false),
         OriginMutSlot::Known(false),
         PayloadAddressSpace::GENERIC,
     );

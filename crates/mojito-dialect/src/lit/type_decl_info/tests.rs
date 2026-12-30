@@ -25,7 +25,7 @@ use crate::kgen::types::{
 };
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{pointer_over, static_pointer, vector};
-use crate::lit::origin::{OriginKey, TypedOrigin, static_at};
+use crate::lit::origin::{OriginKey, mut_cast, static_at};
 use crate::lit::types::{MetaType, OriginMutSlot};
 use crate::mojito::IndexType;
 use crate::named_types;
@@ -252,7 +252,7 @@ fn a_type_is_translated_as_its_one_register_field() {
 }
 
 fn static_storage(ctx: &Context) -> OriginKey {
-    static_at(ctx, false).origin
+    static_at(ctx, false)
 }
 
 /// A field is read at the arguments, one naming the struct's own parameter
@@ -302,7 +302,7 @@ fn a_field_is_read_at_the_struct_s_arguments() {
 #[test]
 fn an_origin_and_its_mutability_are_the_application_s() {
     let data = |ctx: &Context, element, origin, slot| {
-        let origin = TypedOrigin::new(ctx, origin, slot);
+        let origin = mut_cast(ctx, origin, slot);
         let held = RefType::get(ctx, element, origin, PayloadAddressSpace::GENERIC);
         pointer_over(ctx, &held.deref(ctx)).expect("a pointer")
     };

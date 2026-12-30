@@ -16,7 +16,7 @@ use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::order::compare_paths;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, PayloadSeg, PayloadTag, compare_members, is_static_storage,
-    place_owner, place_parts, places, static_mutability, uncast,
+    place_owner, place_parts, places, static_mutability,
 };
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan, Proj};
@@ -328,7 +328,7 @@ pub fn pointer_origin_loans(
     origin: OriginKey,
     mutable: bool,
 ) -> Option<Vec<PlaceLoan>> {
-    let storage = uncast(slots.ctx, origin);
+    let storage = origin.uncast(slots.ctx);
     (place_owner(slots.ctx, storage).is_some() || is_union(slots.ctx, storage)).then(|| {
         places(slots.ctx, storage)
             .into_iter()
@@ -471,7 +471,7 @@ mod tests {
     fn an_origins_place_roots_are_its_places_owners_in_order() {
         let ctx = Context::new();
         let place = |root| owner_origin(&ctx, OwnerId(root), OriginMutSlot::Known(true));
-        let fixed = static_at(&ctx, false).origin;
+        let fixed = static_at(&ctx, false);
         let origin = union(&ctx, [place(3), fixed, place(1)]);
         assert_eq!(
             origin_place_roots(&ctx, origin),

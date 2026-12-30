@@ -16,7 +16,7 @@ use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::parameter_replacer::Replacing;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, implicit_origin, place_owner,
+    OriginKey, OriginPayload, OwnerId, PayloadSeg, cast_to, implicit_origin, mut_cast, place_owner,
     root_and_path, self_origin, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
@@ -139,8 +139,8 @@ impl CallReferences {
         );
         let mut over = |reference: Option<RefType>| {
             reference.map(|reference| {
-                let origin = self.bind(ctx, reference.origin.origin, bound);
-                at_origin(reference, origin)
+                let origin = self.bind(ctx, reference.origin.uncast(ctx), bound);
+                at_origin(ctx, reference, origin)
             })
         };
         let receiver = over(receiver);
@@ -198,7 +198,7 @@ impl CallReferences {
         argument: CalleeArgument,
         reference: &RefType,
     ) -> Option<u32> {
-        match reference.origin.origin.get(ctx) {
+        match reference.origin.uncast(ctx).get(ctx) {
             OriginPayload::Implicit { depth: 0, index } if self.owner(*index) == Some(argument) => {
                 Some(*index)
             }
@@ -244,7 +244,7 @@ impl CallReferences {
     /// as `._get_owned_interior["element"]`, or a union of those).
     pub(in crate::checker) fn result_is_self_rooted(&self, ctx: &Context) -> bool {
         (self.result.as_ref())
-            .is_some_and(|reference| self.is_self_rooted(ctx, reference.origin.origin))
+            .is_some_and(|reference| self.is_self_rooted(ctx, reference.origin.uncast(ctx)))
     }
 
     /// The origin the `ref` result is at, at a receiver whose own is
@@ -257,7 +257,7 @@ impl CallReferences {
         let reference = self.result.as_ref()?;
         Some(substitute_implicit(
             ctx,
-            reference.origin.origin,
+            reference.origin.uncast(ctx),
             &|index| (self.owner(index) == Some(CalleeArgument::Receiver)).then_some(receiver),
         ))
     }
@@ -283,7 +283,7 @@ impl CallReferences {
         };
         Some(RefType {
             referent: AstType::none(ctx).0,
-            origin: TypedOrigin::new(ctx, origin, mutability),
+            origin: mut_cast(ctx, origin, mutability),
             address_space: declared.address_space.clone(),
         })
     }
@@ -309,15 +309,16 @@ impl CallReferences {
             };
             Some(owner_place(root))
         };
-        let result = declared.origin.origin;
+        let result = declared.origin.uncast(ctx);
         let named = substitute_implicit(ctx, result, &|index| place(self.owner(index)?));
         let within = (self.arguments.iter().enumerate())
             .filter(|(_, argument)| {
                 (argument.as_ref())
-                    .is_some_and(|argument| holds_field(ctx, argument.origin.origin, result))
+                    .is_some_and(|argument| holds_field(ctx, argument.origin.uncast(ctx), result))
             })
             .filter_map(|(at, _)| place(CalleeArgument::Regular(at)));
         Some(at_origin(
+            ctx,
             declared.clone(),
             union(ctx, std::iter::once(named).chain(within)),
         ))
@@ -330,8 +331,8 @@ impl CallReferences {
             return self;
         }
         self.map(&|reference| {
-            let origin = bind_origin_operands(ctx, reference.origin.origin, bound);
-            at_origin(reference, origin)
+            let origin = bind_origin_operands(ctx, reference.origin.uncast(ctx), bound);
+            at_origin(ctx, reference, origin)
         })
     }
 
@@ -376,7 +377,7 @@ impl CallReferences {
         for clause in [false, true] {
             for (argument, reference, _) in typed.iter().filter(|(.., own)| *own == clause) {
                 if let OriginPayload::Implicit { depth: 0, index } =
-                    reference.origin.origin.get(ctx)
+                    reference.origin.uncast(ctx).get(ctx)
                 {
                     references.owners.entry(*index).or_insert(*argument);
                 }
@@ -385,7 +386,7 @@ impl CallReferences {
         let mut inferred = HashMap::<ParamRef, Vec<OriginKey>>::new();
         let mut own = Vec::new();
         for (argument, reference, _) in typed.iter().filter(|(.., clause)| *clause) {
-            let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
+            let OriginPayload::Binder(id) = reference.origin.uncast(ctx).get(ctx) else {
                 continue;
             };
             let id = ParamRef::from(id);
@@ -424,13 +425,13 @@ impl CallReferences {
             let origin = if let Some((_, origin)) = inferring {
                 *origin
             } else {
-                let origin = references.bind(ctx, reference.origin.origin, &bound);
+                let origin = references.bind(ctx, reference.origin.uncast(ctx), &bound);
                 let origin = substitute_origin_params(ctx, origin, &|id| {
                     (inferred.get(&id)).map(|origins| union(ctx, origins.iter().copied()))
                 });
                 rebase_self_origin(ctx, origin, receiver)
             };
-            at_origin(reference.clone(), origin)
+            at_origin(ctx, reference.clone(), origin)
         };
         let mut arguments = vec![None; signature.arguments.len()];
         let mut receiver_reference = None;
@@ -451,7 +452,7 @@ impl CallReferences {
     }
 
     fn is_self_rooted(&self, ctx: &Context, origin: OriginKey) -> bool {
-        match root_and_path(ctx, origin).0.get(ctx) {
+        match root_and_path(ctx, origin.uncast(ctx)).0.get(ctx) {
             OriginPayload::Implicit { depth: 0, index } => {
                 self.owner(*index) == Some(CalleeArgument::Receiver)
             }
@@ -534,7 +535,7 @@ pub(in crate::checker) fn infer_bare_references(
             return Ok(());
         };
         let origin = Replacing::new(ctx, &own)
-            .origin(reference.origin.origin)
+            .origin(reference.origin.uncast(ctx))
             .map_err(|error| error.to_string())?;
         let mutability = match reference.origin.mutability(ctx) {
             Some(OriginMutSlot::Expr(read)) => (own.rebound_param(ctx, read).ok())
@@ -543,10 +544,10 @@ pub(in crate::checker) fn infer_bare_references(
         };
         let reference = match mutability {
             Some(mutability) => RefType {
-                origin: TypedOrigin::new(ctx, origin, mutability),
+                origin: mut_cast(ctx, origin, mutability),
                 ..reference
             },
-            None => at_origin(reference, origin),
+            None => at_origin(ctx, reference, origin),
         };
         *ty = AstType(reference.handle(ctx));
         Ok::<_, String>(())
@@ -599,12 +600,13 @@ pub(in crate::checker) fn slot_argument(
 }
 
 /// `reference` at `origin`, as mutable as it is.
-pub(in crate::checker) const fn at_origin(reference: RefType, origin: OriginKey) -> RefType {
+pub(in crate::checker) fn at_origin(
+    ctx: &Context,
+    reference: RefType,
+    origin: OriginKey,
+) -> RefType {
     RefType {
-        origin: TypedOrigin {
-            origin,
-            ty: reference.origin.ty,
-        },
+        origin: cast_to(ctx, origin, reference.origin.ty(ctx)),
         ..reference
     }
 }
@@ -660,9 +662,10 @@ fn names_parameter(ctx: &Context, origin: OriginKey) -> bool {
     }
 }
 
-/// Whether `origin` is `allowed` or a field of it, each member of a union
-/// one of the allowed ones.
+/// Whether the place `origin` names is `allowed`'s or a field of it, each member
+/// of a union one of the allowed ones.
 fn holds_field(ctx: &Context, origin: OriginKey, allowed: OriginKey) -> bool {
+    let (origin, allowed) = (origin.uncast(ctx), allowed.uncast(ctx));
     if order::same_origin(ctx, origin, allowed) {
         return !matches!(origin.get(ctx), OriginPayload::Unbound);
     }
@@ -705,7 +708,7 @@ mod tests {
         let int = AstType::int(ctx).0;
         let over = |origin, mutable| RefType {
             referent: int,
-            origin: TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable)),
+            origin: mut_cast(ctx, origin, OriginMutSlot::Known(mutable)),
             address_space: PayloadAddressSpace::GENERIC,
         };
         let mutable = || OriginMutSlot::Known(true);

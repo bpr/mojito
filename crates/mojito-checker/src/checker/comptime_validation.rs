@@ -39,7 +39,7 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType,
 };
 use mojito_dialect::lit::attrs::PayloadField;
-use mojito_dialect::lit::origin::{root_and_path, static_at, uncast};
+use mojito_dialect::lit::origin::{root_and_path, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
@@ -2612,7 +2612,7 @@ impl Checker<'_> {
         let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
             Some(id) => match self.structs.get(owner) {
                 Some(info) => {
-                    let origin = static_at(self.ctx, false).origin;
+                    let origin = static_at(self.ctx, false).uncast(self.ctx);
                     self.instance_with_origin(
                         &info.params,
                         conversion.constructed,
@@ -3219,7 +3219,7 @@ impl Checker<'_> {
         // application of a `store_to_mem` argument does.
         let result = (contract.reference_result.as_ref())
             .map_or(contract.result_ty, |reference| AstType(reference.referent));
-        let in_memory = static_at(self.ctx, false).origin;
+        let in_memory = static_at(self.ctx, false).uncast(self.ctx);
         let result = super::origins::map_type_origins(self.ctx, result, &|origin| {
             names_place(self.ctx, origin).then_some(in_memory)
         });
@@ -7450,7 +7450,7 @@ fn applies_name_or_member(object: &Expr, args: &[ParamArg]) -> bool {
 /// Whether `origin` names a place of the frame it is written in, under a
 /// mutability cast or a projection, or as a member of a union.
 fn names_place(ctx: &Context, origin: OriginKey) -> bool {
-    match root_and_path(ctx, uncast(ctx, origin)).0.get(ctx) {
+    match root_and_path(ctx, origin.uncast(ctx)).0.get(ctx) {
         OriginPayload::Local(_) => true,
         OriginPayload::Union(members) => members.iter().any(|member| names_place(ctx, *member)),
         _ => false,

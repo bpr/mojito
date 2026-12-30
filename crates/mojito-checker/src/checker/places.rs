@@ -4,7 +4,7 @@
 use super::*;
 use mojito_checked::checked::TransferVerdict;
 use mojito_dialect::kgen::param::PayloadBinder;
-use mojito_dialect::lit::origin::{TypedOrigin, union};
+use mojito_dialect::lit::origin::union;
 use mojito_dialect::type_facts::same_space;
 
 #[allow(
@@ -239,15 +239,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let mutability = match (left.origin.mutability(ctx)?, right.origin.mutability(ctx)?) {
-            (left, right) if left.is_same(ctx, &right) => left,
-            (OriginMutSlot::Known(true), other) | (other, OriginMutSlot::Known(true)) => other,
-            _ => OriginMutSlot::Known(false),
-        };
-        let origin = union(ctx, [left.origin.origin, right.origin.origin]);
         Some(RefType {
             referent: left.referent,
-            origin: TypedOrigin::new(ctx, origin, mutability),
+            origin: union(ctx, [left.origin, right.origin]),
             address_space: left.address_space,
         })
     }

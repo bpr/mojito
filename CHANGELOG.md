@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A reference holds one origin, as mutable as the reference (R3824), as upstream's
+  `!lit.ref` does, where it held an origin and a type beside it. A reference at
+  another mutability than its place holds a cast of the place, and a union casts
+  each member to the `and` of their mutabilities. Programs change as at the pin:
+  - a `ref` binding of a loop over a read-only pack (`for ref x in xs` over
+    `*xs: String`) is immutable, so a write through it is refused (R174);
+  - the pointer to a conditional between two `ref` arguments is mutable where both
+    are (`Pointer(to=a if c else b).mut`), where it always read `False`;
+  - a pointer over an immutable origin converts to one over a union that holds the
+    origin beside an immutable one, as a struct's origin argument too.
+  The artifact format is 22.0 and the package format 402, so an older artifact must
+  be written again.
+
 - Every origin holds its own `!lit.origin<m>` type (R3819), as upstream's origin
   attributes do, where only a cast, an untracked, and an unsafe-any origin held
   one. The checker reads an origin's mutability off the origin, where it looked up

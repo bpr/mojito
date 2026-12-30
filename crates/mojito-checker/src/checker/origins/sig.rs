@@ -6,7 +6,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::lit::origin::{
-    PayloadSeg, PayloadTag, origin_parameter, root_and_path, uncast, union,
+    PayloadSeg, PayloadTag, mut_cast, origin_parameter, root_and_path, union,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -487,7 +487,7 @@ impl Checker<'_> {
         // A slot's argument as a contract. A struct's own origin binder
         // (`Self.origin`) names no place of the callee, so it is no view
         // slot.
-        let contract = |expression: &Expr| -> Option<TypedOrigin> {
+        let contract = |expression: &Expr| -> Option<OriginKey> {
             if matches!(&expression.kind, ExprKind::Identifier(name) if name == "_" || name == "...")
                 || expression.self_member().is_some()
             {
@@ -500,7 +500,7 @@ impl Checker<'_> {
                     &scope,
                 )
                 .ok()?;
-            let origin = reference.origin.origin;
+            let origin = reference.origin.uncast(self.ctx);
             let origin = super::substitute_origin_params(self.ctx, origin, &|id| {
                 (bound.get(&id)).map(|origins| union(self.ctx, origins.iter().copied()))
             });
@@ -508,7 +508,7 @@ impl Checker<'_> {
                 .filter(|mutability| !mutability.is_unsolved(self.ctx))
                 .or_else(|| place_mutability(origin))
                 .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
-            Some(TypedOrigin::new(self.ctx, origin, mutability))
+            Some(mut_cast(self.ctx, origin, mutability))
         };
         // An associated application (`-> C.IteratorType[origin_of(items)]`):
         // each explicit origin argument, which a free call binds before the
@@ -549,7 +549,7 @@ impl Checker<'_> {
     fn struct_view_return_slots(
         &self,
         ty: &Expr,
-        contract: &dyn Fn(&Expr) -> Option<TypedOrigin>,
+        contract: &dyn Fn(&Expr) -> Option<OriginKey>,
         path: &mut Vec<usize>,
         slots: &mut Vec<ViewReturnOrigin>,
     ) {
@@ -633,7 +633,7 @@ pub(in crate::checker) fn check_member_view_return(
                 },
             );
         }
-        let (root, path) = root_and_path(ctx, uncast(ctx, origin));
+        let (root, path) = root_and_path(ctx, origin.uncast(ctx));
         match super::slot_argument(ctx, root) {
             Some(CalleeArgument::Regular(_)) => (true, false),
             Some(CalleeArgument::Receiver) => (false, !path.is_empty()),
@@ -643,7 +643,7 @@ pub(in crate::checker) fn check_member_view_return(
     let (param, field) = contract
         .iter()
         .filter(|view| matches!(view.slot, ViewReturnSlot::Member(_)))
-        .map(|view| roots(ctx, view.origin.origin))
+        .map(|view| roots(ctx, view.origin.uncast(ctx)))
         .fold(
             (false, false),
             |(param, field), (member_param, member_field)| {

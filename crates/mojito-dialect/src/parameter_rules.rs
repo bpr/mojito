@@ -485,7 +485,8 @@ fn is_callable(ctx: &Context, ty: TypeHandle) -> bool {
 /// parameter's.
 fn names_a_place(ctx: &Context, ty: TypeHandle) -> bool {
     mentions(ctx, ty, &|ty| {
-        dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| is_place(ctx, reference.origin.origin))
+        dyn_cast::<RefType>(ctx, ty)
+            .is_some_and(|reference| is_place(ctx, reference.origin.uncast(ctx)))
             || declared_struct(ctx, ty).is_some_and(|applied| {
                 applied.args.iter().any(|argument| {
                     matches!(argument, PayloadTyArg::Origin { origin, .. }

@@ -11,7 +11,7 @@ use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
 use mojito_dialect::lit::application::dtype_slot;
-use mojito_dialect::lit::origin::{binder_projection, place_owner, places, root_and_path, uncast};
+use mojito_dialect::lit::origin::{binder_projection, place_owner, places, root_and_path};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::types::isa;
 
@@ -237,7 +237,7 @@ impl Checker<'_> {
                         // The handle's own origin names the payload it
                         // replaces (`v["value"]`), whose generation the write
                         // keeps; one naming no place stales the receiver's.
-                        let origin = reference.origin.origin;
+                        let origin = reference.origin.uncast(self.ctx);
                         if places(self.ctx, origin).is_empty() {
                             self.record_interior_invalidation(&place.source_span(), object);
                         } else {
@@ -894,8 +894,9 @@ impl Checker<'_> {
         if !self.require_writable_reference(reference) {
             return Err(unwritable_reference(self.ctx, reference, "__getitem__"));
         }
-        let found =
-            self.infer_assigned(value, element, || places(self.ctx, reference.origin.origin))?;
+        let found = self.infer_assigned(value, element, || {
+            places(self.ctx, reference.origin.uncast(self.ctx))
+        })?;
         if !self.record_implicit_conversion(value, found, element)? {
             return Err(TypeError::TypeMismatch {
                 expected: element.display(self.printer()).to_string(),
@@ -1279,7 +1280,7 @@ impl Checker<'_> {
             return Some(known);
         }
         let base = root_and_path(self.ctx, *origin).0;
-        let binder = root_and_path(self.ctx, uncast(self.ctx, *origin)).0;
+        let binder = root_and_path(self.ctx, origin.uncast(self.ctx)).0;
         match (base.get(self.ctx), binder_projection(self.ctx, *origin)) {
             (OriginPayload::SelfRef, _) => Some(self.self_mutable),
             (_, Some((id, _))) => {

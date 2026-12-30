@@ -394,7 +394,7 @@ impl Checker<'_> {
     fn static_string_ty(&self) -> AstType {
         let params = (self.structs.get(LangItem::StringSpan.linked()))
             .map_or_else(|| TableParams::empty(self.ctx), |info| info.params.clone());
-        let storage = static_at(self.ctx, false).origin;
+        let storage = static_at(self.ctx, false).uncast(self.ctx);
         let origins = super::origins::declared_origin_binders(self.ctx, &params);
         let origins = origins.map(|_| storage);
         let arguments = self.place_struct_origins(&params, Vec::new(), origins, &[]);

@@ -46,7 +46,7 @@ pub(super) fn ty_equal_modulo_origins(ctx: &Context, a: TypeHandle, b: TypeHandl
         return true;
     }
     if let Some((a, b)) = both::<RefType>(ctx, a, b) {
-        return same_type(ctx, a.origin.ty, b.origin.ty)
+        return same_type(ctx, a.origin.ty(ctx), b.origin.ty(ctx))
             && same_space(ctx, &a.address_space, &b.address_space)
             && same(a.referent, b.referent);
     }
@@ -190,7 +190,8 @@ fn types_equivalent(ctx: &Context, a: TypeHandle, b: TypeHandle) -> bool {
     }
     // A reference is one target word whatever its origin.
     if let Some((a, b)) = both::<RefType>(ctx, a, b) {
-        return same_type(ctx, a.origin.ty, b.origin.ty) && equivalent(a.referent, b.referent);
+        return same_type(ctx, a.origin.ty(ctx), b.origin.ty(ctx))
+            && equivalent(a.referent, b.referent);
     }
     if let Some((a, b)) = both::<VariadicPackType>(ctx, a, b) {
         return equivalent(a.0, b.0);

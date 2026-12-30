@@ -41,7 +41,7 @@ use mojito_dialect::kgen::types::{
 use mojito_dialect::kgen::utils::{function, is_elaborated_parametric, positional_elements};
 use mojito_dialect::library_names::binds_pack_elementwise;
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, static_mutability};
+use mojito_dialect::lit::origin::{OriginKey, static_mutability};
 use mojito_dialect::lit::types::{
     MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType,
 };
@@ -216,16 +216,10 @@ fn close_receiver(
         return Ok(own);
     };
     let none = NoneType::get(ctx).into();
-    let reference = RefType::get(ctx, none, held.origin.clone(), held.address_space.clone());
+    let reference = RefType::get(ctx, none, held.origin, held.address_space.clone());
     let closed = close_type(ctx, reference.into(), bindings)?;
     Ok(dyn_cast::<RefType>(ctx, closed).map_or(own, |closed| {
-        RefType::get(
-            ctx,
-            own,
-            closed.origin.clone(),
-            closed.address_space.clone(),
-        )
-        .into()
+        RefType::get(ctx, own, closed.origin, closed.address_space.clone()).into()
     }))
 }
 
@@ -752,16 +746,6 @@ impl ParameterReplacer for InstanceTypes<'_> {
             let held = type_facts::without_argument_names(ctx, &held);
             return walk.type_parts(held).map(Some);
         }
-        if let Some(held) = dyn_cast::<RefType>(ctx, ty) {
-            let origin = reference_origin(ctx, &held.origin);
-            let held = RefType::get(ctx, held.referent, origin, held.address_space.clone());
-            return walk.type_parts(held.into()).map(Some);
-        }
-        if let Some(held) = dyn_cast::<RefPackType>(ctx, ty) {
-            let origin = reference_origin(ctx, &held.origin);
-            let held = RefPackType::get(ctx, held.elements.clone(), origin);
-            return walk.type_parts(held.into()).map(Some);
-        }
         Ok(None)
     }
 
@@ -819,16 +803,6 @@ impl ParameterReplacer for OriginSlots<'_, '_> {
     ) -> Replaced<OriginKey> {
         Ok(self.0.root(walk.context(), origin))
     }
-}
-
-/// `origin`, immutable where its own storage is (an immutable untracked or
-/// the static one), which no binder's value makes writable.
-fn reference_origin(ctx: &Context, origin: &TypedOrigin) -> TypedOrigin {
-    let mut origin = origin.clone();
-    if static_mutability(ctx, origin.origin) == Some(false) {
-        origin.ty = OriginType::get(ctx, OriginMutSlot::Known(false)).into();
-    }
-    origin
 }
 
 /// The pointer `held`, over its own origin: an origin that alone decides

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1642
+# swept-count	1643
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -186,6 +186,7 @@ assets/type_error/ref_clause_names_later_argument.mojo	compile-reject	agree	erro
 assets/type_error/ref_clause_names_other_argument.mojo	compile-reject	agree	error: invalid call to 'total': value passed to 'b' cannot be converted from 'List[Int]' to ref 'List[Int]'
 assets/type_error/ref_clause_read_argument_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/ref_clause_register_argument.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in origin specifier
+assets/type_error/ref_loop_binding_over_read_pack_write.mojo	compile-reject	agree	error: expression must be mutable for in-place operator destination
 assets/type_error/ref_mutable_origin_parameter_aliases_read.mojo	compile-reject	agree	error: aliasing values passed mutably to 'b' argument and passed immutably to 'c' argument in 'f' call
 assets/type_error/ref_parameter_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and passed mutably to 'c' argument in 'f' call
 assets/type_error/ref_parameter_function_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure

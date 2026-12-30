@@ -89,7 +89,7 @@ use crate::kgen::types::{
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin};
+use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
@@ -881,7 +881,7 @@ impl<'a> ParameterCollector<'a> {
         if let Some(pointer) = pointer_struct(ctx, ty)
             && let Some(reference) = pointer.reference(ctx)
         {
-            self.typed_origin(&reference.origin)?;
+            self.origin(reference.origin)?;
             return self.pointee(reference.referent, &reference.address_space);
         }
         if let Some(applied) = dyn_cast::<StructType>(ctx, ty) {
@@ -909,7 +909,7 @@ impl<'a> ParameterCollector<'a> {
             return self.pointee(pointer.element, &pointer.address_space);
         }
         if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
-            self.typed_origin(&reference.origin)?;
+            self.origin(reference.origin)?;
             return self.pointee(reference.referent, &reference.address_space);
         }
         if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
@@ -926,7 +926,7 @@ impl<'a> ParameterCollector<'a> {
         }
         let pack = dyn_cast::<RefPackType>(ctx, ty);
         if let Some(pack) = &pack {
-            self.typed_origin(&pack.origin)?;
+            self.origin(pack.origin)?;
         }
         let pack = pack.map(|pack| pack.elements.clone());
         // A literal struct or a reference pack spreads a list computed from
@@ -956,12 +956,6 @@ impl<'a> ParameterCollector<'a> {
         signature_types(self.ctx, function)
             .into_iter()
             .try_for_each(|ty| self.ty(ty))
-    }
-
-    /// The uses in `origin` and in the `!lit.origin` type it has.
-    fn typed_origin(&mut self, origin: &TypedOrigin) -> Held {
-        self.ty(origin.ty)?;
-        self.origin(origin.origin)
     }
 
     /// The uses in `origin`: each origin parameter it names, declared around

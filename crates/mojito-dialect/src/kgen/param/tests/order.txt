@@ -69,7 +69,7 @@ Constant: LITMutOrigin
 Constant: LITOrigin[mut]
 Constant: LITOriginSet
 Constant: ref[ImmStaticOrigin, ?unbound2] T
-Constant: __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+Constant: __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`
 Constant: P[T, n]
 Constant: Int
 Constant: Int

@@ -38,9 +38,9 @@ def field(n: Int, mut m: Mem) -> ref[m.x] Int:
     return m.x
 
 
-# A union is mutable where each of its members is.
+# A union is mutable where each of its members is, and casts each to that.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "either"
-# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Union[Binder(<"either", 1, "$a_is_origin">) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}, Binder(<"either", 3, "$b_is_origin">) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}] : lit.origin <Expr(kgen.param_expr <bool_and, [{{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}]> : lit.struct <"Bool" []>)>, Known(0)>)>, <[Ref, Ref, Unspelled], <false, true>,
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Union[MutCast(Binder(<"either", 1, "$a_is_origin">) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}) : lit.origin <Expr(kgen.param_expr <bool_and, {{.*}}, MutCast(Binder(<"either", 3, "$b_is_origin">) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}) : lit.origin <Expr(kgen.param_expr <bool_and, {{.*}}] : lit.origin <Expr(kgen.param_expr <bool_and, [{{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}]> : lit.struct <"Bool" []>)>, Known(0)>)>, <[Ref, Ref, Unspelled], <false, true>,
 def either(ref a: Mem, ref b: Mem, first: Bool) -> ref[a, b] Mem:
     return a if first else b
 

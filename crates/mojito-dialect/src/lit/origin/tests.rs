@@ -70,7 +70,7 @@ fn stored_union(ctx: &Context, members: Vec<OriginKey>) -> OriginKey {
 }
 
 fn static_storage(ctx: &Context) -> OriginKey {
-    static_at(ctx, false).origin
+    static_at(ctx, false)
 }
 
 /// The mutability the parameter `name` in slot `slot` of `g` decides.
@@ -113,7 +113,7 @@ fn related(ctx: &mut Context) -> Vec<OriginKey> {
         union(ctx, [below(&paths[0]), place(ctx, 4)]),
         union(ctx, [last, o]),
         mut_cast(ctx, last, mutable()),
-        mut_cast(ctx, below(&paths[6]), mutable()),
+        mut_cast(ctx, below(&paths[6]), OriginMutSlot::Known(false)),
         reprojected(ctx, last, &paths[7]),
     ]);
     origins
@@ -180,18 +180,18 @@ fn references_round_trip_through_print_and_parse() {
     }
 }
 
-/// A reference's mutability is its origin's type: one origin at two
-/// permissions is one key under two types.
+/// A reference's mutability is its origin's type: one place at two permissions
+/// is two origins, a cast of the place where the place's own differs.
 #[test]
 fn a_reference_holds_its_mutability_as_the_origin_type() {
     let ctx = &registered_context();
     let binder = own_origin(ctx, 0);
     let [imm, mutable] =
-        [false, true].map(|known| TypedOrigin::new(ctx, binder, OriginMutSlot::Known(known)));
-    assert_eq!((imm.origin, mutable.origin), (binder, binder));
+        [false, true].map(|known| mut_cast(ctx, binder, OriginMutSlot::Known(known)));
+    assert_eq!((imm.uncast(ctx), mutable.uncast(ctx)), (binder, binder));
     let typed = |known| OriginType::get(ctx, OriginMutSlot::Known(known)).into();
-    assert_eq!((imm.ty, mutable.ty), (typed(false), typed(true)));
-    assert_ne!(imm.ty, mutable.ty);
+    assert_eq!((imm.ty(ctx), mutable.ty(ctx)), (typed(false), typed(true)));
+    assert_ne!(imm, mutable);
 }
 
 /// Equal sub-origins share one key.
@@ -353,6 +353,7 @@ fn a_named_origin_is_read_back_from_its_attribute() {
 fn implicit_origins_take_the_operands() {
     let ctx = &registered_context();
     let implicit = |depth, index| implicit(ctx, depth, index);
+    let lent = |index| implicit_origin(ctx, 0, index, OriginMutSlot::Known(true));
     let place = |root| place(ctx, root);
     let (x, y) = (place(1), step(ctx, place(2), field("n")));
     let storage = static_storage(ctx);
@@ -370,8 +371,8 @@ fn implicit_origins_take_the_operands() {
             step(ctx, implicit(0, 1), field("m")),
             stepped(ctx, place(2), [field("n"), field("m")]),
         ),
-        (cast(implicit(0, 0)), cast(x)),
-        (cast(implicit(0, 2)), storage),
+        (cast(lent(0)), cast(x)),
+        (cast(lent(2)), storage),
     ] {
         let substituted = substitute_implicit(ctx, declared, &|index| match index {
             0 => Some(x),
@@ -466,9 +467,11 @@ fn a_cast_has_one_form() {
     let x = place(ctx, 1);
     let immutable = cast(x, false);
     let mutable = cast(immutable, true);
-    assert_eq!(mutable, cast(x, true));
-    assert_eq!(uncast(ctx, mutable), x);
-    assert_eq!(static_mutability(ctx, mutable), Some(true));
+    assert_eq!(mutable, x);
+    assert_eq!(immutable.uncast(ctx), x);
+    assert_eq!(static_mutability(ctx, immutable), Some(false));
+    let writable = cast(static_storage(ctx), true);
+    assert_eq!(static_mutability(ctx, writable), Some(true));
     assert_eq!(cast(immutable, false), immutable);
     assert_eq!(cast(static_storage(ctx), false), static_storage(ctx));
     assert_eq!(cast(untracked(ctx, true), false), untracked(ctx, false));
@@ -545,24 +548,88 @@ fn a_substitution_rewrites_the_type_of_a_root() {
     assert_eq!(replaced, Ok(below(at(OriginMutSlot::Known(true)))));
 }
 
-/// The text of a reference's origin spells the reference's type where it is not
-/// the origin's own, and reads back.
+/// The text of a reference's origin spells a cast where the reference is not as
+/// mutable as the place, and reads back.
 #[test]
-fn a_typed_origin_spells_its_type_where_it_differs() {
+fn a_reference_s_origin_spells_its_cast() {
     let mut ctx = registered_context();
     let x = place(&ctx, 1);
     for (mutable, spelled) in [
         (true, "Local(1) : lit.origin <Known(true)>"),
         (
             false,
-            "Local(1) : lit.origin <Known(true)> as lit.origin <Known(false)>",
+            "MutCast(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(false)>",
         ),
     ] {
-        let typed = TypedOrigin::new(&ctx, x, OriginMutSlot::Known(mutable));
+        let typed = mut_cast(&ctx, x, OriginMutSlot::Known(mutable));
         assert_eq!(typed.disp(&ctx).to_string(), spelled);
-        let parsed = parse_from_str(TypedOrigin::parser(()), &mut ctx, spelled);
+        let parsed = parse_from_str(OriginKey::parser(()), &mut ctx, spelled);
         assert_eq!(parsed.expect("the text parses"), typed);
     }
+}
+
+/// A cast is the origin itself where that is as mutable, and one of the origin
+/// below another cast.
+#[test]
+fn a_cast_is_of_an_origin_at_another_mutability() {
+    let ctx = &registered_context();
+    let known = OriginMutSlot::Known;
+    let x = place(ctx, 1);
+    let immutable = mut_cast(ctx, x, known(false));
+    assert_eq!(mut_cast(ctx, x, known(true)), x);
+    assert_eq!(mut_cast(ctx, immutable, known(false)), immutable);
+    assert_eq!(mut_cast(ctx, immutable, known(true)), x);
+    let symbolic = mut_cast(ctx, x, deciding(ctx, 1, "m"));
+    assert_eq!(mut_cast(ctx, symbolic, known(false)), immutable);
+    assert_eq!(symbolic.uncast(ctx), x);
+    let retyped = mut_cast(ctx, untracked(ctx, true), known(false));
+    assert_eq!(retyped, untracked(ctx, false));
+}
+
+/// A union casts each member to the `and` of their mutabilities, and a cast of
+/// a union is one of each member, which is a cast of the union's where the
+/// members alone would be more mutable.
+#[test]
+fn a_union_casts_its_members() {
+    let ctx = &registered_context();
+    let known = OriginMutSlot::Known;
+    let cast = |origin| mut_cast(ctx, origin, known(false));
+    let [x, z] = [1, 3].map(|root| place(ctx, root));
+    let y = owner_origin(ctx, OwnerId(2), known(false));
+    let mixed = union(ctx, [x, y]);
+    assert_eq!(mixed, stored_union(ctx, vec![cast(x), y]));
+    assert_eq!(mixed.mutability(ctx), Some(known(false)));
+    assert_eq!(cast_parts(ctx, mixed), None);
+    assert_eq!(union(ctx, [mixed, z]), union(ctx, [z, y, x]));
+
+    let mutable = union(ctx, [x, z]);
+    let immutable = cast(mutable);
+    assert_eq!(immutable, stored_union(ctx, vec![cast(x), cast(z)]));
+    assert_eq!(cast_parts(ctx, immutable), Some((mutable, known(false))));
+    assert_eq!(immutable.uncast(ctx), mutable);
+    assert_eq!(mut_cast(ctx, immutable, known(true)), mutable);
+
+    // One storage at two mutabilities is one member.
+    assert_eq!(union(ctx, [x, cast(x)]), cast(x));
+}
+
+/// A rewrite of a union casts what replaces a member to the mutability the new
+/// members give the union, and keeps a cast of the union itself.
+#[test]
+fn a_replaced_member_takes_its_union_s_cast() {
+    let ctx = &registered_context();
+    let known = OriginMutSlot::Known;
+    let [x, z] = [1, 3].map(|root| place(ctx, root));
+    let y = owner_origin(ctx, OwnerId(2), known(false));
+    let becoming = |from: OriginKey, to: OriginKey| {
+        move |origin| replace_origins(ctx, origin, &|part| (part == from).then_some(to))
+    };
+    let mixed = union(ctx, [x, y]);
+    assert_eq!(becoming(y, z)(mixed), union(ctx, [x, z]));
+    assert_eq!(becoming(x, z)(mixed), union(ctx, [z, y]));
+    let immutable = mut_cast(ctx, union(ctx, [x, z]), known(false));
+    let expected = mut_cast(ctx, union(ctx, [x, place(ctx, 4)]), known(false));
+    assert_eq!(becoming(z, place(ctx, 4))(immutable), expected);
 }
 
 /// A union is flat, in one order, holds an origin once, and absorbs what is
@@ -674,14 +741,11 @@ fn an_origin_converts_to_a_wider_one() {
     assert!(coerces_to(ctx, element, subtree(element)));
     assert!(!coerces_to(ctx, any(true), o));
 
-    let typed = |origin, mutable| {
-        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-        TypedOrigin { origin, ty }
-    };
+    let typed = |origin, mutable| mut_cast(ctx, origin, OriginMutSlot::Known(mutable));
     let [x, y, z] = [1, 2, 3].map(|root| place(ctx, root));
     let both = union(ctx, [x, y]);
     let converts = |mutable, expected, slot| {
-        provenance_coerces(ctx, &typed(both, mutable), &typed(expected, slot))
+        provenance_coerces(ctx, typed(both, mutable), typed(expected, slot))
     };
     assert!(converts(true, both, true));
     assert!(converts(true, union(ctx, [x, y, z]), false));

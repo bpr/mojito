@@ -14,8 +14,8 @@ use super::*;
 use mojito_ast::ast::{AccessEntry, AccessKind, AccessesClause, Decorator, UncheckedAccess};
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadIndex, PayloadSeg, is_specialized_within, may_overlap, mut_cast,
-    owner_origin, root_and_path, static_mutability, step, stepped, uncast, without_subtree,
+    OriginKey, OwnerId, PayloadIndex, PayloadSeg, cast_to, is_specialized_within, may_overlap,
+    mut_cast, owner_origin, root_and_path, static_mutability, step, stepped, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess, OriginAccessSet};
 use mojito_dialect::lit::types::{RefPackType, RefType};
@@ -116,7 +116,7 @@ impl Checker<'_> {
         let Some(origin) = named.origin else {
             return error("access path does not resolve to an origin");
         };
-        let origin = uncast(self.ctx, origin);
+        let origin = origin.uncast(self.ctx);
         let (root, path) = root_and_path(self.ctx, origin);
         if names_opaque_origin(self.ctx, root, &path) {
             return error(
@@ -137,14 +137,10 @@ impl Checker<'_> {
         }
         let allowed = match access {
             AccessKind::None => None,
-            AccessKind::Imm => {
-                let read = OriginMutSlot::Known(false);
-                let origin = mut_cast(self.ctx, origin, read.clone());
-                Some(TypedOrigin::new(self.ctx, origin, read))
-            }
+            AccessKind::Imm => Some(mut_cast(self.ctx, origin, OriginMutSlot::Known(false))),
             AccessKind::Mut => {
                 let mutability = signature.binder_mutability(self.ctx, root);
-                Some(TypedOrigin::new(self.ctx, origin, mutability))
+                Some(mut_cast(self.ctx, origin, mutability))
             }
         };
         Ok(SpecifiedOrigin {
@@ -239,7 +235,7 @@ impl Checker<'_> {
         if let Some(reference) = ty.pointer_lit_ref(self.ctx) {
             let pointee = matches!(index.kind, ExprKind::EmptySubscript);
             return Ok(AccessPath {
-                origin: pointee.then_some(reference.origin.origin),
+                origin: pointee.then_some(reference.origin.uncast(self.ctx)),
                 ty: Some(AstType(reference.referent)),
                 ..AccessPath::default()
             });
@@ -272,7 +268,7 @@ impl Checker<'_> {
     /// Whether `ty` names `origin` or a projection of it.
     fn names_origin(&self, ty: AstType, origin: OriginKey) -> bool {
         let is_named = |named: OriginKey| {
-            let (root, _) = root_and_path(self.ctx, uncast(self.ctx, named));
+            let (root, _) = root_and_path(self.ctx, named.uncast(self.ctx));
             same_origin(self.ctx, root, origin)
         };
         ty.mentions(self.ctx, &|candidate| {
@@ -283,13 +279,13 @@ impl Checker<'_> {
             }
             candidate
                 .dyn_cast::<RefType>(self.ctx)
-                .map(|held| held.origin.clone())
+                .map(|held| held.origin)
                 .or_else(|| {
                     candidate
                         .dyn_cast::<RefPackType>(self.ctx)
-                        .map(|held| held.origin.clone())
+                        .map(|held| held.origin)
                 })
-                .is_some_and(|held| is_named(held.origin))
+                .is_some_and(|held| is_named(held.uncast(self.ctx)))
         })
     }
 
@@ -317,7 +313,7 @@ impl Checker<'_> {
                 .iter()
                 .flat_map(|access| {
                     let mutable = access.mutability(self.ctx).and_then(|slot| slot.known());
-                    self.access_places(access.origin, mutable, (references, accesses))
+                    self.access_places(access.uncast(self.ctx), mutable, (references, accesses))
                         .into_iter()
                         .map(move |(place, written)| {
                             (
@@ -339,7 +335,7 @@ impl Checker<'_> {
         mutable: Option<bool>,
         (references, accesses): (&CallReferences, &[ArgumentAccess]),
     ) -> Vec<(OriginKey, bool)> {
-        let (root, path) = root_and_path(self.ctx, uncast(self.ctx, origin));
+        let (root, path) = root_and_path(self.ctx, origin.uncast(self.ctx));
         let OriginPayload::Implicit { depth: 0, index } = root.get(self.ctx) else {
             return self.origin_places(origin, mutable);
         };
@@ -370,9 +366,9 @@ pub(in crate::checker) fn bind_access_contract(
         .map(|set| OriginAccessSet {
             root: substitute_origin_params(ctx, set.root, bound),
             accesses: (set.accesses.iter())
-                .map(|access| TypedOrigin {
-                    origin: substitute_origin_params(ctx, access.origin, bound),
-                    ty: access.ty,
+                .map(|access| {
+                    let place = substitute_origin_params(ctx, access.uncast(ctx), bound);
+                    cast_to(ctx, place, access.ty(ctx))
                 })
                 .collect(),
         })
@@ -585,7 +581,7 @@ struct SpecifiedOrigin {
     root: OriginKey,
     path: Vec<PayloadSeg>,
     /// The access it allows; `None` for `none`.
-    allowed: Option<TypedOrigin>,
+    allowed: Option<OriginKey>,
 }
 
 /// Add `access` to its root's set, unless a specifier of `specified`
@@ -617,7 +613,7 @@ fn specify(
             });
             sets.len() - 1
         });
-    sets[index].accesses.extend(access.allowed.clone());
+    sets[index].accesses.extend(access.allowed);
     specified.push(access);
     Ok(())
 }

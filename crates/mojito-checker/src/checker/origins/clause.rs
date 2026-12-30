@@ -12,8 +12,8 @@ use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, PayloadTag, has_parametric_interior, implicit_origin, place_owner,
-    reprojected, root_and_path, substitute_implicit, union,
+    PayloadIndex, PayloadSeg, PayloadTag, has_parametric_interior, implicit_origin, mut_cast,
+    place_owner, reprojected, root_and_path, substitute_implicit, union, union_operands,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -115,7 +115,7 @@ impl Checker<'_> {
             .result
             .map(|clause| {
                 let result = self.lower_ref_clause(clause, referents.result, &scope)?;
-                if self.is_unbound(result.origin.origin) {
+                if self.is_unbound(result.origin.uncast(self.ctx)) {
                     return Err(TypeError::Unsupported(
                         "cannot infer origin for a function result".to_string(),
                     ));
@@ -154,7 +154,7 @@ impl Checker<'_> {
         };
         Ok(RefType {
             referent: referent.0,
-            origin: TypedOrigin::new(self.ctx, origin, mutability),
+            origin: mut_cast(self.ctx, origin, mutability),
             address_space,
         })
     }
@@ -185,7 +185,7 @@ impl Checker<'_> {
             ty,
             origin: (reference.as_ref())
                 .map(|reference| &reference.origin)
-                .and_then(|typed| Some((typed.origin, typed.mutability(self.ctx)?)))
+                .and_then(|typed| Some((typed.uncast(self.ctx), typed.mutability(self.ctx)?)))
                 .or_else(|| {
                     implicit.map(|origin| (origin.origin(self.ctx), origin.mutability.clone()))
                 }),
@@ -214,7 +214,7 @@ impl Checker<'_> {
         }
         let spec = clause.map_or(&[][..], Vec::as_slice);
         let reference = self.lower_ref_clause(spec, referent, scope)?;
-        if has_parametric_interior(self.ctx, reference.origin.origin) {
+        if has_parametric_interior(self.ctx, reference.origin.uncast(self.ctx)) {
             return Err(TypeError::ParametricInteriorTag);
         }
         Ok(Some(reference))
@@ -323,7 +323,7 @@ impl Checker<'_> {
             let origin = self.reference_actual(place)?.origin;
             let mutability =
                 (origin.mutability(self.ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
-            return Ok((origin.origin, mutability));
+            return Ok((origin.uncast(self.ctx), mutability));
         } else {
             return Err(TypeError::UndefinedVariable(root.to_string()));
         };
@@ -362,8 +362,8 @@ impl Checker<'_> {
                 .find(|(named, _)| same_origin(self.ctx, *named, origin))
                 .map(|(_, mutability)| mutability.clone()),
             OriginPayload::Union(members) => {
-                let mut members =
-                    (members.iter()).map(|member| self.clause_origin_mutability(*member, scope));
+                let mut members = (union_operands(self.ctx, origin, members).into_iter())
+                    .map(|member| self.clause_origin_mutability(member, scope));
                 let first = members.next()??;
                 members.try_fold(first, |union, member| union.and(self.ctx, &member?))
             }
@@ -648,7 +648,7 @@ impl ImplicitOrigin {
     fn reference(&self, ctx: &Context, referent: AstType) -> RefType {
         RefType {
             referent: referent.0,
-            origin: TypedOrigin::new(ctx, self.origin(ctx), self.mutability.clone()),
+            origin: mut_cast(ctx, self.origin(ctx), self.mutability.clone()),
             address_space: PayloadAddressSpace::Known(0),
         }
     }
@@ -749,7 +749,7 @@ impl ImplicitOrigins {
             .chain(&self.regular)
             .zip(references)
             .map(|(own, reference)| {
-                (reference.map(|reference| reference.origin.origin))
+                (reference.map(|reference| reference.origin.uncast(ctx)))
                     .or_else(|| own.as_ref().map(|own| own.origin(ctx)))
             })
             .collect()
@@ -779,7 +779,7 @@ impl ImplicitOrigins {
         };
         let renumbered = |reference: RefType| {
             let missing = std::cell::Cell::new(None);
-            let origin = substitute_implicit(ctx, reference.origin.origin, &|index| {
+            let origin = substitute_implicit(ctx, reference.origin.uncast(ctx), &|index| {
                 let owner = declared.owner(index)?;
                 let here = own(owner);
                 if here.is_none() {
@@ -788,7 +788,7 @@ impl ImplicitOrigins {
                 here.map(|origin| origin.origin(ctx))
             });
             match missing.get() {
-                None => Ok(at_origin(reference, origin)),
+                None => Ok(at_origin(ctx, reference, origin)),
                 Some(owner) => Err(no_memory_origin(printer, value(owner))),
             }
         };

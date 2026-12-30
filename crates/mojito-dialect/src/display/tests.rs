@@ -15,7 +15,7 @@ use crate::kgen::param::{PayloadBinder, PayloadOp, boolean, comparison};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
 use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
+use crate::lit::origin::{OriginKey, mut_cast, owner_origin, static_at, step};
 use crate::mlir::CmpPredicate;
 use crate::named_types;
 use crate::pop::attrs::{
@@ -469,14 +469,14 @@ fn origins_show_in_the_types_that_hold_them() {
         writeln!(shown, "# {}", sample.shown()).expect("writes");
         for slot in &slots {
             for space in &spaces {
-                let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+                let origin = mut_cast(ctx, sample.node, slot.clone());
                 let held = lit::RefType::get(ctx, int_type, origin, space.clone());
                 let pointer = pointer_over(ctx, &held.deref(ctx)).expect("a pointer");
                 let reference: TypeHandle = held.into();
                 let [pointer, reference] = [pointer, reference].map(|ty| source(ctx, ty));
                 writeln!(shown, "{pointer} | {reference}").expect("writes");
             }
-            let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+            let origin = mut_cast(ctx, sample.node, slot.clone());
             let elements = vec![int_type, named_types::bool(ctx)];
             let pack: TypeHandle = lit::RefPackType::get(ctx, elements, origin).into();
             writeln!(shown, "{}", source(ctx, pack)).expect("writes");
@@ -543,7 +543,7 @@ fn a_diagnostic_elides_the_infer_only_arguments() {
     let ctx = registered_context();
     let printer = PrinterContext::with_declarations(&ctx, &Declarations);
     let shown = |symbol: &str| {
-        let ty = held_by(&ctx, symbol, static_at(&ctx, false).origin);
+        let ty = held_by(&ctx, symbol, static_at(&ctx, false));
         [printer, printer.eliding_infer_only()].map(|printer| printer.source(ty).to_string())
     };
     assert_eq!(shown("Box"), ["Box[true, Bool]", "Box[Bool]"]);

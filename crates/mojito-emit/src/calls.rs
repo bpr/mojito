@@ -3092,7 +3092,7 @@ fn forwards_value(ctx: &Context, value: Value) -> bool {
 /// call reads as a value rather than at its setup.
 fn origin_bearing_pointer(ctx: &Context, ty: AstType) -> bool {
     ty.pointer_lit_ref(ctx)
-        .is_some_and(|reference| single_place(ctx, reference.origin.origin))
+        .is_some_and(|reference| single_place(ctx, reference.origin.uncast(ctx)))
 }
 
 /// Whether `ty` is the built-in scalar `scalar`, a literal type whatever its

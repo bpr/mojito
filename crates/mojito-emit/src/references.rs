@@ -228,8 +228,7 @@ impl<'a> Emitter<'a> {
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let Some(reference) = dyn_cast::<RefType>(ctx, storage_ty).map(|held| held.origin.clone())
-        else {
+        let Some(reference) = dyn_cast::<RefType>(ctx, storage_ty).map(|held| held.origin) else {
             return self.refuse("expr.reference_result");
         };
         let Some(mutability) = reference.mutability(ctx) else {
@@ -238,7 +237,7 @@ impl<'a> Emitter<'a> {
         let slot = self.typed_slot(ctx, &format!("{CALL_REF_SLOT}{reg}"), storage_ty)?;
         self.bind_reference(ctx, slot)?;
         self.store_handle(ctx, handle, slot, storage_ty)?;
-        let origins = checked_places(ctx, node, reference.origin);
+        let origins = checked_places(ctx, node, reference.uncast(ctx));
         let object = match &node.op {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
@@ -432,7 +431,7 @@ impl<'a> Emitter<'a> {
         let named = if let Some(origin) = origin {
             places(ctx, origin)
         } else {
-            let origin = result.origin.origin;
+            let origin = result.origin.uncast(ctx);
             checked_places(ctx, node, origin)
         };
         for origin in named {
@@ -586,7 +585,7 @@ impl<'a> Emitter<'a> {
         else {
             return false;
         };
-        let roots = origin_place_roots(ctx, reference.origin.origin);
+        let roots = origin_place_roots(ctx, reference.origin.uncast(ctx));
         let owner = |id: CheckedNodeId| {
             self.place_root_binding(id).or_else(|| {
                 self.tables

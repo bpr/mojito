@@ -140,7 +140,7 @@ fn an_application_is_aligned() {
     let whole = [
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(named_types::int(ctx)),
-        origin_argument(ctx, static_at(ctx, false).origin),
+        origin_argument(ctx, static_at(ctx, false)),
         PayloadTyArg::Val(int(ctx, 3)),
     ];
     for kept in [vec![0, 1, 2, 3], vec![0, 1, 3], vec![1, 2, 3], vec![1, 3]] {
@@ -186,7 +186,7 @@ fn an_instance_binds_its_parameters() {
     };
     let three = PayloadTyArg::Val(int(ctx, 3));
     let ty = PayloadTyArg::Ty(int_type);
-    let storage = origin_argument(ctx, static_at(ctx, false).origin);
+    let storage = origin_argument(ctx, static_at(ctx, false));
     let known = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true)));
     let arguments = [ty.clone(), storage.clone(), three.clone()];
     for mutability in [known.clone(), own.clone()] {
@@ -468,10 +468,7 @@ fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
     let ctx = &registered_context();
     let whole = generator(ctx, origin_list(ctx));
     let alone = generator(ctx, origin_list(ctx).split_off(2));
-    let origins = [
-        static_at(ctx, false).origin,
-        origin(ctx, &binder("S", 2, "o")),
-    ];
+    let origins = [static_at(ctx, false), origin(ctx, &binder("S", 2, "o"))];
     for generator in [&whole, &alone] {
         let declared = DeclaredParams::new(ctx, generator);
         let origin = declared

@@ -490,7 +490,7 @@ MIR form.
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | Edge types alike once origins erase, reference mutability and `!lit.ref` against `!kgen.pointer` still apart | identity after `LowerLIT` | every region edge (`alike_along_edge`) | R3096 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
-| An origin beside a second type | one typed attribute, cast where a holder's type differs | a reference, a reference pack, an access set, and a struct type's or a call's origin argument | R3824, R3825 |
+| An origin beside a second type | one typed attribute, cast where a holder's type differs | a struct type's or a call's origin argument | R3825 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
 | Function and generator type metadata (unspelled conventions, `DeclExtra`, `ConstraintPayload`) | resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3174, R3176, R3177, R3071, R3072 |
 
@@ -1070,8 +1070,8 @@ node raw through `Ty::new`, so nothing folds.
 | `Struct` | `lit.struct` | `LIT_StructType` | symbol, `Vec<PayloadTyArg>` (types, value keys, origin keys with their kind) |
 | `KgenSimd`, `KgenAddressSimd` | `kgen.simd` | `KGEN_SIMDType` | width slot `Known(i64) \| Expr(key)`; dtype slot `Known(dtype) \| Address \| Expr(key)` |
 | `KgenPointer` | `kgen.pointer` | `PointerType` | element, address-space slot `Known(u32) \| Expr(key)` |
-| `Ref` | `lit.ref` | `LIT_RefType` | referent, `TypedOrigin` (the origin key beside the `!lit.origin<m>` the reference has it at), address-space slot |
-| `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, `TypedOrigin` |
+| `Ref` | `lit.ref` | `LIT_RefType` | referent, origin key (as mutable as the reference), address-space slot |
+| `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, origin key |
 | `Param`, `SelfType`, `Assoc`, `Dependent` | `kgen.param` | `KGEN_ParamType` | `ParamTypeBody`: `Binder` (binder, bounds, callable bound, trait binder), `SelfType`, `Assoc` (base, name, arguments), `Expr(key)` |
 | `PopArray` | `pop.array` | `POP_ArrayType` | size slot `Known(u64) \| Expr(key)`, element |
 | `Tuple` | `kgen.struct` | `KGEN_StructType` | elements, as upstream's `Tuple` stores them |
@@ -1210,7 +1210,7 @@ class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
 Notes:
 
 - **A reference's mutability is its origin's type.** `lit.ref` and
-  `lit.ref_pack` hold a `TypedOrigin`, the origin key with its
+  `lit.ref_pack` hold an origin key alone, whose type is
   `!lit.origin<m>`: `Immutable` and `Mutable` are `Known`, and a `Bool`
   binder's `mut` is the key of its read
   (`Mutability::mut_argument`). Export refuses a symbolic type reading no
@@ -1218,11 +1218,12 @@ Notes:
 - **Every node is typed** (R3819), as upstream's origin attributes are, and
   prints as `node : type`. A projection has its base's type, a union the `and`
   of its members', and a cast, an untracked origin, and an unsafe-any one the
-  type they are written at. A holder keeps a type beside its origin: a
-  reference's, and an origin argument's, which is the `!lit.origin<m>` or
-  `!lit.origin.set` its parameter has at the arguments beside it. Upstream
-  casts the origin instead (R3824, R3825). A holder prints ` as <type>` where
-  its type is not the origin's own.
+  type they are written at. A union casts each member to its own type, and a
+  reference at another mutability than its place holds a `MutCast` of the place.
+  An origin argument alone keeps a type beside its origin, the `!lit.origin<m>` or
+  `!lit.origin.set` its parameter has at the arguments beside it, where upstream
+  casts the origin (R3825). It prints ` as <type>` where that is not the origin's
+  own.
 - **Import refuses what export would not give back.** A projection with no
   step, or over a place, a projection, or the static origin, would come
   back in another shape, so import refuses it by name; export refuses the

@@ -35,8 +35,8 @@ use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{self as kgen, ParamType, ParamTypeBody};
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
-use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, StructType};
+use mojito_dialect::lit::origin::{OriginKey, mut_cast};
+use mojito_dialect::lit::types::{OriginMutSlot, RefPackType, StructType};
 use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use mojito_dialect::place::Place;
 use mojito_dialect::type_facts::names_abstract_self;
@@ -364,8 +364,12 @@ fn reference_pack_at(
     origin: OriginKey,
     mutable: bool,
 ) -> TypeHandle {
-    let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-    RefPackType::get(ctx, elements, TypedOrigin { origin, ty }).into()
+    RefPackType::get(
+        ctx,
+        elements,
+        mut_cast(ctx, origin, OriginMutSlot::Known(mutable)),
+    )
+    .into()
 }
 
 /// The trait or composition `argument` is, when it is one.

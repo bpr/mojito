@@ -12,7 +12,7 @@ use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::VariadicKind;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
+use mojito_dialect::lit::origin::{OriginKey, mut_cast};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
@@ -753,7 +753,7 @@ fn reference_to(
     origin: OriginKey,
     mutability: &OriginMutSlot,
 ) -> AstType {
-    let origin = TypedOrigin::new(ctx, origin, mutability.clone());
+    let origin = mut_cast(ctx, origin, mutability.clone());
     let space = PayloadAddressSpace::Known(0);
     AstType(RefType::get(ctx, referent.0, origin, space).into())
 }

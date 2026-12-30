@@ -8,7 +8,7 @@ use mojito_dialect::lit::origin::{
     OriginKey, OwnerId, PayloadSeg, append_origins, binder_projection, is_static_storage,
     is_untracked, loan_origin, mut_cast, names_no_binder, origin_parameter, place_owner,
     pointer_parts, projected_binder, reprojected, root_and_path, static_at, static_mutability,
-    step, uncast, union, untracked,
+    step, union, untracked,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -51,9 +51,9 @@ impl Checker<'_> {
         match &expr.kind {
             ExprKind::Identifier(name) => {
                 if let Some(reference) = self.ref_binding(name)
-                    && place_owner(self.ctx, reference.origin.origin).is_some()
+                    && place_owner(self.ctx, reference.origin.uncast(self.ctx)).is_some()
                 {
-                    return Ok(reference.origin.origin);
+                    return Ok(reference.origin.uncast(self.ctx));
                 }
                 self.lookup_owner(name)
                     .map(|root| self.owner_place(root))
@@ -93,7 +93,7 @@ impl Checker<'_> {
             // that names no single place, a dynamic index of its object.
             ExprKind::Index { .. } | ExprKind::MultiIndex { .. }
                 if let Some(place) = (self.subscript_reference(expr))
-                    .map(|reference| reference.origin.origin)
+                    .map(|reference| reference.origin.uncast(self.ctx))
                     .filter(|origin| place_owner(self.ctx, *origin).is_some()) =>
             {
                 Ok(place)
@@ -106,7 +106,7 @@ impl Checker<'_> {
             // origin names, so `inner(w).t` projects `w.t`.
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
                 if let Some(place) = (self.recorded_reference(expr))
-                    .map(|reference| reference.origin.origin)
+                    .map(|reference| reference.origin.uncast(self.ctx))
                     .filter(|origin| place_owner(self.ctx, *origin).is_some()) =>
             {
                 Ok(place)
@@ -133,7 +133,8 @@ impl Checker<'_> {
     /// caller tracks.
     pub(in crate::checker) fn place_origin(&self, expr: &Expr) -> Result<OriginKey, TypeError> {
         let (base, fields) = field_chain(expr);
-        if let Some(origin) = (self.returned_reference(base)).map(|held| held.origin.origin)
+        if let Some(origin) =
+            (self.returned_reference(base)).map(|held| held.origin.uncast(self.ctx))
             && names_no_binder(self.ctx, origin)
             && place_owner(self.ctx, origin).is_none()
         {
@@ -191,7 +192,7 @@ impl Checker<'_> {
                 .or_else(|| self.infer(object).ok())?
                 .pointer_lit_ref(self.ctx)
         })?;
-        let origin = self.origin_in_body(reference.origin.origin);
+        let origin = self.origin_in_body(reference.origin.uncast(self.ctx));
         Some(self.reference_at(reference, origin))
     }
 
@@ -202,7 +203,7 @@ impl Checker<'_> {
         let origin = self.receiver_origin().map_or(origin, |receiver| {
             rebase_self_origin(self.ctx, origin, receiver)
         });
-        uncast(self.ctx, self.clause_binders_in_body(origin))
+        self.clause_binders_in_body(origin).uncast(self.ctx)
     }
 
     /// `reference` over `origin`, as mutable as it is.
@@ -219,7 +220,7 @@ impl Checker<'_> {
         mutability: OriginMutSlot,
     ) -> RefType {
         RefType {
-            origin: TypedOrigin::new(self.ctx, origin, mutability),
+            origin: mut_cast(self.ctx, origin, mutability),
             ..reference
         }
     }
@@ -234,7 +235,7 @@ impl Checker<'_> {
     ) -> RefType {
         RefType {
             referent: referent.0,
-            origin: TypedOrigin::new(self.ctx, origin, mutability),
+            origin: mut_cast(self.ctx, origin, mutability),
             address_space: PayloadAddressSpace::Known(0),
         }
     }
@@ -248,7 +249,7 @@ impl Checker<'_> {
         // A walrus yields its destination borrowed.
         if let Some(target) = self.walrus_place(expr) {
             let reference = self.reference_actual(target)?;
-            let origin = reference.origin.origin;
+            let origin = reference.origin.uncast(self.ctx);
             return Ok(self.reference_lent(reference, origin, OriginMutSlot::Known(false)));
         }
         if let Some(spelled) = self.spelled_construction(expr) {
@@ -285,7 +286,7 @@ impl Checker<'_> {
         let mutability = self.place_mutability(expr, origin);
         Ok(RefType {
             referent: referent.0,
-            origin: TypedOrigin::new(self.ctx, origin, mutability),
+            origin: mut_cast(self.ctx, origin, mutability),
             address_space: self.place_address_space(expr),
         })
     }
@@ -557,7 +558,8 @@ impl Checker<'_> {
                 if let Some(binder) = self.clause_bound_place(expression) {
                     return Some(binder);
                 }
-                (self.reference_actual(expression).ok()).map(|reference| reference.origin.origin)
+                (self.reference_actual(expression).ok())
+                    .map(|reference| reference.origin.uncast(self.ctx))
             })
             .collect()
     }
@@ -593,17 +595,22 @@ impl Checker<'_> {
             .iter()
             .flatten()
             .chain(&self_origin)
-            .filter_map(|origin| projected_binder(self.ctx, uncast(self.ctx, *origin)))
+            .filter_map(|origin| projected_binder(self.ctx, origin.uncast(self.ctx)))
             .collect();
         let mut resolved = Vec::new();
         for (slot, view) in contract.iter().filter_map(|view| match &view.slot {
             ViewReturnSlot::Struct(slot) => Some((slot, &view.origin)),
             ViewReturnSlot::Member(_) => None,
         }) {
-            let origin = super::at_arguments(self.ctx, view.origin, &|argument| match argument {
-                CalleeArgument::Receiver => self_origin,
-                CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
-            });
+            let origin =
+                super::at_arguments(
+                    self.ctx,
+                    view.uncast(self.ctx),
+                    &|argument| match argument {
+                        CalleeArgument::Receiver => self_origin,
+                        CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
+                    },
+                );
             let origin = receiver.map_or(origin, |receiver| {
                 self.resolve_receiver_origin_arguments(origin, receiver)
             });
@@ -793,7 +800,7 @@ impl Checker<'_> {
         ) {
             return self
                 .infer_reference_value(expr)
-                .map(|reference| reference.origin.origin)
+                .map(|reference| reference.origin.uncast(self.ctx))
                 .filter(is_abstract);
         }
         match &expr.kind {
@@ -806,13 +813,13 @@ impl Checker<'_> {
             // and a field below it that place's field.
             ExprKind::Member { object, field } => self
                 .infer_reference_value(expr)
-                .map(|reference| reference.origin.origin)
+                .map(|reference| reference.origin.uncast(self.ctx))
                 .filter(is_abstract)
                 .or_else(|| {
                     let object = self.returned_reference_parameter_origin(object)?;
                     let place = self.clause_binders_in_body(object);
                     let field = [PayloadSeg::Field(field.clone())];
-                    Some(match place_owner(self.ctx, uncast(self.ctx, place)) {
+                    Some(match place_owner(self.ctx, place.uncast(self.ctx)) {
                         Some(_) => super::project_origin(self.ctx, place, &field),
                         None => object,
                     })
@@ -832,7 +839,7 @@ impl Checker<'_> {
                 getter
                     .as_ref()
                     .and_then(|getter| getter.reference_result.as_ref())
-                    .map(|reference| reference.origin.origin)
+                    .map(|reference| reference.origin.uncast(self.ctx))
                     .filter(binder_rooted)
                     .or_else(|| {
                         self.self_rooted_result_origin(object, &getter?.target)
@@ -842,7 +849,7 @@ impl Checker<'_> {
             }
             ExprKind::Identifier(_) => self
                 .infer_reference_value(expr)
-                .map(|reference| reference.origin.origin)
+                .map(|reference| reference.origin.uncast(self.ctx))
                 .filter(is_abstract),
             // A delegated ref-returning call: the returned handle stays within
             // the callee's declared return region. The call-site record may
@@ -853,7 +860,7 @@ impl Checker<'_> {
             ExprKind::MethodCall { object, method, .. } => {
                 let recorded = self.recorded_reference(expr);
                 if let Some(origin) = recorded
-                    .map(|reference| reference.origin.origin)
+                    .map(|reference| reference.origin.uncast(self.ctx))
                     .filter(is_abstract)
                 {
                     return Some(origin);
@@ -881,7 +888,7 @@ impl Checker<'_> {
                 let declared = references.receiver_result(self.ctx)?;
                 let mut origin = instantiate_bound_origin(
                     self.ctx,
-                    declared.origin.origin,
+                    declared.origin.uncast(self.ctx),
                     &info.instance_origin_bindings(self.ctx, &applied.args),
                 );
                 // Origin arguments erase from struct type identity, so the
@@ -958,7 +965,10 @@ impl Checker<'_> {
         if let Some(spelled) = self.spelled_construction(expr) {
             return self.returned_pointer_subscript_origin(&spelled, receiver);
         }
-        let origin = self.pointer_subscript_reference(expr)?.origin.origin;
+        let origin = self
+            .pointer_subscript_reference(expr)?
+            .origin
+            .uncast(self.ctx);
         let origin = receiver.map_or(origin, |root| {
             rebase_self_origin(self.ctx, origin, self.owner_place(root))
         });
@@ -978,7 +988,7 @@ impl Checker<'_> {
     ) -> Option<RefType> {
         let ctx = self.ctx;
         let reference = litref.dyn_cast::<RefType>(ctx)?.clone();
-        let held = reference.origin.origin;
+        let held = reference.origin;
         let parts = pointer_parts(ctx, held, reference.origin.mutability(ctx)?)?;
         let (named, own) = &parts;
         let binder = binder_projection(ctx, *named);
@@ -1097,7 +1107,7 @@ impl Checker<'_> {
         self.is_materialized_parameter_read(expr).then(|| {
             let root = self.materialize_borrow_owner(expr, false)?;
             let origin = if self.comptime_positions.get() != 0 {
-                static_at(self.ctx, false).origin
+                static_at(self.ctx, false)
             } else {
                 self.owner_place(root)
             };
@@ -1118,7 +1128,7 @@ impl Checker<'_> {
             return None;
         }
         Some(self.infer(expr).map(|referent| {
-            let origin = static_at(self.ctx, false).origin;
+            let origin = static_at(self.ctx, false);
             self.generic_reference(referent, origin, OriginMutSlot::Known(false))
         }))
     }
@@ -1162,10 +1172,10 @@ impl Checker<'_> {
                 Ok(self.generic_reference(referent, place, rvalue))
             }
             Ok(reference)
-                if place_owner(self.ctx, reference.origin.origin)
+                if place_owner(self.ctx, reference.origin.uncast(self.ctx))
                     .is_some_and(|owner| self.rvalue_slot(expr) == Some(owner)) =>
             {
-                let origin = reference.origin.origin;
+                let origin = reference.origin.uncast(self.ctx);
                 Ok(self.reference_lent(reference, origin, rvalue))
             }
             other => other,
@@ -1341,7 +1351,7 @@ fn origin_at_receiver(
     origin: OriginKey,
     self_place: Option<OriginKey>,
 ) -> Option<OriginKey> {
-    let (root, path) = root_and_path(ctx, uncast(ctx, origin));
+    let (root, path) = root_and_path(ctx, origin.uncast(ctx));
     match root.get(ctx) {
         OriginPayload::SelfRef => {
             Some((path.into_iter()).fold(self_place?, |base, segment| step(ctx, base, segment)))

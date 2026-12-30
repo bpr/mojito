@@ -16,7 +16,7 @@ use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::generator::declared_type;
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::origin::{
-    OriginPayload, TypedOrigin, binder_origin, has_parametric_interior, mut_cast, static_at,
+    OriginKey, OriginPayload, binder_origin, has_parametric_interior, mut_cast, static_at,
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, StructType};
@@ -2179,7 +2179,7 @@ impl Checker<'_> {
                 continue;
             };
             let origin =
-                super::origins::at_arguments(ctx, view.origin, &|argument| match argument {
+                super::origins::at_arguments(ctx, view.uncast(ctx), &|argument| match argument {
                     CalleeArgument::Receiver => None,
                     CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
                 });
@@ -3088,7 +3088,7 @@ impl Checker<'_> {
                 (reference, params),
                 id,
                 (parameter, actual),
-                &lent.origin,
+                lent.origin,
                 &address_space,
             );
         }
@@ -3317,7 +3317,7 @@ pub(super) fn lent_reference_solve_pair(
     (reference, params): (&RefType, &TableParams),
     id: &ParamRef,
     (parameter, actual): (AstType, AstType),
-    lent: &TypedOrigin,
+    lent: OriginKey,
     address_space: &PayloadAddressSpace,
 ) -> (AstType, AstType) {
     let params = params.generator(ctx);
@@ -3331,12 +3331,12 @@ pub(super) fn lent_reference_solve_pair(
     let origin = binder_origin(ctx, id, ty);
     let declared = RefType {
         referent: parameter.0,
-        origin: TypedOrigin { origin, ty },
+        origin,
         address_space: reference.address_space.clone(),
     };
     (
         AstType(declared.handle(ctx)),
-        AstType(RefType::get(ctx, actual.0, lent.clone(), address_space.clone()).into()),
+        AstType(RefType::get(ctx, actual.0, lent, address_space.clone()).into()),
     )
 }
 
@@ -3349,7 +3349,7 @@ pub(super) fn own_origin_parameter(
     (name, reference): (&str, &RefType),
     params: &TableParams,
 ) -> Option<ParamRef> {
-    let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
+    let OriginPayload::Binder(id) = reference.origin.uncast(ctx).get(ctx) else {
         return None;
     };
     let params = params.generator(ctx);
@@ -3370,7 +3370,8 @@ pub(in crate::checker) fn reject_parametric_interior(
     referent: AstType,
 ) -> Result<(), TypeError> {
     let parametric = std::cell::Cell::new(
-        returned.is_some_and(|reference| has_parametric_interior(ctx, reference.origin.origin)),
+        returned
+            .is_some_and(|reference| has_parametric_interior(ctx, reference.origin.uncast(ctx))),
     );
     super::origins::map_type_origins(ctx, referent, &|origin| {
         if has_parametric_interior(ctx, origin) {

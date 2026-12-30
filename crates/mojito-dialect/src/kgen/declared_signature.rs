@@ -299,7 +299,7 @@ fn verify_addresses(
         .zip(&func.metadata.conventions)
     {
         let implicit = dyn_cast::<RefType>(ctx, *ty).and_then(|reference| {
-            match *reference.origin.origin.get(ctx) {
+            match *reference.origin.uncast(ctx).get(ctx) {
                 OriginPayload::Implicit { depth, index } => {
                     Some((depth, index, reference.origin.mutability(ctx)))
                 }
@@ -450,7 +450,7 @@ fn verify_contracts(ctx: &Context, loc: &Location, name: &str, func: &FuncType) 
     }
     let named = signature_types(ctx, func)
         .into_iter()
-        .filter_map(|ty| Some(dyn_cast::<RefType>(ctx, ty)?.origin.origin))
+        .filter_map(|ty| Some(dyn_cast::<RefType>(ctx, ty)?.origin.uncast(ctx)))
         .flat_map(|origin| implicit_origins(ctx, origin));
     match named.max() {
         Some(index) if index >= origins.implicit_origins => verify_err!(

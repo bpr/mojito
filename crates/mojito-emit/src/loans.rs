@@ -22,7 +22,7 @@ use mojito_checked::checked::{
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, place_owner, place_parts, step, uncast,
+    OriginKey, PayloadSeg, PayloadTag, place_owner, place_parts, step,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
@@ -463,7 +463,7 @@ impl Emitter<'_> {
             return self.refuse("bind.aggregate_borrow");
         };
         let ty = node.ty.map(TypeHandle::from);
-        let named = |reference: RefType| uncast(ctx, reference.origin.origin);
+        let named = |reference: RefType| reference.origin.uncast(ctx);
         if let Some(origin) = ty
             .and_then(|ty| pointer_or_lit_ref(ctx, ty))
             .map(named)
@@ -658,7 +658,7 @@ impl Emitter<'_> {
         };
         let read = self
             .read_reference(expression)
-            .map(|(reference, _)| reference.origin.origin);
+            .map(|(reference, _)| reference.origin.uncast(ctx));
         named_places(ctx, interior, read)
     }
 
@@ -1143,7 +1143,7 @@ pub fn positional_then_keyword<'e>(
 fn pointer_loan_parts(ctx: &Context, ty: TypeHandle) -> Option<(OriginKey, bool)> {
     let reference = pointer_struct(ctx, ty)?.reference(ctx)?;
     let mutable = reference.origin.mutability(ctx)?.known()?;
-    Some((reference.origin.origin, mutable))
+    Some((reference.origin.uncast(ctx), mutable))
 }
 
 /// The argument call `node`, which `expression` evaluates, binds from

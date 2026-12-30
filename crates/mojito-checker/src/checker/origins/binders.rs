@@ -7,7 +7,7 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute, cast_parts,
     ends_in_subtree, mut_cast, of_attribute, projected, reprojected, root_and_path,
-    static_mutability, uncast, union,
+    static_mutability, union, union_operands,
 };
 use mojito_dialect::lit::types::OriginSetType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -179,7 +179,7 @@ impl Checker<'_> {
         let fallback = caller_binder.or_else(|| (name != "self").then_some(receiver));
         let origin = super::map_delegated_origin(
             self.ctx,
-            result.origin.origin,
+            result.origin.uncast(self.ctx),
             &super::DelegatedReceiver {
                 origin: receiver,
                 arguments: &info.instance_origin_bindings(self.ctx, receiver_args),
@@ -621,7 +621,7 @@ impl Checker<'_> {
             .origin_method_cast(expression)
             .or_else(|| self.origin_conversion(expression))
         {
-            return read.map(|(origin, _)| uncast(self.ctx, origin));
+            return read.map(|(origin, _)| origin.uncast(self.ctx));
         }
         // `base._get_owned_interior["tag"]`, `base._get_element[i]`, and
         // `base._subtree` name a projection of `base`'s origin, a binder's
@@ -682,7 +682,7 @@ impl Checker<'_> {
                             return Ok(self.receiver_symbol());
                         }
                         self.reference_actual(place)
-                            .map(|reference| reference.origin.origin)
+                            .map(|reference| reference.origin.uncast(self.ctx))
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(|places| union(self.ctx, places))
@@ -732,7 +732,7 @@ impl Checker<'_> {
                 if matches!(origin.get(self.ctx), OriginPayload::Any)
                     && self.member_subject(object).is_some_and(|subject| {
                         subject.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
-                            let origin = uncast(self.ctx, pointer.origin.origin);
+                            let origin = pointer.origin.uncast(self.ctx);
                             matches!(origin.get(self.ctx), OriginPayload::Any)
                         })
                     })
@@ -1632,9 +1632,8 @@ fn instantiate_origin_method(
         return Some(mut_cast(ctx, operand, mutability));
     }
     if let OriginPayload::Union(members) = template.get(ctx) {
-        return members
-            .iter()
-            .map(|member| instantiate_origin_method(ctx, *member, own, base, bound))
+        return (union_operands(ctx, template, members).into_iter())
+            .map(|member| instantiate_origin_method(ctx, member, own, base, bound))
             .collect::<Option<Vec<_>>>()
             .map(|members| union(ctx, members));
     }

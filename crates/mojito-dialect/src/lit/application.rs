@@ -14,7 +14,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
-use super::origin::{OriginKey, static_at, untracked};
+use super::origin::{OriginKey, pointer_parts, static_at, untracked};
 use super::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
@@ -34,7 +34,7 @@ use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
 use crate::mojito::param::{HoleAttr, PayloadHole};
 use crate::named_types;
 use crate::pop::memory::PointerStruct;
-use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast};
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 
 /// The struct `symbol` applied to `args`.
 ///
@@ -126,7 +126,7 @@ pub fn untracked_pointer(
 
 /// The `Pointer` to an immutable `element` in static storage.
 pub fn static_pointer(ctx: &Context, element: TypeHandle) -> TypeHandle {
-    let origin = static_at(ctx, false).origin;
+    let origin = static_at(ctx, false);
     pointer_at(ctx, element, (origin, false), &PayloadAddressSpace::GENERIC)
 }
 
@@ -281,16 +281,16 @@ fn type_pointer_origin(ctx: &Context, args: &mut [PayloadTyArg]) {
 /// The arguments of the `Pointer` over the reference `held`.
 fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg>> {
     let space = address_space_key(ctx, &held.address_space);
-    let mutability = match dyn_cast::<OriginType>(ctx, held.origin.ty)?.0 {
-        OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
-        OriginMutSlot::Expr(read) => read,
-    };
+    let slot = held.origin.mutability(ctx)?;
+    let mutability = slot.argument(ctx);
+    let origin = pointer_parts(ctx, held.origin, slot)
+        .map_or_else(|| held.origin.uncast(ctx), |(origin, _)| origin);
     Some(vec![
         PayloadTyArg::Val(mutability),
         PayloadTyArg::Ty(held.referent),
         PayloadTyArg::Origin {
-            origin: held.origin.origin,
-            ty: held.origin.ty,
+            origin,
+            ty: held.origin.ty(ctx),
         },
         PayloadTyArg::Val(space),
     ])

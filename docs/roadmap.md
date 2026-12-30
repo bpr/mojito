@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3826**.
+Next free ID: **R3830**.
 
 ## Ordered Work
 
@@ -2543,6 +2543,23 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3828 A field of a conditional between two places frees the place's
+  storage**
+
+  `for v in (x if c else y).cells: print(v)`, over two structs with a `List` field,
+  prints the elements and then stops with "use after Pointer deallocation" at the
+  next read of `x.cells`. The pin runs it.
+  - `for v in x if c else y` over two lists runs, so the field below the
+    conditional is what loses the borrow.
+  - Probe: `ref r = (x if c else y).cells`, then `print(r[0])` and a later read of
+    `x.cells`, stops the same way.
+  - The conditional's result is a reference to a place
+    (`Checker::selected_reference`), and the field access takes it for an owned
+    temporary.
+  - Found while landing R3824 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3400 A whole assignment to a `ref` loop binding fails the import
   with an untyped slot**
 
@@ -4857,6 +4874,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     prints the selected slice (`xy`). This one is a wrong result, not a
     rejection. Over the same `String` twice, both print the slice
     (`target/probes/r3416x/andor3.mojo`, found while landing R3416).
+  - Probe: the same expression over an immutable `a` and a mutable `b`, whose
+    union casts each member to immutable, prints `False` for its `.mut` at the
+    pin (found while landing R3824).
   - Found while landing R1848 (2026-11-06).
   - A `Pointer` holds a union origin (R2429), but the bundled
     `Pointer.__merge_with__` still cannot be declared: its result
@@ -9145,6 +9165,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     Mojo 1.3.0.dev2026102605 rejects both with "use of a never-initialized
     interior reference 'ComptimeOrigin["element"]'", and `comptime n =
     len(b)` prints `2`.
+  - Where the borrow is lent to a `mut` argument, `comptime_memory`
+    (`mojito-emit/src/thunks.rs`) casts the static origin mutable. It is the one
+    cast of an immutable place to a mutable one that no program spells. Upstream
+    casts its `ComptimeOrigin` (found while landing R3824).
   - Found while landing R793 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -11235,22 +11259,6 @@ Track: `divergences`.
     against the functions declared so far rather than the module's.
   - Found while landing R910 (2026-10-15).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R174 A `ref` binder over a variadic pack's element is mutable,
-  where the pin's is immutable**
-
-  `def bump(*xs: String): for ref x in xs: x += "!"` runs in Mojito; the
-  pin rejects it ("expression must be mutable for in-place operator
-  destination").
-  - `_VariadicListIter.__next__`'s `ref[self.src[][0]]` resolves to a
-    mutable place under `mut self` (`[Field("src"), AnyIndex, AnyIndex]`)
-    rather than through `src`'s immutable `list_origin`.
-  - The rest of this entry landed: an element read through a `Pointer`
-    field names the list's element interior
-    (`ref[Self.o._get_owned_interior["element"]]`), and its fixtures moved
-    to `assets/ok` and `assets/origin_ok`.
-  - Depends on R3824 (no cast makes an immutable place mutable).
   - Model: Opus, Not Planned.
 
 - [ ] **R175 A function-local `comptime` constant must be named in a nested
@@ -13629,6 +13637,23 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on R1299.
   - Model: Opus, Not Planned.
 
+- [ ] **R3829 A mutable pointer converts to one over an immutable union that
+  holds its origin, which the pin refuses**
+
+  `var p: Pointer[List[Int], ImmOrigin(origin_of(x, y))] = Pointer(to=x)` runs in
+  Mojito. The pin rejects it with "invalid call to '__init__': lacking evidence to
+  prove correctness".
+  - Upstream's `OriginType::covers` compares the origin with each member of the
+    union, which the union casts to immutable, so only an immutable `x` is one.
+  - `origin::provenance_coerces` compares the places below their casts, and then
+    the two mutabilities.
+  - `Pointer(to=x)` over an immutable `x` converts at both compilers.
+  - Probe: `origin_of(x, y)` over a mutable `x` and an immutable `y` as the
+    annotation is refused at the pin too.
+  - Found while landing R3824 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2461 A call result's type names an origin it holds no loan on
   unless an argument lent it**
 
@@ -13677,6 +13702,46 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `def f(ref a: S) -> Pointer[Int, origin_of(a.b)]`, over a field
     of the parameter, fails the same way (found while landing R3486).
   - Found while landing R2429 (2026-11-21).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3826 A function's result type leaves `origin_of(x)` of its own argument
+  unbound**
+
+  `def make(mut xs: List[Int]) -> P[origin_of(xs)]`, over a `struct P[m: Bool, //,
+  o: Origin[mut=m]]`, is declared with an unbound origin in the result, where
+  upstream's names the argument's implicit origin.
+  - The unbound origin's own type is unsolved, so a build with debug assertions
+    refuses the module: "`?` holds an unsolved parameter". A release build runs it.
+  - A `kgen.param_constant` that holds such a function's type is refused so too
+    (`main` of the `comptime_static_method_value` and `variadic_function_value`
+    fixtures).
+  - Cause: `signature_origin_leniency` (`checker/type_resolution.rs`,
+    `checker/generics.rs`) resolves the argument to an unbound origin.
+  - Probe: 21 fixtures fail so in a debug build, among them
+    `assets/ok/call_result_pointer_field_read.mojo`,
+    `assets/ok/origin_implicit_conversion.mojo`, and
+    `assets/origin_ok/transferred_param_loan_returns.mojo`.
+  - Probe: three tests of `tests/emit_test.rs` fail so:
+    `emits_accessor_and_method_references`,
+    `emits_collectors_through_function_values`, and
+    `emits_operands_a_reference_reaches`.
+  - Found while landing R3824 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3827 A `mut` read of a pointer to a call's reference result names the
+  callee's own parameter**
+
+  `Pointer(to=t.either(o, True)).mut`, over a method `either(ref self, imm o:
+  List[Int], c: Bool) -> ref[self.x, o] List[Int]`, holds `$self_is_mut` of
+  `either` in the caller, which declares no such parameter.
+  - A build with debug assertions refuses the module: "invalid use of parameter
+    with no declaration `$self_is_mut` of `Two.either`". A release build prints
+    `False`, as the pin does.
+  - The result's mutability is the `and` of the callee's own and `False`, so the
+    call must bind the first before the read is recorded.
+  - Found while landing R3824 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -16031,32 +16096,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3824 A reference holds an origin and a type beside it, where
-  upstream's origin is typed**
-
-  `!lit.ref`, `!lit.ref.pack`, and an access set hold a `TypedOrigin`. Where its
-  type is not the origin's own, upstream holds a `#lit.origin.mutcast`.
-  - An artifact spells each such holder with `as`.
-  - A rule that means the place strips the cast (`uncast`), as upstream's
-    `stripMutCastAndRebind`. The sites are the reads of a `TypedOrigin`'s
-    `origin`.
-  - `union` casts each member to the `and` of their mutabilities, and `mut_cast`
-    pushes a cast into a union. Probe: `Pointer(to=x) if c else Pointer(to=y)`,
-    over an immutable `x` and a mutable `y`, is refused here and runs at the pin.
-  - `order::origin_term` compares a root's type.
-  - A temporary is lent immutable to a `ref` argument, and that mutability is
-    carried beside its origin (`ConstructorOriginBindings`), where upstream's is
-    the origin's cast.
-  - No cast makes an immutable place mutable unless the program spells it. The
-    `ref` binding of an iterator does today (`mojito-emit/src/iteration.rs`),
-    which is R174.
-  - A `ref[o]` parameter's own reference is recorded immutable, where it is as
-    mutable as `o` (`origins/ref_params.rs`).
-  - Done when `TypedOrigin` and `recast` are gone, and R174's probe is refused.
-  - Found while landing R3819 (2026-12-30).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3825 An origin argument holds a type beside its origin**
 
   `PayloadTyArg::Origin` holds `{ origin, ty }`, where upstream's argument is one
@@ -16068,9 +16107,13 @@ follow-ups the landed producer stages filed come last.
     `settle_symbolic_cast_pointer` have nothing left to decide.
   - `DeclaredParams::type_origins` becomes a check that an argument's type is its
     parameter's.
+  - The checker keeps a mutability beside an origin of its own, which the origin's
+    type says once an argument is typed: `OriginOperand::mutability`,
+    `OriginBindings::mutabilities`, `BoundOrigin::mutability`, and the readers
+    `origin_mutability_of` and `operand_mutability` (`checker/origins/solve.rs`).
   - Done when the variant holds an `OriginKey` alone, and `pointer_parts` is gone.
   - Found while landing R3819 (2026-12-30).
-  - Depends on R3824 (a cast is the origin's).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3820 A `def` type spelled without argument names does not take a

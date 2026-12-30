@@ -55,8 +55,8 @@ use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::lit::application::address_space_slot;
 use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_static,
-    pointer_parts, root_and_path, uncast,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, cast_parts, is_static,
+    pointer_parts, root_and_path, union_operands,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types as lit;
@@ -586,7 +586,7 @@ impl<'c> PrinterContext<'c> {
         if !self.names_origins {
             return origin;
         }
-        let bare = uncast(self.ctx, origin);
+        let bare = origin.uncast(self.ctx);
         let (root, _) = root_and_path(self.ctx, bare);
         let has_name = matches!(
             root.get(self.ctx),
@@ -689,7 +689,7 @@ impl Display for Source<'_, TypeHandle> {
             f.write_str(">`")
         } else if let Some(reference) = dyn_cast::<lit::RefType>(ctx, ty) {
             f.write_str("ref[")?;
-            write_held_origin(f, printer, &reference.origin)?;
+            write_held_origin(f, printer, reference.origin)?;
             if known_space(ctx, &reference.address_space) != Some(0) {
                 write!(f, ", {}", printer.source(&reference.address_space))?;
             }
@@ -698,7 +698,7 @@ impl Display for Source<'_, TypeHandle> {
             f.write_str("__mlir_type.`!lit.ref.pack<[")?;
             write_types(f, printer, &pack.elements)?;
             f.write_str("], ")?;
-            write_held_origin(f, printer, &pack.origin)?;
+            write_held_origin(f, printer, pack.origin)?;
             f.write_str(">`")
         } else if let Some(vector) = dyn_cast::<kgen::SimdType>(ctx, ty) {
             let dtype = match &vector.dtype {
@@ -1018,28 +1018,19 @@ impl Display for Source<'_, OriginKey> {
             OriginPayload::SelfRef => f.write_str("origin_of(self)"),
             OriginPayload::Unbound => f.write_str("_"),
             OriginPayload::Implicit { depth, index } => write!(f, "*[{depth},{index}]"),
-            OriginPayload::Union(members) => write_separated(
-                f,
-                " | ",
-                members.iter().map(|member| printer.source(*member)),
-            ),
+            OriginPayload::Union(_) if let Some((operand, cast)) = cast_parts(ctx, root) => {
+                write_cast_origin(f, printer, operand, &cast)
+            }
+            OriginPayload::Union(members) => {
+                let members = union_operands(ctx, root, members).into_iter();
+                write_separated(f, " | ", members.map(|member| printer.source(member)))
+            }
             OriginPayload::Untracked => write!(f, "{}UntrackedOrigin", access()),
             OriginPayload::Any => write!(f, "{}UnsafeAnyOrigin", access()),
-            OriginPayload::MutCast(operand) => {
-                let operand = printer.source(*operand);
-                match root.mutability(ctx) {
-                    Some(OriginMutSlot::Known(false)) => {
-                        write!(f, "{}({operand})", LangItem::ImmOrigin.name())
-                    }
-                    Some(OriginMutSlot::Known(true)) => {
-                        write!(f, "{operand}.unsafe_mut_cast[True]()")
-                    }
-                    Some(OriginMutSlot::Expr(key)) => {
-                        write!(f, "{operand}.unsafe_mut_cast[{}]()", printer.source(key))
-                    }
-                    None => write!(f, "{operand}"),
-                }
-            }
+            OriginPayload::MutCast(operand) => match root.mutability(ctx) {
+                Some(cast) => write_cast_origin(f, printer, *operand, &cast),
+                None => write!(f, "{}", printer.source(*operand)),
+            },
             _ if is_static(ctx, root) => f.write_str(LangItem::ImmStaticOrigin.name()),
             _ => f.write_str("#lit.static.origin"),
         }
@@ -1290,7 +1281,7 @@ fn write_struct(
     if let Some(reference) = pointer_struct(ctx, ty).and_then(|pointer| pointer.reference(ctx)) {
         let referent = printer.source(reference.referent);
         write!(f, "{}[{referent}, ", LangItem::Pointer.name())?;
-        write_held_origin(f, printer, &reference.origin)?;
+        write_held_origin(f, printer, reference.origin)?;
         if known_space(ctx, &reference.address_space) != Some(0) {
             let space = printer.source(&reference.address_space);
             write!(f, ", address_space={space}")?;
@@ -1544,6 +1535,23 @@ fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
         .unwrap_or(param.input)
 }
 
+/// The cast of `operand` to the mutability `cast`.
+fn write_cast_origin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    operand: OriginKey,
+    cast: &OriginMutSlot,
+) -> fmt::Result {
+    let operand = printer.source(operand);
+    match cast {
+        OriginMutSlot::Known(false) => write!(f, "{}({operand})", LangItem::ImmOrigin.name()),
+        OriginMutSlot::Known(true) => write!(f, "{operand}.unsafe_mut_cast[True]()"),
+        OriginMutSlot::Expr(key) => {
+            write!(f, "{operand}.unsafe_mut_cast[{}]()", printer.source(*key))
+        }
+    }
+}
+
 /// A pointer's or a reference's origin, spelled through its canonical parts
 /// ([`pointer_parts`]) when a pointer holds them other than as a union, and
 /// otherwise as the bare origin, which a printer that names origins always
@@ -1551,21 +1559,21 @@ fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
 fn write_held_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    held: &TypedOrigin,
+    held: OriginKey,
 ) -> fmt::Result {
     let ctx = printer.ctx;
     if printer.names_origins {
-        return write!(f, "{}", printer.source(held.origin));
+        return write!(f, "{}", printer.source(held.uncast(ctx)));
     }
     let mutability = held.mutability(ctx);
     let immutable = Some(OriginMutSlot::Known(false));
     let imm = LangItem::ImmOrigin.name();
     let parts = mutability
         .clone()
-        .and_then(|mutability| pointer_parts(ctx, held.origin, mutability))
+        .and_then(|mutability| pointer_parts(ctx, held, mutability))
         .filter(|(origin, _)| !matches!(origin.get(ctx), OriginPayload::Union(_)));
     let Some((origin, canonical)) = parts else {
-        let origin = printer.source(held.origin);
+        let origin = printer.source(held.uncast(ctx));
         return if mutability == immutable {
             write!(f, "{imm}({origin})")
         } else {

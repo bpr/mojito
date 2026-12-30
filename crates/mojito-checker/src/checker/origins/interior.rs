@@ -4,7 +4,6 @@
 use super::*;
 use mojito_dialect::lit::origin::{
     PayloadSeg, PayloadTag, append_origins, binder_projection, place_owner, places, step, stepped,
-    uncast,
 };
 use mojito_dialect::lit::types::RefType;
 
@@ -76,7 +75,7 @@ impl Checker<'_> {
             .and_then(|object| self.infer(object).ok())
             .and_then(|ty| ty.pointer_lit_ref(self.ctx))
         {
-            let origin = uncast(self.ctx, reference.origin.origin);
+            let origin = reference.origin.uncast(self.ctx);
             let named = places(self.ctx, origin);
             if !named.is_empty() || matches!(origin.get(self.ctx), OriginPayload::Union(_)) {
                 for origin in named {
@@ -219,7 +218,7 @@ impl Checker<'_> {
                         .is_some_and(|pairs| pairs.iter().any(|(_, enclosing)| enclosing == slot));
                 if carries {
                     let origins = result.entry(field.clone()).or_default();
-                    append_origins(self.ctx, origins, [uncast(self.ctx, *origin)]);
+                    append_origins(self.ctx, origins, [origin.uncast(self.ctx)]);
                 }
             }
         }
@@ -377,7 +376,7 @@ impl Checker<'_> {
                     // storage of a forwarded `ref[Self.o]` parameter.
                     let origin_bearing = field_ty.isa::<RefType>(self.ctx)
                         || field_ty.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
-                            binder_projection(self.ctx, pointer.origin.origin).is_some()
+                            binder_projection(self.ctx, pointer.origin.uncast(self.ctx)).is_some()
                         });
                     if !origin_bearing {
                         continue;
@@ -399,7 +398,7 @@ impl Checker<'_> {
                         let origins = self
                             .reference_actual(argument)
                             .ok()
-                            .map(|reference| vec![reference.origin.origin])
+                            .map(|reference| vec![reference.origin.uncast(self.ctx)])
                             .or_else(|| {
                                 (signature.conventions.get(index)
                                     == Some(&Some(ArgConvention::Ref)))

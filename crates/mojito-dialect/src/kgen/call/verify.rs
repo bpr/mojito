@@ -715,7 +715,7 @@ impl<'a> Call<'a> {
         }
         let mutable = dyn_cast::<RefType>(self.ctx, receiver).is_some_and(|reference| {
             !matches!(
-                ReferencePermission::of(self.ctx, reference.origin.ty),
+                ReferencePermission::of(self.ctx, reference.origin.ty(self.ctx)),
                 Some(ReferencePermission::Immutable)
             )
         });

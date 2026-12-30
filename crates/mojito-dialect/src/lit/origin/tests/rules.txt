@@ -107,10 +107,10 @@ projected o._get_owned_interior["tag"]._subtree | *[0,2]._get_owned_interior["ta
 # *[0,2].unsafe_mut_cast[True]()
 a cast of *[0,2]
 projected *[0,2]._get_owned_interior["tag"]._subtree.unsafe_mut_cast[True]()
-# origin_of(#3~).unsafe_mut_cast[True]()
-the subtree of origin_of(#3~).unsafe_mut_cast[True]()
+# ImmOrigin(origin_of(#3~))
+the subtree of ImmOrigin(origin_of(#3~))
 a cast of origin_of(#3~)
-projected origin_of(#3~).unsafe_mut_cast[True]()
+projected ImmOrigin(origin_of(#3~))
 # *[0,2]._get_owned_interior["element"]._subtree
 the subtree of *[0,2]._get_owned_interior["element"]
 projected *[0,2]._get_owned_interior["element"]._subtree

@@ -6,8 +6,8 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
 use mojito_dialect::lit::origin::{
-    TypedOrigin, origin_of, place_owner, replace_origins, reprojected, root_and_path, storage_of,
-    uncast,
+    OriginKey, mut_cast, origin_of, place_owner, replace_origins, reprojected, root_and_path,
+    storage_of,
 };
 
 impl Checker<'_> {
@@ -33,7 +33,7 @@ impl Checker<'_> {
         // names, when that is the receiver's.
         let self_place_path = |ty: AstType| {
             let pointer = ty.pointer_lit_ref(self.ctx)?;
-            let (root, path) = root_and_path(self.ctx, uncast(self.ctx, pointer.origin.origin));
+            let (root, path) = root_and_path(self.ctx, pointer.origin.uncast(self.ctx));
             matches!(root.get(self.ctx), OriginPayload::SelfRef).then_some((pointer, path))
         };
         if declared.is_some_and(|declared| self_place_path(declared).is_none()) {
@@ -50,11 +50,7 @@ impl Checker<'_> {
                 declared
             };
             let rebased = RefType {
-                origin: TypedOrigin::new(
-                    self.ctx,
-                    reprojected(self.ctx, origin, &path),
-                    mutability,
-                ),
+                origin: mut_cast(self.ctx, reprojected(self.ctx, origin, &path), mutability),
                 ..pointer.clone()
             };
             AstType::pointer_over(self.ctx, &rebased).unwrap_or(ty)
@@ -77,7 +73,7 @@ impl Checker<'_> {
         };
         // A place below a `ref` argument keeps its binder's mutability, as the
         // argument's own origin does.
-        let origin = reference.origin.origin;
+        let origin = reference.origin.uncast(self.ctx);
         let named = place_owner(self.ctx, origin).is_some()
             || matches!(origin.get(self.ctx), OriginPayload::Binder(_));
         match reference.origin.mutability(self.ctx).filter(|_| named) {
@@ -108,7 +104,7 @@ impl Checker<'_> {
         // A module binding's owner is one check's numbering, which no
         // package declaration carries: its origin stays the callee's, and
         // only the `mut=` slots it governs take the receiver's.
-        let module_root = place_owner(self.ctx, uncast(self.ctx, origin))
+        let module_root = place_owner(self.ctx, origin.uncast(self.ctx))
             .is_some_and(|owner| self.owner_scope(owner) == Some(0));
         self.rebase_self_origins(ty, origin, !module_root)
     }
@@ -130,7 +126,7 @@ impl Checker<'_> {
             _ => self
                 .reference_actual(receiver)
                 .ok()
-                .map(|reference| reference.origin.origin),
+                .map(|reference| reference.origin.uncast(self.ctx)),
         }
     }
 
@@ -207,7 +203,7 @@ impl Checker<'_> {
                 let Some(origin) = arguments[index].as_origin() else {
                     continue;
                 };
-                let base = root_and_path(self.ctx, uncast(self.ctx, origin)).0;
+                let base = root_and_path(self.ctx, origin.uncast(self.ctx)).0;
                 if !matches!(base.get(self.ctx), OriginPayload::SelfRef) {
                     continue;
                 }

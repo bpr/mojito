@@ -224,14 +224,17 @@ pub fn owns_bits(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> Result<b
 pub fn tracked_pointer(ctx: &Context, ty: TypeHandle) -> bool {
     pointer_struct(ctx, ty)
         .and_then(|pointer| pointer.reference(ctx))
-        .is_some_and(|reference| loan_origin(ctx, reference.origin.origin).is_some())
+        .is_some_and(|reference| loan_origin(ctx, reference.origin.uncast(ctx)).is_some())
 }
 
 /// Whether `ty` is a reference of the empty origin (a converted
 /// `!kgen.pointer`).
 pub fn untracked_reference(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| {
-        matches!(reference.origin.origin.get(ctx), OriginPayload::Untracked)
+        matches!(
+            reference.origin.uncast(ctx).get(ctx),
+            OriginPayload::Untracked
+        )
     })
 }
 

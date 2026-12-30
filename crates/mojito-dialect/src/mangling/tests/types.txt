@@ -262,7 +262,7 @@ W$mono$THolder$Ref$T$Copyable$Movable$as$u3F$unbound2
 __trait_dispatch.__call__$ov$Ref$T$Copyable$Movable$as$u3F$unbound2$Int
 __trait_dispatch.__call__$ov$Int$Ref$T$Copyable$Movable$as$u3F$unbound2
 __trait_dispatch.__call__$ov$$kwv$Ref$T$Copyable$Movable$as$u3F$unbound2
-# __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+# __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`
 W$mono$TLitRefPack$Int$T$Copyable$Movable
 W$mono$THolder$LitRefPack$Int$T$Copyable$Movable
 __trait_dispatch.__call__$ov$LitRefPack$Int$T$Copyable$Movable$Int

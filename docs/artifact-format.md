@@ -82,8 +82,12 @@ other parameter's use does (`Binder(<"f", 2, "o">)`,
 type to a cast, an untracked origin, and an unsafe-any one alone
 (`Untracked(lit.origin <Known(true)>)`, `MutCast<Local(3) : lit.origin <Known(false)>>`),
 where 21 gives every origin its own (`Untracked : lit.origin <Known(true)>`,
-`Local(3) : lit.origin <Known(true)>`), and a holder prints its type after `as` where
-it is not the origin's.
+`Local(3) : lit.origin <Known(true)>`), and prints a holder's type after `as` where
+it is not the origin's, and major 21 did so for a reference, a reference pack, and
+an access set (`Local(3) : lit.origin <Known(true)> as lit.origin <Known(false)>`),
+where 22 casts the origin
+(`MutCast(Local(3) : lit.origin <Known(true)>) : lit.origin <Known(false)>`) and
+each member of a union to the union's type. An origin argument alone keeps `as`.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

@@ -468,7 +468,7 @@ mod tests {
             PayloadTyArg::Ty(int),
             constant(PayloadValue::Int(3)),
             constant(PayloadValue::Bool(true)),
-            origin_argument(ctx, static_at(ctx, false).origin),
+            origin_argument(ctx, static_at(ctx, false)),
         ];
         let elements = vec![PayloadTyArg::Ty(int), PayloadTyArg::Ty(bool)];
         let tuple = applied(ctx, LangItem::Tuple.linked(), elements);

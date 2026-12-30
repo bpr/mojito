@@ -51,8 +51,8 @@ use crate::kgen::utils::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts,
-    static_at, unbound_origin,
+    OriginKey, OriginPayload, is_static_storage, loan_origin, pointer_parts, static_at,
+    unbound_origin,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
@@ -221,8 +221,8 @@ pub fn types_compatible(ctx: &Context, found: TypeHandle, expected: TypeHandle) 
         dyn_cast::<RefType>(ctx, expected),
     ) {
         return same_space(ctx, &found.address_space, &expected.address_space)
-            && (mutability_weakens(ctx, found.origin.ty, expected.origin.ty)
-                || same_origin(ctx, found.origin.origin, expected.origin.origin))
+            && (mutability_weakens(ctx, found.origin.ty(ctx), expected.origin.ty(ctx))
+                || same_origin(ctx, found.origin.uncast(ctx), expected.origin.uncast(ctx)))
             && types_compatible(ctx, found.referent, expected.referent);
     }
     // So do the elements' origins, element by element.
@@ -681,11 +681,11 @@ pub fn reference_capability(ctx: &Context, ty: TypeHandle) -> Option<ReferenceCa
     let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.clone());
     let reference = held.or_else(|| {
         let reference = pointer_struct(ctx, ty)?.reference(ctx)?;
-        (!is_static_storage(ctx, reference.origin.origin)).then_some(reference)
+        (!is_static_storage(ctx, reference.origin.uncast(ctx))).then_some(reference)
     })?;
     Some(ReferenceCapability {
         target: reference.referent,
-        permission: ReferencePermission::of(ctx, reference.origin.ty)?,
+        permission: ReferencePermission::of(ctx, reference.origin.ty(ctx))?,
     })
 }
 
@@ -798,7 +798,7 @@ pub fn has_no_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
 /// mutability a pointer could hold.
 pub fn pointer_or_lit_ref(ctx: &Context, ty: TypeHandle) -> Option<RefType> {
     match dyn_cast::<RefType>(ctx, ty) {
-        Some(reference) => holdable_by_pointer(ctx, &reference.origin).then(|| reference.clone()),
+        Some(reference) => holdable_by_pointer(ctx, reference.origin).then(|| reference.clone()),
         None => pointer_struct(ctx, ty)?.reference(ctx),
     }
 }
@@ -904,14 +904,14 @@ pub fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
 /// [`named_origins`], into `out`.
 fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>) {
     if let Some(reference) = pointer_or_lit_ref(ctx, ty) {
-        out.extend(loan_origin(ctx, reference.origin.origin));
+        out.extend(loan_origin(ctx, reference.origin.uncast(ctx)));
         collect_named_origins(ctx, reference.referent, out);
     } else if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
-        out.push(reference.origin.origin);
+        out.push(reference.origin.uncast(ctx));
         collect_named_origins(ctx, reference.referent, out);
     } else if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
-        if holdable_by_pointer(ctx, &pack.origin) {
-            out.extend(loan_origin(ctx, pack.origin.origin));
+        if holdable_by_pointer(ctx, pack.origin) {
+            out.extend(loan_origin(ctx, pack.origin.uncast(ctx)));
         }
         for element in &pack.elements {
             collect_named_origins(ctx, *element, out);
@@ -939,10 +939,10 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
 
 /// Whether a pointer can hold `origin` at the mutability its type gives it
 /// ([`pointer_parts`]).
-fn holdable_by_pointer(ctx: &Context, origin: &TypedOrigin) -> bool {
+fn holdable_by_pointer(ctx: &Context, origin: OriginKey) -> bool {
     origin
         .mutability(ctx)
-        .is_some_and(|mutability| pointer_parts(ctx, origin.origin, mutability).is_some())
+        .is_some_and(|mutability| pointer_parts(ctx, origin, mutability).is_some())
 }
 
 /// Whether `origin` is, or is built over, the unbound placeholder.
@@ -986,7 +986,7 @@ impl ParameterReplacer for UnboundOrigins {
         let found = if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
             any(&applied.args)
         } else if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
-            names_unbound(ctx, reference.origin.origin)
+            names_unbound(ctx, reference.origin.uncast(ctx))
         } else if let Some(ParamType(ParamTypeBody::Assoc { args, .. })) =
             dyn_cast::<ParamType>(ctx, ty).as_deref()
         {
@@ -1089,7 +1089,7 @@ impl ParameterReplacer for ErasedOrigins {
             let args = vec![
                 PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
                 PayloadTyArg::Ty(walk.ty(pointer.element)?),
-                PayloadTyArg::undeclared_origin(ctx, static_at(ctx, mutable).origin),
+                PayloadTyArg::undeclared_origin(ctx, static_at(ctx, mutable)),
                 pointer.address_space,
             ];
             return Ok(Some(application(ctx, LangItem::Pointer.linked(), args)));
@@ -1586,7 +1586,7 @@ mod tests {
     }
 
     fn immortal(ctx: &Context) -> OriginKey {
-        static_at(ctx, false).origin
+        static_at(ctx, false)
     }
 
     /// `function[Span[Int, origin]]()`, an `Int`.

@@ -46,5 +46,5 @@ mojito.runtime_pack <(!Int, !Bool)> // $pack[Int, Bool]
 mojito.variadic_pack <!Int> // $variadic[Int]
 kgen.variant <!Int, !Bool> // Variant[Int, Bool]
 kgen.pointer <!Int, Known(0)> // __mlir_type.`!kgen.pointer<Int>`
-lit.ref <!T, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin <Expr(kgen.param_decl_ref <"g", 3, "m"> : !Bool)>, Expr(mojito.hole <Unbound, 2> : lit.struct <"AddressSpace" []>)> // ref[ImmStaticOrigin, ?unbound2] T
-lit.ref_pack <[!Int, !T], Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin <Known(true)>> // __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+lit.ref <!T, MutCast(Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>) : lit.origin <Expr(kgen.param_decl_ref <"g", 3, "m"> : !Bool)>, Expr(mojito.hole <Unbound, 2> : lit.struct <"AddressSpace" []>)> // ref[ImmStaticOrigin, ?unbound2] T
+lit.ref_pack <[!Int, !T], MutCast(Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>) : lit.origin <Known(true)>> // __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`

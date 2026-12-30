@@ -12,7 +12,7 @@ use crate::effects::tests::case_declares;
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::param::binder::ParamRef;
 use crate::lit::application::pointer_over;
-use crate::lit::origin::TypedOrigin;
+use crate::lit::origin::mut_cast;
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::types::PayloadAddressSpace;
 use crate::{named_types, registered_context, samples};
@@ -64,7 +64,7 @@ fn a_pointer_lends_what_its_mut_argument_decides() {
     for sample in origins {
         writeln!(text, "# {}", sample.shown()).expect("writes");
         for slot in &slots {
-            let origin = TypedOrigin::new(ctx, sample.node, slot.clone());
+            let origin = mut_cast(ctx, sample.node, slot.clone());
             let space = PayloadAddressSpace::GENERIC;
             let held = RefType::get(ctx, named_types::int(ctx), origin, space);
             let pointer = pointer_over(ctx, &held.deref(ctx)).expect("a pointer");

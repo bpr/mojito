@@ -4,14 +4,17 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, append_origins, binder_origin, loan_origin,
-    origin_parameter, place_owner, place_parts, uncast,
+    OriginKey, PayloadSeg, PayloadTag, append_origins, binder_origin, loan_origin, mut_cast,
+    origin_parameter, place_owner, place_parts,
 };
 use mojito_dialect::lit::signature::{PayloadCapture, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType};
 use mojito_dialect::types::PayloadAddressSpace;
 
 impl Checker<'_> {
+    /// Record the `ref` parameter `name`'s reference: at its own place, as
+    /// mutable as the place is.
+    ///
     /// `binder`: the enclosing struct's origin binder the parameter's clause
     /// names (`ref[Self.o] xs`), when it names one — see
     /// [`Checker::reference_parameter_clause_binder`].
@@ -19,7 +22,6 @@ impl Checker<'_> {
         &mut self,
         name: &str,
         referent: AstType,
-        mutable: bool,
         binder: Option<OriginKey>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
@@ -31,8 +33,7 @@ impl Checker<'_> {
         if let Some(binder) = binder {
             self.register_reference_clause_binder(name, binder);
         }
-        let place = self.owner_place(owner);
-        let origin = TypedOrigin::new(self.ctx, place, OriginMutSlot::Known(mutable));
+        let origin = self.owner_place(owner);
         self.reference_parameter_scopes[scope].insert(
             name.to_string(),
             RefType {
@@ -94,7 +95,7 @@ impl Checker<'_> {
             .and_then(|scope| self.reference_parameter_scopes[scope].get_mut(name))
             && handle.origin.mutability(self.ctx) == Some(OriginMutSlot::Known(false))
         {
-            handle.origin = TypedOrigin::new(self.ctx, handle.origin.origin, binder);
+            handle.origin = mut_cast(self.ctx, handle.origin, binder);
         }
     }
 
@@ -184,7 +185,12 @@ impl Checker<'_> {
         match &place.kind {
             ExprKind::Identifier(name) => {
                 self.lookup_reference_parameter_binder(name).or_else(|| {
-                    match self.ref_binding(name)?.origin.origin.get(self.ctx) {
+                    match self
+                        .ref_binding(name)?
+                        .origin
+                        .uncast(self.ctx)
+                        .get(self.ctx)
+                    {
                         OriginPayload::Local(owner) => {
                             self.reference_parameter_binders.get(&OwnerId(*owner))
                         }
@@ -301,9 +307,11 @@ impl Checker<'_> {
         ) {
             let ctx = checker.ctx;
             if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
-                out.push(PayloadCapture::read(reference.origin.origin));
+                out.push(PayloadCapture::read(reference.origin.uncast(ctx)));
             } else if let Some(reference) = ty.pointer_lit_ref(ctx) {
-                out.extend(loan_origin(ctx, reference.origin.origin).map(PayloadCapture::read));
+                out.extend(
+                    loan_origin(ctx, reference.origin.uncast(ctx)).map(PayloadCapture::read),
+                );
                 collect(checker, AstType(reference.referent), seen, out);
             } else if let Some(captures) = environment_captures(ctx, ty) {
                 out.extend(captures);
@@ -372,7 +380,7 @@ impl Checker<'_> {
                 return true;
             }
             if let Some(reference) = ty.pointer_lit_ref(ctx) {
-                return (pointer_loans && loan_origin(ctx, reference.origin.origin).is_some())
+                return (pointer_loans && loan_origin(ctx, reference.origin.uncast(ctx)).is_some())
                     || contains(checker, AstType(reference.referent), pointer_loans, seen);
             }
             if let Some(captures) = environment_captures(ctx, ty) {
@@ -396,10 +404,8 @@ impl Checker<'_> {
     pub(in crate::checker) fn type_contains_unsafe_any_pointer(&self, ty: AstType) -> bool {
         let ctx = self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
-            return matches!(
-                uncast(ctx, reference.origin.origin).get(ctx),
-                OriginPayload::Any
-            ) || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
+            return matches!(reference.origin.uncast(ctx).get(ctx), OriginPayload::Any)
+                || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
         }
         (held_values(ctx, ty).into_iter().flatten())
             .any(|part| self.type_contains_unsafe_any_pointer(part))
@@ -428,11 +434,11 @@ impl Checker<'_> {
                     return aggregate;
                 }
                 if let Some(reference) = self.ref_binding(name) {
-                    return vec![reference.origin.origin];
+                    return vec![reference.origin.uncast(self.ctx)];
                 }
                 match self.lookup(name) {
                     Some(ty) if let Some(reference) = ty.pointer_or_lit_ref(self.ctx) => {
-                        loan_origin(self.ctx, reference.origin.origin)
+                        loan_origin(self.ctx, reference.origin.uncast(self.ctx))
                             .into_iter()
                             .collect()
                     }
@@ -444,7 +450,7 @@ impl Checker<'_> {
                     }
                     _ => self
                         .lookup_reference_parameter(name)
-                        .map_or_default(|reference| vec![reference.origin.origin]),
+                        .map_or_default(|reference| vec![reference.origin.uncast(self.ctx)]),
                 }
             }
             ExprKind::Member { object, field } => {
@@ -454,7 +460,7 @@ impl Checker<'_> {
                 let aggregate = self.aggregate_origins(object);
                 if aggregate.is_empty() {
                     self.infer_reference_value(expression)
-                        .map(|reference| reference.origin.origin)
+                        .map(|reference| reference.origin.uncast(self.ctx))
                         .into_iter()
                         .collect()
                 } else {
@@ -561,7 +567,10 @@ impl Checker<'_> {
                                 };
                                 if signature.ref_clause(self.ctx, index).is_some() {
                                     if let Ok(lent) = self.argument_reference_actual(argument) {
-                                        append_unique(&mut result, vec![lent.origin.origin]);
+                                        append_unique(
+                                            &mut result,
+                                            vec![lent.origin.uncast(self.ctx)],
+                                        );
                                     }
                                 } else {
                                     append_unique(
@@ -718,7 +727,7 @@ impl Checker<'_> {
             .map_or_default(|applied| {
                 (applied.args.iter())
                     .filter_map(|argument| match argument {
-                        PayloadTyArg::Origin { origin, .. } => Some(uncast(self.ctx, *origin)),
+                        PayloadTyArg::Origin { origin, .. } => Some(origin.uncast(self.ctx)),
                         _ => None,
                     })
                     .filter(interior)
@@ -732,7 +741,7 @@ impl Checker<'_> {
         }
         // A reference result lends the referent its origin names.
         if let Some(reference) = self.infer_reference_value(expression) {
-            return Some(vec![reference.origin.origin]);
+            return Some(vec![reference.origin.uncast(self.ctx)]);
         }
         // A temporary source lends its materialized anonymous owner (a
         // frame-local slot), so the view cannot escape the frame.
@@ -750,7 +759,7 @@ impl Checker<'_> {
         let recorded = self.call_result_origins.borrow();
         let slots = recorded.get(&expression.source_span())?;
         let mut origins = Vec::new();
-        let bound = (slots.iter()).map(|(_, origin, _)| uncast(self.ctx, *origin));
+        let bound = (slots.iter()).map(|(_, origin, _)| origin.uncast(self.ctx));
         append_origins(self.ctx, &mut origins, bound);
         Some(origins)
     }
@@ -830,7 +839,7 @@ impl Checker<'_> {
     /// The origin a use of a pointer of `ty` borrows.
     fn pointer_loan_origin(&self, ty: AstType) -> Option<OriginKey> {
         let pointer = ty.pointer_lit_ref(self.ctx)?;
-        loan_origin(self.ctx, pointer.origin.origin)
+        loan_origin(self.ctx, pointer.origin.uncast(self.ctx))
     }
 }
 

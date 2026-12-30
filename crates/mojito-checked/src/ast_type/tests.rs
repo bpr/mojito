@@ -141,11 +141,7 @@ const PARTS: &[Part] = &[
 
 /// A pointer to an `Int` in static storage.
 fn static_pointer(ctx: &Context) -> AstType {
-    let held = referent(
-        ctx,
-        static_at(ctx, false).origin,
-        OriginMutSlot::Known(false),
-    );
+    let held = referent(ctx, static_at(ctx, false), OriginMutSlot::Known(false));
     AstType::pointer_over(ctx, &held).expect("a `Pointer`")
 }
 
@@ -274,7 +270,7 @@ fn a_type_answers_the_parts_it_holds() {
     assert_eq!(handles(list.held_parts(ctx)), Some(vec![int.0]));
     assert_eq!(handles(int.held_parts(ctx)), None);
 
-    let origin = static_at(ctx, false).origin;
+    let origin = static_at(ctx, false);
     let reference = reference(ctx, &referent(ctx, origin, OriginMutSlot::Known(false)));
     assert_eq!(reference.referent(ctx).map(|ty| ty.0), Some(int.0));
     assert!(int.referent(ctx).is_none());
@@ -312,7 +308,7 @@ fn each_type_shows_as_its_source() {
         _ => None,
     };
     let printer = PrinterContext::with_declarations(ctx, &declared);
-    let origin = || origin_argument(ctx, static_at(ctx, false).origin);
+    let origin = || origin_argument(ctx, static_at(ctx, false));
     let storages = [
         (applied(ctx, "$closure$1$__storage", vec![]), plain),
         (applied(ctx, "$closure$1$__storage", vec![origin()]), plain),

@@ -47,9 +47,9 @@ True lends nothing
 False lends nothing
 m lends nothing
 # ImmOrigin(o)
-True lends False
+True lends True
 False lends False
-m lends False
+m lends m
 # ImmStaticOrigin.unsafe_mut_cast[m]()
 True lends nothing
 False lends nothing

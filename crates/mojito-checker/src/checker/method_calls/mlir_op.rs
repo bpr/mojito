@@ -408,7 +408,7 @@ impl Checker<'_> {
                 ))
             })?;
             let elements = pack.elements.iter().copied().map(AstType).collect();
-            (elements, Some(pack.origin.clone()))
+            (elements, Some(pack.origin))
         } else {
             let elements = self.literal_struct_elements(extracted).ok_or_else(|| {
                 invalid(&format!(

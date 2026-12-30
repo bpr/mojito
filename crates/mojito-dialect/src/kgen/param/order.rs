@@ -25,7 +25,7 @@ use crate::kgen::pog::{
     DeclExtra, OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogMetadata,
 };
 use crate::kgen::types as kgen;
-use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin};
+use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::{origin::PayloadSeg, types as lit};
 use crate::mojito::{
@@ -529,19 +529,14 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Term {
     } else if let Some(held) = dyn_cast::<kgen::PointerType>(ctx, handle) {
         typed(name, [ty(held.element), space_term(&held.address_space)])
     } else if let Some(held) = dyn_cast::<lit::RefType>(ctx, handle) {
-        let [origin, mutability] = typed_origin(ctx, &held.origin);
+        let origin = origin_term(ctx, held.origin);
         typed(
             name,
-            [
-                ty(held.referent),
-                origin,
-                mutability,
-                space_term(&held.address_space),
-            ],
+            [ty(held.referent), origin, space_term(&held.address_space)],
         )
     } else if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, handle) {
-        let [origin, mutability] = typed_origin(ctx, &held.origin);
-        typed(name, [types(&held.elements), origin, mutability])
+        let origin = origin_term(ctx, held.origin);
+        typed(name, [types(&held.elements), origin])
     } else if let Some(held) = dyn_cast::<kgen::ParamType>(ctx, handle) {
         typed(name, [body_term(ctx, &held.0)])
     } else if let Some(held) = dyn_cast::<pop::ArrayType>(ctx, handle) {
@@ -614,7 +609,7 @@ fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Term> {
             .and_then(|pointer| pointer.reference(ctx))
             .and_then(|reference| {
                 Some(
-                    dyn_cast::<lit::OriginType>(ctx, reference.origin.ty)?
+                    dyn_cast::<lit::OriginType>(ctx, reference.origin.ty(ctx))?
                         .0
                         .known(),
                 )
@@ -672,13 +667,8 @@ fn space_term(space: &PayloadAddressSpace) -> Term {
     }
 }
 
-fn typed_origin(ctx: &Context, origin: &TypedOrigin) -> [Term; 2] {
-    [origin_term(ctx, origin.origin), ty(origin.ty)]
-}
-
-/// An origin, its projections read as one path from their root. The type of a
-/// root that names a place is left out: the holder's beside it says how mutable
-/// a use of the place is (R3824).
+/// An origin, its projections read as one path from their root. A root's and a
+/// cast's type is part of it, which decide the type of every origin over them.
 fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
     let mut path = Vec::new();
     let mut root = origin;
@@ -701,18 +691,22 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
     }
     path.reverse();
     let root = match root.get(ctx) {
-        OriginPayload::Local(owner) => return form(2, [number(*owner), path_term(&path)]),
-        OriginPayload::Binder(named) => form(0, [binder(named)]),
-        OriginPayload::SelfRef => form(1, []),
-        OriginPayload::OriginOf(named) => form(3, [binder(named)]),
+        OriginPayload::Local(owner) => {
+            return form(2, [number(*owner), ty(root.ty(ctx)), path_term(&path)]);
+        }
+        OriginPayload::Binder(named) => form(0, [binder(named), ty(root.ty(ctx))]),
+        OriginPayload::SelfRef => form(1, [ty(root.ty(ctx))]),
+        OriginPayload::OriginOf(named) => form(3, [binder(named), ty(root.ty(ctx))]),
         OriginPayload::Union(members) => {
             form(6, [list(members, |member| origin_term(ctx, *member))])
         }
         OriginPayload::Untracked => form(7, [ty(root.ty(ctx))]),
         OriginPayload::Any => form(8, [ty(root.ty(ctx))]),
         OriginPayload::MutCast(operand) => form(9, [origin_term(ctx, *operand), ty(root.ty(ctx))]),
-        OriginPayload::Unbound => form(10, []),
-        OriginPayload::Implicit { depth, index } => form(11, [number(*depth), number(*index)]),
+        OriginPayload::Unbound => form(10, [ty(root.ty(ctx))]),
+        OriginPayload::Implicit { depth, index } => {
+            form(11, [number(*depth), number(*index), ty(root.ty(ctx))])
+        }
         // `StaticConstantOrigin`, a field of the static root; the root
         // itself is no origin.
         _ => form(4, []),

@@ -29,10 +29,10 @@ use mojito_dialect::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadSeg, TypedOrigin, place_owner, place_parts, places,
+    OriginKey, OriginPayload, PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places,
     root_and_path, step, union,
 };
-use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
@@ -127,10 +127,11 @@ impl Emitter<'_> {
                 setup: false,
             });
         }
-        let origin = TypedOrigin {
-            origin: outside_interiors(ctx, origin),
-            ty: OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
-        };
+        let origin = mut_cast(
+            ctx,
+            outside_interiors(ctx, origin),
+            OriginMutSlot::Known(false),
+        );
         let ref_ty = RefType::get(ctx, value_ty, origin, PayloadAddressSpace::Known(0)).into();
         self.slot_tys.insert(dest, ref_ty);
         self.mark_ref_binding(ctx, dest)?;
@@ -389,11 +390,15 @@ impl Emitter<'_> {
 
 /// `origin` with each place it names cut before its first interior step.
 fn outside_interiors(ctx: &Context, origin: OriginKey) -> OriginKey {
-    if let OriginPayload::Union(members) = origin.get(ctx) {
-        return union(
-            ctx,
-            members.iter().map(|member| outside_interiors(ctx, *member)),
-        );
+    match origin.get(ctx) {
+        OriginPayload::Union(members) => {
+            let members = members.iter();
+            return union(ctx, members.map(|member| outside_interiors(ctx, *member)));
+        }
+        OriginPayload::MutCast(operand) => {
+            return cast_to(ctx, outside_interiors(ctx, *operand), origin.ty(ctx));
+        }
+        _ => {}
     }
     let Some((_, path)) = place_parts(ctx, origin) else {
         return origin;

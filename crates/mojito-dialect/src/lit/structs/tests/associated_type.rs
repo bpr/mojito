@@ -26,7 +26,7 @@ fn assert_associated_type(
 
 /// The static constants' origin.
 fn storage(ctx: &Context) -> OriginKey {
-    static_at(ctx, false).origin
+    static_at(ctx, false)
 }
 
 fn unbound(ctx: &Context) -> OriginKey {

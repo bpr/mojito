@@ -1290,6 +1290,7 @@ assets/ok/pointer_augmented_literal_offset.mojo	main	exe-differential	sanitized
 assets/ok/pointer_bound_copy.mojo	main	exe-differential	sanitized
 assets/ok/pointer_bracket_declared_binding.mojo	main	exe-differential	sanitized
 assets/ok/pointer_byte_view_kept_bytes.mojo	main	exe-differential	sanitized
+assets/ok/pointer_converts_to_mixed_union_origin.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_casts.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_comparisons.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_import.mojo	main	exe-differential	sanitized
@@ -1457,6 +1458,7 @@ assets/ok/reference_call_assignment_target.mojo	main	exe-differential	sanitized
 assets/ok/reference_carrier_collection.mojo	main	exe-differential	sanitized
 assets/ok/reference_element_chained_read.mojo	main	exe-differential	sanitized
 assets/ok/reference_iteration_temporary_list.mojo	main	exe-differential	sanitized
+assets/ok/reference_mutability_is_its_origins.mojo	main	exe-differential	sanitized
 assets/ok/reference_read_owner_dies_at_call_setup.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_binds_parameter.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_view_conversion.mojo	main	exe-differential	sanitized

@@ -29,7 +29,7 @@ use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::{application, pointer_over, simd, static_pointer};
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_origin, static_at, unbound_origin, untracked,
+    OriginKey, OriginPayload, binder_origin, mut_cast, static_at, unbound_origin, untracked,
 };
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::{
@@ -425,7 +425,7 @@ fn int_read(ctx: &Context, binder: &ParamRef) -> PayloadTyArg {
 
 /// The `!lit.ref` to `referent` over `origin`, mutable or not.
 fn reference(ctx: &Context, referent: TypeHandle, origin: OriginKey, mutable: bool) -> TypeHandle {
-    let origin = TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable));
+    let origin = mut_cast(ctx, origin, OriginMutSlot::Known(mutable));
     RefType::get(ctx, referent, origin, PayloadAddressSpace::GENERIC).into()
 }
 
@@ -687,7 +687,7 @@ fn a_trait_member_binds_its_self_from_the_receiver_alone() {
     let ctx = registered();
     let mut bindings = Bindings::default();
     let own = type_parameter(&ctx, &self_binder);
-    let pattern = reference(&ctx, own, static_at(&ctx, true).origin, true);
+    let pattern = reference(&ctx, own, static_at(&ctx, true), true);
     let receiver = bool(&ctx);
     super::infer::bind_trait_self(&ctx, pattern, receiver, &mut bindings).unwrap();
     assert_eq!(bindings.types.get(&self_binder), Some(&receiver));
@@ -804,7 +804,7 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
     // struct argument does: origins erase, element types and sizes stay
     // strict.
     let (fixed, unbound) = (
-        static_at(ctx, false).origin,
+        static_at(ctx, false),
         unbound_origin(
             ctx,
             OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
@@ -941,7 +941,7 @@ fn distinct_instantiations_split_into_owner_named_instances() {
 fn binding_solutions_ignore_reference_origins() {
     let ctx = registered();
     let mut bindings = Bindings::default();
-    let first = reference(&ctx, int(&ctx), static_at(&ctx, false).origin, false);
+    let first = reference(&ctx, int(&ctx), static_at(&ctx, false), false);
     let second = reference(&ctx, int(&ctx), untracked(&ctx, false), false);
     for solution in [first, second] {
         bind_type(&ctx, &test_binder("T"), solution, &mut bindings).unwrap();
@@ -2312,7 +2312,7 @@ fn a_type_s_fields_have_its_own_origins() {
     let pointer = |at: usize, pointee: TypeHandle| {
         let held = RefType {
             referent: pointee,
-            origin: TypedOrigin::new(&ctx, origin(at), OriginMutSlot::Known(false)),
+            origin: mut_cast(&ctx, origin(at), OriginMutSlot::Known(false)),
             address_space: PayloadAddressSpace::GENERIC,
         };
         pointer_over(&ctx, &held).expect("a `Pointer`")

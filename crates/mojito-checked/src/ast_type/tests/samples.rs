@@ -14,7 +14,7 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, binder_origin};
+use mojito_dialect::lit::origin::{OriginKey, binder_origin, mut_cast};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
@@ -124,7 +124,7 @@ pub fn origin_argument(ctx: &Context, origin: OriginKey) -> PayloadTyArg {
 pub fn referent(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> RefType {
     RefType {
         referent: AstType::int(ctx).0,
-        origin: TypedOrigin::new(ctx, origin, mutability),
+        origin: mut_cast(ctx, origin, mutability),
         address_space: PayloadAddressSpace::GENERIC,
     }
 }

@@ -15,11 +15,11 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadSeg, TypedOrigin, is_specialized_within, is_symbolic_cast,
-    is_untracked, mut_cast, origin_of, origin_parameter, overlaps, place_owner, place_parts,
-    places, pointer_parts, projected_binder, reference_mutability, replace_origins, reprojected,
-    root_and_path, same_step, step, stepped, symbolic_cast, try_replace_origins, uncast, union,
-    without_subtree,
+    OriginKey, OwnerId, PayloadSeg, cast_to, is_specialized_within, is_symbolic_cast, is_untracked,
+    mut_cast, origin_of, origin_parameter, overlaps, place_owner, place_parts, places,
+    pointer_parts, projected_binder, reference_mutability, replace_origins, reprojected,
+    root_and_path, same_step, step, stepped, symbolic_cast, try_replace_origins, union,
+    union_operands, without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType, StructType};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
@@ -282,13 +282,14 @@ impl OriginBindings {
     /// binder governs ([`Self::govern`]), else of the bound binder the
     /// reference is rooted in, as `Pointer[m, T, o]` over `o:
     /// Origin[mut=m]` spells it.
-    fn bind_reference(&self, ctx: &Context, reference: &TypedOrigin) -> TypedOrigin {
+    fn bind_reference(&self, ctx: &Context, reference: OriginKey) -> OriginKey {
         let Some(mutability) = reference.mutability(ctx) else {
-            return reference.clone();
+            return reference;
         };
         let governed = match &mutability {
-            OriginMutSlot::Expr(read) => read_binder(ctx, *read)
-                .and_then(|binder| self.governed(binder, projected_binder(ctx, reference.origin))),
+            OriginMutSlot::Expr(read) => read_binder(ctx, *read).and_then(|binder| {
+                self.governed(binder, projected_binder(ctx, reference.uncast(ctx)))
+            }),
             OriginMutSlot::Known(_) => None,
         };
         let (held, bound_mutability) = match governed.map(|id| (self.mutability(ctx, &id), id)) {
@@ -296,11 +297,11 @@ impl OriginBindings {
             Some((None, id)) => (Some(id), mutability),
             None => (None, mutability),
         };
-        let bound = self.bind_origin(ctx, reference.origin, held.as_ref());
+        let bound = self.bind_origin(ctx, reference.uncast(ctx), held.as_ref());
         if pointer_parts(ctx, bound, bound_mutability.clone()).is_some() {
-            TypedOrigin::new(ctx, bound, bound_mutability)
+            mut_cast(ctx, bound, bound_mutability)
         } else {
-            reference.clone()
+            reference
         }
     }
 }
@@ -316,11 +317,18 @@ pub(in crate::checker) fn project_origin(
     origin: OriginKey,
     path: &[PayloadSeg],
 ) -> OriginKey {
-    if let OriginPayload::Union(members) = origin.get(ctx) {
-        let members = members
-            .iter()
-            .map(|member| project_origin(ctx, *member, path));
-        return union(ctx, members);
+    match origin.get(ctx) {
+        OriginPayload::Union(members) => {
+            let members = members.iter();
+            return union(
+                ctx,
+                members.map(|member| project_origin(ctx, *member, path)),
+            );
+        }
+        OriginPayload::MutCast(operand) => {
+            return cast_to(ctx, project_origin(ctx, *operand, path), origin.ty(ctx));
+        }
+        _ => {}
     }
     if place_owner(ctx, origin).is_some() {
         return (path.iter().cloned()).fold(origin, |base, segment| step(ctx, base, segment));
@@ -441,23 +449,20 @@ pub(in crate::checker) fn field_carries_origin_param(
     ty: AstType,
     id: &ParamRef,
 ) -> bool {
-    let reference = ty.dyn_cast::<RefType>(ctx).map(|held| held.origin.clone());
+    let reference = ty.dyn_cast::<RefType>(ctx).map(|held| held.origin);
     let is_reference = reference.is_some();
     let held = reference
-        .or_else(|| {
-            ty.dyn_cast::<RefPackType>(ctx)
-                .map(|held| held.origin.clone())
-        })
+        .or_else(|| ty.dyn_cast::<RefPackType>(ctx).map(|held| held.origin))
         .or_else(|| ty.pointer_lit_ref(ctx).map(|held| held.origin));
     let Some((origin, mutability)) =
-        held.and_then(|held| Some((held.origin, held.mutability(ctx)?)))
+        held.and_then(|held| Some((held.uncast(ctx), held.mutability(ctx)?)))
     else {
         return false;
     };
     // An origin rooted in the binder through a mutability cast and an interior
     // or subtree projection carries it where a pointer could hold it.
     (is_reference && origin_parameter(ctx, origin).as_ref() == Some(id))
-        || (projected_binder(ctx, uncast(ctx, origin)).as_ref() == Some(id)
+        || (projected_binder(ctx, origin.uncast(ctx)).as_ref() == Some(id)
             && pointer_parts(ctx, origin, mutability).is_some())
 }
 
@@ -591,22 +596,18 @@ pub(in crate::checker) fn at_arguments(
     origin: OriginKey,
     actual: &dyn Fn(CalleeArgument) -> Option<OriginKey>,
 ) -> OriginKey {
-    match origin.get(ctx) {
-        OriginPayload::Union(members) => union(
-            ctx,
-            (members.iter()).map(|member| at_arguments(ctx, *member, actual)),
-        ),
-        _ if let Some((operand, mutability)) = cast_parts(ctx, origin) => {
-            mut_cast(ctx, at_arguments(ctx, operand, actual), mutability)
-        }
-        _ => {
-            let (root, path) = root_and_path(ctx, origin);
-            super::slot_argument(ctx, root).map_or(origin, |argument| {
-                let lent = actual(argument).unwrap_or_else(|| union(ctx, []));
-                project_origin(ctx, lent, &path)
-            })
-        }
+    if let Some((operand, mutability)) = cast_parts(ctx, origin) {
+        return mut_cast(ctx, at_arguments(ctx, operand, actual), mutability);
     }
+    if let OriginPayload::Union(members) = origin.get(ctx) {
+        let members = union_operands(ctx, origin, members).into_iter();
+        return union(ctx, members.map(|member| at_arguments(ctx, member, actual)));
+    }
+    let (root, path) = root_and_path(ctx, origin);
+    super::slot_argument(ctx, root).map_or(origin, |argument| {
+        let lent = actual(argument).unwrap_or_else(|| union(ctx, []));
+        project_origin(ctx, lent, &path)
+    })
 }
 
 /// `origin` with the receiver's symbolic origin (`origin_of(self)`) read as
@@ -897,8 +898,8 @@ impl<'a> BoundOrigins<'a> {
         // A pointer's `mut`, its first argument, reads the `mut` of the binder
         // its origin is rooted in, below no mutability cast.
         let pointer = ty.pointer_lit_ref(ctx);
-        let root =
-            (pointer.as_ref()).and_then(|reference| projected_binder(ctx, reference.origin.origin));
+        let root = (pointer.as_ref())
+            .and_then(|reference| projected_binder(ctx, reference.origin.uncast(ctx)));
         let undecided = match (&root, held.args.first()) {
             (Some(_), Some(PayloadTyArg::Val(mutability))) => {
                 bindings.undecided_mut_binder(ctx, *mutability, root.clone())
@@ -975,13 +976,13 @@ impl ParameterReplacer for BoundOrigins<'_> {
         }
         if let Some(reference) = held.dyn_cast::<RefType>(ctx) {
             let referent = walk.ty(reference.referent)?;
-            let origin = self.at(walk)?.bind_reference(ctx, &reference.origin);
+            let origin = self.at(walk)?.bind_reference(ctx, reference.origin);
             let space = reference.address_space.clone();
             return Ok(Some(RefType::get(ctx, referent, origin, space).into()));
         }
         if let Some(pack) = held.dyn_cast::<RefPackType>(ctx) {
             let elements = types(walk, &pack.elements)?;
-            let origin = self.at(walk)?.bind_reference(ctx, &pack.origin);
+            let origin = self.at(walk)?.bind_reference(ctx, pack.origin);
             return Ok(Some(RefPackType::get(ctx, elements, origin).into()));
         }
         if held.isa::<FuncType>(ctx) || held.isa::<GeneratorType>(ctx) {
@@ -1080,7 +1081,7 @@ impl SelfOrigins {
     /// (`origin_of(self)._get_owned_interior["bytes"]`); a receiver's origin
     /// that cannot carry the projection binds whole. A union stays.
     fn rebased(ctx: &Context, argument: OriginKey, receiver: OriginKey) -> OriginKey {
-        if matches!(uncast(ctx, argument).get(ctx), OriginPayload::Union(_)) {
+        if matches!(argument.uncast(ctx).get(ctx), OriginPayload::Union(_)) {
             return argument;
         }
         rebase_self_origin(ctx, argument, receiver)

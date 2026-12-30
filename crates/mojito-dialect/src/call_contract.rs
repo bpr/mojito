@@ -589,10 +589,9 @@ pub fn reference_contracts(ctx: &Context, func: &FuncType) -> Vec<Option<RefType
         .map(|((_, reference), convention)| {
             let mut reference = reference
                 .filter(|_| convention.is_none_or(|held| *held == PayloadConvention::Ref))?;
-            let origin = reference.origin.origin;
-            reference.origin.origin = Replacing::new(ctx, &owners)
-                .origin(origin)
-                .unwrap_or(origin);
+            reference.origin = Replacing::new(ctx, &owners)
+                .origin(reference.origin)
+                .unwrap_or(reference.origin);
             Some(reference)
         })
         .collect()
@@ -611,7 +610,7 @@ pub fn declared_reference(
 ) -> Option<RefType> {
     let reference = dyn_cast::<RefType>(ctx, ty)?;
     let implicit = matches!(
-        *reference.origin.origin.get(ctx),
+        *reference.origin.uncast(ctx).get(ctx),
         OriginPayload::Implicit { .. }
     );
     let declared = match convention {
@@ -761,8 +760,8 @@ pub fn contract_permits_origin(ctx: &Context, contract: &RefType, returned: &Ref
             _ => false,
         }
     }
-    let origin = contract.origin.origin;
-    binds(ctx, origin) || same_origin(ctx, returned.origin.origin, origin)
+    let origin = contract.origin.uncast(ctx);
+    binds(ctx, origin) || same_origin(ctx, returned.origin.uncast(ctx), origin)
 }
 
 /// The function an inflated function type `ty` calls, through any references
@@ -862,7 +861,7 @@ fn implicit_owners<'a>(
     let mut clauses = Vec::new();
     for (at, (reference, convention)) in arguments.enumerate() {
         let Some(OriginPayload::Implicit { depth: 0, index }) =
-            reference.map(|reference| reference.origin.origin.get(ctx).clone())
+            reference.map(|reference| reference.origin.uncast(ctx).get(ctx).clone())
         else {
             continue;
         };

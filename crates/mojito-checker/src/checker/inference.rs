@@ -12,7 +12,7 @@ use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
-use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
+use mojito_dialect::lit::origin::{mut_cast, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::mojito::param::ParamListIndexOfAttr;
 use mojito_dialect::source_expr;
@@ -627,7 +627,7 @@ impl Checker<'_> {
         let mutable = OriginMutSlot::Known(self.owner_is_mutable(owner));
         Some(RefType {
             referent: referent()?.0,
-            origin: TypedOrigin::new(self.ctx, origin, mutable),
+            origin: mut_cast(self.ctx, origin, mutable),
             address_space: PayloadAddressSpace::Known(0),
         })
     }

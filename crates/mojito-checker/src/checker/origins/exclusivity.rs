@@ -41,7 +41,7 @@ use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
     PayloadIndex, is_untracked, may_overlap, place_owner, places, pointer_parts, root_and_path,
-    static_mutability, stepped, uncast, without_subtree,
+    static_mutability, stepped, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess};
 use mojito_dialect::lit::types::RefType;
@@ -477,7 +477,9 @@ impl Checker<'_> {
                     .fact(&argument.source_span(), |facts| {
                         facts.reference_result.as_ref()
                     })
-                    .map_or_else(Vec::new, |reference| places(ctx, reference.origin.origin));
+                    .map_or_else(Vec::new, |reference| {
+                        places(ctx, reference.origin.uncast(ctx))
+                    });
             }
         };
         let owner = place_owner(ctx, place);
@@ -492,10 +494,10 @@ impl Checker<'_> {
         else {
             return vec![place];
         };
-        let referent = reference.origin.origin;
+        let referent = reference.origin.uncast(ctx);
         let referents = places(ctx, referent);
         // An untracked reference names no storage the caller tracks.
-        if is_untracked(ctx, uncast(ctx, referent)) {
+        if is_untracked(ctx, referent.uncast(ctx)) {
             Vec::new()
         } else if referents.is_empty() {
             vec![place]
@@ -626,7 +628,11 @@ impl Checker<'_> {
             if slots != CarriedSlots::Sets
                 && let Some(mutability) = reference.origin.mutability(self.ctx)
             {
-                self.record_origin_places(access, reference.origin.origin, mutability.known());
+                self.record_origin_places(
+                    access,
+                    reference.origin.uncast(self.ctx),
+                    mutability.known(),
+                );
             }
             return;
         }
@@ -640,7 +646,7 @@ impl Checker<'_> {
             if slots == CarriedSlots::Declared
                 && let Some(mutability) = reference.origin.mutability(self.ctx)
                 && let Some((origin, mutability)) =
-                    pointer_parts(self.ctx, reference.origin.origin, mutability)
+                    pointer_parts(self.ctx, reference.origin, mutability)
             {
                 self.record_origin_places(access, origin, mutability.known());
             }

@@ -9,14 +9,14 @@ use super::super::value::PayloadLane;
 use super::*;
 use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{CONTRACT_BINDER_OWNER, ParamId, signature_owner};
+use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, DeclExtra};
 use crate::kgen::types::{StringType, VariantType};
 use crate::lit::application::{simd, vector};
 use crate::lit::origin::{
-    PayloadIndex, PayloadSeg, TypedOrigin, mut_cast, recast, self_origin, static_at, step, union,
-    untracked,
+    OriginKey, PayloadIndex, PayloadSeg, mut_cast, self_origin, static_at, step, union, untracked,
 };
 use crate::lit::types::{MetaType, OriginMutSlot, RefPackType, RefType};
 use crate::mojito::{RuntimePackType, VariadicPackType};
@@ -316,7 +316,7 @@ fn generators_are_bound() {
     let ints = [int(ctx, 9), int(ctx, 2), j];
     let bool = shape(ctx, named_types::bool(ctx));
     let imm = OriginType::get(ctx, OriginMutSlot::Known(false)).into();
-    let origins = [static_at(ctx, false).origin, own_origin(ctx, 7)];
+    let origins = [static_at(ctx, false), own_origin(ctx, 7)];
     let origins = origins.map(|origin| value::origin_value(ctx, origin, imm));
     let mut text = String::new();
     for (at, generator) in generators(ctx).into_iter().enumerate() {
@@ -498,7 +498,7 @@ fn bound_origins_are_replaced() {
         ]
     };
     for value in [
-        static_at(ctx, false).origin,
+        static_at(ctx, false),
         own_origin(ctx, 4),
         untracked(ctx, true),
         self_origin(ctx, OriginMutSlot::Known(false)),
@@ -658,7 +658,7 @@ fn a_types_slots_and_origins_are_replaced() {
 
     let element = |index| {
         let element = step(ctx, own_origin(ctx, 3), PayloadSeg::Element(index));
-        TypedOrigin::new(ctx, element, OriginMutSlot::Known(true))
+        mut_cast(ctx, element, OriginMutSlot::Known(true))
     };
     let space = || PayloadAddressSpace::Known(0);
     let reference = |index| RefType::get(ctx, int_type, element(index), space()).into();
@@ -711,7 +711,7 @@ fn an_origin_outside_a_function_type_is_replaced_within_it() {
         );
         list(ctx, [own]).over(ctx, function(ctx, &views, named_types::int(ctx)))
     };
-    let place = static_at(ctx, false).origin;
+    let place = static_at(ctx, false);
     for (id, named) in [
         (ParamId::new("f", 0), own_origin(ctx, 0)),
         (ParamId::signature_slot(0, 0), contract(1)),
@@ -734,20 +734,19 @@ fn an_origin_outside_a_function_type_is_replaced_within_it() {
 fn a_known_mutability_is_kept_over_a_replaced_origin() {
     let ctx = &registered_context();
     let mutable = OriginMutSlot::Known(true);
-    let constants = static_at(ctx, false).origin;
+    let constants = static_at(ctx, false);
     let mut bound = ParameterEvaluator::new();
     bound.set_origin_binding(&origin_binder(3).id, constants);
     let cast = mut_cast(ctx, constants, mutable.clone());
     assert_ne!(cast, constants);
-    assert_eq!(recast(ctx, constants, &mutable), cast);
     assert_eq!(
         bound.rebound_type(ctx, reference(ctx, own_origin(ctx, 3), mutable.clone())),
         Ok(reference(ctx, cast, mutable))
     );
 }
 
-/// A reference's mutability is a binder's read in one form, whatever form the
-/// value bound to its parameter has.
+/// A reference as mutable as a parameter is as mutable as the caller's once a call
+/// binds the storage of the caller's `Bool` to it.
 #[test]
 fn a_references_mutability_is_a_binders_one_read() {
     let ctx = &registered_context();
@@ -762,8 +761,9 @@ fn a_references_mutability_is_a_binders_one_read() {
     let open = over(binder("Box.get", 0, "$self_is_mut"));
     for (slot, name) in ["$b_is_mut", "m"].into_iter().enumerate() {
         let caller = binder("total", slot, name);
-        let read = read(ctx, &caller, named_types::bool(ctx));
-        let bound = bound(&[(("Box.get", 0), read)]);
+        let read = boolean::mutability_read(ctx, &PayloadBinder::from_ref(&caller));
+        let storage = boolean::image(ctx, BoolDomain::Bool, read, None).expect("a storage");
+        let bound = bound(&[(("Box.get", 0), storage)]);
         assert_eq!(bound.rebound_type(ctx, open), Ok(over(caller)), "{name}");
     }
 }

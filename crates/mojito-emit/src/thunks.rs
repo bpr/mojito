@@ -25,7 +25,7 @@ use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::origin::{TypedOrigin, static_at};
+use mojito_dialect::lit::origin::{mut_cast, static_at};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::constant::StoreToMemOp;
@@ -216,7 +216,7 @@ impl Emitter<'_> {
         (value, ty): (Value, TypeHandle),
         mutability: &OriginMutSlot,
     ) -> Result<(), EmitError> {
-        let origin = TypedOrigin::new(ctx, static_at(ctx, false).origin, mutability.clone());
+        let origin = mut_cast(ctx, static_at(ctx, false), mutability.clone());
         let handle_ty = RefType::get(ctx, ty, origin, PayloadAddressSpace::Known(0)).into();
         let handle = self.fresh(location, Some(var));
         let op = StoreToMemOp::new(ctx, value, handle_ty).get_operation();

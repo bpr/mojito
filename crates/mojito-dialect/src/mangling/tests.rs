@@ -14,7 +14,7 @@ use crate::kgen::param::value::constant;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::lit::application::{pointer_over, vector as vector_type};
-use crate::lit::origin::TypedOrigin;
+use crate::lit::origin::mut_cast;
 use crate::lit::types::OriginMutSlot;
 use crate::named_types;
 use crate::registered_context;
@@ -151,7 +151,7 @@ fn a_vector_an_address_and_a_text_are_named() {
             PayloadAddressSpace::Expr(space),
         ] {
             let over = |referent| {
-                let origin = TypedOrigin::new(ctx, own_origin(ctx, 4), slot.clone());
+                let origin = mut_cast(ctx, own_origin(ctx, 4), slot.clone());
                 RefType::get(ctx, referent, origin, space.clone())
             };
             tys.push(over(text).into());
@@ -187,7 +187,7 @@ fn an_unevaluated_application_is_named_apart_from_a_value_spelled_alike() {
 fn a_parameter_of_the_enclosing_type_is_self() {
     let ctx = &registered_context();
     let pointer = |number, slot| {
-        let origin = TypedOrigin::new(ctx, own_origin(ctx, number), slot);
+        let origin = mut_cast(ctx, own_origin(ctx, number), slot);
         let held = RefType::get(
             ctx,
             named_types::int(ctx),

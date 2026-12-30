@@ -20,7 +20,7 @@ use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
-    OriginPayload, cast_parts, is_symbolic_cast, mut_cast, pointer_parts, uncast, union,
+    OriginPayload, cast_parts, is_symbolic_cast, mut_cast, pointer_parts, union,
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
@@ -229,10 +229,7 @@ fn check_custom_receiver(
     };
     let matches = match (declared.pointer_lit_ref(ctx), actual.pointer_lit_ref(ctx)) {
         (Some(expected), Some(found))
-            if matches!(
-                uncast(ctx, expected.origin.origin).get(ctx),
-                OriginPayload::Any
-            ) =>
+            if matches!(expected.origin.uncast(ctx).get(ctx), OriginPayload::Any) =>
         {
             same_space(ctx, &expected.address_space, &found.address_space)
                 && same_but_origins(AstType(expected.referent), AstType(found.referent))
@@ -546,7 +543,7 @@ impl Checker<'_> {
         let Some(pointer) = pointer else {
             return ty;
         };
-        let base = uncast(ctx, pointer.origin);
+        let base = pointer.origin.uncast(ctx);
         let held = (base.solved_mutability(ctx))
             .and_then(|mutability| pointer_parts(ctx, base, mutability));
         let settled = held.map(|(origin, mutability)| {

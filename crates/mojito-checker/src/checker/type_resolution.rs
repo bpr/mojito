@@ -32,8 +32,8 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{address_space_slot, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, any_origin, cast_parts, mut_cast, pointer_parts,
-    root_and_path, unbound_origin, uncast,
+    OriginKey, OriginPayload, any_origin, cast_parts, mut_cast, pointer_parts, root_and_path,
+    unbound_origin,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
@@ -1924,7 +1924,7 @@ impl Checker<'_> {
         };
         let elements = self.mlir_type_list_elements(values)?;
         let (origin, mutability) = self.mlir_origin_operand(origin)?;
-        let origin = TypedOrigin::new(self.ctx, origin, mutability);
+        let origin = mut_cast(self.ctx, origin, mutability);
         Ok(AstType::reference_pack(self.ctx, elements, origin))
     }
 
@@ -1939,7 +1939,7 @@ impl Checker<'_> {
     ) -> Result<AstType, TypeError> {
         let (origin, mutability) = self.mlir_origin_operand(origin)?;
         let referent = self.mlir_type_operand(element)?;
-        let origin = TypedOrigin::new(self.ctx, origin, mutability);
+        let origin = mut_cast(self.ctx, origin, mutability);
         Ok(AstType(
             RefType::get(self.ctx, referent.0, origin, address_space).into(),
         ))
@@ -3928,7 +3928,7 @@ impl Checker<'_> {
         }
         let reference = RefType {
             referent: element.0,
-            origin: TypedOrigin::new(self.ctx, origin, mutability),
+            origin: mut_cast(self.ctx, origin, mutability),
             address_space,
         };
         let pointer = AstType::pointer_over(self.ctx, &reference).ok_or_else(|| {
@@ -4117,7 +4117,7 @@ impl Checker<'_> {
             let (root, _) = root_and_path(self.ctx, origin);
             matches!(root.get(self.ctx), OriginPayload::SelfRef)
         };
-        let storage = uncast(self.ctx, origin);
+        let storage = origin.uncast(self.ctx);
         let receiver = roots_at_receiver(storage)
             .then(|| self.argument_mutability("self"))
             .flatten();

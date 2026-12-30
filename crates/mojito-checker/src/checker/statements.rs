@@ -18,8 +18,7 @@ use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, TypedOrigin, place_owner, place_parts, reprojected,
-    static_mutability, uncast,
+    PayloadIndex, PayloadSeg, mut_cast, place_owner, place_parts, reprojected, static_mutability,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::TraitType;
@@ -1241,10 +1240,7 @@ impl Checker<'_> {
                     let step = PayloadSeg::Element(PayloadIndex::Known(index));
                     RefType {
                         referent: element.ty.0,
-                        origin: TypedOrigin {
-                            origin: reprojected(self.ctx, source.origin.origin, &[step]),
-                            ty: source.origin.ty,
-                        },
+                        origin: reprojected(self.ctx, source.origin, &[step]),
                         address_space: source.address_space.clone(),
                     }
                 });
@@ -1322,7 +1318,7 @@ impl Checker<'_> {
                 // that canonical origin on the binding expression so the
                 // emitter can establish the projected generation rather than
                 // degrading it to an untracked ordinary place loan.
-                let origin = reference.origin.origin;
+                let origin = reference.origin.uncast(self.ctx);
                 if let Some((_, path)) = place_parts(self.ctx, origin)
                     && path.iter().any(|segment| {
                         matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree)
@@ -1663,7 +1659,7 @@ impl Checker<'_> {
                             // owned interior regions.  The handle itself stays
                             // valid across that write.
                             Some(reference) => {
-                                let base = reference.origin.origin;
+                                let base = reference.origin.uncast(self.ctx);
                                 if place_owner(self.ctx, base).is_some() {
                                     self.record_origin_invalidation(
                                         stmt.source_span(),
@@ -2599,7 +2595,7 @@ impl Checker<'_> {
                     let actual = if let Some(origin) = self.returned_reference_parameter_origin(e) {
                         origin
                     } else {
-                        let supplied = self.reference_actual(e)?.origin.origin;
+                        let supplied = self.reference_actual(e)?.origin.uncast(self.ctx);
                         self.returned_pointer_subscript_origin(e, *receiver)
                             .unwrap_or(supplied)
                     };
@@ -2607,7 +2603,7 @@ impl Checker<'_> {
                         actual,
                         parameters.iter().copied().chain(*receiver),
                     );
-                    let allowed = result.origin.origin;
+                    let allowed = result.origin.uncast(self.ctx);
                     // Bundled collections intentionally abstract their private
                     // backing storage behind a public owned-interior region:
                     // List bridges its raw pointer slot to `element`, while Dict
@@ -2629,7 +2625,7 @@ impl Checker<'_> {
                             || is_bundled_private_storage_source(e.source.as_deref());
                     // A reference to untracked storage returns at any origin
                     // no more mutable than it is.
-                    let storage = uncast(self.ctx, actual);
+                    let storage = actual.uncast(self.ctx);
                     let untracked = matches!(storage.get(self.ctx), OriginPayload::Untracked) && {
                         let demanded = result.origin.mutability(self.ctx);
                         static_mutability(self.ctx, storage) == Some(true)
@@ -3573,7 +3569,7 @@ impl Checker<'_> {
                     {
                         let binder =
                             self.reference_parameter_clause_binder(param.origin.as_deref());
-                        self.register_reference_parameter(&param.name, bind_ty, writable, binder);
+                        self.register_reference_parameter(&param.name, bind_ty, binder);
                         self.register_reference_binder(
                             &param.name,
                             param.convention,
@@ -4613,7 +4609,7 @@ impl Checker<'_> {
             .map(|field| {
                 let ty = field.reference.as_ref().map_or(field.ty, |reference| {
                     let origin = binders[reference.position];
-                    let origin = TypedOrigin::new(self.ctx, origin, reference.mutability.clone());
+                    let origin = mut_cast(self.ctx, origin, reference.mutability.clone());
                     let space = PayloadAddressSpace::Known(0);
                     AstType(RefType::get(self.ctx, field.ty.0, origin, space).into())
                 });
@@ -5045,7 +5041,7 @@ impl Checker<'_> {
             (reference, &accessor.declared),
             &id,
             (vt, vt),
-            &source.origin,
+            source.origin,
             &source.address_space,
         );
         self.bind_callee_origins(

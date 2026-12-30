@@ -6,8 +6,8 @@
 use super::*;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    TypedOrigin, is_static_storage, place_owner, place_parts, places, reference_mutability,
-    reprojected, root_and_path, same_step, static_mutability, uncast, union,
+    OriginKey, is_static_storage, mut_cast, place_owner, place_parts, places, reference_mutability,
+    reprojected, root_and_path, same_step, static_mutability, union, union_operands,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_symbol::symbol::TRAIT_DISPATCH;
@@ -160,7 +160,7 @@ impl Checker<'_> {
         ) && let Some(reference) =
             self.fact(&iter.source_span(), |facts| facts.reference_result.as_ref())
         {
-            let origin = reference.origin.origin;
+            let origin = reference.origin.uncast(self.ctx);
             let mutable = (self.reference_mutability(&reference).known())
                 .unwrap_or_else(|| owned_mutably(origin));
             self.record_at(iter.source_span()).reference_value_use = Some(mutable);
@@ -300,7 +300,7 @@ impl Checker<'_> {
                 .next
                 .reference_result
                 .as_ref()
-                .map(|reference| reference.origin.origin);
+                .map(|reference| reference.origin.uncast(ctx));
             let attach = |source: OriginKey| {
                 let sources = places(ctx, source);
                 let within = |place: &OriginKey| {
@@ -310,7 +310,7 @@ impl Checker<'_> {
                     .and_then(|origin| places(ctx, origin).into_iter().find(within))
                     .unwrap_or_else(|| reprojected(ctx, source, &protocol.yield_interior))
             };
-            let source = uncast(ctx, source);
+            let source = source.uncast(ctx);
             protocol.borrowed_origin = Some(match source.get(ctx) {
                 OriginPayload::Union(members) => {
                     union(ctx, members.iter().map(|member| attach(*member)))
@@ -354,13 +354,13 @@ impl Checker<'_> {
         }
         let next = &mut protocol.next;
         let reference = next.reference_result.as_mut()?;
-        let origin = reference.origin.origin;
+        let origin = reference.origin.uncast(ctx);
         let mut mutability = self.reference_mutability(reference);
         let mut resolved = mutability.known().is_none();
         if resolved {
             mutability = OriginMutSlot::Known(source_mutable);
         }
-        let named = |at: OriginKey| root_and_path(ctx, uncast(ctx, at)).0;
+        let named = |at: OriginKey| root_and_path(ctx, at.uncast(ctx)).0;
         let source = protocol
             .borrowed_origin
             .filter(|_| {
@@ -377,7 +377,14 @@ impl Checker<'_> {
         if !resolved {
             return None;
         }
-        reference.origin = TypedOrigin::new(ctx, source.unwrap_or(origin), mutability);
+        // The binding is no more mutable than the origin it borrows from.
+        if let Some(both) = source
+            .and_then(|source| source.mutability(ctx))
+            .and_then(|own| own.and(ctx, &mutability))
+        {
+            mutability = both;
+        }
+        reference.origin = mut_cast(ctx, source.unwrap_or(origin), mutability);
         next.result_ty = AstType(reference.handle(ctx));
         Some(next.result_ty)
     }
@@ -712,14 +719,14 @@ impl Checker<'_> {
         // segments.
         let abstract_result = |reference: &RefType| {
             matches!(
-                uncast(self.ctx, reference.origin.origin).get(self.ctx),
+                reference.origin.uncast(self.ctx).get(self.ctx),
                 OriginPayload::Binder(_) | OriginPayload::SelfRef
             )
         };
         let yield_interior = next_sig
             .ref_result(self.ctx)
             .filter(|_| reference_result.as_ref().is_some_and(abstract_result))
-            .map_or_default(|declared| root_and_path(self.ctx, declared.origin.origin).1);
+            .map_or_default(|declared| root_and_path(self.ctx, declared.origin.uncast(self.ctx)).1);
         let exhaustion = next_error.unwrap_or_else(|| AstType::error(self.ctx));
         self.require_owned_iteration_element(mode, *element)?;
         Ok((
@@ -1147,7 +1154,7 @@ fn instantiate_iterator_reference(
     receiver_tail: &HashMap<ParamRef, OriginKey>,
     mutable_receiver: bool,
 ) -> RefType {
-    let origin = iterator_result_origin(ctx, declared.origin.origin, receiver_tail);
+    let origin = iterator_result_origin(ctx, declared.origin.uncast(ctx), receiver_tail);
     let slot = (declared.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
     let mutability = if slot.known().is_some() {
         slot
@@ -1172,7 +1179,7 @@ fn instantiate_iterator_reference(
     };
     RefType {
         referent: referent.0,
-        origin: TypedOrigin::new(ctx, origin, mutability),
+        origin: mut_cast(ctx, origin, mutability),
         address_space: declared.address_space.clone(),
     }
 }
@@ -1189,10 +1196,10 @@ fn iterator_result_origin(
     use crate::checker::origins::{instantiate_bound_origin, project_origin};
 
     if let OriginPayload::Union(members) = declared.get(ctx) {
-        let members = members.iter();
+        let members = union_operands(ctx, declared, members).into_iter();
         return union(
             ctx,
-            members.map(|member| iterator_result_origin(ctx, *member, receiver_tail)),
+            members.map(|member| iterator_result_origin(ctx, member, receiver_tail)),
         );
     }
     let (root, path) = root_and_path(ctx, declared);

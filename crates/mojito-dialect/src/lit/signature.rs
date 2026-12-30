@@ -14,7 +14,7 @@
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 
-use super::origin::{OriginKey, OriginPayload, TypedOrigin, compare_members};
+use super::origin::{OriginKey, OriginPayload, compare_members, union_operands};
 use crate::kgen::param::order;
 
 /// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
@@ -73,7 +73,7 @@ impl PayloadCapture {
             .into_iter()
             .flat_map(|capture| {
                 let origins = match capture.origin.get(ctx) {
-                    OriginPayload::Union(members) => members.clone(),
+                    OriginPayload::Union(members) => union_operands(ctx, capture.origin, members),
                     _ => vec![capture.origin],
                 };
                 origins.into_iter().map(move |origin| Self {
@@ -121,7 +121,7 @@ pub struct OriginAccessSet {
     pub root: OriginKey,
     /// The root or a projection of it, each as mutable as its type says: an
     /// `imm` access is a cast. None is no access at all.
-    pub accesses: Vec<TypedOrigin>,
+    pub accesses: Vec<OriginKey>,
 }
 
 /// What a signature says of the storage and origins its callee reaches:
@@ -141,7 +141,8 @@ impl AccessContract {
     /// Whether the two allow the same accesses, whatever spells the
     /// parameters their origins read.
     pub fn is_same(&self, ctx: &Context, other: &Self) -> bool {
-        let same_access = |(left, right): (&TypedOrigin, &TypedOrigin)| left.is_same(ctx, right);
+        let same_access =
+            |(left, right): (&OriginKey, &OriginKey)| order::same_origin(ctx, *left, *right);
         self.nested == other.nested
             && self.sets.len() == other.sets.len()
             && self.sets.iter().zip(&other.sets).all(|(left, right)| {

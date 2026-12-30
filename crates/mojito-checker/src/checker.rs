@@ -68,7 +68,7 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to, unbound_origin,
+    OriginKey, OriginPayload, OwnerId, cast_parts, coerces_to, unbound_origin,
 };
 use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
@@ -3765,7 +3765,7 @@ impl MethodSig {
         index: usize,
     ) -> Option<(ParamRef, OriginMutSlot)> {
         let reference = self.ref_argument(ctx, index)?;
-        let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
+        let OriginPayload::Binder(id) = reference.origin.uncast(ctx).get(ctx) else {
             return None;
         };
         let id = ParamRef::from(id);
@@ -4986,13 +4986,13 @@ impl MethodCallResolution {
 struct ViewReturnOrigin {
     slot: ViewReturnSlot,
     #[serde(with = "mojito_dialect::bytecode::recorded")]
-    origin: TypedOrigin,
+    origin: OriginKey,
 }
 
 impl ViewReturnOrigin {
     /// Whether the two bind one slot to one origin.
     fn is_same(&self, ctx: &Context, other: &Self) -> bool {
-        self.slot == other.slot && self.origin.is_same(ctx, &other.origin)
+        self.slot == other.slot && same_origin(ctx, self.origin, other.origin)
     }
 }
 

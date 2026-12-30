@@ -48,7 +48,7 @@ use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
-use mojito_dialect::lit::origin::TypedOrigin;
+use mojito_dialect::lit::origin::{OriginKey, mut_cast};
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -621,11 +621,8 @@ impl Checker<'_> {
                              tuple storage"
                         )));
                     };
-                    reference.origin = TypedOrigin::new(
-                        self.ctx,
-                        reference.origin.origin,
-                        OriginMutSlot::Known(false),
-                    );
+                    reference.origin =
+                        mut_cast(self.ctx, reference.origin, OriginMutSlot::Known(false));
                     element.reference = Some(reference.clone());
                     self.declare_reference(name, &reference, false)?;
                     leaves.push(self.declared_leaf(name));
@@ -815,7 +812,7 @@ fn binds_reference(items: &[DestructureTarget]) -> bool {
 fn temporary_source(ctx: &Context, place: OriginKey, vt: AstType, consumed: bool) -> RefType {
     RefType {
         referent: vt.0,
-        origin: TypedOrigin::new(ctx, place, OriginMutSlot::Known(consumed)),
+        origin: mut_cast(ctx, place, OriginMutSlot::Known(consumed)),
         address_space: PayloadAddressSpace::Known(0),
     }
 }

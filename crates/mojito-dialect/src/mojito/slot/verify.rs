@@ -941,7 +941,7 @@ impl Body<'_> {
             || self.binds_reference(slot)
             || pointer_struct(self.ctx, held.ty)
                 .and_then(|pointer| pointer.reference(self.ctx))
-                .is_some_and(|reference| holds_loan(self.ctx, reference.origin.origin));
+                .is_some_and(|reference| holds_loan(self.ctx, reference.origin.uncast(self.ctx)));
         if refers {
             Ok(slot)
         } else {

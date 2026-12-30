@@ -12,7 +12,7 @@ use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
-use super::origin::{OriginPayload, TypedOrigin, implicit_origin, untracked};
+use super::origin::{OriginKey, OriginPayload, implicit_origin, mut_cast, untracked_at};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -90,7 +90,7 @@ pub struct OriginSetType;
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefType {
     pub referent: TypeHandle,
-    pub origin: TypedOrigin,
+    pub origin: OriginKey,
     pub address_space: PayloadAddressSpace,
 }
 
@@ -109,8 +109,7 @@ impl RefType {
         mutability: OriginMutSlot,
         address_space: PayloadAddressSpace,
     ) -> TypeHandle {
-        let origin = untracked(ctx, mutability != OriginMutSlot::Known(false));
-        let origin = TypedOrigin::new(ctx, origin, mutability);
+        let origin = untracked_at(ctx, mutability);
         Self::get(ctx, referent, origin, address_space).into()
     }
 
@@ -118,21 +117,13 @@ impl RefType {
     /// not, over the signature's own implicit origin `index`, which upstream
     /// types an argument passed by address by.
     pub fn implicit(ctx: &Context, referent: TypeHandle, index: u32, mutable: bool) -> TypeHandle {
-        let mutability = OriginMutSlot::Known(mutable);
-        let origin = implicit_origin(ctx, 0, index, mutability.clone());
-        let origin = TypedOrigin::new(ctx, origin, mutability);
+        let origin = implicit_origin(ctx, 0, index, OriginMutSlot::Known(mutable));
         Self::get(ctx, referent, origin, PayloadAddressSpace::Known(0)).into()
     }
 
     /// The type this reference is.
     pub fn handle(&self, ctx: &Context) -> TypeHandle {
-        Self::get(
-            ctx,
-            self.referent,
-            self.origin.clone(),
-            self.address_space.clone(),
-        )
-        .into()
+        Self::get(ctx, self.referent, self.origin, self.address_space.clone()).into()
     }
 
     /// Whether the reference is known to be mutable.
@@ -144,16 +135,16 @@ impl RefType {
     /// address without a `ref` clause: a reference over the argument's own
     /// implicit origin ([`Self::implicit`]).
     pub fn over_implicit_origin(&self, ctx: &Context) -> bool {
-        matches!(self.origin.origin.get(ctx), OriginPayload::Implicit { .. })
+        matches!(
+            self.origin.uncast(ctx).get(ctx),
+            OriginPayload::Implicit { .. }
+        )
     }
 
     /// The reference with its permission immutable, its origin and address
     /// space kept.
     pub fn immutable(&self, ctx: &Context) -> TypeHandle {
-        let origin = TypedOrigin {
-            origin: self.origin.origin,
-            ty: OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
-        };
+        let origin = mut_cast(ctx, self.origin, OriginMutSlot::Known(false));
         Self::get(ctx, self.referent, origin, self.address_space.clone()).into()
     }
 }
@@ -169,14 +160,14 @@ impl RefType {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct RefPackType {
     pub elements: Vec<TypeHandle>,
-    pub origin: TypedOrigin,
+    pub origin: OriginKey,
 }
 
 impl RefPackType {
     /// The reference the pack holds to each element.
     pub fn references(&self, ctx: &Context) -> Vec<TypeHandle> {
         let space = PayloadAddressSpace::Known(0);
-        let reference = |&held| RefType::get(ctx, held, self.origin.clone(), space.clone()).into();
+        let reference = |&held| RefType::get(ctx, held, self.origin, space.clone()).into();
         self.elements.iter().map(reference).collect()
     }
 }

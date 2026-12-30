@@ -131,7 +131,7 @@ pub(super) fn verify_consumed(
         .and_then(|pointer| pointer.reference(ctx))
         .or_else(destroyed);
     let addresses = addressed.is_some_and(|reference| {
-        ReferencePermission::of(ctx, reference.origin.ty)
+        ReferencePermission::of(ctx, reference.origin.ty(ctx))
             .is_none_or(|permission| permission.allows_write())
             && types_compatible(ctx, reference.referent, element)
     });

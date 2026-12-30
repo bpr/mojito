@@ -27,7 +27,7 @@ use mojito_dialect::kgen::types::{
     DeferredType, FuncType, NoneType, ParamListType, ParamType, ParamTypeBody,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_projection, root_and_path, untracked,
+    OriginKey, OriginPayload, binder_projection, mut_cast, root_and_path, untracked,
 };
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
@@ -1626,12 +1626,12 @@ impl Checker<'_> {
     fn names_origin_among(&self, ty: AstType, among: &dyn Fn(&ParamRef) -> bool) -> bool {
         let ctx = self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
-            return binder_projection(ctx, reference.origin.origin)
+            return binder_projection(ctx, reference.origin.uncast(ctx))
                 .is_some_and(|(id, _)| among(&id));
         }
         let is_among = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Binder(id) if among(&ParamRef::from(id)));
         if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
-            return is_among(reference.origin.origin);
+            return is_among(reference.origin.uncast(ctx));
         }
         ty.non_pointer_struct(ctx).is_some_and(|applied| {
             applied.args.iter().any(|argument| {
@@ -2579,7 +2579,7 @@ impl Checker<'_> {
         )?;
         self.record_owned_pack(name, kind, convention);
         if matches!(convention, Some(mojito_ast::ast::ArgConvention::Ref)) {
-            self.register_reference_parameter(name, pty, writable, binder);
+            self.register_reference_parameter(name, pty, binder);
         }
         if self.type_may_carry_loans(pty)
             && let Some(owner) = self.lookup_owner(name)
@@ -2819,7 +2819,7 @@ impl Checker<'_> {
             .flatten();
         self.bind_receiver(receiver, writable, binder)?;
         if m.self_convention == Some(ArgConvention::Ref) {
-            self.register_reference_parameter("self", receiver, writable, binder);
+            self.register_reference_parameter("self", receiver, binder);
         }
         self.register_reference_binder("self", m.self_convention, m.self_origin.as_deref());
         Ok(())
@@ -3512,7 +3512,7 @@ impl Checker<'_> {
                     (&reference, &sig.declared),
                     &id,
                     pair,
-                    &TypedOrigin::new(self.ctx, lent, OriginMutSlot::Known(mutable)),
+                    mut_cast(self.ctx, lent, OriginMutSlot::Known(mutable)),
                     &PayloadAddressSpace::Known(0),
                 )
             }

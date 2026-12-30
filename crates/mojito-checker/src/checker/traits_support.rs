@@ -12,7 +12,7 @@ use mojito_dialect::kgen::param::generator::same_signature as declares_same_sign
 use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
-    PayloadSeg, TypedOrigin, binder_origin, replace_origins, root_and_path,
+    OriginKey, PayloadSeg, binder_origin, cast_to, mut_cast, replace_origins, root_and_path,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::types::PayloadAddressSpace;
@@ -316,19 +316,16 @@ pub(super) fn ref_return_within_subtree(
     ) else {
         return Ok(false);
     };
-    let (required_root, required_path) = root_and_path(ctx, required.origin.origin);
+    let (required_root, required_path) = root_and_path(ctx, required.origin.uncast(ctx));
     let Some((PayloadSeg::Subtree, prefix)) = required_path.split_last() else {
         return Ok(false);
     };
-    let (got_root, got_path) = root_and_path(ctx, got.origin.origin);
+    let (got_root, got_path) = root_and_path(ctx, got.origin.uncast(ctx));
     let within = got_path
         .get(..prefix.len())
         .is_some_and(|path| order::compare_paths(ctx, path, prefix).is_eq());
     let at = |reference: RefType| RefType {
-        origin: TypedOrigin {
-            origin: required_root,
-            ty: reference.origin.ty,
-        },
+        origin: cast_to(ctx, required_root, reference.origin.ty(ctx)),
         ..reference
     };
     Ok(order::same_origin(ctx, got_root, required_root)
@@ -546,7 +543,7 @@ fn canonical_references(ctx: &Context, method: &MethodSig) -> Result<CallReferen
     let binders = OwnBinders::of(ctx, method);
     let references = CallReferences::of_method(ctx, method, &|_| false, &|_| None);
     let canonical = |reference: RefType| {
-        let origin = replace_origins(ctx, reference.origin.origin, &|part| {
+        let origin = replace_origins(ctx, reference.origin.uncast(ctx), &|part| {
             let OriginPayload::Implicit { depth: 0, index } = part.get(ctx) else {
                 return None;
             };
@@ -558,7 +555,7 @@ fn canonical_references(ctx: &Context, method: &MethodSig) -> Result<CallReferen
             .ok_or("a reference's origin has a mutability")?;
         Ok(RefType {
             referent: AstType::none(ctx).0,
-            origin: TypedOrigin::new(ctx, binders.key(ctx, origin), mutability),
+            origin: mut_cast(ctx, binders.key(ctx, origin), mutability),
             address_space: binders.address_space(ctx, &reference.address_space),
         })
     };
@@ -586,20 +583,16 @@ pub(super) fn same_reference(ctx: &Context, a: Option<&RefType>, b: Option<&RefT
 /// position ([`OwnBinders`]).
 fn canonical_view_return(ctx: &Context, method: &MethodSig) -> Vec<ViewReturnOrigin> {
     let binders = OwnBinders::of(ctx, method);
-    let canonical = |origin: &TypedOrigin| {
-        let named = binders.key(ctx, origin.origin);
-        (origin.mutability(ctx)).map_or_else(
-            || TypedOrigin {
-                origin: named,
-                ty: origin.ty,
-            },
-            |slot| TypedOrigin::new(ctx, named, binders.mutability(ctx, &slot)),
-        )
+    let canonical = |origin: OriginKey| {
+        let named = binders.key(ctx, origin.uncast(ctx));
+        origin.mutability(ctx).map_or(named, |slot| {
+            mut_cast(ctx, named, binders.mutability(ctx, &slot))
+        })
     };
     (method.view_return.iter())
         .map(|view| ViewReturnOrigin {
             slot: view.slot.clone(),
-            origin: canonical(&view.origin),
+            origin: canonical(view.origin),
         })
         .collect()
 }
@@ -630,11 +623,17 @@ impl<'m> OwnBinders<'m> {
         }
     }
 
+    /// `origin` over the method's own binders, each root typed by them too.
     fn key(&self, ctx: &Context, origin: OriginKey) -> OriginKey {
         let named = super::origins::substitute_origin_params(ctx, origin, &|id| {
             self.origins.get(&id.id).copied()
         });
-        super::origins::bind_origin_operands(ctx, named, &self.values)
+        let named = super::origins::bind_origin_operands(ctx, named, &self.values);
+        replace_origins(ctx, named, &|part| {
+            let slot = (part.mutability(ctx)).filter(|_| part.get(ctx).is_root())?;
+            let ty = OriginType::get(ctx, self.mutability(ctx, &slot));
+            Some(part.retyped(ctx, ty.into()))
+        })
     }
 
     fn mutability(&self, ctx: &Context, mutability: &OriginMutSlot) -> OriginMutSlot {

@@ -57,7 +57,7 @@ impl Checker<'_> {
     /// binding's referents, else the variable's own.
     pub(in crate::checker) fn assigned_places(&self, name: &str) -> Vec<OriginKey> {
         match self.ref_binding(name) {
-            Some(reference) => places(self.ctx, reference.origin.origin),
+            Some(reference) => places(self.ctx, reference.origin.uncast(self.ctx)),
             None => self
                 .lookup_owner(name)
                 .map(|owner| self.owner_place(owner))

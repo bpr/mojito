@@ -4977,12 +4977,20 @@ projection has its base's, and a cast the one it casts to, so a rule that asks a
 origin's mutability reads it (`OriginKey::mutability`, and
 `OriginKey::solved_mutability` for one that is solved) and never looks its root's
 declaration up. An unbound origin's type is unsolved until a call or an
-instance binds it. Two keys of one place at two types are two keys, so a rule
-that means the place compares by `order::same_origin`. Each holder still keeps a
-type beside its origin, where upstream casts the origin (R3824, R3825). A
+instance binds it. A reference, a pack of references, and an access set hold an
+origin and no type beside it, so a reference is as mutable as its origin. One
+held at another mutability than the place's own is a cast of the place
+(`origin::mut_cast`, upstream's `OriginMutCastAttr::get`), which is the place
+itself where the two agree, and which a union takes on each member. A union is as
+mutable as the `and` of its members and casts each to it (`origin::union`,
+upstream's `OriginUnionAttr::get`). So one place at two mutabilities is two
+origins, and a rule that means the place reads below the cast
+(`OriginKey::uncast`, upstream's `stripMutCastAndRebind`), or a union's members
+below the casts the union gave them (`origin::union_operands`). An origin argument
+of a struct type or a call still keeps a type beside its origin (R3825). A
 `ref` argument lends its place at a mutability that can be less than the place's
-own, a temporary's being immutable, so a construction binds a lent origin's
-mutability from the lent reference (`ConstructorOriginBindings`). A struct's
+own, a temporary's being immutable, so the lent origin is the cast
+(`Checker::argument_reference_actual`). A struct's
 origin argument holds the same interior and subtree projections over a binder or
 the receiver and the unsafe-any origin (`OriginPayload::Any`), and both project
 through one rule (`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
@@ -4995,7 +5003,7 @@ application compares its arguments exactly, keeping
 `T.IteratorType[origin_of(o)]` apart from `T.IteratorType[o]` as the pin does.
 A provenance reader, the checker's included, reads the pointer's `!lit.ref`
 record (`AstType::pointer_lit_ref`, or `pointer_or_lit_ref` for a pointer or a
-`!lit.ref`, both a `RefType`) and asks its origin and mutability themselves:
+`!lit.ref`, both a `RefType`) and asks its origin and that origin's mutability:
 `origin::pointer_parts` is the one rule saying which origin and `mut`
 a pointer holding them is spelled with (a known cast over non-static storage is
 that storage at the cast's mutability, and a place holds any mutability, a
@@ -5020,17 +5028,16 @@ or element projection of the expected storage (`Pointer(to=b.items)` is a
 `Pointer[List[Int], origin_of(b)]`), a union binds a struct's origin binder as
 a place does, mutable only when every member is, and an argument carrying it
 carries every member place. A `!lit.ref` is `RefType`, upstream's one
-reference type, which holds an `OriginKey` beside an `OriginMutSlot`, and
-`RefPackType` holds the same pair. A producer builds those parts too: a
+reference type, which holds an `OriginKey`, as `RefPackType` does. A producer
+builds that origin too: a
 `ref[o]` binding's origin in its body, the receiver's included, is the binder
 its clause names and its declared `mut` (`Checker::clause_bound_place`), a lent
 receiver's (`self`, `mut self`, or a bare `ref self`) is
 `OriginPayload::SelfRef`, upstream's `self_is_origin`, at the convention's `mut`
 (`Checker::lent_receiver`), a place's address is the `RefType` under the place's
-origin and `mut` (`Checker::infer_place_address`), and a fixed provenance is
-its origin (`origin::static_at` for static storage) beside a mutability. An
-artifact spells the same pair, `pointer { element, origin, mutability }`, as it
-spells a `ref` record.
+origin cast to its `mut` (`Checker::infer_place_address`), and a fixed provenance is
+its origin (`origin::static_at` for static storage). An artifact spells a
+reference's origin as `MutCast(<place>) : lit.origin <m>` where it is a cast.
 
 The bundled library declares upstream's `struct Pointer`, and the compiler's
 pointer type is that struct's application `Pointer[mut, T, origin,

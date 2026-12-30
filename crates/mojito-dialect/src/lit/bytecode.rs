@@ -3,7 +3,7 @@
 //! fields, in the order they are written.
 
 use super::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use super::origin::{OriginNode, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
+use super::origin::{OriginNode, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag};
 use super::signature::{
     AccessContract, FnOriginMetadata, NestedOriginAccess, OriginAccessSet, PayloadCapture,
     PayloadEnvironment,
@@ -66,7 +66,6 @@ bytecode! {
 bytecode! {
     struct PayloadField { name, value }
     struct OriginNode { node, ty }
-    struct TypedOrigin { origin, ty }
     struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }
     struct PayloadCapture { origin, write }
