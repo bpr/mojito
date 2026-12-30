@@ -4344,9 +4344,7 @@ impl Checker<'_> {
         application: ParamKey,
         ty: AstType,
     ) -> Option<ParamKey> {
-        let Some(PayloadNode::Apply { function, args }) = application.node(self.ctx) else {
-            return None;
-        };
+        let (function, args) = application.application(self.ctx)?;
         let computes_string = self.value_type(application).is_some_and(|computed| {
             computed
                 .non_pointer_struct(self.ctx)
@@ -4359,7 +4357,7 @@ impl Checker<'_> {
             return None;
         }
         let ty = value_type(self.ctx, ty.0);
-        Some(apply(self.ctx, function, args.clone(), ty))
+        Some(apply(self.ctx, function, args.to_vec(), ty))
     }
 
     /// Resolve the argument of a trait-valued parameter whose type is
@@ -5066,8 +5064,7 @@ const POINTER_PARAMS: &[BuiltinParam] = &[
 /// ([`Checker::string_parameter_application`]).
 fn computed_string_literal(ctx: &Context, value: &PayloadTyArg) -> bool {
     value.as_key().is_some_and(|key| {
-        matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
-            && AstType(key.ty(ctx)).is_string_literal(ctx)
+        key.application(ctx).is_some() && AstType(key.ty(ctx)).is_string_literal(ctx)
     })
 }
 

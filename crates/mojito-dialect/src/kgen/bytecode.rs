@@ -5,8 +5,8 @@ use super::decl::FunctionForm;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::ops::Signature;
 use super::param::attrs::{
-    ParamDeclRefAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
-    ParamListSizeAttr, ParamListTabulateAttr, UnknownAttr,
+    ParamDeclRefAttr, ParamIdenticalAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr,
+    ParamListGetAttr, ParamListSizeAttr, ParamListTabulateAttr, ParamOperatorAttr, UnknownAttr,
 };
 use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
@@ -63,6 +63,8 @@ expressions! {
     0x88 ParamListGetAttr { param_list, index, ty },
     0x89 ParamListTabulateAttr { count, element, ty },
     0x8a ParamListConcatAttr { param_lists, ty },
+    0x8b ParamOperatorAttr { opcode, operands, ty },
+    0x8c ParamIdenticalAttr { operands },
 }
 
 bytecode! {
@@ -136,8 +138,6 @@ bytecode! {
     enum OptionalNumber { 0 Absent, 1 Some(number) }
     enum PayloadNode {
         0 Constant(value),
-        1 Op { op, operands },
-        2 Identical(left, right),
         3 Conforms { subject, trait_name },
         4 Trivial { lifecycle, subject },
         5 TypeShape(ty),
@@ -145,7 +145,6 @@ bytecode! {
         7 Field { base, name },
         8 Reflect { subject, query },
         9 TypeMember { subject, name, args },
-        10 Apply { function, args },
         11 BindParams { generator, args },
         12 StructValue { fields, spelling },
     }

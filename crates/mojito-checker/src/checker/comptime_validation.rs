@@ -2376,7 +2376,7 @@ impl Checker<'_> {
         if self.outside_bodies() || !scalar || self.constant(expression).is_some() {
             return;
         }
-        if let Some(PayloadNode::Apply { function, .. }) = expression.node(self.ctx)
+        if let Some((function, _)) = expression.application(self.ctx)
             && mojito_symbol::symbol::lifted_owner(function).is_some()
         {
             return;
@@ -2389,10 +2389,8 @@ impl Checker<'_> {
         };
         let mut applies = false;
         param::visit(self.ctx, expression, &mut |part| {
-            applies |= matches!(
-                part.node(self.ctx),
-                Some(PayloadNode::Apply { function, .. }) if !is_stub(function)
-            );
+            applies |= part.is_elaborated(self.ctx)
+                && !(part.application(self.ctx)).is_some_and(|(function, _)| is_stub(function));
         });
         if applies {
             self.lifted_expressions
@@ -5043,7 +5041,7 @@ impl Checker<'_> {
             if self.local_comptime_application(name).is_some()
                 || (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {
-                        matches!(expression.node(self.ctx), Some(PayloadNode::Apply { .. }))
+                        expression.is_elaborated(self.ctx)
                     }))))
     }
 
@@ -5070,9 +5068,9 @@ impl Checker<'_> {
     fn reads_applied_constant(&self, value: &Expr) -> bool {
         names_read(value).iter().any(|name| {
             self.binding_scope(name) == Some(0)
-                && self.module_constant_value(name).is_some_and(|expression| {
-                    matches!(expression.node(self.ctx), Some(PayloadNode::Apply { .. }))
-                })
+                && self
+                    .module_constant_value(name)
+                    .is_some_and(|expression| expression.is_elaborated(self.ctx))
         })
     }
 
@@ -5094,11 +5092,11 @@ impl Checker<'_> {
         if !self.function_bases.is_empty() {
             return application;
         }
-        let Some(PayloadNode::Apply { args, .. }) = application.node(self.ctx) else {
+        let Some((_, args)) = application.application(self.ctx) else {
             return application;
         };
         let renamed = mojito_symbol::symbol::lifted_constant_name(name);
-        let renamed = apply(self.ctx, &renamed, args.clone(), application.ty(self.ctx));
+        let renamed = apply(self.ctx, &renamed, args.to_vec(), application.ty(self.ctx));
         self.lifted_expressions
             .borrow_mut()
             .insert(value.source_span(), renamed);
@@ -7822,9 +7820,10 @@ fn conversion_own_arguments<'g>(
 /// Whether `application` applies a module constant's lifted function
 /// (`$comptime$NAME$module`), which names the constant at every read.
 fn names_module_constant(ctx: &Context, application: ParamKey) -> bool {
-    matches!(application.node(ctx),
-    Some(PayloadNode::Apply { function, .. }) if matches!(
+    application.application(ctx).is_some_and(|(function, _)| {
+        matches!(
             mojito_symbol::symbol::lifted_owner(function),
             Some(mojito_symbol::symbol::LiftedOwner::Constant(_))
-        ))
+        )
+    })
 }

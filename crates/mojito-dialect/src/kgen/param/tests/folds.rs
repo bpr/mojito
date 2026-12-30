@@ -77,10 +77,18 @@ impl<'c> Table<'c> {
         let what = format!("{}({})", op.name(), spelled.join(", "));
         let built = operator::get(ctx, op, operands);
         self.line(&what, &built);
-        let rebuilt = operator::rebuild(ctx, op, operands);
+        let rebuilt = operator::rebuild(ctx, op, operands, operands[0].ty(ctx));
         if rebuilt != built {
             self.line(&format!("  rebuilt {what}"), &rebuilt);
         }
+    }
+
+    /// `op` over `operand` at the type `ty`.
+    fn typed_operator(&mut self, op: ParamOp, operand: ParamKey, ty: TypeHandle) {
+        let ctx = self.ctx;
+        let (name, spelled) = (op.name(), source(ctx, operand));
+        let what = format!("{name}[{}]({spelled})", source(ctx, ty));
+        self.line(&what, &operator::get_typed(ctx, op, &[operand], ty));
     }
 
     /// Each of `ops` over every pair of `operands`, or over each of them.
@@ -690,10 +698,9 @@ fn strings_dtypes_targets_and_memory() {
             named_types::i1(ctx),
         ] {
             for name in ["DEFINED", "COUNT", "MISSING"] {
-                let operands = [shape(ctx, ty), held(ctx, text(name))];
-                table.operator(ParamOp::GetEnv, &operands);
+                table.typed_operator(ParamOp::GetEnv, held(ctx, text(name)), ty);
             }
-            table.operator(ParamOp::GetEnv, &[shape(ctx, ty), string]);
+            table.typed_operator(ParamOp::GetEnv, string, ty);
         }
     });
     table.section("memory");
@@ -746,7 +753,7 @@ fn casts_and_rebinds() {
         (copyable, any),
         (types, held(ctx, types_value(ctx))),
     ] {
-        table.operator(ParamOp::Rebind, &[shape(ctx, ty), value]);
+        table.typed_operator(ParamOp::Rebind, value, ty);
     }
     table.section("variadic_to_array");
     let ints = param(ctx, 4, "vs", list_type(ctx, named_types::int(ctx)));

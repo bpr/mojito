@@ -22,7 +22,7 @@ the check
 struct construction, a static method, a method or subscript of a
 dictionary or set display, or an operator over a tuple display (`Tuple`'s
 dunder call), anywhere under a value root. The check binds
-the request as a parameter expression (`PayloadNode::Apply`, or the
+the request as a parameter expression (`#kgen.param.expr<apply>`, or the
 application of a function the check names, `$comptime$<owner>$c<k>`, and
 MIR lifts for an expression that is not a bare call; MIR names none of its
 own), and `native::mono` evaluates it on first demand
@@ -103,10 +103,11 @@ evaluation, and layout alike.
 **A compile-time application is a parameter expression the elaborator
 evaluates by demanding a concrete instance and running it on the VM.**
 
-- `PayloadNode::Apply { function: String, args: Vec<ParamKey> }` is the one
-  new node, specified with the register types over parameter expressions
-  (2026-10-03). `function` is a callable symbol; `args` are its
-  compile-time arguments, the binders in scope that the body reads.
+- An application is the one new node, specified with the register types over
+  parameter expressions (2026-10-03) and since R3787 upstream's: a
+  `ParamOperatorAttr` of the opcode `apply`. Its first operand is a callable
+  symbol; the others are its compile-time arguments, the binders in scope that
+  the body reads.
 - The checker lowers a compile-time expression that applies anything — a
   call, a constructor, a static method, a method chain on a compile-time
   value — as a zero-parameter function it names, whose compile-time
@@ -278,7 +279,7 @@ The boundary:
   a method chain as a lifted `$comptime$<name>$module`), the constant
   keeps its name everywhere, and a body's read is a `ParamValue` fact. Nothing is
   folded early any more: `comptime D = g(A) * h(A)` is `g(2) * h(2)` in a
-  type (the R139 case), and a layout query is `Apply(kgen.get_sizeof, T, target)` answered
+  type (the R139 case), and a layout query is `get_sizeof(T, target)` answered
   under the target.
 - A struct's associated `comptime` member is not a module constant; it is
   a member of the generator, evaluated under the instance's bindings as
@@ -287,7 +288,7 @@ The boundary:
 ## What each entry takes from this
 
 - The register types over parameter expressions (done 2026-10-03) specified
-  `PayloadNode::Apply` and the symbolic type of an applied module constant.
+  the application node and the symbolic type of an applied module constant.
 - **The `comptime if` entry landed the first code (2026-10-03)**: the
   `mojito-native → mojito-vm` edge, `InstanceState`, the demand stack and
   its cycle error, the evaluation cache (`Specializer::evaluations`, by

@@ -2420,7 +2420,11 @@ constructors of `kgen::param`. A reference to a parameter (`ParamDeclRefAttr`,
 classes of their own, and so do the expressions over a parameter list
 (`ParamListAttr`, `ParamListSizeAttr`, `ParamListGetAttr`,
 `ParamListTabulateAttr`, `ParamListConcatAttr`, and the three questions of a
-pack upstream has no class for). Every other kind is a `PayloadNode` in
+pack upstream has no class for). An operator is a `ParamOperatorAttr`,
+upstream's `#kgen.param.expr`, over an opcode (`ParamOp`), its operands, and its
+type. A compile-time application is its opcode `apply`, whose first operand is
+the callee's symbol, typed as the function applied. The equality of two types or
+values is a `ParamIdenticalAttr`. Every other kind is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
@@ -11095,9 +11099,9 @@ own copy of a scalar rule.
 `size_of[T]()` and `align_of[T]()` are upstream's library bodies in
 `std.sys.info`, not VM helpers. Their KGEN attributes
 `#kgen.param.expr<get_sizeof|get_alignof, #kgen.type<T>, target>` are parameter
-expressions, applications of `kgen.get_sizeof` and `kgen.get_alignof`
-(`target::layout_query`), which only the elaborator answers, from the
-shared `native::layout::LayoutCx` under the target operand once it is the
+expressions (`target::layout_query`) no fold touches. Only the elaborator
+answers one, from the shared `native::layout::LayoutCx` under the target
+operand once it is the
 compilation's (`layout_query_answer`), each declared struct the type reaches
 laid out from its declaration, a generic instance's fields at its arguments
 (`InstanceLayouts`). This keeps target layout below the checked-waist without
@@ -11108,7 +11112,7 @@ size_of[Int]() == 8` and `flag[size_of[Int]() == 8]()` fold alike.
 
 The compilation target is answered the same way. Upstream's
 `_current_target()` returns `#kgen.param.expr<current_target>`, which the
-check keeps as the symbolic application `target::current_target`, so
+check keeps symbolic (`target::current_target`), so
 one checked program serves any `--target`, `--target-cpu`, or
 `--target-features`. The elaborator answers it with the `!kgen.target`
 attribute `NativeTarget::kgen_target` builds from its native target, and

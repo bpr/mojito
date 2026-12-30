@@ -14,7 +14,7 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::operator::{self, infix};
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode, list};
+use mojito_dialect::kgen::param::{ParamKey, list};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::SimdWidthSlot;
@@ -424,7 +424,7 @@ impl ComptimeThunks {
         (value, ty): (CheckedNodeId, AstType),
         (sequence, binders): (ParamKey, &EnclosingBinders),
     ) -> Result<ThunkRequest, String> {
-        let Some(PayloadNode::Apply { function, args, .. }) = sequence.node(ctx) else {
+        let Some((function, args)) = sequence.application(ctx) else {
             return Err(format!(
                 "comptime display `{name}` denotes `{}`, not an application",
                 sequence.disp(ctx)
@@ -499,7 +499,7 @@ impl ComptimeThunks {
             let Some(node) = tables.expression(node) else {
                 continue;
             };
-            let Some(PayloadNode::Apply { function, args, .. }) = application.node(ctx) else {
+            let Some((function, args)) = application.application(ctx) else {
                 continue;
             };
             // A call the check applied by the callee's own name lifts
@@ -541,8 +541,8 @@ impl ComptimeThunks {
 
     /// `application`, unless it applies the function the body is of.
     fn applied(&self, ctx: &Context, application: ParamKey) -> Option<ParamKey> {
-        let own = matches!(application.node(ctx),
-            Some(PayloadNode::Apply { function, .. }) if *function == self.owner);
+        let own =
+            (application.application(ctx)).is_some_and(|(function, _)| function == self.owner);
         (!own).then_some(application)
     }
 

@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 9.0
+# Mojito Artifact Format, Version 10.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <9, 0>]
+  [mojito_artifact_version: mojito.artifact_version <10, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -31,16 +31,19 @@ major 3 typed a declaration's `ref` result by its value, where 4 types it
 types them as a declaration's, major 5 typed a memory-only `var` or `deinit`
 argument by its value, where 6 types it over its implicit origin, major 6
 could name an interior tag or an element index by its parameter's position,
-where 7 names the parameter itself, and major 7 wrote every parameter
+where 7 names the parameter itself, major 7 wrote every parameter
 expression as one `kgen.param_expr`, or as a bare `<TYPE | KIND>` inside
 another attribute, where 8 writes each under its own class's name
 (`kgen.param_decl_ref`, `kgen.param_index_ref`, `kgen.unknown`, `mojito.hole`,
-and `mojito.param` for every other kind), and major 8 wrote an expression over a
+and `mojito.param` for every other kind), major 8 wrote an expression over a
 parameter list as a kind of `mojito.param`, where 9 writes each under its own
 class's name (`kgen.param_list`, `kgen.param_list_size`, `kgen.param_list_get`,
 `kgen.param_list_tabulate`, `kgen.param_list_concat`,
 `mojito.param_list_satisfies`, `mojito.param_list_contains`, and
-`mojito.param_list_index_of`). A reader refuses a module without the attribute
+`mojito.param_list_index_of`), and major 9 wrote an operator, an application, and
+an identity as kinds of `mojito.param`, where 10 writes the first two as
+`kgen.param_expr<opcode, [operands]> : TYPE` and the last as
+`kgen.param_identical<a, b>`. A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito
 import-mojo` print and the pass goldens under `tests/dialect_passes` hold.

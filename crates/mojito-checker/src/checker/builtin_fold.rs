@@ -16,12 +16,12 @@ use super::demand::{Demand, DemandDriver};
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
+use mojito_dialect::kgen::param::PayloadField;
 use mojito_dialect::kgen::param::conversion::materialized;
 use mojito_dialect::kgen::param::domain::value_type;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::{apply, construction, field, struct_value};
 use mojito_dialect::kgen::param::value::typed_constant;
-use mojito_dialect::kgen::param::{PayloadField, PayloadNode};
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mlir::{MlirLowering, MlirOp, PopOp};
@@ -237,7 +237,7 @@ impl Checker<'_> {
                     .then(|| self.called_application(expr))
                     .flatten()
                     .filter(|value| {
-                        !matches!(value.node(self.ctx), Some(PayloadNode::Apply { .. }))
+                        !value.is_elaborated(self.ctx)
                             && !(self.value_type(*value))
                                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
                     })
@@ -1462,9 +1462,7 @@ impl Checker<'_> {
                 self.implicit_parameter_application(found, declared, |_| Some(value))
                     .ok()
                     .flatten()
-                    .filter(|converted| {
-                        !matches!(converted.node(ctx), Some(PayloadNode::Apply { .. }))
-                    })?
+                    .filter(|converted| !converted.is_elaborated(ctx))?
             }
             None => value,
         };
@@ -1878,7 +1876,7 @@ fn returns(body: &[Stmt]) -> bool {
 /// Whether `body` applies any callable of `symbols`.
 fn applies_any(ctx: &Context, body: &FoldedBody, symbols: &HashSet<String>) -> bool {
     fn applies(ctx: &Context, value: ParamKey, symbols: &HashSet<String>) -> bool {
-        matches!(value.node(ctx), Some(PayloadNode::Apply { function, .. }) if symbols.contains(function))
+        (value.application(ctx)).is_some_and(|(function, _)| symbols.contains(function))
             || value
                 .operands(ctx)
                 .into_iter()

@@ -30,7 +30,7 @@ use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
 };
-use mojito_dialect::kgen::param::target::{KgenTarget, layout_query};
+use mojito_dialect::kgen::param::target::{KgenTarget, LayoutQuery, layout_query};
 use mojito_dialect::kgen::param::type_value::{
     as_type, resolve, type_expr, type_member, type_shape,
 };
@@ -38,8 +38,8 @@ use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadReflect, PayloadSlot,
-    operator, proposition, scalar,
+    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadReflect, PayloadSlot, operator,
+    proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -2972,9 +2972,10 @@ impl Checker<'_> {
         let ctx = self.ctx;
         match &expr.kind {
             _ if let Some((ty, operand)) = super::builtin_fold::kgen_rebind_op(expr) => {
-                let ty = self.shape(self.mlir_result_type(ty).ok()?);
+                let ty = self.mlir_result_type(ty).ok()?.0;
                 let operand = self.build_ct(operand, recording).ok()?;
-                Some(operator::get(ctx, ParamOp::Rebind, &[ty, operand]).map_err(param_error))
+                let rebound = operator::get_typed(ctx, ParamOp::Rebind, &[operand], ty);
+                Some(rebound.map_err(param_error))
             }
             _ if let Some((op, ty, operand)) = super::builtin_fold::typed_lane_op(expr) => {
                 let ty = self.shape(self.lane_op_storage(ty)?);
@@ -4222,8 +4223,7 @@ impl Checker<'_> {
                         context: "the name operand of '#kgen.param.expr<get_env>'".to_string(),
                     });
                 }
-                operator::get(ctx, ParamOp::GetEnv, &[self.shape(result), name])
-                    .map_err(param_error)
+                operator::get_typed(ctx, ParamOp::GetEnv, &[name], result.0).map_err(param_error)
             }
             (shape, [target]) if let Some(field) = target_field_read(shape) => {
                 let target = self.bracket_target(target, recording)?;
@@ -4267,11 +4267,8 @@ impl Checker<'_> {
                 if let Some(query) = shape
                     .strip_prefix("#kgen.param.expr<")
                     .and_then(|rest| rest.strip_suffix(",#kgen.type<{}>:!kgen.type,{}>:index"))
-                    .and_then(|name| {
-                        mojito_dialect::kgen::param::target::LayoutQuery::of_function(&format!(
-                            "kgen.{name}"
-                        ))
-                    }) =>
+                    .and_then(ParamOp::from_name)
+                    .and_then(LayoutQuery::of_operator) =>
             {
                 let ty = self.bracket_type_operand(ty, recording)?;
                 let target = self.bracket_target(target, recording)?;
@@ -6784,7 +6781,7 @@ impl Checker<'_> {
                 // A builtin call the clause recorded before its callee's
                 // body folded folds now, as upstream folds it where built;
                 // an operator atom inside any other operand stays unfolded.
-                if let Some(PayloadNode::Apply { function, args }) = replaced.node(ctx)
+                if let Some((function, args)) = replaced.application(ctx)
                     && let Some(answer) = self.builtin_application_value(function, args)
                 {
                     return self.constant_argument(answer).ok();
@@ -7535,6 +7532,7 @@ impl Checker<'_> {
         };
         !reads(ctx, *body, &|part| match part.node(ctx) {
             None if let Some(binder) = part.decl_ref(ctx) => !owned(binder),
+            None if part.operator(ctx).is_some() => false,
             None => part.operands(ctx).is_empty() || asks_of_list(part),
             Some(PayloadNode::Conforms { subject, .. }) => is_list(ctx, subject.ty(ctx)),
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
@@ -8342,24 +8340,16 @@ fn target_field_read(shape: &str) -> Option<&str> {
 /// instance judges (`rebind[Int](v)` over `v: T`).
 fn applies_through_fields(ctx: &Context, expression: ParamKey) -> bool {
     match expression.node(ctx) {
-        Some(
-            PayloadNode::Apply { .. }
-            | PayloadNode::Op {
-                op: PayloadOp(ParamOp::Rebind),
-                ..
-            },
-        ) => true,
         Some(PayloadNode::Field { base, .. }) => applies_through_fields(ctx, *base),
-        _ => false,
+        _ => (expression.operator(ctx))
+            .is_some_and(|(op, _)| op.is_elaborated() || op == ParamOp::Rebind),
     }
 }
 
 /// Whether `expression` is an application or the struct value one folded to.
 fn is_construction(ctx: &Context, expression: ParamKey) -> bool {
-    matches!(
-        expression.node(ctx),
-        Some(PayloadNode::Apply { .. } | PayloadNode::StructValue { .. })
-    )
+    expression.is_elaborated(ctx)
+        || matches!(expression.node(ctx), Some(PayloadNode::StructValue { .. }))
 }
 
 /// Whether `expression`, or a parameter below it, is one `holds` answers

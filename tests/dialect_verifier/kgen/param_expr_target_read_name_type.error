@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+operand 1 of `target_has_feature` has type `Int`, not a string's

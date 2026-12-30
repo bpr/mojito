@@ -719,8 +719,7 @@ impl<'a> Emitter<'a> {
                 let constant = Const::Value(value.clone());
                 self.constant_at(ctx, &location, typed, &constant)
             }
-            node if (matches!(node, Some(PayloadNode::Apply { .. }))
-                || dtype.isa::<ParamListGetAttr>(ctx))
+            _ if (dtype.is_elaborated(ctx) || dtype.isa::<ParamListGetAttr>(ctx))
                 && holds_value(ctx, ty) =>
             {
                 self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))

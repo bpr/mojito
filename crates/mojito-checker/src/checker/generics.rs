@@ -188,39 +188,38 @@ fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &
         _ => key,
     };
     let (pattern, actual) = (construction(pattern), construction(actual));
-    match (pattern.node(ctx), actual.node(ctx)) {
-        (Some(PayloadNode::Op { .. }), Some(PayloadNode::Op { .. })) => {
-            let mut solved = Vec::new();
-            if unify_operator_pattern(ctx, pattern, actual, &mut solved) {
-                for (id, value) in solved {
-                    out.bind_open(id, value);
-                }
+    let (Some((op, args)), Some((applied, actuals))) =
+        (pattern.operator(ctx), actual.operator(ctx))
+    else {
+        return;
+    };
+    if !op.is_elaborated() {
+        let mut solved = Vec::new();
+        if unify_operator_pattern(ctx, pattern, actual, &mut solved) {
+            for (id, value) in solved {
+                out.bind_open(id, value);
             }
         }
-        (
-            Some(PayloadNode::Apply { function, args }),
-            Some(PayloadNode::Apply {
-                function: applied,
-                args: actuals,
-            }),
-        ) if function == applied && args.len() == actuals.len() => {
-            for (arg, actual) in args.iter().zip(actuals) {
-                match (arg.node(ctx), actual.node(ctx)) {
-                    _ if let Some(binder) = arg.decl_ref(ctx) => {
-                        out.bind_open(binder.param_id(), argument_key(ctx, *actual));
-                    }
-                    (
-                        Some(PayloadNode::TypeShape(pattern)),
-                        Some(
-                            PayloadNode::TypeShape(actual)
-                            | PayloadNode::Constant(PayloadValue::Type(actual)),
-                        ),
-                    ) => ValueSolver { ctx, out }.solve(AstType(*pattern), AstType(*actual)),
-                    _ => solve_applied_args(ctx, *arg, *actual, out),
-                }
+        return;
+    }
+    let function = |key: ParamKey| key.application(ctx).map(|(function, _)| function);
+    if op != applied || args.len() != actuals.len() || function(pattern) != function(actual) {
+        return;
+    }
+    for (arg, actual) in args.iter().zip(actuals) {
+        match (arg.node(ctx), actual.node(ctx)) {
+            _ if let Some(binder) = arg.decl_ref(ctx) => {
+                out.bind_open(binder.param_id(), argument_key(ctx, *actual));
             }
+            (
+                Some(PayloadNode::TypeShape(pattern)),
+                Some(
+                    PayloadNode::TypeShape(actual)
+                    | PayloadNode::Constant(PayloadValue::Type(actual)),
+                ),
+            ) => ValueSolver { ctx, out }.solve(AstType(*pattern), AstType(*actual)),
+            _ => solve_applied_args(ctx, *arg, *actual, out),
         }
-        _ => {}
     }
 }
 
@@ -283,14 +282,10 @@ fn unify_operator_pattern(
         solved.push((id, actual));
         return true;
     }
-    match (pattern.node(ctx), actual.node(ctx)) {
-        (
-            Some(PayloadNode::Op { op, operands }),
-            Some(PayloadNode::Op {
-                op: actual_op,
-                operands: actuals,
-            }),
-        ) => {
+    match (pattern.operator(ctx), actual.operator(ctx)) {
+        (Some((op, operands)), Some((actual_op, actuals)))
+            if !op.is_elaborated() && !actual_op.is_elaborated() =>
+        {
             op == actual_op
                 && operands.len() == actuals.len()
                 && operands

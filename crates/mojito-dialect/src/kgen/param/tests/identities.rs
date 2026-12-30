@@ -2,7 +2,7 @@
 //! constructor gives alone is recorded in [`folds`](super::folds).
 
 use super::super::value::{PayloadLane, Wide, typed_constant};
-use super::super::{boolean, comparison, list, memory, operator, struct_value, type_value};
+use super::super::{boolean, comparison, list, memory, operator, struct_value};
 use super::*;
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::param_op::ParamOp;
@@ -139,18 +139,16 @@ fn a_canceled_partial_term_is_kept() {
     let product = infix(ctx, InfixOp::Mul, m, refused);
     let canceled = infix(ctx, InfixOp::Sub, product, product);
     assert_ne!(canceled, int(ctx, 0));
-    let shifted = operator::rebuild(ctx, ParamOp::Add, &[canceled, n]).expect("rebuilds");
+    let rebuild = |op, operands: &[_]| operator::rebuild(ctx, op, operands, n.ty(ctx));
+    let shifted = rebuild(ParamOp::Add, &[canceled, n]).expect("rebuilds");
     assert_ne!(shifted, n);
     for kept in [canceled, shifted, product, infix(ctx, InfixOp::Mul, n, m)] {
-        let Some(PayloadNode::Op { op, operands }) = kept.node(ctx) else {
+        let Some((op, operands)) = kept.operator(ctx) else {
             panic!("an operator is kept");
         };
-        assert_eq!(operator::rebuild(ctx, op.0, operands), Ok(kept));
+        assert_eq!(rebuild(op, operands), Ok(kept));
     }
-    assert_eq!(
-        operator::rebuild(ctx, ParamOp::Mul, &[int(ctx, 0), n]),
-        Ok(int(ctx, 0))
-    );
+    assert_eq!(rebuild(ParamOp::Mul, &[int(ctx, 0), n]), Ok(int(ctx, 0)));
 }
 
 /// The casts between an `Int`'s storage and `index` distribute over a sum and
@@ -391,8 +389,8 @@ fn a_list_operation_is_undone() {
 
     let pointers = list::pointer_map(ctx, pack, PayloadAddressSpace::GENERIC).expect("maps");
     let any = traits(ctx, &["AnyType"]);
-    let target = type_value::type_shape(ctx, list_type(ctx, any), TypeType::get(ctx).into());
-    let rebound = get(ctx, ParamOp::Rebind, &[target, pointers]);
+    let target = list_type(ctx, any);
+    let rebound = operator::get_typed(ctx, ParamOp::Rebind, &[pointers], target).expect("rebinds");
     let i = int_param(ctx, 1, "i");
     let element = ParamListGetAttr::get(ctx, rebound, i, None, None).expect("an element");
     assert!(!element.isa::<ParamListGetAttr>(ctx));

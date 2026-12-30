@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`get_sizeof` has type `Int`, not `__mlir_type.index`

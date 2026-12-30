@@ -17,29 +17,34 @@ use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 
+use super::attrs::ParamOperatorAttr;
 use super::domain::{
     IntDomain, int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar,
-    is_type_list, named_type, spelled, storage, value_type,
+    is_type_list, spelled, storage, value_type,
 };
 use super::error::ParamError;
 use super::literal::{literal_at, literal_convert};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
-use super::struct_value::extract;
+use super::struct_value::{apply, extract, function_symbol};
 use super::value::{PayloadValue, constant, constant_of, int_literal, type_of, typed_constant};
 use super::{
-    ParamKey, PayloadNode, PayloadOp, boolean, comparison, dtype, list, literal, memory, order,
-    scalar, string, target,
+    ParamKey, PayloadOp, boolean, comparison, dtype, list, literal, memory, order, scalar, string,
+    target,
 };
 use crate::kgen::types::SimdType;
 use crate::lit::types::StructType;
 use crate::mojito::IndexType;
-use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, isa};
 
-/// The canonical `op` over `operands`.
+/// The canonical `op` over `operands`, whose types decide its own.
+///
+/// # Errors
+///
+/// An operator they do not type ([`ParamOp::is_typed_apart`]), for which
+/// [`get_typed`] takes the type, and a fold that has no value.
 pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
     check_arity(op, operands)?;
     if is_pop_literal_operation(ctx, op, operands) {
@@ -93,11 +98,9 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
         (ParamOp::SimdSplat | ParamOp::Cast, [result, value]) => {
             literal::lane_op(ctx, op, *result, *value)
         }
-        (ParamOp::Rebind, [result, operand]) => rebind(ctx, *result, *operand),
         (ParamOp::TargetGetField | ParamOp::TargetHasFeature, [target, name]) => {
             target::target_read(ctx, op, *target, *name)
         }
-        (ParamOp::GetEnv, [result, name]) => target::get_env(ctx, *result, *name),
         (ParamOp::StoreToMem, [operand]) => memory::store_to_mem(ctx, *operand),
         (ParamOp::LoadFromMem, [reference]) => memory::load_from_mem(ctx, *reference),
         (ParamOp::VariadicToArray, [element, list]) => {
@@ -112,6 +115,33 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
             [literal],
         ) => literal::literal_attribute(ctx, op, *literal),
         _ => Err(arity(op, operands)),
+    }
+}
+
+/// The canonical `op` over `operands`, of the type `ty` where they do not
+/// decide it.
+///
+/// # Errors
+///
+/// A fold that has no value.
+pub fn get_typed(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[ParamKey],
+    ty: TypeHandle,
+) -> Result<ParamKey, ParamError> {
+    match (op, operands) {
+        (ParamOp::Rebind, [operand]) => Ok(rebind(ctx, *operand, ty)),
+        (ParamOp::GetEnv, [name]) => target::get_env(ctx, *name, ty),
+        (ParamOp::Apply, [callee, args @ ..]) => match function_symbol(ctx, *callee) {
+            Some(function) => Ok(apply(ctx, function, args.to_vec(), ty)),
+            None => Ok(node(ctx, ty, op, operands.to_vec())),
+        },
+        _ if op.is_elaborated() => {
+            check_arity(op, operands)?;
+            Ok(node(ctx, ty, op, operands.to_vec()))
+        }
+        _ => get(ctx, op, operands),
     }
 }
 
@@ -155,44 +185,54 @@ pub fn infix(
     get(ctx, op, &[left, right])
 }
 
-/// Rebuild `op` over `operands` as the canonical constructors kept it.
+/// Rebuild `op` over `operands` as the canonical constructors kept it, of the
+/// type `ty` where they do not decide it.
 ///
 /// An unfolded call ([`ParamOp::is_unfolded_call`]) stays a node even over
 /// constants, and a product by a constant zero keeps a monomial holding a
 /// partial atom. Every other operator is [`get`]. A canonical node is a
 /// fixed point.
-pub fn rebuild(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
+pub fn rebuild(
+    ctx: &Context,
+    op: ParamOp,
+    operands: &[ParamKey],
+    ty: TypeHandle,
+) -> Result<ParamKey, ParamError> {
     check_arity(op, operands)?;
     match op {
         _ if is_pop_literal_operation(ctx, op, operands) => pop_literal(ctx, op, operands),
         ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Keep),
         _ if op.is_unfolded_call() => {
             let ty = result_type(ctx, op, operands)?;
-            Ok(node(ctx, ty, op, operands.to_vec()))
+            Ok(node(ctx, ty, op, converted(ctx, operands, ty)))
         }
-        _ => get(ctx, op, operands),
+        _ => get_typed(ctx, op, operands, ty),
     }
 }
 
 /// The constant a closed parameter is.
 ///
 /// An operator over closed parameters is folded, one [`rebuild`] kept
-/// unfolded among them. `None` for any other
-/// parameter, and for an operator with no value (a division by zero).
+/// unfolded among them. `None` for any other parameter, for one the elaborator
+/// answers, and for an operator with no value (a division by zero).
 pub fn closed_value(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match key.node(ctx) {
-        Some(PayloadNode::Constant(_)) => Some(key),
-        Some(PayloadNode::Op { op, operands }) => {
-            let operands = operands
-                .iter()
-                .map(|operand| closed_value(ctx, *operand))
-                .collect::<Option<Vec<_>>>()?;
-            get(ctx, op.0, &operands)
-                .ok()
-                .filter(|folded| folded.value(ctx).is_some())
-        }
-        _ => None,
+    if key.value(ctx).is_some() {
+        return Some(key);
     }
+    let (op, operands) = key.operator(ctx).filter(|(op, _)| !op.is_elaborated())?;
+    let operands = operands
+        .iter()
+        .map(|operand| closed_value(ctx, *operand))
+        .collect::<Option<Vec<_>>>()?;
+    get_typed(ctx, op, &operands, key.ty(ctx))
+        .ok()
+        .filter(|folded| folded.value(ctx).is_some())
+}
+
+/// The first operand of `key`, when it is the operator `op`.
+pub fn cast_operand(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<ParamKey> {
+    let (_, operands) = key.operator(ctx).filter(|(held, _)| *held == op)?;
+    operands.first().copied()
 }
 
 /// The arithmetic operator `op`: over one integer domain the canonical
@@ -225,11 +265,15 @@ pub(super) fn node(
     op: ParamOp,
     operands: Vec<ParamKey>,
 ) -> ParamKey {
-    let node = PayloadNode::Op {
-        op: PayloadOp(op),
-        operands,
-    };
-    ParamNodeAttr::get(ctx, ty, node)
+    let opcode = PayloadOp(op);
+    ParamKey::new(
+        ctx,
+        ParamOperatorAttr {
+            opcode,
+            operands,
+            ty,
+        },
+    )
 }
 
 /// The type of a value of `domain`. The literal domain has no one type, each
@@ -336,14 +380,6 @@ pub(super) fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKe
         return integer(ctx, domain, &IntLiteral::from(0_i64));
     }
     joined(ctx, domain, ParamOp::Add, terms)
-}
-
-/// The first operand of `key`, when it is the operator `op`.
-pub(super) fn cast_operand(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<ParamKey> {
-    match key.node(ctx) {
-        Some(PayloadNode::Op { op: held, operands }) if held.0 == op => operands.first().copied(),
-        _ => None,
-    }
 }
 
 fn arity(op: ParamOp, operands: &[ParamKey]) -> ParamError {
@@ -504,12 +540,12 @@ fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<Para
     ))
 }
 
-/// `kgen.rebind` of `operand` to the type `result` names: the operand once it
-/// is a value of that type, as upstream's `simplifyRebind` folds it, and
-/// otherwise the node at that type. A closed mismatch stays a node too, for
-/// the instance closing it to judge.
-fn rebind(ctx: &Context, result: ParamKey, operand: ParamKey) -> Result<ParamKey, ParamError> {
-    let ty = value_type(ctx, named_type(ctx, ParamOp::Rebind, result)?);
+/// `kgen.rebind` of `operand` to the type `ty`: the operand once it is a value
+/// of that type, as upstream's `simplifyRebind` folds it, and otherwise the
+/// node at that type. A closed mismatch stays a node too, for the instance
+/// closing it to judge.
+fn rebind(ctx: &Context, operand: ParamKey, ty: TypeHandle) -> ParamKey {
+    let ty = value_type(ctx, ty);
     // A closed list of types is a list of any trait's types.
     let retyped_list = || {
         operand.value(ctx).is_some()
@@ -517,9 +553,9 @@ fn rebind(ctx: &Context, result: ParamKey, operand: ParamKey) -> Result<ParamKey
             && is_list_of(ctx, operand.ty(ctx), ty)
     };
     if order::same_type(ctx, operand.ty(ctx), ty) || retyped_list() {
-        return Ok(operand);
+        return operand;
     }
-    Ok(node(ctx, ty, ParamOp::Rebind, vec![result, operand]))
+    node(ctx, ty, ParamOp::Rebind, vec![operand])
 }
 
 /// `op` over the canonical `operands` of `domain`, or the one operand
@@ -631,12 +667,7 @@ fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
 /// it unevaluated.
 fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
     let ty = result_type(ctx, op, operands)?;
-    // A literal beside a `SIMD` operand converts as the dunder's
-    // `rhs: Self` converts it.
-    let operands = operands
-        .iter()
-        .map(|operand| literal_at(ctx, *operand, ty))
-        .collect::<Vec<_>>();
+    let operands = converted(ctx, operands, ty);
     if let Some(constants) = operands
         .iter()
         .map(|operand| operand.value(ctx))
@@ -651,6 +682,19 @@ fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey,
         };
     }
     Ok(node(ctx, ty, op, operands))
+}
+
+/// `operands` with each numeric literal constant among them at the type `ty` of
+/// the others, as the dunder's `rhs: Self` converts it.
+fn converted(ctx: &Context, operands: &[ParamKey], ty: TypeHandle) -> Vec<ParamKey> {
+    let machine = int_domain(ctx, ty).filter(|domain| *domain != IntDomain::Literal);
+    let convert = |operand: ParamKey| match (machine, operand.value(ctx)) {
+        (Some(domain), Some(PayloadValue::IntLiteral(digits))) => {
+            int_literal(digits).map_or(operand, |value| integer(ctx, domain, &value))
+        }
+        _ => literal_at(ctx, operand, ty),
+    };
+    operands.iter().map(|operand| convert(*operand)).collect()
 }
 
 /// The type of an operator with no algebra: its operands' one type, a

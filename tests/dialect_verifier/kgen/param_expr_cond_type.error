@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`cond` has type `Bool`, not `Int`

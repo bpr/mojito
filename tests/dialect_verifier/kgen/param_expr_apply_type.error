@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`apply` has type `Int`, not `Bool`

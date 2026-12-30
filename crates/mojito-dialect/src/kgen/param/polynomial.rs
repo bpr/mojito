@@ -13,7 +13,7 @@ use mojito_common::literal::IntLiteral;
 use super::domain::{IntDomain, int_domain};
 use super::error::ParamError;
 use super::param_op::ParamOp;
-use super::{ParamKey, PayloadNode, order, scalar};
+use super::{ParamKey, order, scalar};
 
 /// The largest polynomial a canonicalizing constructor builds. Exceeding it is
 /// a resource diagnostic; no half-normalized node is ever produced.
@@ -66,12 +66,11 @@ impl<'c> Polynomial<'c> {
         if let Some(value) = key.value(ctx).and_then(scalar::integer_value) {
             return Ok(Self::constant(ctx, domain, &value));
         }
-        match key.node(ctx) {
-            Some(PayloadNode::Op { op, operands })
-                if matches!(op.0, ParamOp::Add | ParamOp::Mul)
-                    && int_domain(ctx, key.ty(ctx)).is_some() =>
+        match key.operator(ctx) {
+            Some((op @ (ParamOp::Add | ParamOp::Mul), operands))
+                if int_domain(ctx, key.ty(ctx)).is_some() =>
             {
-                if op.0 == ParamOp::Mul {
+                if op == ParamOp::Mul {
                     return Self::product(ctx, domain, operands, zeros);
                 }
                 Self::sum(ctx, domain, operands, zeros)
@@ -203,7 +202,7 @@ impl<'c> Polynomial<'c> {
 /// Whether evaluation cannot fail once the parameters are bound: no
 /// partial operator occurs below.
 pub fn is_total(ctx: &Context, key: ParamKey) -> bool {
-    !matches!(key.node(ctx), Some(PayloadNode::Op { op, .. }) if op.0.is_partial())
+    !key.operator(ctx).is_some_and(|(op, _)| op.is_partial())
         && key
             .operands(ctx)
             .into_iter()

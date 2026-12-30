@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3801**.
+Next free ID: **R3802**.
 
 ## Ordered Work
 
@@ -1446,22 +1446,11 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
 - A parameter expression is an attribute class behind the interface
   `ParameterAttr`, as upstream's are, since R3587 (2026-12-29). A reference to a
   parameter and an unknown value have their classes, and so do the expressions
-  over a parameter list since R3786 (2026-12-29). Every other kind is still a
-  variant of `PayloadNode` in one class, `ParamNodeAttr`.
+  over a parameter list since R3786 (2026-12-29), and an operator, an
+  application, and an identity since R3787 (2026-12-29). Every other kind is
+  still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3787 An operator is a variant of `PayloadNode`, where upstream has
-  `ParamOperatorAttr`**
-
-  Slice W7.22c of `docs/pliron-backend-pivot-plan.md`.
-  - The class is `#kgen.param.expr` over the opcodes of upstream's `POC` enum.
-    It takes the name `kgen.param_expr`, which nothing holds now.
-  - `Apply` is its opcode `apply`, and `Identical` is `ParamIdenticalAttr`.
-  - Done when the variants are gone, each class has a verifier with refused
-    cases, and no program's output changes.
-  - Depends on R3786 (W7.22b).
-  - Model: Opus, Planned.
 
 - [ ] **R3788 An operator upstream gives a class of its own is an opcode**
 
@@ -1473,6 +1462,14 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
     reductions, and `variadic_to_array`.
   - Probe: the `kgen` ones are `CastToBuiltinAttr`, `CastFromBuiltinAttr`, and
     `SIMDSplatAttr`.
+  - Probe: `SimdSplat`, `Cast`, the literal conversions, and `VariadicToArray`
+    list their result type as an operand. The class's type says it.
+  - Probe: `string_address` is typed as the library's `Pointer` struct, where
+    upstream's is a `!kgen.pointer`.
+  - Probe: `Neg`, `Sub`, `Pow`, `BoolAnd`, `BoolOr`, `StoreToMem`, and the
+    `SimdCmp` ones are in neither list. `POC` has none of them.
+  - Probe: `FloorDiv` and `BoolXor` are `POC`'s `floor_div_s` and `xor`, and
+    `StringConcat` is its `str_concat`. Check each opcode's name against `POC`.
   - Done when `ParamOp` holds only `POC`'s opcodes, each class has a verifier
     with refused cases, and no program's output changes.
   - Depends on R3787 (W7.22c).
@@ -8505,7 +8502,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     Array[Int, 2]", where the pin names `Array[Int, Int(2)]` (found while
     landing R1728, 2026-11-29).
   - The application holds the MIR declaration's name and every argument in
-    one list (`PayloadNode::Apply`, `param_expr.rs`), so the printer knows
+    one list (R3801), so the printer knows
     neither the source name nor which arguments are compile-time ones, nor
     which one is a method's receiver.
   - Found while landing the callee shapes a signature applies (2026-10-06).
@@ -9796,6 +9793,21 @@ Track: `divergences`.
     as a scope of its own (`transforms/verify_parameters.rs`,
     `kgen/parameter_replacer.rs`).
   - Depends on R3795 (a generator is an attribute class).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3801 An application lists its callee's compile-time parameters among its
+  operands, where upstream's callee symbol binds them**
+
+  `f[3](7)` is an `apply` of `f` to `3` and `7`, and its callee is typed as a
+  function of both. Upstream's callee is `#kgen.func.symbol<@f<3>>`, and the
+  operands are the runtime arguments alone.
+  - `struct_value::apply` (`crates/mojito-dialect/src/kgen/param/struct_value.rs`)
+    types the callee from the operands it is given.
+  - `Specializer::demand_application` (`native::mono`) splits the operands again
+    by the callee's declaration.
+  - Done when the symbol binds the parameters and the operands are the runtime
+    arguments.
+  - Depends on R3073 (a function symbol carries its type).
   - Model: Opus, Not Planned.
 
 - [ ] **R3800 A parameter pack of `String` stays open in its instance**

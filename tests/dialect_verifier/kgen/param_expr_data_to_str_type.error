@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`data_to_str` has type `Int`, not `__mlir_type.`!kgen.string``

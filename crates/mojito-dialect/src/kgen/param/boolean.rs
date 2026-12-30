@@ -220,25 +220,24 @@ pub fn image(
     let mapped = |operand: ParamKey| image(ctx, from, operand, None);
     let whole = |key: ParamKey| bool_domain(ctx, key.ty(ctx)) == Some(to);
     match key.node(ctx) {
-        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::BoolXor => {
+        None if let Some((ParamOp::BoolXor, operands)) = key.operator(ctx) => {
             let operands = operands
                 .iter()
                 .map(|key| mapped(*key))
                 .collect::<Result<Vec<_>, _>>();
             xor(ctx, &operands?)
         }
-        Some(PayloadNode::Op { op, operands })
-            if matches!(op.0, ParamOp::BitAnd | ParamOp::BitOr) =>
+        None if let Some((op @ (ParamOp::BitAnd | ParamOp::BitOr), operands)) =
+            key.operator(ctx) =>
         {
             let operands = operands
                 .iter()
                 .map(|key| mapped(*key))
                 .collect::<Result<Vec<_>, _>>();
-            Ok(lattice(ctx, op.0, to, &operands?))
+            Ok(lattice(ctx, op, to, &operands?))
         }
-        Some(PayloadNode::Op { op, operands })
-            if op.0 == ParamOp::Cond
-                && let [condition, then_value, else_value] = operands.as_slice() =>
+        None if let Some((ParamOp::Cond, [condition, then_value, else_value])) =
+            key.operator(ctx) =>
         {
             cond(
                 ctx,
@@ -350,10 +349,9 @@ pub fn shared_domain(ctx: &Context, operands: &[ParamKey]) -> Option<BoolDomain>
 
 /// The operands of `key`, when it is the operator `op`.
 pub fn nested(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<&[ParamKey]> {
-    match key.node(ctx) {
-        Some(PayloadNode::Op { op: held, operands }) if held.0 == op => Some(operands),
-        _ => None,
-    }
+    key.operator(ctx)
+        .filter(|(held, _)| *held == op)
+        .map(|(_, operands)| operands)
 }
 
 /// The one `Bool` domain every operand of `op` is in, a `Bool`'s where the

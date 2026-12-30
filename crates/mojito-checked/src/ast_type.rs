@@ -25,7 +25,7 @@ use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{self, PayloadValue};
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
@@ -1143,18 +1143,12 @@ impl AstType {
     /// Float64`) whose condition is still open.
     #[must_use]
     pub fn conditional_parts(self, ctx: &Context) -> Option<(ParamKey, Self, Self)> {
-        match self.expression(ctx)?.node(ctx) {
-            Some(PayloadNode::Op {
-                op: PayloadOp(ParamOp::Cond),
-                operands,
-            }) => match operands.as_slice() {
-                [condition, then_ty, else_ty] => Some((
-                    *condition,
-                    Self(resolve(ctx, *then_ty)),
-                    Self(resolve(ctx, *else_ty)),
-                )),
-                _ => None,
-            },
+        match self.expression(ctx)?.operator(ctx)? {
+            (ParamOp::Cond, [condition, then_ty, else_ty]) => Some((
+                *condition,
+                Self(resolve(ctx, *then_ty)),
+                Self(resolve(ctx, *else_ty)),
+            )),
             _ => None,
         }
     }

@@ -73,10 +73,10 @@ pub enum ParamOp {
     /// enables the feature its second operand names, a `!kgen.string`
     /// ([`KgenTarget::has_feature`](super::target::KgenTarget::has_feature)).
     TargetHasFeature,
-    /// KGEN's `get_env`: the compile-time define its second operand names,
-    /// a `!kgen.string`, read at the result type its first operand names,
-    /// a type shape: whether it is defined (an `i1`), or its value as a
-    /// `!kgen.string` or an `index`, which fails over an undefined name.
+    /// KGEN's `get_env`: the compile-time define its operand names, a
+    /// `!kgen.string`, read at the operator's type: whether it is defined (an
+    /// `i1`), or its value as a `!kgen.string` or an `index`, which fails over
+    /// an undefined name.
     GetEnv,
     /// `pop.dtype.to_ui8`: a `!kgen.dtype`'s code, the builtin `ui8`
     /// (upstream's `DType._as_ui8`), whose mask bits `DType`'s builtin
@@ -150,15 +150,27 @@ pub enum ParamOp {
     /// Over one lane it is [`Self::SimdReduceAnd`], its canonical spelling.
     SimdReduceOr,
     /// `kgen.rebind` of a parameter value, upstream's
-    /// `#kgen.param.expr<rebind, x> : T`, over the result type `T` and `x`:
-    /// `x` itself once it is a value at `T`, and otherwise a node at `T`,
-    /// which the instance that closes it judges as a `rebind` it inlines.
+    /// `#kgen.param.expr<rebind, x> : T`: `x` itself once it is a value at
+    /// `T`, and otherwise a node at `T`, which the instance that closes it
+    /// judges as a `rebind` it inlines.
     Rebind,
     /// `#pop.variadic_to_array<:!kgen.param_list<T> list>`, over the
     /// element type `T` and `list`: the `!pop.array<n, T>` of the list's
     /// `n` values, in order (upstream's `POP_VariadicToArrayAttr`, which
     /// `ParameterList.get_span` maps into a `global_constant`).
     VariadicToArray,
+    /// KGEN's `apply`: the compile-time application of its first operand, a
+    /// function symbol, to the others. The elaborator runs it.
+    Apply,
+    /// KGEN's `current_target`: the compilation's `!kgen.target`, which the
+    /// elaborator answers.
+    CurrentTarget,
+    /// KGEN's `get_sizeof`: the size of the type its first operand is, under
+    /// the target its second is, an `index` the elaborator answers.
+    GetSizeOf,
+    /// KGEN's `get_alignof`: the alignment of a type, as [`Self::GetSizeOf`]
+    /// its size.
+    GetAlignOf,
 }
 
 impl ParamOp {
@@ -215,6 +227,10 @@ impl ParamOp {
             Self::SimdReduceOr => "simd_reduce_or",
             Self::Rebind => "rebind",
             Self::VariadicToArray => "variadic_to_array",
+            Self::Apply => "apply",
+            Self::CurrentTarget => "current_target",
+            Self::GetSizeOf => "get_sizeof",
+            Self::GetAlignOf => "get_alignof",
         }
     }
 
@@ -264,7 +280,11 @@ impl ParamOp {
             | Self::SimdReduceAnd
             | Self::SimdReduceOr
             | Self::Rebind
-            | Self::VariadicToArray => 14,
+            | Self::VariadicToArray
+            | Self::Apply
+            | Self::CurrentTarget
+            | Self::GetSizeOf
+            | Self::GetAlignOf => 14,
         }
     }
 
@@ -320,6 +340,10 @@ impl ParamOp {
             Self::SimdReduceOr => "reduce_or",
             Self::Rebind => "rebind",
             Self::VariadicToArray => "pop.variadic_to_array",
+            Self::Apply => "apply",
+            Self::CurrentTarget => "kgen.current_target",
+            Self::GetSizeOf => "kgen.get_sizeof",
+            Self::GetAlignOf => "kgen.get_alignof",
         }
     }
 
@@ -379,6 +403,21 @@ impl ParamOp {
         )
     }
 
+    /// Whether the operator's type is given to it, its operands not deciding
+    /// it.
+    pub const fn is_typed_apart(self) -> bool {
+        matches!(self, Self::Rebind | Self::GetEnv) || self.is_elaborated()
+    }
+
+    /// Whether the elaborator answers this operator, which no constructor
+    /// folds: a compile-time call, or a question about the target.
+    pub const fn is_elaborated(self) -> bool {
+        matches!(
+            self,
+            Self::Apply | Self::CurrentTarget | Self::GetSizeOf | Self::GetAlignOf
+        )
+    }
+
     /// Whether evaluation can fail on well-typed operands.
     pub const fn is_partial(self) -> bool {
         matches!(
@@ -388,7 +427,7 @@ impl ParamOp {
     }
 
     /// Every operator.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 54] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -439,6 +478,10 @@ impl ParamOp {
         Self::SimdReduceOr,
         Self::Rebind,
         Self::VariadicToArray,
+        Self::Apply,
+        Self::CurrentTarget,
+        Self::GetSizeOf,
+        Self::GetAlignOf,
     ];
 
     /// Whether the operator takes `arity` operands.
@@ -459,7 +502,11 @@ impl ParamOp {
             | Self::FloatLiteralIsNegZero
             | Self::FloatLiteralIsNormal
             | Self::SimdReduceAnd
-            | Self::SimdReduceOr => arity == 1,
+            | Self::SimdReduceOr
+            | Self::Rebind
+            | Self::GetEnv => arity == 1,
+            Self::CurrentTarget => arity == 0,
+            Self::Apply => arity >= 1,
             Self::Cond => arity == 3,
             Self::Add
             | Self::Mul
@@ -523,7 +570,11 @@ impl ParamOp {
             | Self::SimdReduceAnd
             | Self::SimdReduceOr
             | Self::Rebind
-            | Self::VariadicToArray => return None,
+            | Self::VariadicToArray
+            | Self::Apply
+            | Self::CurrentTarget
+            | Self::GetSizeOf
+            | Self::GetAlignOf => return None,
         })
     }
 }

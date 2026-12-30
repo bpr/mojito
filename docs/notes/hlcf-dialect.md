@@ -987,8 +987,13 @@ it an interface over a class per kind
      `kgen.param_list_concat`. The gaps `mojito.param_list_satisfies`,
      `mojito.param_list_contains`, and `mojito.param_list_index_of` ask of a
      pack's types what upstream's library computes (R3797).
+   - An operator is `kgen.param_expr` (`#kgen.param.expr`, R3787): an opcode, its
+     operands, and its type. An application is its opcode `apply`, and its first
+     operand is the callee's symbol, typed as a generator with no parameters
+     over the function applied. `kgen.param_identical` is
+     `ParamIdenticalAttr`.
    - Every other kind is a `PayloadNode` variant in one class,
-     `mojito.param`, whose documentation names the class it stands for. R3787
+     `mojito.param`, whose documentation names the class it stands for. R3788
      to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.

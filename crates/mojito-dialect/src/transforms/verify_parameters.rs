@@ -1043,14 +1043,14 @@ impl<'a> ParameterCollector<'a> {
             }
             // A list of values is the sequence of a local display binding,
             // which an element or a length query reads.
-            Some(PayloadNode::Apply { .. }) if !is_value_or_values(ctx, ty) => {
+            None if value.application(ctx).is_some() && !is_value_or_values(ctx, ty) => {
                 return Err(format!(
                     "`{}` applies to a `{}` result, not a value",
                     spelled_param(ctx, value),
                     spelled(ctx, ty)
                 ));
             }
-            Some(PayloadNode::Op { .. }) => canonical_operator(ctx, value)?,
+            None => canonical_operator(ctx, value)?,
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 self.ty(*ty)?;
             }

@@ -1048,7 +1048,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             Some(PayloadNode::TypeShape(shape)) => {
                 walk.ty(*shape)?;
             }
-            Some(PayloadNode::Apply { function, args }) => {
+            None if let Some((function, args)) = key.application(ctx) => {
                 self.census.refer(function)?;
                 let kept = self.census.lifted_kept_positions(function)?;
                 for (position, arg) in args.iter().enumerate() {

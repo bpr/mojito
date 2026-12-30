@@ -3,7 +3,7 @@
 //! A target's fields and features fold as `simplifyTargetGetField` and
 //! `simplifyHasFeature` do in upstream's `ParamOperatorAttr::get`. `get_env`
 //! reads the compile-time defines. The target itself and a type's layout
-//! under one are applications the elaborator answers.
+//! under one are operators the elaborator answers.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -15,12 +15,11 @@ use pliron::r#type::TypeHandle;
 use mojito_native_core::kgen_target::TargetField;
 
 use super::ParamKey;
-use super::domain::{lane_type, spelled, spelled_type, value_type};
+use super::domain::{spelled, spelled_type, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
 use super::scalar::unsupported;
-use super::struct_value::apply;
 use super::value::{PayloadValue, constant_of, typed_constant};
 use crate::kgen::types::{StringType, TargetType};
 use crate::mojito::IndexType;
@@ -28,12 +27,6 @@ use crate::named_types;
 use crate::types::isa;
 
 pub use mojito_native_core::kgen_target::KgenTarget;
-
-/// The callable symbol of KGEN's `get_sizeof` ([`layout_query`]).
-pub const GET_SIZEOF_FUNCTION: &str = "kgen.get_sizeof";
-
-/// The callable symbol of KGEN's `get_alignof` ([`layout_query`]).
-pub const GET_ALIGNOF_FUNCTION: &str = "kgen.get_alignof";
 
 /// The layout KGEN's `get_sizeof` or `get_alignof` reads of a type
 /// ([`layout_query`]).
@@ -44,27 +37,23 @@ pub enum LayoutQuery {
 }
 
 impl LayoutQuery {
-    /// The query a layout application's callable symbol names.
-    pub fn of_function(function: &str) -> Option<Self> {
-        match function {
-            GET_SIZEOF_FUNCTION => Some(Self::Size),
-            GET_ALIGNOF_FUNCTION => Some(Self::Align),
+    /// The query the operator `op` asks.
+    pub const fn of_operator(op: ParamOp) -> Option<Self> {
+        match op {
+            ParamOp::GetSizeOf => Some(Self::Size),
+            ParamOp::GetAlignOf => Some(Self::Align),
             _ => None,
         }
     }
 
-    /// The callable symbol of the query's application.
-    pub const fn function(self) -> &'static str {
+    /// The operator that asks the query.
+    pub const fn operator(self) -> ParamOp {
         match self {
-            Self::Size => GET_SIZEOF_FUNCTION,
-            Self::Align => GET_ALIGNOF_FUNCTION,
+            Self::Size => ParamOp::GetSizeOf,
+            Self::Align => ParamOp::GetAlignOf,
         }
     }
 }
-
-/// The callable symbol of the compilation target the elaborator answers
-/// ([`current_target`]).
-pub const CURRENT_TARGET_FUNCTION: &str = "kgen.current_target";
 
 /// The compile-time defines of one compilation (`mojo -D name=value`), by
 /// name. A `-D name` that gives no value defines `name` as the empty
@@ -136,10 +125,9 @@ pub fn target_read(
     Ok(node(ctx, ty, op, vec![target, name]))
 }
 
-/// `get_env` at the type `result` names over a `!kgen.string` name: the
-/// define's presence or value once the name is constant, and otherwise the
-/// node, of that type.
-pub fn get_env(ctx: &Context, result: ParamKey, name: ParamKey) -> Result<ParamKey, ParamError> {
+/// `get_env` at the type `ty` over a `!kgen.string` name: the define's
+/// presence or value once the name is constant, and otherwise the node.
+pub fn get_env(ctx: &Context, name: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
     let op = ParamOp::GetEnv;
     if !isa::<StringType>(ctx, name.ty(ctx)) {
         return Err(ParamError::TypeMismatch {
@@ -148,29 +136,25 @@ pub fn get_env(ctx: &Context, result: ParamKey, name: ParamKey) -> Result<ParamK
             found: spelled(ctx, name.ty(ctx)),
         });
     }
-    let ty = lane_type(ctx, op, result)?;
-    let closed = result.value(ctx).is_some();
     match name.value(ctx) {
-        Some(PayloadValue::KgenString(name)) if closed => {
+        Some(PayloadValue::KgenString(name)) => {
             typed_constant(ctx, fold_get_env(ctx, ty, name)?, ty)
         }
-        _ => Ok(node(ctx, value_type(ctx, ty), op, vec![result, name])),
+        _ => Ok(node(ctx, value_type(ctx, ty), op, vec![name])),
     }
 }
 
-/// The compilation's target, KGEN's `current_target`: the application of
-/// [`CURRENT_TARGET_FUNCTION`] to nothing.
+/// The compilation's target, KGEN's `current_target`.
 pub fn current_target(ctx: &Context) -> ParamKey {
     let ty = TargetType::get(ctx).into();
-    apply(ctx, CURRENT_TARGET_FUNCTION, Vec::new(), ty)
+    node(ctx, ty, ParamOp::CurrentTarget, Vec::new())
 }
 
 /// The size or the alignment of the type `ty` under `target`, KGEN's
-/// `get_sizeof` and `get_alignof`: the application of `query`'s function, an
-/// `index`.
+/// `get_sizeof` and `get_alignof`, an `index`.
 pub fn layout_query(ctx: &Context, query: LayoutQuery, ty: ParamKey, target: ParamKey) -> ParamKey {
     let index = IndexType::get(ctx).into();
-    apply(ctx, query.function(), vec![ty, target], index)
+    node(ctx, index, query.operator(), vec![ty, target])
 }
 
 fn fold_target_read(

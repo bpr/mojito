@@ -17,6 +17,7 @@ keep them. The sections spell the types as they were when each was written:
 |---|---|
 | `ParamExpr` | `kgen::param::ParamKey` |
 | `ParamKind` | The classes of `kgen::param::attrs` and `mojito::param`, with a `PayloadNode` for each kind with no class yet (R3587) |
+| `ParamKind::Op`, `ParamKind::Apply` | `ParamOperatorAttr`, an application its opcode `apply` (R3787) |
 | `ParamContext`'s constructors | The module of `kgen::param` for each kind: `operator`, `boolean`, `comparison`, `list`, `generator`, `struct_value`, `proposition`, `target`, `type_value`, `memory`, `value` |
 | `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |
 | `ParamBindings`, `ParamContext::{replace, evaluate}` | `kgen::parameter_evaluator::ParameterEvaluator` |

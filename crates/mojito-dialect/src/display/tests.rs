@@ -3,6 +3,8 @@ use std::fmt::Write as _;
 use expect_test::expect_file;
 
 use super::*;
+use crate::kgen::param::attrs::ParamOperatorAttr;
+use crate::kgen::param::struct_value::apply;
 use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::constant;
 use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp};
@@ -49,13 +51,14 @@ fn operands(ctx: &Context) -> Vec<ParamKey> {
     let n = named(0, "n", named_types::int(ctx));
     let b = named(1, "b", named_types::bool(ctx));
     let held_n = storage(n, Dtype::Int);
-    let cast = PayloadNode::Op {
-        op: PayloadOp(ParamOp::CastToBuiltin),
+    let cast = ParamOperatorAttr {
+        opcode: PayloadOp(ParamOp::CastToBuiltin),
         operands: vec![held_n],
+        ty: index,
     };
     vec![
         storage(b, Dtype::Bool),
-        stored(ctx, index, cast),
+        ParamKey::new(ctx, cast),
         held_n,
         n,
         b,
@@ -118,8 +121,15 @@ fn operators_show_their_source() {
     let operands = operands(ctx);
     let node = |op, operands: Vec<ParamKey>| {
         let ty = operands[0].ty(ctx);
-        let op = PayloadOp(op);
-        stored(ctx, ty, PayloadNode::Op { op, operands })
+        let opcode = PayloadOp(op);
+        ParamKey::new(
+            ctx,
+            ParamOperatorAttr {
+                opcode,
+                operands,
+                ty,
+            },
+        )
     };
     let mut shown = String::new();
     for op in ParamOp::ALL.iter().copied() {
@@ -185,11 +195,7 @@ fn an_application_shows_the_source_that_spells_it() {
     let mut shown = String::new();
     for function in functions {
         for args in &arguments {
-            let node = PayloadNode::Apply {
-                function: function.to_string(),
-                args: args.clone(),
-            };
-            let spelling = stored(ctx, int_type, node);
+            let spelling = apply(ctx, function, args.clone(), int_type);
             let fields = vec![field.clone()];
             let made = stored(ctx, int_type, PayloadNode::StructValue { fields, spelling });
             let [made, spelling] = [made, spelling].map(|key| text(ctx, key));

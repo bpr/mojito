@@ -38,8 +38,8 @@ def flag[b: Bool]():
 # alone, with no operand.
 # CHECK-NOT: "$comptime$shared_expression$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "shared_expression"
-# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <[[CONDITION:.*__module\$std\$math\$math\$abs.*]]>]]: <() -> ()>
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(mojito.param <[[CONDITION]]>)] :
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <[[CONDITION:lt, .*__module\$std\$math\$math\$abs.*]]{{\]\]}}: <() -> ()>
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(kgen.param_expr <[[CONDITION]])] :
 def shared_expression[n: Int]():
     comptime if abs(n) > 2:
         print("big")
@@ -70,7 +70,7 @@ def argument_names():
 # CHECK-NOT: "$comptime$binder_conditions$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "binder_conditions"
 # CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_decl_ref <"binder_conditions", 0, "b"> : lit.struct <"Bool" []>]]
-# CHECK-COUNT-2: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <{{.*}}kgen.param_decl_ref <"binder_conditions", 1, "n">
+# CHECK-COUNT-2: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}kgen.param_decl_ref <"binder_conditions", 1, "n">
 # CHECK-NOT: hlcf.comptime_if
 def binder_conditions[b: Bool, n: Int]():
     comptime if b:
@@ -88,8 +88,8 @@ def binder_conditions[b: Bool, n: Int]():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$comptime$initials$c1"
 # CHECK-NOT: "$comptime$initials$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "initials"
-# CHECK: hlcf.comptime_for () [] [initial: mojito.param <{{.*}} | Apply<"$comptime$initials$c0" []>>, hasNext:
-# CHECK: hlcf.comptime_for () [] [initial: mojito.param <{{.*}} | Apply<"$comptime$initials$c1" [kgen.param_decl_ref <"initials", 0, "n"> : {{.*}}]>>, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}FuncSymbol<"$comptime$initials$c0" []>)>]> : {{.*}}, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}FuncSymbol<"$comptime$initials$c1" []>)>, kgen.param_decl_ref <"initials", 0, "n"> : {{.*}}]> : {{.*}}, hasNext:
 def initials[n: Int]():
     comptime for i in range(3):
         print(i)

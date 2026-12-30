@@ -394,10 +394,10 @@ pub fn is_closed(ctx: &Context, key: ParamKey) -> bool {
     key.expression(ctx).is_closed(ctx)
 }
 
-/// Whether `key`, or an operand below it, applies a function.
+/// Whether `key`, or an operand below it, is an operator the elaborator
+/// answers: a function's application, or a question about the target.
 pub fn applies(ctx: &Context, key: ParamKey) -> bool {
-    matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
-        || (key.operands(ctx).iter()).any(|part| applies(ctx, *part))
+    key.is_elaborated(ctx) || (key.operands(ctx).iter()).any(|part| applies(ctx, *part))
 }
 
 /// The declarations of `decls` bound to `args`, an unbound one left open.

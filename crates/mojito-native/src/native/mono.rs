@@ -15,7 +15,7 @@ use equiv::*;
 use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::target::{CURRENT_TARGET_FUNCTION, LayoutQuery};
+use mojito_dialect::kgen::param::target::LayoutQuery;
 use mojito_symbol::symbol_ref::SymbolRef;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -588,7 +588,11 @@ impl LayoutOracle {
         let construct = |detail: String| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
-            construct: format!("{} of `{}`: {detail}", query.function(), source(ctx, ty)),
+            construct: format!(
+                "{} of `{}`: {detail}",
+                query.operator().source_operator(),
+                source(ctx, ty)
+            ),
         };
         if target.target() != self.target.kgen_target() {
             return Err(construct(

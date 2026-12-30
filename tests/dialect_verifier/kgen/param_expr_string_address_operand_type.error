@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+operand 0 of `string_address` has type `Int`, not a string's

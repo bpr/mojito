@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`string_address` has type `Int`, not a pointer's

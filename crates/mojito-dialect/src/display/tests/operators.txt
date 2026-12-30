@@ -700,28 +700,17 @@ n.__mlir_index__() target_has_feature True | True * n.__mlir_index__() target_ha
 -3 target_has_feature n._mlir_value | -3 * -3 target_has_feature n._mlir_value
 n._mlir_value target_has_feature -3 | -3 * n._mlir_value target_has_feature -3
 # GetEnv
-b._mlir_value get_env n | b._mlir_value * b._mlir_value get_env n
-n get_env b._mlir_value | b._mlir_value * n get_env b._mlir_value
-n.__mlir_index__() get_env b | n.__mlir_index__() * n.__mlir_index__() get_env b
-b get_env (n.__mlir_index__()) | n.__mlir_index__() * b get_env (n.__mlir_index__())
-n._mlir_value get_env i | n._mlir_value * n._mlir_value get_env i
-i get_env n._mlir_value | n._mlir_value * i get_env n._mlir_value
-n get_env bit | n * n get_env bit
-bit get_env n | n * bit get_env n
-b get_env byte | b * b get_env byte
-byte get_env b | b * byte get_env b
-i get_env s | i * i get_env s
-s get_env i | i * s get_env i
-bit get_env True | bit * bit get_env True
-True get_env bit | bit * True get_env bit
-byte get_env -3 | byte * byte get_env -3
--3 get_env byte | byte * -3 get_env byte
-s get_env b._mlir_value | s * s get_env b._mlir_value
-b._mlir_value get_env s | s * b._mlir_value get_env s
-True get_env (n.__mlir_index__()) | True * True get_env (n.__mlir_index__())
-n.__mlir_index__() get_env True | True * n.__mlir_index__() get_env True
--3 get_env n._mlir_value | -3 * -3 get_env n._mlir_value
-n._mlir_value get_env -3 | -3 * n._mlir_value get_env -3
+get_env[__mlir_type.`!kgen.scalar<bool>`](b._mlir_value) | b._mlir_value * get_env[__mlir_type.`!kgen.scalar<bool>`](b._mlir_value)
+get_env[__mlir_type.index](n.__mlir_index__()) | n.__mlir_index__() * get_env[__mlir_type.index](n.__mlir_index__())
+get_env[__mlir_type.`!kgen.scalar<index>`](n._mlir_value) | n._mlir_value * get_env[__mlir_type.`!kgen.scalar<index>`](n._mlir_value)
+get_env[Int](n) | n * get_env[Int](n)
+get_env[Bool](b) | b * get_env[Bool](b)
+get_env[__mlir_type.index](i) | i * get_env[__mlir_type.index](i)
+get_env[__mlir_type.i1](bit) | bit * get_env[__mlir_type.i1](bit)
+get_env[__mlir_type.ui8](byte) | byte * get_env[__mlir_type.ui8](byte)
+get_env[__mlir_type.`!kgen.scalar<ui8>`](s) | s * get_env[__mlir_type.`!kgen.scalar<ui8>`](s)
+get_env[Bool](True) | True * get_env[Bool](True)
+get_env[Int](-3) | -3 * get_env[Int](-3)
 # DtypeToUi8
 b._mlir_value._as_ui8() | b._mlir_value * b._mlir_value._as_ui8()
 n.__mlir_index__()._as_ui8() | n.__mlir_index__() * n.__mlir_index__()._as_ui8()
@@ -993,28 +982,17 @@ reduce_or(s) | s * reduce_or(s)
 reduce_or(True) | True * reduce_or(True)
 reduce_or(-3) | -3 * reduce_or(-3)
 # Rebind
-rebind[b._mlir_value](n) | b._mlir_value * rebind[b._mlir_value](n)
-rebind[n](b._mlir_value) | b._mlir_value * rebind[n](b._mlir_value)
-rebind[n.__mlir_index__()](b) | n.__mlir_index__() * rebind[n.__mlir_index__()](b)
-rebind[b](n.__mlir_index__()) | n.__mlir_index__() * rebind[b](n.__mlir_index__())
-rebind[n._mlir_value](i) | n._mlir_value * rebind[n._mlir_value](i)
-rebind[i](n._mlir_value) | n._mlir_value * rebind[i](n._mlir_value)
-rebind[n](bit) | n * rebind[n](bit)
-rebind[bit](n) | n * rebind[bit](n)
-rebind[b](byte) | b * rebind[b](byte)
-rebind[byte](b) | b * rebind[byte](b)
-rebind[i](s) | i * rebind[i](s)
-rebind[s](i) | i * rebind[s](i)
-rebind[bit](True) | bit * rebind[bit](True)
-rebind[True](bit) | bit * rebind[True](bit)
-rebind[byte](-3) | byte * rebind[byte](-3)
-rebind[-3](byte) | byte * rebind[-3](byte)
-rebind[s](b._mlir_value) | s * rebind[s](b._mlir_value)
-rebind[b._mlir_value](s) | s * rebind[b._mlir_value](s)
-rebind[True](n.__mlir_index__()) | True * rebind[True](n.__mlir_index__())
-rebind[n.__mlir_index__()](True) | True * rebind[n.__mlir_index__()](True)
-rebind[-3](n._mlir_value) | -3 * rebind[-3](n._mlir_value)
-rebind[n._mlir_value](-3) | -3 * rebind[n._mlir_value](-3)
+rebind[__mlir_type.`!kgen.scalar<bool>`](b._mlir_value) | b._mlir_value * rebind[__mlir_type.`!kgen.scalar<bool>`](b._mlir_value)
+rebind[__mlir_type.index](n.__mlir_index__()) | n.__mlir_index__() * rebind[__mlir_type.index](n.__mlir_index__())
+rebind[__mlir_type.`!kgen.scalar<index>`](n._mlir_value) | n._mlir_value * rebind[__mlir_type.`!kgen.scalar<index>`](n._mlir_value)
+rebind[Int](n) | n * rebind[Int](n)
+rebind[Bool](b) | b * rebind[Bool](b)
+rebind[__mlir_type.index](i) | i * rebind[__mlir_type.index](i)
+rebind[__mlir_type.i1](bit) | bit * rebind[__mlir_type.i1](bit)
+rebind[__mlir_type.ui8](byte) | byte * rebind[__mlir_type.ui8](byte)
+rebind[__mlir_type.`!kgen.scalar<ui8>`](s) | s * rebind[__mlir_type.`!kgen.scalar<ui8>`](s)
+rebind[Bool](True) | True * rebind[Bool](True)
+rebind[Int](-3) | -3 * rebind[Int](-3)
 # VariadicToArray
 b._mlir_value pop.variadic_to_array n | b._mlir_value * b._mlir_value pop.variadic_to_array n
 n pop.variadic_to_array b._mlir_value | b._mlir_value * n pop.variadic_to_array b._mlir_value
@@ -1038,3 +1016,95 @@ True pop.variadic_to_array (n.__mlir_index__()) | True * True pop.variadic_to_ar
 n.__mlir_index__() pop.variadic_to_array True | True * n.__mlir_index__() pop.variadic_to_array True
 -3 pop.variadic_to_array n._mlir_value | -3 * -3 pop.variadic_to_array n._mlir_value
 n._mlir_value pop.variadic_to_array -3 | -3 * n._mlir_value pop.variadic_to_array -3
+# Apply
+apply(b._mlir_value) | b._mlir_value * apply(b._mlir_value)
+apply(b._mlir_value, n) | b._mlir_value * apply(b._mlir_value, n)
+apply(n, b._mlir_value) | b._mlir_value * apply(n, b._mlir_value)
+apply(b._mlir_value, n, n) | b._mlir_value * apply(b._mlir_value, n, n)
+apply(n.__mlir_index__()) | n.__mlir_index__() * apply(n.__mlir_index__())
+apply(n.__mlir_index__(), b) | n.__mlir_index__() * apply(n.__mlir_index__(), b)
+apply(b, n.__mlir_index__()) | n.__mlir_index__() * apply(b, n.__mlir_index__())
+apply(n.__mlir_index__(), b, b) | n.__mlir_index__() * apply(n.__mlir_index__(), b, b)
+apply(n._mlir_value) | n._mlir_value * apply(n._mlir_value)
+apply(n._mlir_value, i) | n._mlir_value * apply(n._mlir_value, i)
+apply(i, n._mlir_value) | n._mlir_value * apply(i, n._mlir_value)
+apply(n._mlir_value, i, i) | n._mlir_value * apply(n._mlir_value, i, i)
+apply(n) | n * apply(n)
+apply(n, bit) | n * apply(n, bit)
+apply(bit, n) | n * apply(bit, n)
+apply(n, bit, bit) | n * apply(n, bit, bit)
+apply(b) | b * apply(b)
+apply(b, byte) | b * apply(b, byte)
+apply(byte, b) | b * apply(byte, b)
+apply(b, byte, byte) | b * apply(b, byte, byte)
+apply(i) | i * apply(i)
+apply(i, s) | i * apply(i, s)
+apply(s, i) | i * apply(s, i)
+apply(i, s, s) | i * apply(i, s, s)
+apply(bit) | bit * apply(bit)
+apply(bit, True) | bit * apply(bit, True)
+apply(True, bit) | bit * apply(True, bit)
+apply(bit, True, True) | bit * apply(bit, True, True)
+apply(byte) | byte * apply(byte)
+apply(byte, -3) | byte * apply(byte, -3)
+apply(-3, byte) | byte * apply(-3, byte)
+apply(byte, -3, -3) | byte * apply(byte, -3, -3)
+apply(s) | s * apply(s)
+apply(s, b._mlir_value) | s * apply(s, b._mlir_value)
+apply(b._mlir_value, s) | s * apply(b._mlir_value, s)
+apply(s, b._mlir_value, b._mlir_value) | s * apply(s, b._mlir_value, b._mlir_value)
+apply(True) | True * apply(True)
+apply(True, n.__mlir_index__()) | True * apply(True, n.__mlir_index__())
+apply(n.__mlir_index__(), True) | True * apply(n.__mlir_index__(), True)
+apply(True, n.__mlir_index__(), n.__mlir_index__()) | True * apply(True, n.__mlir_index__(), n.__mlir_index__())
+apply(-3) | -3 * apply(-3)
+apply(-3, n._mlir_value) | -3 * apply(-3, n._mlir_value)
+apply(n._mlir_value, -3) | -3 * apply(n._mlir_value, -3)
+apply(-3, n._mlir_value, n._mlir_value) | -3 * apply(-3, n._mlir_value, n._mlir_value)
+# CurrentTarget
+# GetSizeOf
+kgen.get_sizeof(b._mlir_value, n) | b._mlir_value * kgen.get_sizeof(b._mlir_value, n)
+kgen.get_sizeof(n, b._mlir_value) | b._mlir_value * kgen.get_sizeof(n, b._mlir_value)
+kgen.get_sizeof(n.__mlir_index__(), b) | n.__mlir_index__() * kgen.get_sizeof(n.__mlir_index__(), b)
+kgen.get_sizeof(b, n.__mlir_index__()) | n.__mlir_index__() * kgen.get_sizeof(b, n.__mlir_index__())
+kgen.get_sizeof(n._mlir_value, i) | n._mlir_value * kgen.get_sizeof(n._mlir_value, i)
+kgen.get_sizeof(i, n._mlir_value) | n._mlir_value * kgen.get_sizeof(i, n._mlir_value)
+kgen.get_sizeof(n, bit) | n * kgen.get_sizeof(n, bit)
+kgen.get_sizeof(bit, n) | n * kgen.get_sizeof(bit, n)
+kgen.get_sizeof(b, byte) | b * kgen.get_sizeof(b, byte)
+kgen.get_sizeof(byte, b) | b * kgen.get_sizeof(byte, b)
+kgen.get_sizeof(i, s) | i * kgen.get_sizeof(i, s)
+kgen.get_sizeof(s, i) | i * kgen.get_sizeof(s, i)
+kgen.get_sizeof(bit, True) | bit * kgen.get_sizeof(bit, True)
+kgen.get_sizeof(True, bit) | bit * kgen.get_sizeof(True, bit)
+kgen.get_sizeof(byte, -3) | byte * kgen.get_sizeof(byte, -3)
+kgen.get_sizeof(-3, byte) | byte * kgen.get_sizeof(-3, byte)
+kgen.get_sizeof(s, b._mlir_value) | s * kgen.get_sizeof(s, b._mlir_value)
+kgen.get_sizeof(b._mlir_value, s) | s * kgen.get_sizeof(b._mlir_value, s)
+kgen.get_sizeof(True, n.__mlir_index__()) | True * kgen.get_sizeof(True, n.__mlir_index__())
+kgen.get_sizeof(n.__mlir_index__(), True) | True * kgen.get_sizeof(n.__mlir_index__(), True)
+kgen.get_sizeof(-3, n._mlir_value) | -3 * kgen.get_sizeof(-3, n._mlir_value)
+kgen.get_sizeof(n._mlir_value, -3) | -3 * kgen.get_sizeof(n._mlir_value, -3)
+# GetAlignOf
+kgen.get_alignof(b._mlir_value, n) | b._mlir_value * kgen.get_alignof(b._mlir_value, n)
+kgen.get_alignof(n, b._mlir_value) | b._mlir_value * kgen.get_alignof(n, b._mlir_value)
+kgen.get_alignof(n.__mlir_index__(), b) | n.__mlir_index__() * kgen.get_alignof(n.__mlir_index__(), b)
+kgen.get_alignof(b, n.__mlir_index__()) | n.__mlir_index__() * kgen.get_alignof(b, n.__mlir_index__())
+kgen.get_alignof(n._mlir_value, i) | n._mlir_value * kgen.get_alignof(n._mlir_value, i)
+kgen.get_alignof(i, n._mlir_value) | n._mlir_value * kgen.get_alignof(i, n._mlir_value)
+kgen.get_alignof(n, bit) | n * kgen.get_alignof(n, bit)
+kgen.get_alignof(bit, n) | n * kgen.get_alignof(bit, n)
+kgen.get_alignof(b, byte) | b * kgen.get_alignof(b, byte)
+kgen.get_alignof(byte, b) | b * kgen.get_alignof(byte, b)
+kgen.get_alignof(i, s) | i * kgen.get_alignof(i, s)
+kgen.get_alignof(s, i) | i * kgen.get_alignof(s, i)
+kgen.get_alignof(bit, True) | bit * kgen.get_alignof(bit, True)
+kgen.get_alignof(True, bit) | bit * kgen.get_alignof(True, bit)
+kgen.get_alignof(byte, -3) | byte * kgen.get_alignof(byte, -3)
+kgen.get_alignof(-3, byte) | byte * kgen.get_alignof(-3, byte)
+kgen.get_alignof(s, b._mlir_value) | s * kgen.get_alignof(s, b._mlir_value)
+kgen.get_alignof(b._mlir_value, s) | s * kgen.get_alignof(b._mlir_value, s)
+kgen.get_alignof(True, n.__mlir_index__()) | True * kgen.get_alignof(True, n.__mlir_index__())
+kgen.get_alignof(n.__mlir_index__(), True) | True * kgen.get_alignof(n.__mlir_index__(), True)
+kgen.get_alignof(-3, n._mlir_value) | -3 * kgen.get_alignof(-3, n._mlir_value)
+kgen.get_alignof(n._mlir_value, -3) | -3 * kgen.get_alignof(n._mlir_value, -3)

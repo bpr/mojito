@@ -1333,7 +1333,7 @@ package's checked syntax.
 | W7.21 | R3586 (landed 2026-12-29) | `mojito-types` defines a second type lattice with no reader. Landed with the crate deleted, and with the tables of ops, intrinsics, and C callees in the dialects. What was found is below. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 (landed 2026-12-29) | Every parameter expression is one attribute class, where upstream has a class for each kind. Landed with the interface `ParameterAttr`, a handle over any class of it, and the classes of the leaves. The rest is W7.22b to W7.22k. What was found is below. | An op's slot takes any `ParameterAttr`, and no leaf is a variant of `PayloadNode`. | W7.21 |
 | W7.22b | R3786 (landed 2026-12-29) | A list or pack expression is a variant of `PayloadNode`. Landed as five `kgen` classes and three `mojito` ones. What was found is below. | The six variants are gone. | W7.22 |
-| W7.22c | R3787 | An operator is a variant, where upstream has `ParamOperatorAttr`. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
+| W7.22c | R3787 (landed 2026-12-29) | An operator is a variant, where upstream has `ParamOperatorAttr`. Landed as that class and `ParamIdenticalAttr`, with the layout queries and the current target as opcodes. What was found is below. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
 | W7.22d | R3788 | An operator upstream gives a class of its own is an opcode. | `ParamOp` holds only `POC`'s opcodes. | W7.22c |
 | W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22d |
 | W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
@@ -3002,6 +3002,25 @@ package's checked syntax.
   - The artifact is version 9.0 and the package format is 389.
   - `run` over 633 fixtures prints what it did, and `emit-mir` over five that
     build every kind of list prints what it did once the old text is respelled.
+- What R3787 (W7.22c) found, on 2026-12-29:
+  - An application named its callee by a string. Upstream's first operand is the
+    callee's symbol, whose type `apply` is checked against, so the symbol is typed
+    as the function the arguments and the result give. A callee's compile-time
+    parameters are still listed among the operands (R3801).
+  - `kgen.get_sizeof`, `kgen.get_alignof`, and `kgen.current_target` were
+    applications of functions nothing declares. They are the opcodes upstream has.
+  - `rebind` and `get_env` listed their result type as an operand. The attribute's
+    own type says it. `SimdSplat`, `Cast`, `VariadicToArray`, and the literal
+    conversions still list theirs, which R3788 settles with their classes.
+  - The rule that operands share one type found one site: an integer literal
+    beside a machine integer in an operator with no algebra, such as
+    `mask_size // 2`. The constructor converts the literal.
+  - `string_address` is typed as the library's `Pointer` struct, where upstream's
+    is a `!kgen.pointer`. The verifier accepts both.
+  - The artifact is version 10.0 and the package format is 390.
+  - `run` over the 3,867 fixtures prints what it did, and `emit-mir` over one that
+    builds operators and applications prints what it did once the old text is
+    respelled.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

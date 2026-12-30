@@ -461,10 +461,9 @@ fn erased_value(ctx: &Context, value: &PayloadValue) -> PayloadValue {
     }
 }
 
-/// Whether a function is applied in `key`.
+/// Whether the elaborator answers an operator in `key`.
 fn applies(ctx: &Context, key: ParamKey) -> bool {
-    matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
-        || key.operands(ctx).into_iter().any(|part| applies(ctx, part))
+    key.is_elaborated(ctx) || key.operands(ctx).into_iter().any(|part| applies(ctx, part))
 }
 
 #[cfg(test)]

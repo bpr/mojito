@@ -29,7 +29,7 @@ use mojito_dialect::kgen::param::type_value::reflection_value;
 use mojito_dialect::kgen::param::value::{
     PayloadTarget, constant_of, is_symbolic as value_is_symbolic, spelled_value,
 };
-use mojito_dialect::kgen::param::{PayloadNode, PayloadOp, PayloadReflect, PayloadSlot};
+use mojito_dialect::kgen::param::{PayloadNode, PayloadReflect, PayloadSlot};
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
 };
@@ -430,7 +430,8 @@ pub(super) fn named_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
 
 /// Whether `key` applies a function `applications` lowers.
 fn applies_lowered(ctx: &Context, key: ParamKey, applications: &Applications) -> bool {
-    matches!(key.node(ctx), Some(PayloadNode::Apply { function, .. }) if applications.lowers(function))
+    key.application(ctx)
+        .is_some_and(|(function, _)| applications.lowers(function))
         || key
             .operands(ctx)
             .iter()
@@ -542,24 +543,6 @@ impl InstanceContext<'_> {
         function: &str,
         args: &[ParamKey],
     ) -> Replaced<PayloadValue> {
-        let layout = self.bindings.layout.as_deref();
-        if function == CURRENT_TARGET_FUNCTION {
-            return Ok(layout.map(|oracle| {
-                PayloadValue::KgenTarget(PayloadTarget::import(&oracle.target.kgen_target()))
-            }));
-        }
-        if let Some(query) = LayoutQuery::of_function(function) {
-            let Some(oracle) = layout.filter(|_| self.failure.borrow().is_none()) else {
-                return Ok(None);
-            };
-            return Ok(match self.layout(ctx, oracle, query, args) {
-                Ok(answer) => answer.map(PayloadValue::Index),
-                Err(error) => {
-                    *self.failure.borrow_mut() = Some(error);
-                    None
-                }
-            });
-        }
         let (Some(applications), true) = (&self.bindings.applications, self.reach != Reach::Keyed)
         else {
             return Ok(None);
@@ -577,6 +560,26 @@ impl InstanceContext<'_> {
             })
             .collect::<Option<Vec<_>>>();
         args.map_or(Ok(None), |args| applications.answer(ctx, function, &args))
+    }
+
+    /// The answer to the question `op` asks of the target over `operands`: the
+    /// compilation's target itself, or a type's layout under one.
+    fn target(&self, ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<PayloadValue> {
+        let oracle = self.bindings.layout.as_deref()?;
+        let Some(query) = LayoutQuery::of_operator(op) else {
+            let target = PayloadTarget::import(&oracle.target.kgen_target());
+            return Some(PayloadValue::KgenTarget(target));
+        };
+        if self.failure.borrow().is_some() {
+            return None;
+        }
+        match self.layout(ctx, oracle, query, operands) {
+            Ok(answer) => answer.map(PayloadValue::Index),
+            Err(error) => {
+                *self.failure.borrow_mut() = Some(error);
+                None
+            }
+        }
     }
 
     /// The answer `oracle` gives the layout query `query` over the type its
@@ -611,14 +614,7 @@ impl InstanceContext<'_> {
     /// `#kgen.param.expr<rebind, x>` does. One whose types agree is its operand
     /// already.
     fn judge_rebind(&self, ctx: &Context, key: ParamKey) -> Result<(), ParamError> {
-        let Some(PayloadNode::Op {
-            op: PayloadOp(ParamOp::Rebind),
-            operands,
-        }) = key.node(ctx)
-        else {
-            return Ok(());
-        };
-        let [_, operand] = operands.as_slice() else {
+        let Some((ParamOp::Rebind, [operand])) = key.operator(ctx) else {
             return Ok(());
         };
         let (input, result) = (operand.ty(ctx), key.ty(ctx));
@@ -658,6 +654,7 @@ impl ParameterEvaluationContext for InstanceContext<'_> {
             type_member: Some(&type_member),
             type_member_body: None,
             application: Some(&application),
+            target: Some(&|op, operands: &[_]| Ok(self.target(ctx, op, operands))),
         }
         .evaluate_context_specific(ctx, key)?;
         if answer.is_none()
@@ -758,7 +755,7 @@ fn constant(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Result<Payload
 /// or the operator that has no value over its operands.
 fn not_constant(ctx: &Context, key: ParamKey) -> ParamError {
     let named = || ParamError::NotConstant(source(ctx, key).to_string());
-    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
+    let Some((op, operands)) = key.operator(ctx).filter(|(op, _)| !op.is_elaborated()) else {
         return named();
     };
     let mut closed = Vec::with_capacity(operands.len());
@@ -768,7 +765,7 @@ fn not_constant(ctx: &Context, key: ParamKey) -> ParamError {
             None => return not_constant(ctx, *operand),
         }
     }
-    operator::get(ctx, op.0, &closed)
+    operator::get_typed(ctx, op, &closed, key.ty(ctx))
         .err()
         .unwrap_or_else(named)
 }

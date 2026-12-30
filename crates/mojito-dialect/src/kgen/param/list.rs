@@ -27,7 +27,7 @@ use super::scalar::integer_value;
 use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{as_type, resolve, type_expr, type_shape};
 use super::value::{PayloadValue, constant, constant_of};
-use super::{ParamKey, PayloadField, PayloadNode, order, spelled_param};
+use super::{ParamKey, PayloadField, order, spelled_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
@@ -598,15 +598,11 @@ pub fn value_list(ctx: &Context, elements: Vec<ParamKey>) -> Result<ParamKey, Pa
 /// The list a `kgen.rebind` of one list of types to another retypes: the
 /// same types, so its length is the operand's.
 pub fn rebound_list(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
-    let Some(PayloadNode::Op { op, operands }) = list.node(ctx) else {
-        return None;
-    };
-    let [_, operand] = operands.as_slice() else {
+    let Some((ParamOp::Rebind, [operand])) = list.operator(ctx) else {
         return None;
     };
     let ty = operand.ty(ctx);
-    (op.0 == ParamOp::Rebind
-        && is_type_list(ctx, list.ty(ctx))
+    (is_type_list(ctx, list.ty(ctx))
         && (is_type_list(ctx, ty) || is_list_of(ctx, ty, list.ty(ctx))))
     .then_some(*operand)
 }

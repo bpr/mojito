@@ -39,12 +39,12 @@ cast(__mlir_type.`!kgen.scalar<ui8>`, [2.5] : SIMD[DType.float32, 1]) = [2] : SI
 cast(__mlir_type.`!kgen.scalar<ui8>`, n) = __mlir_type.`!kgen.scalar<ui8>` pop.cast n : __mlir_type.`!kgen.scalar<ui8>`
 
 # rebind
-rebind(Bool, n) = rebind[Bool](n) : Bool
-rebind(Int, n) = n : Int
-rebind(UInt, 3) = rebind[UInt](3) : UInt
-rebind(KGENParamList[__TypeOfAllTypes], Cs) = rebind[KGENParamList[__TypeOfAllTypes]](Cs) : ParamList[Type]
-rebind(KGENParamList[Copyable], Ts) = rebind[KGENParamList[Copyable]](Ts) : ParamList[Copyable]
-rebind(KGENParamList[__TypeOfAllTypes], (Int, Bool)) = (Int, Bool) : ComptimeTuple[Type, Type]
+rebind[Bool](n) = rebind[Bool](n) : Bool
+rebind[Int](n) = n : Int
+rebind[UInt](3) = rebind[UInt](3) : UInt
+rebind[KGENParamList[__TypeOfAllTypes]](Cs) = rebind[ParamList[Type]](Cs) : ParamList[Type]
+rebind[KGENParamList[Copyable]](Ts) = rebind[ParamList[Copyable]](Ts) : ParamList[Copyable]
+rebind[KGENParamList[__TypeOfAllTypes]]((Int, Bool)) = (Int, Bool) : ComptimeTuple[Type, Type]
 
 # variadic_to_array
 variadic_to_array(Int, vs) = Int pop.variadic_to_array vs : !pop.array<TypeList[vs.values]().length.__mlir_index__(), Int>

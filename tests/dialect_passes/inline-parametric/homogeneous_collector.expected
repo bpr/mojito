@@ -245,7 +245,7 @@ builtin.module @main
       ^block48v1():
         lit.struct_field () [] [name: builtin.string "_value", type: builtin.type lit.struct <"Span" [Ty(lit.struct <"Pointer" [Val(kgen.param_decl_ref <"VariadicList", 0, "elt_is_mutable"> : lit.struct <"Bool" []>), Ty(kgen.param <Binder<<"VariadicList", 0, "T"> ["AnyType"]; ; >>), Origin<Binder(1), Origin>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": Struct<"SIMDLength" ["_mlir_value": Index(0)]>]>)>)]>), Origin<Untracked(lit.origin <Known(false)>), Origin>]>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"VariadicList", 0, "_EltPointerType"> : kgen.type >, value: builtin.type lit.struct <"Pointer" [Val(kgen.param_decl_ref <"VariadicList", 0, "elt_is_mutable"> : lit.struct <"Bool" []>), Ty(kgen.param <Binder<<"VariadicList", 0, "T"> ["AnyType"]; ; >>), Origin<Binder(1), Origin>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": Struct<"SIMDLength" ["_mlir_value": Index(0)]>]>)>)]>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"VariadicList", 1, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Op<bool_xor [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"VariadicList", 1, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <bool_xor, [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]> : lit.struct <"Bool" []>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[]>]: <() -> ()>
         {
           ^block49v1():
@@ -271,7 +271,7 @@ builtin.module @main
           ^block53v1():
             
         };
-        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Eq<Expr(mojito.param <lit.struct <"Bool" []> | Op<bool_xor [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]>>), Value(Bool(true))>]>]: <() -> ()>
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Eq<Expr(kgen.param_expr <bool_xor, [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]> : lit.struct <"Bool" []>), Value(Bool(true))>]>]: <() -> ()>
         {
           ^block54v1():
             

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+operand 0 of `get_sizeof` has type `Int`, not a type's

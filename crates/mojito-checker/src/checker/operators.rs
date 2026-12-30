@@ -8,7 +8,7 @@ use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
 };
 use mojito_dialect::kgen::param::domain::LiteralKind;
-use mojito_dialect::kgen::param::{PayloadNode, list, operator};
+use mojito_dialect::kgen::param::{list, operator};
 use mojito_dialect::kgen::types::{SimdDtypeSlot, SimdWidthSlot, StringType};
 use mojito_dialect::lit::origin::{
     PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts, same_step,
@@ -1248,10 +1248,9 @@ impl Checker<'_> {
         if !operands.iter().any(|operand| vector(operand)) {
             return None;
         }
-        self.compile_dependent_ct_expr(expr).ok().filter(|value| {
-            folds_to_operand
-                || !(runtime && matches!(value.node(self.ctx), Some(PayloadNode::Apply { .. })))
-        })
+        self.compile_dependent_ct_expr(expr)
+            .ok()
+            .filter(|value| folds_to_operand || !(runtime && value.is_elaborated(self.ctx)))
     }
 
     /// The reference `__get_mvalue_as_litref` takes of `value`, a place,

@@ -1152,10 +1152,10 @@ impl ParameterReplacer for ErasedOrigins {
         match key.node(ctx) {
             Some(
                 PayloadNode::TypeShape(_)
-                | PayloadNode::Apply { .. }
                 | PayloadNode::Constant(PayloadValue::Type(_) | PayloadValue::Tuple(_)),
             ) => Ok(None),
             Some(PayloadNode::Constant(_)) => replace_type(ctx, key, walk).map(Some),
+            None if key.is_elaborated(ctx) => Ok(None),
             _ => Ok(Some(key)),
         }
     }

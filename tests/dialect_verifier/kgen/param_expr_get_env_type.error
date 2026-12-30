@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`get_env` has type `Int`, not a `Bool`'s, a string's, or an `index`'s

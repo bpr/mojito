@@ -22,21 +22,21 @@ struct Box[n: Int]:
 # A constructor's, a method's under its struct's binders and its own, and a
 # static method's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "members"
-# CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.__init__$scale" [mojito.param <{{[^<]*<"SIMD" .*}}Constant(Int(2))>]>
-# CHECK-NOT: Apply<"$default$Box.
+# CHECK-NOT: FuncSymbol<"$default$Box.
+# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.__init__$scale" []>)>, mojito.param <{{[^<]*<"SIMD" .*}}Constant(Int(2))>]>
+# CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[SCALE]]) [] [callee: kgen.func_symbol <"Box.__init__"
-# CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.get$x" [mojito.param <{{.*}}Constant(Int(2))>, mojito.param <{{.*}}Constant(Int(5))>]>
-# CHECK-NOT: Apply<"$default$Box.
+# CHECK-NOT: FuncSymbol<"$default$Box.
+# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.get$x" []>)>, mojito.param <{{.*}}Constant(Int(2))>, mojito.param <{{.*}}Constant(Int(5))>]>
+# CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[X]]) [] [callee: kgen.func_symbol <"Box.get"
-# CHECK-NOT: Apply<"$default$Box.
+# CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Box.get"
-# CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.make$k" [mojito.param <{{.*}}Constant(Int(4))>]>
-# CHECK-NOT: Apply<"$default$Box.
+# CHECK-NOT: FuncSymbol<"$default$Box.
+# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.make$k" []>)>, mojito.param <{{.*}}Constant(Int(4))>]>
+# CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ([[K]]) [] [callee: kgen.func_symbol <"Box.make"
-# CHECK-NOT: Apply<"$default$Box.
+# CHECK-NOT: FuncSymbol<"$default$Box.
 def members():
     var b = Box[2](1)
     print(b.get[5]())
@@ -48,13 +48,13 @@ def members():
 # one of its body, which takes the storage, then `x`, then `y`, filled or
 # spelled.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested"
-# CHECK-NOT: Apply<"$default$nested$
-# CHECK: [[Y:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$nested$inner$__storage.inner$y" [kgen.param_decl_ref <"nested", 0, "n"> : {{.*}}]>
-# CHECK-NOT: Apply<"$default$nested$
+# CHECK-NOT: FuncSymbol<"$default$nested$
+# CHECK: [[Y:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$nested$inner$__storage.inner$y" []>)>, kgen.param_decl_ref <"nested", 0, "n"> : {{.*}}]>
+# CHECK-NOT: FuncSymbol<"$default$nested$
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, [[Y]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"nested$inner$__storage.inner"
-# CHECK-NOT: Apply<"$default$nested$
+# CHECK-NOT: FuncSymbol<"$default$nested$
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, {{[a-z0-9_]+}}, {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"nested$inner$__storage.inner"
-# CHECK-NOT: Apply<"$default$nested$
+# CHECK-NOT: FuncSymbol<"$default$nested$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested$inner$__storage.__init__"
 def nested[n: Int](k: Int) -> Int:
     var base = k
@@ -67,7 +67,7 @@ def nested[n: Int](k: Int) -> Int:
 
 # So is a library method's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "library"
-# CHECK: [[WHENCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$__module$std$io$file$FileHandle.seek$whence" []>
+# CHECK: [[WHENCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$__module$std$io$file$FileHandle.seek$whence" []>)>]>
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, [[WHENCE]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"__module$std$io$file$FileHandle.seek"
 def library() raises:
     with open("/dev/null", "r") as f:

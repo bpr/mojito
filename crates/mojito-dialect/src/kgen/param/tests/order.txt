@@ -97,8 +97,8 @@ Constant: _REMOVED_ARG
 DeclRef: n
 DeclRef: m
 IndexRef: $0.1
-Op: n + 1
-Op: n // k
+Operator: n + 1
+Operator: n // k
 Identical: n == k
 Conforms: conforms_to(T, Copyable)
 Conforms: conforms_to(Ts.values, Copyable)

@@ -193,19 +193,12 @@ fn reduced_comparison(
     mask: ParamKey,
     one_lane: bool,
 ) -> Result<Option<ParamKey>, ParamError> {
-    let Some(PayloadNode::Op {
-        op: compare,
-        operands,
-    }) = mask.node(ctx)
-    else {
-        return Ok(None);
-    };
-    let [left, right] = *operands.as_slice() else {
+    let Some((compare, &[left, right])) = mask.operator(ctx) else {
         return Ok(None);
     };
     let any = op == ParamOp::SimdReduceOr || one_lane;
     let every = op == ParamOp::SimdReduceAnd || one_lane;
-    let (source, negated, left, right) = match (compare.0, truth_tested_order(ctx, left, right)) {
+    let (source, negated, left, right) = match (compare, truth_tested_order(ctx, left, right)) {
         (ParamOp::SimdCmpEq, _) if every => (ParamOp::Eq, false, left, right),
         (ParamOp::SimdCmpNe, Some((ordering, left, right))) if any => {
             (ordering, false, left, right)
@@ -265,15 +258,12 @@ fn truth_tested_order(
     } else {
         return None;
     };
-    let Some(PayloadNode::Op { op, operands }) = tested.node(ctx) else {
-        return None;
-    };
-    let ordering = match op.0 {
-        ParamOp::SimdCmpLt => ParamOp::Lt,
-        ParamOp::SimdCmpLe => ParamOp::Le,
+    let (ordering, operands) = match tested.operator(ctx)? {
+        (ParamOp::SimdCmpLt, operands) => (ParamOp::Lt, operands),
+        (ParamOp::SimdCmpLe, operands) => (ParamOp::Le, operands),
         _ => return None,
     };
-    match operands.as_slice() {
+    match operands {
         [x, y] => Some((ordering, *x, *y)),
         _ => None,
     }
@@ -292,12 +282,9 @@ fn is_false_mask(ctx: &Context, key: ParamKey) -> bool {
                 .iter()
                 .all(|lane| matches!(lane, PayloadLane::Bool(false)))
         }
-        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::IntLiteralConvert => operands
-            .get(1)
-            .and_then(|literal| literal.value(ctx))
-            .is_some_and(
-                |literal| matches!(literal, PayloadValue::PopIntLiteral(digits) if digits == "0"),
-            ),
+        None if let Some((ParamOp::IntLiteralConvert, [_, literal])) = key.operator(ctx) => {
+            matches!(literal.value(ctx), Some(PayloadValue::PopIntLiteral(digits)) if digits == "0")
+        }
         _ => false,
     }
 }

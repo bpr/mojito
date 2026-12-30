@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`current_target` has type `__mlir_type.index`, not `__mlir_type.`!kgen.target``

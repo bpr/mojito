@@ -17,8 +17,8 @@ use mojito_ast::lang_items::LangItem;
 use super::error::ParamError;
 use super::*;
 use crate::kgen::param::attrs::{
-    ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
-    ParamListTabulateAttr, UnknownAttr,
+    ParamIdenticalAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
+    ParamListSizeAttr, ParamListTabulateAttr, ParamOperatorAttr, UnknownAttr,
 };
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
@@ -44,6 +44,9 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<ParamDeclRefAttr>(ctx) => "DeclRef",
             () if key.isa::<ParamIndexRefAttr>(ctx) => "IndexRef",
             () if key.isa::<UnknownAttr>(ctx) => "Unsolved",
+            () if key.application(ctx).is_some() => "Apply",
+            () if key.isa::<ParamOperatorAttr>(ctx) => "Operator",
+            () if key.isa::<ParamIdenticalAttr>(ctx) => "Identical",
             () if key.isa::<HoleAttr>(ctx) => "Hole",
             () if key.isa::<ParamListAttr>(ctx) => "ParamList",
             () if key.isa::<ParamListSizeAttr>(ctx) => "ParamListSize",
@@ -58,8 +61,6 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     };
     match node {
         PayloadNode::Constant(_) => "Constant",
-        PayloadNode::Op { .. } => "Op",
-        PayloadNode::Identical(..) => "Identical",
         PayloadNode::Conforms { .. } => "Conforms",
         PayloadNode::Trivial { .. } => "Trivial",
         PayloadNode::TypeShape(_) => "TypeShape",
@@ -67,7 +68,6 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
         PayloadNode::Field { .. } => "Field",
         PayloadNode::Reflect { .. } => "Reflect",
         PayloadNode::TypeMember { .. } => "TypeMember",
-        PayloadNode::Apply { .. } => "Apply",
         PayloadNode::BindParams { .. } => "BindParams",
         PayloadNode::StructValue { .. } => "StructValue",
     }
@@ -202,12 +202,12 @@ fn print_and_parse_agree() {
 #[test]
 fn a_non_canonical_operator_is_found() {
     let ctx = &registered_context();
-    let node = PayloadNode::Op {
-        op: PayloadOp(ParamOp::Add),
+    let sum = ParamOperatorAttr {
+        opcode: PayloadOp(ParamOp::Add),
         operands: vec![int(ctx, 1), int(ctx, 2)],
+        ty: named_types::int(ctx),
     };
-    let ty = named_types::int(ctx);
-    let stored = ParamNodeAttr::get(ctx, ty, node);
+    let stored = ParamKey::new(ctx, sum);
     assert_eq!(
         canonical_operator(ctx, stored),
         Err(
@@ -352,10 +352,8 @@ fn integer_operators_are_canonical() {
     let storage = get(ParamOp::CastFromBuiltin, &[index]);
     assert_eq!(get(ParamOp::CastToBuiltin, &[storage]), index);
     let zero = int(ctx, 0);
-    let Some(PayloadNode::Op { op, operands }) = get(ParamOp::Div, &[n, zero]).node(ctx) else {
-        panic!("a division by zero stays a node");
-    };
-    assert_eq!((op.0, operands.as_slice()), (ParamOp::Div, &[n, zero][..]));
+    let kept = get(ParamOp::Div, &[n, zero]);
+    assert_eq!(kept.operator(ctx), Some((ParamOp::Div, &[n, zero][..])));
 }
 
 /// A `DType` and a `SIMDLength` read back from the constants they are.

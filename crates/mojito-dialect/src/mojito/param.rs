@@ -27,9 +27,7 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::lang_items::LangItem;
 
 use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
-use crate::kgen::attr_interfaces::{
-    ContextuallyEvaluatedAttrInterface, ParameterAttr, SubElementReplacer, replace_type,
-};
+use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
 use crate::kgen::param::domain::{is_type, lists_types, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::order::{self, Term, form, number, param, predicate};
@@ -37,10 +35,8 @@ use crate::kgen::param::type_value::{self, type_shape};
 use crate::kgen::param::value::{PayloadValue, constant, type_of};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackPredicate, PayloadSlot,
-    generator, operator, proposition, struct_value,
+    generator, proposition, struct_value,
 };
-use crate::kgen::parameter_evaluation_context::ParameterEvaluationContext;
-use crate::kgen::parameter_replacer::Replaced;
 use crate::named_types;
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
@@ -118,35 +114,6 @@ impl ParameterAttr for ParamNodeAttr {
         parent: u8,
     ) -> fmt::Result {
         print_node(f, printer, (key, self.node(printer.ctx)), parent)
-    }
-}
-
-/// An operator over the answers to its operands. A fold that splits a query (a
-/// pack's `conforms_to`, into one test per type) builds the parts with no
-/// context, so they are asked here.
-#[attr_interface_impl]
-impl ContextuallyEvaluatedAttrInterface for ParamNodeAttr {
-    fn evaluate_with_context(
-        &self,
-        ctx: &Context,
-        context: &dyn ParameterEvaluationContext,
-    ) -> Replaced<ParamKey> {
-        let PayloadNode::Op { op, operands } = self.node(ctx) else {
-            return Ok(None);
-        };
-        let answered = operands
-            .iter()
-            .map(|operand| match operand.node(ctx) {
-                Some(PayloadNode::Conforms { .. }) => context
-                    .evaluate_expression(ctx, *operand)
-                    .map(|answer| answer.unwrap_or(*operand)),
-                _ => Ok(*operand),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if answered == *operands {
-            return Ok(None);
-        }
-        operator::rebuild(ctx, op.0, &answered).map(Some)
     }
 }
 
@@ -569,24 +536,6 @@ fn replace_node(
             let node = PayloadNode::Origin(walk.origin(*origin)?);
             ParamNodeAttr::get(ctx, walk.declared(ty)?, node)
         }
-        PayloadNode::Op { op, operands } => {
-            let replaced = each(operands, |operand| walk.param(*operand))?;
-            if replaced == *operands {
-                key
-            } else if op.0.is_atom() {
-                operator::rebuild(ctx, op.0, &replaced)?
-            } else {
-                operator::get(ctx, op.0, &replaced)?
-            }
-        }
-        PayloadNode::Identical(left, right) => {
-            let replaced = (walk.param(*left)?, walk.param(*right)?);
-            if replaced == (*left, *right) {
-                key
-            } else {
-                proposition::identical(ctx, replaced.0, replaced.1)
-            }
-        }
         PayloadNode::Conforms {
             subject,
             trait_name,
@@ -624,10 +573,6 @@ fn replace_node(
             let args = each(args, |arg| walk.param(*arg))?;
             let (subject, declared) = (walk.param(*subject)?, walk.declared(ty)?);
             type_value::type_member(ctx, subject, name, args, declared)
-        }
-        PayloadNode::Apply { function, args } => {
-            let args = each(args, |arg| walk.param(*arg))?;
-            struct_value::apply(ctx, function, args, walk.declared(ty)?)
         }
         PayloadNode::BindParams { generator, args } => {
             let replaced = walk.param(*generator)?;

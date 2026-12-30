@@ -7,6 +7,8 @@
 use std::fmt;
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
@@ -18,16 +20,31 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
 
-use super::domain::{is_list, is_list_among, spelled};
+use super::domain::{
+    BoolDomain, bool_domain, is_list, is_list_among, is_numeric_literal, is_type, same_kind,
+    spelled,
+};
 use super::error::ParamError;
 use super::generator::is_closed;
 use super::list::{elements, is_index, listed};
-use super::order::{Term, binder, form, number, param, params, same_type};
-use super::{ParamKey, PayloadBinder};
-use crate::display::{PackList, PrinterContext, write_applied, write_parameters};
-use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
-use crate::kgen::types::ParamListType;
+use super::order::{Term, binder, form, number, param, params, same_type, text};
+use super::param_op::ParamOp;
+use super::struct_value::apply;
+use super::value::PayloadValue;
+use super::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, operator, proposition};
+use crate::display::{PackList, PrinterContext, print_operator, write_applied, write_parameters};
+use crate::kgen::attr_interfaces::{
+    ContextuallyEvaluatedAttrInterface, ParameterAttr, SubElementReplacer, replace_type,
+};
+use crate::kgen::parameter_evaluation_context::ParameterEvaluationContext;
+use crate::kgen::parameter_replacer::Replaced;
+use crate::kgen::types::{
+    FuncType, GeneratorType, ParamListType, PointerType, StringType, TargetType,
+};
+use crate::lit::types::RefType;
+use crate::mojito::IndexType;
 use crate::named_types;
+use crate::pop::memory::pointer_struct;
 use crate::types::{dyn_cast, isa};
 
 /// `#kgen.param.decl.ref`: a reference to a declared parameter.
@@ -254,6 +271,430 @@ impl ParameterAttr for UnknownAttr {
         _: u8,
     ) -> fmt::Result {
         f.write_str("?")
+    }
+}
+
+/// `#kgen.param.expr<opcode, …>`: an operator over parameters.
+///
+/// The string, cast, and literal operators are `pop` and `kgen` attributes of
+/// their own upstream (`#pop.string_concat`, `#pop.cast`,
+/// `#kgen.simd_splat`).
+#[pliron_attr(
+    name = "kgen.param_expr",
+    format = "`<` $opcode `, [` vec($operands, CharSpace(`,`)) `]> : ` $ty"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamOperatorAttr {
+    pub opcode: PayloadOp,
+    pub operands: Vec<ParamKey>,
+    pub ty: TypeHandle,
+}
+
+impl ParamOperatorAttr {
+    /// The function an `apply` applies, and its arguments.
+    ///
+    /// A function's compile-time parameters are the first arguments, where
+    /// upstream binds them in the function's symbol.
+    pub fn application<'c>(&'c self, ctx: &'c Context) -> Option<(&'c str, &'c [ParamKey])> {
+        let (ParamOp::Apply, [callee, args @ ..]) = (self.opcode.0, self.operands.as_slice())
+        else {
+            return None;
+        };
+        match callee.value(ctx)? {
+            PayloadValue::FuncSymbol { symbol, .. } => Some((symbol, args)),
+            _ => None,
+        }
+    }
+
+    /// Refuse a result of another type than `ty`, which the operands give.
+    fn verify_result(&self, ctx: &Context, ty: TypeHandle) -> Result<()> {
+        if same_kind(ctx, self.ty, ty) {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "`{}` has type `{}`, not `{}`",
+            self.opcode.0.name(),
+            spelled(ctx, self.ty),
+            spelled(ctx, ty)
+        )
+    }
+
+    /// Refuse an operand at `position` whose type is not `expected`, which
+    /// `holds` answers.
+    fn verify_operand(
+        &self,
+        ctx: &Context,
+        position: usize,
+        expected: &str,
+        holds: impl Fn(TypeHandle) -> bool,
+    ) -> Result<()> {
+        let ty = self.operands[position].ty(ctx);
+        if holds(ty) {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "operand {position} of `{}` has type `{}`, not {expected}",
+            self.opcode.0.name(),
+            spelled(ctx, ty)
+        )
+    }
+
+    /// Refuse a callee that is no function symbol, or one whose type the
+    /// arguments and the result do not match.
+    fn verify_application(&self, ctx: &Context) -> Result<()> {
+        let Some((function, args)) = self.application(ctx) else {
+            return input_err_noloc!("`apply` applies a parameter that is no function symbol");
+        };
+        let callee = self.operands[0].ty(ctx);
+        let values = dyn_cast::<GeneratorType>(ctx, callee)
+            .filter(|generator| generator.inputs.is_empty())
+            .and_then(|generator| dyn_cast::<FuncType>(ctx, generator.body))
+            .and_then(|function| dyn_cast::<FunctionType>(ctx, function.values));
+        let Some(values) = values else {
+            return input_err_noloc!(
+                "`apply` applies `{function}` of type `{}`, not a function's",
+                spelled(ctx, callee)
+            );
+        };
+        let inputs = values.arg_types();
+        if inputs.len() != args.len() {
+            return input_err_noloc!(
+                "`apply` gives `{function}` {} arguments, not {}",
+                args.len(),
+                inputs.len()
+            );
+        }
+        for (position, (arg, input)) in args.iter().zip(inputs).enumerate() {
+            let ty = arg.ty(ctx);
+            if !same_type(ctx, ty, input) {
+                return input_err_noloc!(
+                    "argument {position} of `{function}` has type `{}`, not `{}`",
+                    spelled(ctx, ty),
+                    spelled(ctx, input)
+                );
+            }
+        }
+        match values.res_types().as_slice() {
+            [result] => self.verify_result(ctx, *result),
+            results => input_err_noloc!(
+                "`apply` applies `{function}`, which has {} results",
+                results.len()
+            ),
+        }
+    }
+}
+
+impl Verify for ParamOperatorAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let op = self.opcode.0;
+        let operands = self.operands.as_slice();
+        if !op.accepts_arity(operands.len()) {
+            return input_err_noloc!("`{}` is given {} operands", op.name(), operands.len());
+        }
+        let is_string = |ty| isa::<StringType>(ctx, ty);
+        let is_target = |ty| isa::<TargetType>(ctx, ty);
+        match op {
+            ParamOp::Add
+            | ParamOp::Mul
+            | ParamOp::Neg
+            | ParamOp::Sub
+            | ParamOp::Div
+            | ParamOp::FloorDiv
+            | ParamOp::Mod
+            | ParamOp::Pow
+            | ParamOp::Shl
+            | ParamOp::Shr
+            | ParamOp::BitAnd
+            | ParamOp::BitOr
+            | ParamOp::BitXor
+            | ParamOp::BoolAnd
+            | ParamOp::BoolOr
+            | ParamOp::BoolXor => {
+                // Each value of a literal type is of a type of its own.
+                let literal = |ty| is_numeric_literal(ctx, ty);
+                if literal(self.ty) && operands.iter().all(|operand| literal(operand.ty(ctx))) {
+                    return Ok(());
+                }
+                verify_one_type(ctx, op.name(), operands)?;
+                self.verify_result(ctx, operands[0].ty(ctx))
+            }
+            ParamOp::Eq | ParamOp::Lt | ParamOp::Le => {
+                let literal = |operand: &ParamKey| is_numeric_literal(ctx, operand.ty(ctx));
+                if !operands.iter().all(literal) {
+                    verify_one_type(ctx, op.name(), operands)?;
+                }
+                self.verify_result(ctx, named_types::bool(ctx))
+            }
+            ParamOp::Cond => {
+                self.verify_operand(ctx, 0, "`Bool`", |ty| {
+                    bool_domain(ctx, ty) == Some(BoolDomain::Bool)
+                })?;
+                verify_one_type(ctx, op.name(), &operands[1..])?;
+                self.verify_result(ctx, operands[1].ty(ctx))
+            }
+            ParamOp::GetEnv => {
+                self.verify_operand(ctx, 0, "a string's", is_string)?;
+                if is_string(self.ty)
+                    || isa::<IndexType>(ctx, self.ty)
+                    || bool_domain(ctx, self.ty) == Some(BoolDomain::Bool)
+                {
+                    return Ok(());
+                }
+                input_err_noloc!(
+                    "`get_env` has type `{}`, not a `Bool`'s, a string's, or an `index`'s",
+                    spelled(ctx, self.ty)
+                )
+            }
+            ParamOp::CurrentTarget => self.verify_result(ctx, TargetType::get(ctx).into()),
+            ParamOp::TargetHasFeature | ParamOp::TargetGetField => {
+                self.verify_operand(ctx, 0, "a target's", is_target)?;
+                self.verify_operand(ctx, 1, "a string's", is_string)?;
+                if op == ParamOp::TargetHasFeature {
+                    return self.verify_result(ctx, named_types::bool(ctx));
+                }
+                if is_string(self.ty) {
+                    return Ok(());
+                }
+                self.verify_result(ctx, IndexType::get(ctx).into())
+            }
+            ParamOp::GetSizeOf | ParamOp::GetAlignOf => {
+                self.verify_operand(ctx, 0, "a type's", |ty| is_type(ctx, ty))?;
+                self.verify_operand(ctx, 1, "a target's", is_target)?;
+                self.verify_result(ctx, IndexType::get(ctx).into())
+            }
+            ParamOp::LoadFromMem => {
+                let memory = |ty| isa::<RefType>(ctx, ty) || isa::<PointerType>(ctx, ty);
+                self.verify_operand(ctx, 0, "a reference's", memory)
+            }
+            ParamOp::DataToStr => self.verify_result(ctx, StringType::get(ctx).into()),
+            ParamOp::StringAddress => {
+                self.verify_operand(ctx, 0, "a string's", is_string)?;
+                if pointer_struct(ctx, self.ty).is_some() {
+                    return Ok(());
+                }
+                input_err_noloc!(
+                    "`string_address` has type `{}`, not a pointer's",
+                    spelled(ctx, self.ty)
+                )
+            }
+            ParamOp::Apply => self.verify_application(ctx),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamOperatorAttr {
+    fn get_type(&self, _: &Context) -> TypeHandle {
+        self.ty
+    }
+}
+
+#[attr_interface_impl]
+impl ParameterAttr for ParamOperatorAttr {
+    fn key(&self, ctx: &Context) -> ParamKey {
+        ParamKey::new(ctx, self.clone())
+    }
+
+    /// An `apply`'s callee has the type `ty` for its result.
+    fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
+        match self.application(ctx) {
+            Some((function, args)) => apply(ctx, function, args.to_vec(), ty),
+            None => ParamKey::new(ctx, Self { ty, ..self.clone() }),
+        }
+    }
+
+    fn operands(&self, _: &Context) -> Vec<ParamKey> {
+        self.operands.clone()
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        self.operands.iter().all(|operand| is_closed(ctx, *operand))
+    }
+
+    fn replace_sub_elements(
+        &self,
+        ctx: &Context,
+        key: ParamKey,
+        walk: &mut dyn SubElementReplacer,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        let op = self.opcode.0;
+        if let Some((function, args)) = self.application(ctx) {
+            let callee = PayloadValue::FuncSymbol {
+                symbol: function.to_string(),
+                arguments: Vec::new(),
+            };
+            let replaced = walk.value(&callee)?;
+            let args = replaced_each(args, walk)?;
+            let ty = walk.declared(self.ty)?;
+            // The callee's type is that of the application, so its symbol alone
+            // is replaced.
+            return Ok(match &replaced {
+                PayloadValue::FuncSymbol { symbol, .. } => apply(ctx, symbol, args, ty),
+                _ => apply(ctx, function, args, ty),
+            });
+        }
+        let operands = replaced_each(&self.operands, walk)?;
+        let ty = if op.is_typed_apart() {
+            walk.declared(self.ty)?
+        } else {
+            self.ty
+        };
+        if operands == self.operands && ty == self.ty {
+            Ok(key)
+        } else if op.is_atom() {
+            operator::rebuild(ctx, op, &operands, ty)
+        } else {
+            operator::get_typed(ctx, op, &operands, ty)
+        }
+    }
+
+    fn rank(&self, _: &Context) -> u8 {
+        if self.opcode.0.is_elaborated() { 12 } else { 3 }
+    }
+
+    /// An `apply`'s callee is known by its symbol, the arguments and the result
+    /// giving its type.
+    fn terms(&self, ctx: &Context) -> Vec<Term> {
+        let op = self.opcode.0;
+        let (head, operands) = match self.application(ctx) {
+            Some((function, args)) => (text(function), args),
+            None if op.is_elaborated() => (text(op.source_operator()), self.operands.as_slice()),
+            None => (number(op as u8), self.operands.as_slice()),
+        };
+        let operands = operands.iter().map(|operand| param(*operand)).collect();
+        vec![head, Term::Parts(operands)]
+    }
+
+    fn print_display_value(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        key: ParamKey,
+        parent: u8,
+    ) -> fmt::Result {
+        print_operator(f, printer, key, (self.opcode.0, &self.operands), parent)
+    }
+}
+
+/// An operator over the answers to its operands. A fold that splits a query (a
+/// pack's `conforms_to`, into one test per type) builds the parts with no
+/// context, so they are asked here.
+#[attr_interface_impl]
+impl ContextuallyEvaluatedAttrInterface for ParamOperatorAttr {
+    fn evaluate_with_context(
+        &self,
+        ctx: &Context,
+        context: &dyn ParameterEvaluationContext,
+    ) -> Replaced<ParamKey> {
+        let op = self.opcode.0;
+        if op.is_elaborated() {
+            return Ok(None);
+        }
+        let answered = (self.operands.iter())
+            .map(|operand| match operand.node(ctx) {
+                Some(PayloadNode::Conforms { .. }) => context
+                    .evaluate_expression(ctx, *operand)
+                    .map(|answer| answer.unwrap_or(*operand)),
+                _ => Ok(*operand),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if answered == self.operands {
+            return Ok(None);
+        }
+        operator::rebuild(ctx, op, &answered, self.ty).map(Some)
+    }
+}
+
+/// `#kgen.param.identical`: whether the parameters `operands` are one value,
+/// whatever they are of, a `Bool`.
+#[pliron_attr(
+    name = "kgen.param_identical",
+    format = "`<` vec($operands, CharSpace(`,`)) `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamIdenticalAttr {
+    pub operands: Vec<ParamKey>,
+}
+
+impl Verify for ParamIdenticalAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        if self.operands.len() < 2 {
+            return input_err_noloc!(
+                "an identity compares two parameters or more, not {}",
+                self.operands.len()
+            );
+        }
+        verify_one_type(ctx, "param_identical", &self.operands)
+    }
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamIdenticalAttr {
+    fn get_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+}
+
+#[attr_interface_impl]
+impl ParameterAttr for ParamIdenticalAttr {
+    fn key(&self, ctx: &Context) -> ParamKey {
+        ParamKey::new(ctx, self.clone())
+    }
+
+    /// The type is the class's own.
+    fn retyped(&self, ctx: &Context, _: TypeHandle) -> ParamKey {
+        self.key(ctx)
+    }
+
+    fn operands(&self, _: &Context) -> Vec<ParamKey> {
+        self.operands.clone()
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        self.operands.iter().all(|operand| is_closed(ctx, *operand))
+    }
+
+    fn replace_sub_elements(
+        &self,
+        ctx: &Context,
+        key: ParamKey,
+        walk: &mut dyn SubElementReplacer,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        let operands = replaced_each(&self.operands, walk)?;
+        Ok(match operands.as_slice() {
+            _ if operands == self.operands => key,
+            [left, right] => proposition::identical(ctx, *left, *right),
+            _ => ParamKey::new(ctx, Self { operands }),
+        })
+    }
+
+    fn rank(&self, _: &Context) -> u8 {
+        4
+    }
+
+    fn terms(&self, _: &Context) -> Vec<Term> {
+        self.operands.iter().map(|key| param(*key)).collect()
+    }
+
+    fn print_display_value(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        _: ParamKey,
+        _: u8,
+    ) -> fmt::Result {
+        for (position, operand) in self.operands.iter().enumerate() {
+            if position > 0 {
+                f.write_str(" == ")?;
+            }
+            write!(f, "{}", printer.source(*operand))?;
+        }
+        Ok(())
     }
 }
 
@@ -771,4 +1212,21 @@ fn replaced_each(
     walk: &mut dyn SubElementReplacer,
 ) -> std::result::Result<Vec<ParamKey>, ParamError> {
     keys.iter().map(|key| walk.param(*key)).collect()
+}
+
+/// Refuse `operands` of `operation` that are not of one type, whatever trait
+/// types a type value among them.
+fn verify_one_type(ctx: &Context, operation: &str, operands: &[ParamKey]) -> Result<()> {
+    let [first, rest @ ..] = operands else {
+        return Ok(());
+    };
+    let ty = first.ty(ctx);
+    match rest.iter().find(|key| !same_kind(ctx, ty, key.ty(ctx))) {
+        None => Ok(()),
+        Some(other) => input_err_noloc!(
+            "the operands of `{operation}` have types `{}` and `{}`, not one",
+            spelled(ctx, ty),
+            spelled(ctx, other.ty(ctx))
+        ),
+    }
 }

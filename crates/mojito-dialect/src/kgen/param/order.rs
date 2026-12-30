@@ -152,13 +152,10 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 pub const fn node_rank(node: &PayloadNode) -> u8 {
     match node {
         PayloadNode::Constant(_) => 0,
-        PayloadNode::Op { .. } => 3,
-        PayloadNode::Identical(..) => 4,
         PayloadNode::Conforms { .. } => 5,
         PayloadNode::Trivial { .. } => 6,
         PayloadNode::TypeShape(_) => 7,
         PayloadNode::Reflect { .. } => 10,
-        PayloadNode::Apply { .. } => 12,
         PayloadNode::Field { .. } => 14,
         PayloadNode::TypeMember { .. } => 17,
         PayloadNode::BindParams { .. } => 18,
@@ -171,11 +168,6 @@ pub const fn node_rank(node: &PayloadNode) -> u8 {
 pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
     match node {
         PayloadNode::Constant(value) => vec![value_term(ctx, value)],
-        PayloadNode::Op { op, operands } => vec![
-            number(op.0 as u8),
-            Term::Parts(operands.iter().map(|key| param(*key)).collect()),
-        ],
-        PayloadNode::Identical(left, right) => vec![param(*left), param(*right)],
         PayloadNode::Conforms {
             subject,
             trait_name,
@@ -194,10 +186,6 @@ pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
             name,
             args,
         } => vec![param(*subject), text(name), params(args)],
-        PayloadNode::Apply { function, args } => vec![
-            text(function),
-            Term::Parts(args.iter().map(|key| param(*key)).collect()),
-        ],
         PayloadNode::BindParams { generator, args } => vec![
             param(*generator),
             list(args, |slot| {
@@ -321,6 +309,11 @@ fn compare_terms(order: &KeyOrder<'_>, left: &Term, right: &Term) -> Ordering {
     }
 }
 
+/// `value`, compared as text.
+pub fn text(value: &str) -> Term {
+    Term::Text(value.to_string())
+}
+
 /// `key`, opened only when it differs from its counterpart.
 pub const fn param(key: ParamKey) -> Term {
     Term::Node(Node::Param(key))
@@ -350,10 +343,6 @@ pub fn number(value: impl Into<i128>) -> Term {
 }
 
 /// `text` as the order reads it.
-fn text(value: &str) -> Term {
-    Term::Text(value.to_string())
-}
-
 /// `values`, each read by `term`, as one list.
 fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
     Term::List(values.into_iter().map(term).collect())

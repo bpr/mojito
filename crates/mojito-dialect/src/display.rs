@@ -28,6 +28,7 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
+use crate::kgen::param::operator::cast_operand;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
@@ -137,10 +138,6 @@ pub(crate) fn print_node(
         _ if let Some(length) = counted_length(ctx, key) => {
             write_parameter(f, printer, length, parent)
         }
-        PayloadNode::Op { op, operands } => {
-            write_operator(f, printer, key, (op.0, operands), parent)
-        }
-        PayloadNode::Identical(left, right) => write!(f, "{} == {}", show(left), show(right)),
         PayloadNode::Conforms {
             subject,
             trait_name,
@@ -173,11 +170,13 @@ pub(crate) fn print_node(
             write!(f, "{}.{name}", show(subject))?;
             write_brackets(f, args.iter().map(show))
         }
-        PayloadNode::Apply { function, args } => write_application(f, printer, function, args),
         // A scalar created from a storage atom shows as the `__init__` that
         // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
         PayloadNode::StructValue { fields, spelling } => {
-            let created = matches!(spelling.node(ctx), Some(PayloadNode::Apply { function, .. }) if function == SCALAR_FROM_STORAGE_FUNCTION);
+            let created = matches!(
+                spelling.application(ctx),
+                Some((SCALAR_FROM_STORAGE_FUNCTION, _))
+            );
             let scalar = matches!(
                 int_domain(ctx, key.ty(ctx)),
                 Some(IntDomain::Int | IntDomain::UInt)
@@ -185,12 +184,7 @@ pub(crate) fn print_node(
             let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
                 return write!(f, "{}", show(spelling));
             };
-            let read = match storage.node(ctx) {
-                Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::CastFromBuiltin => {
-                    operands.first().copied().unwrap_or(storage)
-                }
-                _ => storage,
-            };
+            let read = cast_operand(ctx, ParamOp::CastFromBuiltin, storage).unwrap_or(storage);
             let ty = printer.source(ParameterType(key.ty(ctx)));
             write!(f, "{ty}(mlir_value={})", show(&read))
         }
@@ -207,6 +201,22 @@ pub(crate) fn print_node(
             }
             f.write_str("]")
         }
+    }
+}
+
+/// The operator `op` over `operands`, which `key` is, where an operator of
+/// precedence `parent` holds it. One the elaborator answers shows as a call.
+pub(crate) fn print_operator(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    key: ParamKey,
+    (op, operands): (ParamOp, &[ParamKey]),
+    parent: u8,
+) -> fmt::Result {
+    match key.application(printer.ctx) {
+        Some((function, args)) => write_application(f, printer, function, args),
+        None if op.is_elaborated() => write_application(f, printer, op.source_operator(), operands),
+        None => write_operator(f, printer, key, (op, operands), parent),
     }
 }
 
@@ -1479,13 +1489,11 @@ fn counted_length(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) else {
         return None;
     };
-    let Some(PayloadNode::Op { op, operands }) = one_field(fields)?.node(ctx) else {
-        return None;
-    };
-    if op.0 != ParamOp::CastFromBuiltin || int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Int) {
+    let cast = cast_operand(ctx, ParamOp::CastFromBuiltin, one_field(fields)?)?;
+    if int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Int) {
         return None;
     }
-    stored(ctx, *operands.first()?).filter(|base| is_simd_length(ctx, base.ty(ctx)))
+    stored(ctx, cast).filter(|base| is_simd_length(ctx, base.ty(ctx)))
 }
 
 /// The value whose `_mlir_value` the parameter `key` reads.
@@ -1633,13 +1641,14 @@ fn write_operands(
             write_parameter(f, printer, owner(*left), level)?;
             write!(f, ".{}({})", op.source_operator(), show(owner(*right)))
         }
-        // A mask reduction shows as a call (`reduce_and(v.eq(w))`), and a
-        // rebind as the library call spelling it (`rebind[Int](v)`).
+        // A mask reduction shows as a call (`reduce_and(v.eq(w))`), a rebind as
+        // the library call spelling it (`rebind[Int](v)`), and a definition's
+        // read alike.
         (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [mask]) => {
             write!(f, "{}({})", op.source_operator(), show(owner(*mask)))
         }
-        (ParamOp::Rebind, [result, value]) => {
-            let (result, value) = (show(*result), show(*value));
+        (ParamOp::Rebind | ParamOp::GetEnv, [value]) => {
+            let (result, value) = (printer.source(ParameterType(ty(key))), show(*value));
             write!(f, "{}[{result}]({value})", op.source_operator())
         }
         (ParamOp::Cond, [condition, then_value, else_value]) => {
@@ -1674,11 +1683,9 @@ fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
         return None;
     }
     let polynomial = Polynomial::of(ctx, IntDomain::Index, key, ZeroTerms::Drop).ok()?;
-    let is_cast = |atom: &ParamKey| match atom.node(ctx) {
-        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::CastToBuiltin => operands
-            .first()
-            .is_some_and(|operand| int_domain(ctx, operand.ty(ctx)) == Some(IntDomain::IntStorage)),
-        _ => false,
+    let is_cast = |atom: &ParamKey| {
+        cast_operand(ctx, ParamOp::CastToBuiltin, *atom)
+            .is_some_and(|operand| int_domain(ctx, operand.ty(ctx)) == Some(IntDomain::IntStorage))
     };
     polynomial
         .terms

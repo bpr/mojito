@@ -26,6 +26,7 @@ use mojito_symbol::symbol::struct_template;
 use super::module::KgenModule;
 use super::param::boolean::bool_constant;
 use super::param::conversion::constant_as;
+use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
 use super::param::type_value::type_shape;
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
@@ -129,6 +130,10 @@ pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &PayloadReflect) -> Replace
 /// arguments.
 pub type ApplicationAnswer<'q> = &'q dyn Fn(&str, &[ParamKey]) -> Replaced<PayloadValue>;
 
+/// The answer for a question about the target: its operator (`current_target`,
+/// `get_sizeof`, or `get_alignof`), and its operands.
+pub type TargetAnswer<'q> = &'q dyn Fn(ParamOp, &[ParamKey]) -> Replaced<PayloadValue>;
+
 /// The answer for a type's member read: its subject, its name, and its
 /// arguments.
 pub type MemberAnswer<'q> = &'q dyn Fn(ParamKey, &str, &[ParamKey]) -> Replaced<ParamKey>;
@@ -151,6 +156,7 @@ pub struct QueryEvaluationContext<'q> {
     /// application (`comptime V = P(2)`) is that application.
     pub type_member_body: Option<MemberAnswer<'q>>,
     pub application: Option<ApplicationAnswer<'q>>,
+    pub target: Option<TargetAnswer<'q>>,
 }
 
 impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
@@ -194,9 +200,15 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                     })
                     .transpose()
             }
-            Some(PayloadNode::Apply { function, args }) => self
+            None if let Some((function, args)) = key.application(ctx) => self
                 .application
                 .map_or(Ok(None), |answer| constant(answer(function, args)?)),
+            None if let Some((op, operands)) = key.operator(ctx)
+                && op.is_elaborated() =>
+            {
+                self.target
+                    .map_or(Ok(None), |answer| constant(answer(op, operands)?))
+            }
             _ => refolded(ctx, key),
         }
     }
@@ -234,7 +246,9 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
 /// (a division by zero) stays.
 pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
     let folded = match key.node(ctx) {
-        Some(PayloadNode::Op { op, operands }) => operator::get(ctx, op.0, operands)?,
+        None if let Some((op, operands)) = key.operator(ctx) => {
+            operator::get_typed(ctx, op, operands, key.ty(ctx))?
+        }
         Some(PayloadNode::StructValue { spelling, .. }) if spelling.value(ctx).is_some() => {
             *spelling
         }

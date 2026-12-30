@@ -25,7 +25,6 @@ use crate::kgen::module::Callee;
 use crate::kgen::ops::Signature;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, CallableDefaultKey, CallableDefaultPayload, OptionalType,
@@ -312,17 +311,6 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
                     self.callable_default(ctx, *default);
                 }
             }
-        }
-        Ok(None)
-    }
-
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        if let Some(PayloadNode::Apply { function, .. }) = key.node(walk.context()) {
-            self.refer(function);
         }
         Ok(None)
     }

@@ -157,19 +157,15 @@ impl CheckedTables {
         ctx: &'c Context,
         expression: CheckedNodeId,
     ) -> Option<&'c str> {
-        match lifted_application(self.expression(expression)?)?.node(ctx) {
-            Some(PayloadNode::Apply { function, .. }) => Some(function.as_str()),
-            _ => None,
-        }
-        .filter(|function| {
-            matches!(
-                mojito_symbol::symbol::lifted_owner(function),
-                Some(
-                    mojito_symbol::symbol::LiftedOwner::Constant(_)
-                        | mojito_symbol::symbol::LiftedOwner::Numbered(_)
-                )
+        let (function, _) = lifted_application(self.expression(expression)?)?.application(ctx)?;
+        matches!(
+            mojito_symbol::symbol::lifted_owner(function),
+            Some(
+                mojito_symbol::symbol::LiftedOwner::Constant(_)
+                    | mojito_symbol::symbol::LiftedOwner::Numbered(_)
             )
-        })
+        )
+        .then_some(function)
     }
 
     /// The index the `comptime for` statement `id` binds, as its body sees
@@ -749,12 +745,9 @@ impl Collector<'_> {
             .tables
             .expression(node)
             .and_then(lifted_application)
-            .and_then(|application| match application.node(ctx) {
-                Some(PayloadNode::Apply { args, .. }) => Some(args),
-                _ => None,
-            })
+            .and_then(|application| application.application(ctx))
             .into_iter()
-            .flatten()
+            .flat_map(|(_, args)| args)
             .filter_map(|arg| declaration_read(ctx, *arg))
             .filter_map(|id| {
                 (declared.params().iter()).find(|param| param.is_among(std::slice::from_ref(&id)))

@@ -42,7 +42,7 @@ use pliron::{input_err, input_err_noloc};
 use crate::conformance::TrivialLifecycle;
 use crate::display::source;
 use crate::kgen::attr_interfaces::ParameterAttr;
-use crate::kgen::param::attrs::ParamDeclRefAttr;
+use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamOperatorAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
 use crate::kgen::param::param_op::ParamOp;
 use crate::lit::origin::OriginKey;
@@ -141,6 +141,23 @@ impl ParamKey {
     pub fn decl_ref(self, ctx: &Context) -> Option<&PayloadBinder> {
         self.dyn_cast::<ParamDeclRefAttr>(ctx)
             .map(|reference| &reference.binder)
+    }
+
+    /// The opcode and the operands an operator is of.
+    pub fn operator(self, ctx: &Context) -> Option<(ParamOp, &[Self])> {
+        self.dyn_cast::<ParamOperatorAttr>(ctx)
+            .map(|operator| (operator.opcode.0, operator.operands.as_slice()))
+    }
+
+    /// The function an `apply` applies, and its arguments.
+    pub fn application(self, ctx: &Context) -> Option<(&str, &[Self])> {
+        self.dyn_cast::<ParamOperatorAttr>(ctx)?.application(ctx)
+    }
+
+    /// Whether it is an operator the elaborator answers
+    /// ([`ParamOp::is_elaborated`]).
+    pub fn is_elaborated(self, ctx: &Context) -> bool {
+        self.operator(ctx).is_some_and(|(op, _)| op.is_elaborated())
     }
 
     /// The value a constant is; `None` for an expression.
@@ -296,17 +313,6 @@ impl PayloadBinder {
 pub enum PayloadNode {
     /// The value's own attribute ([`PayloadValue`]).
     Constant(PayloadValue),
-    /// `#kgen.param.expr<opcode, …>`; the string and cast operators are
-    /// `pop` and `kgen` attributes of their own upstream
-    /// (`#pop.string_concat`, `#pop.cast`, `#kgen.simd_splat`).
-    #[format("`<` $op ` [` vec($operands, CharSpace(`,`)) `]>`")]
-    Op {
-        op: PayloadOp,
-        operands: Vec<ParamKey>,
-    },
-    /// `#kgen.param.identical`.
-    #[format("`<` $0 `, ` $1 `>`")]
-    Identical(ParamKey, ParamKey),
     /// `#kgen.type_conforms_to_trait`, over a type or an open list of types.
     #[format("`<` $subject `, ` $trait_name `>`")]
     Conforms {
@@ -341,12 +347,6 @@ pub enum PayloadNode {
         name: String,
         args: Vec<ParamKey>,
     },
-    /// `#kgen.param.expr<apply, …>`: a compile-time application.
-    #[format("`<` $function ` [` vec($args, CharSpace(`,`)) `]>`")]
-    Apply {
-        function: String,
-        args: Vec<ParamKey>,
-    },
     /// `#kgen.bind_params`.
     #[format("`<` $generator ` [` vec($args, CharSpace(`,`)) `]>`")]
     BindParams {
@@ -375,8 +375,6 @@ impl PayloadNode {
     /// within its types are none.
     pub fn operands(&self) -> Vec<ParamKey> {
         match self {
-            Self::Op { operands, .. } => operands.clone(),
-            Self::Identical(left, right) => vec![*left, *right],
             Self::Conforms { subject, .. }
             | Self::Trivial { subject, .. }
             | Self::Reflect { subject, .. }
@@ -384,7 +382,6 @@ impl PayloadNode {
             Self::TypeMember { subject, args, .. } => {
                 std::iter::once(subject).chain(args).copied().collect()
             }
-            Self::Apply { args, .. } => args.clone(),
             Self::BindParams { generator, args } => std::iter::once(*generator)
                 .chain(args.iter().filter_map(|slot| match slot {
                     PayloadSlot::Bound(arg) => Some(*arg),
@@ -511,18 +508,18 @@ pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
 /// constructor builds: the finding that it is not, in words. Any other node
 /// is.
 pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::Result<(), String> {
-    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
+    let Some((op, operands)) = key.operator(ctx) else {
         return Ok(());
     };
     let stored = || spelled_param(ctx, key);
-    let rebuilt = operator::rebuild(ctx, op.0, operands)
+    let rebuilt = operator::rebuild(ctx, op, operands, key.ty(ctx))
         .map_err(|error| format!("`{}` does not rebuild: {error}", stored()))?;
     if order::same(ctx, rebuilt, key) {
         return Ok(());
     }
     Err(format!(
         "the stored `{}` node `{}` is not canonical: the front end rebuilds it as `{}`",
-        op.0.name(),
+        op.name(),
         stored(),
         spelled_param(ctx, rebuilt)
     ))

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+argument 0 of `g` has type `Bool`, not `Int`

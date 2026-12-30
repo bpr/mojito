@@ -137,7 +137,7 @@ def is_zero(n: Int) -> Bool:
 # CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$sc
 # CHECK: [[VALUE:[a-z0-9_]+]] = hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_decl_ref <"conditionals", 0, "flag"> : {{.*}}]]: <() -> (lit.struct <"SIMD" {{.*}})>
 # CHECK: lit.ref_store ([[VALUE]], [[A]])
-# CHECK-NEXT: {{^ *}}hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <{{.*}}kgen.param_decl_ref <"conditionals", 1, "n"> : {{.*}}]>>]]: <() -> ()>
+# CHECK-NEXT: {{^ *}}hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}kgen.param_decl_ref <"conditionals", 1, "n"> : {{.*}}]> : lit.struct <"Bool" []>]]: <() -> ()>
 # CHECK: lit.ref_store ({{.*}}, [[RESULT]])
 # CHECK: lit.ref_store ({{.*}}, [[RESULT]])
 # CHECK: [[ZERO:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"is_zero"

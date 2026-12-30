@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An operator over parameters is upstream's `#kgen.param.expr` (R3787), an
+  attribute class of its own spelled `kgen.param_expr`: an opcode, its operands,
+  and its type. A compile-time application is its opcode `apply`, whose callee is
+  a symbol typed as the function it applies, and the size, the alignment, and the
+  current target are opcodes too, where all four were applications of a function
+  by name. The equality of two types or values is `kgen.param_identical`. Each
+  class refuses operands and results of the wrong type. An open `get_env` is
+  written `get_env[TYPE](name)` in a diagnostic. The artifact format is 10.0 and
+  the package format 390, so an older artifact must be written again. No
+  program's output changes.
+
 - An expression over a parameter list is an attribute class of its own (R3786),
   as upstream's are: a list, its size, an element of it, a tabulation, and a
   concatenation, spelled `kgen.param_list`, `kgen.param_list_size`,

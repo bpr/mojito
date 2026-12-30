@@ -2,6 +2,7 @@
 //! value, upstream's `StructExtractAttr::get` and the fold of
 //! `StructCreateOp`.
 
+use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -10,12 +11,20 @@ use super::domain::{
     BoolDomain, IntDomain, LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector,
 };
 use super::error::ParamError;
-use super::operator::{arithmetic, closed_value, domain_name, get, machine_type, map_polynomial};
+use super::operator::{
+    arithmetic, closed_value, domain_name, get, machine_type, map_polynomial, node,
+};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
-use super::value::{PayloadValue, PayloadValueField, constant_of, spelled_value, typed_constant};
+use super::value::{
+    PayloadValue, PayloadValueField, constant, constant_of, spelled_value, typed_constant,
+};
 use super::{ParamKey, PayloadField, PayloadNode, order, spelled_param};
+use crate::kgen::func::{FnEffects, FnMetadata, PayloadConvention};
+use crate::kgen::pog::PogList;
+use crate::kgen::types::{FuncType, GeneratorType};
 use crate::library_names::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
+use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::StructType;
 use crate::mojito::param::ParamNodeAttr;
 use crate::types::dyn_cast;
@@ -309,11 +318,47 @@ pub fn scalar_from_storage(ctx: &Context, storage: ParamKey) -> Result<ParamKey,
 /// The compile-time application of `function` to `args`, which nothing
 /// folds.
 pub fn apply(ctx: &Context, function: &str, args: Vec<ParamKey>, ty: TypeHandle) -> ParamKey {
-    let node = PayloadNode::Apply {
-        function: function.to_string(),
-        args,
+    let callee = callee(ctx, function, &args, ty);
+    let operands = std::iter::once(callee).chain(args).collect();
+    node(ctx, ty, ParamOp::Apply, operands)
+}
+
+/// The function the constant `key` is a symbol of.
+pub fn function_symbol(ctx: &Context, key: ParamKey) -> Option<&str> {
+    match key.value(ctx)? {
+        PayloadValue::FuncSymbol { symbol, .. } => Some(symbol),
+        _ => None,
+    }
+}
+
+/// The symbol of `function`, typed by the application of it to `args` that
+/// gives a value of the type `result`: a generator of no parameter over a
+/// function of the types of `args`.
+fn callee(ctx: &Context, function: &str, args: &[ParamKey], result: TypeHandle) -> ParamKey {
+    let inputs: Vec<_> = args.iter().map(|arg| arg.ty(ctx)).collect();
+    let metadata = FnMetadata {
+        conventions: vec![PayloadConvention::Unspelled; inputs.len()],
+        effects: FnEffects {
+            throws: false,
+            refresult: false,
+        },
+        origins: FnOriginMetadata {
+            implicit_origins: 0,
+            environment: PayloadEnvironment::Default,
+        },
     };
-    ParamNodeAttr::get(ctx, ty, node)
+    let pogs = || PogList {
+        pogs: Vec::new(),
+        body_constraints: Vec::new(),
+    };
+    let values = FunctionType::get(ctx, inputs, vec![result]).into();
+    let function_type = FuncType::get(ctx, values, metadata, pogs()).into();
+    let generator = GeneratorType::get(ctx, Vec::new(), function_type, pogs(), Vec::new());
+    let symbol = PayloadValue::FuncSymbol {
+        symbol: function.to_string(),
+        arguments: Vec::new(),
+    };
+    constant(ctx, generator.into(), symbol)
 }
 
 /// What a `Bool` or a `SIMD` created from its storage folds to, `None` for
@@ -332,12 +377,11 @@ fn created(ctx: &Context, storage: ParamKey, spelling: ParamKey) -> Option<Param
         return Some(created);
     }
     vector(ctx, ty)?;
-    match storage.node(ctx) {
-        Some(PayloadNode::Op { op, operands }) => lane_operator(ctx, op.0, operands)
-            .filter(|vector| order::same_type(ctx, vector.ty(ctx), ty)),
-        Some(PayloadNode::Constant(value)) => constant_of(ctx, value.clone()).ok(),
-        _ => None,
+    if let Some((op, operands)) = storage.operator(ctx) {
+        return lane_operator(ctx, op, operands)
+            .filter(|vector| order::same_type(ctx, vector.ty(ctx), ty));
     }
+    constant_of(ctx, storage.value(ctx)?.clone()).ok()
 }
 
 /// The lane-wise operator `op` over the vectors owning the storages

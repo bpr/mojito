@@ -43,9 +43,9 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
                         | PayloadNode::Conforms { .. }
                         | PayloadNode::Trivial { .. }
                         | PayloadNode::TypeMember { .. }
-                        | PayloadNode::Apply { .. }
                 )
-            ) || asks_of_list(ctx, *key)
+            ) || key.is_elaborated(ctx)
+                || asks_of_list(ctx, *key)
         })
         .collect();
     for query in queries {
@@ -74,9 +74,10 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     let n = read(ctx, &binder("g", 66, "n"), int_type);
     for (left, right) in [(int(ctx, 4), 2), (int(ctx, 4), 0), (n, 2)] {
         for op in [ParamOp::FloorDiv, ParamOp::Mod, ParamOp::Pow] {
-            let call = operator::rebuild(ctx, op, &[left, int(ctx, right)]).expect("a call");
-            keys.extend(operator::rebuild(ctx, ParamOp::Mul, &[int(ctx, 0), call]));
-            keys.extend(operator::rebuild(ctx, ParamOp::Add, &[three, call]));
+            let rebuild = |op, operands: &[_]| operator::rebuild(ctx, op, operands, int_type);
+            let call = rebuild(op, &[left, int(ctx, right)]).expect("a call");
+            keys.extend(rebuild(ParamOp::Mul, &[int(ctx, 0), call]));
+            keys.extend(rebuild(ParamOp::Add, &[three, call]));
             keys.push(shape(holding(call)));
             keys.push(call);
         }
@@ -239,6 +240,7 @@ fn applications_are_answered() {
     let ctx = &*ctx;
     let context = QueryEvaluationContext {
         application: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
+        target: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
         ..QueryEvaluationContext::default()
     };
     let text = answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));

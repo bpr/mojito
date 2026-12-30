@@ -560,10 +560,7 @@ fn narrowed_cond<R: ParameterReplacer>(
     key: ParamKey,
 ) -> Replaced<ParamKey> {
     let ctx = walk.context();
-    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
-        return Ok(None);
-    };
-    let (ParamOp::Cond, [condition, then_value, else_value]) = (op.0, operands.as_slice()) else {
+    let Some((ParamOp::Cond, [condition, then_value, else_value])) = key.operator(ctx) else {
         return Ok(None);
     };
     let replaced = walk.param(*condition)?;

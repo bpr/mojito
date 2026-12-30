@@ -7,6 +7,7 @@
 
 use pliron::context::Context;
 
+use super::attrs::ParamIdenticalAttr;
 use super::boolean::{bool_constant, domain_type};
 use super::domain::{BoolDomain, is_list, is_type, lists_types, spelled};
 use super::error::ParamError;
@@ -31,7 +32,8 @@ pub fn identical(ctx: &Context, left: ParamKey, right: ParamKey) -> ParamKey {
         return decided(order::same_value(ctx, left, right));
     }
     let (left, right) = order::ordered(ctx, left, right);
-    proposition(ctx, PayloadNode::Identical(left, right))
+    let operands = vec![left, right];
+    ParamKey::new(ctx, ParamIdenticalAttr { operands })
 }
 
 /// `conforms_to(subject, trait_name)` over a type or a list of types, a `Bool`

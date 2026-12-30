@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+operand 0 of `load_from_mem` has type `Int`, not a reference's

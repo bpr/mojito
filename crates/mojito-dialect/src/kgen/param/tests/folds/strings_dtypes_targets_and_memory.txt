@@ -53,18 +53,18 @@ target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plug
 target_has_feature(#kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>, text) = #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256> target_has_feature text : Bool
 
 # get_env
-get_env(__mlir_type.`!kgen.string`, "DEFINED") = "yes" : __mlir_type.`!kgen.string`
-get_env(__mlir_type.`!kgen.string`, "COUNT") = "12" : __mlir_type.`!kgen.string`
-get_env(__mlir_type.`!kgen.string`, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
-get_env(__mlir_type.`!kgen.string`, text) = __mlir_type.`!kgen.string` get_env text : __mlir_type.`!kgen.string`
-get_env(__mlir_type.index, "DEFINED") = error: constraint failed: define 'DEFINED' is not an integer
-get_env(__mlir_type.index, "COUNT") = 12 : __mlir_type.index
-get_env(__mlir_type.index, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
-get_env(__mlir_type.index, text) = __mlir_type.index get_env text : __mlir_type.index
-get_env(__mlir_type.i1, "DEFINED") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
-get_env(__mlir_type.i1, "COUNT") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
-get_env(__mlir_type.i1, "MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
-get_env(__mlir_type.i1, text) = __mlir_type.i1 get_env text : __mlir_type.i1
+get_env[__mlir_type.`!kgen.string`]("DEFINED") = "yes" : __mlir_type.`!kgen.string`
+get_env[__mlir_type.`!kgen.string`]("COUNT") = "12" : __mlir_type.`!kgen.string`
+get_env[__mlir_type.`!kgen.string`]("MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env[__mlir_type.`!kgen.string`](text) = get_env[__mlir_type.`!kgen.string`](text) : __mlir_type.`!kgen.string`
+get_env[__mlir_type.index]("DEFINED") = error: constraint failed: define 'DEFINED' is not an integer
+get_env[__mlir_type.index]("COUNT") = 12 : __mlir_type.index
+get_env[__mlir_type.index]("MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env[__mlir_type.index](text) = get_env[__mlir_type.index](text) : __mlir_type.index
+get_env[__mlir_type.i1]("DEFINED") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
+get_env[__mlir_type.i1]("COUNT") = error: parameter expression 'get_env' expects an 'i1', '!kgen.string', or 'index' result, found __mlir_type.i1
+get_env[__mlir_type.i1]("MISSING") = error: constraint failed: define 'MISSING' does not exist, please provide it via -D
+get_env[__mlir_type.i1](text) = get_env[__mlir_type.i1](text) : __mlir_type.i1
 
 # memory
 store_to_mem(n) = n : ref[ImmStaticOrigin] Int
