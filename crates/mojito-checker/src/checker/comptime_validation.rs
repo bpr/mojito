@@ -3751,10 +3751,12 @@ impl Checker<'_> {
             (!rebound).then_some(folded)
         };
         let folded = match body {
+            // A struct value the body builds is spelled as the call, which the
+            // pin displays and the elaborator answers (`L(n) + L(1)` for the
+            // `Self(...)` its `__add__` returns).
             FoldedBody::Value(value) => replaced(value).and_then(|folded| match application {
-                Some(application) => Some(respelled_struct_value(self.ctx, folded, application)),
-                None => (!matches!(folded.node(self.ctx), Some(PayloadNode::StructValue { .. })))
-                    .then_some(folded),
+                Some(application) => Some(boolean::respelled(self.ctx, folded, application)),
+                None => (!boolean::is_construction(self.ctx, folded)).then_some(folded),
             }),
             FoldedBody::Fields(fields) => application.and_then(|application| {
                 fields
@@ -5135,9 +5137,9 @@ impl Checker<'_> {
     /// (`comptime L = SIMDLength(n)` does not solve `w` of `SIMDLength(w)`).
     /// Any other expression is held as it is.
     fn alias_value(&self, value: &Expr, expression: ParamKey) -> ParamKey {
-        let Some(PayloadNode::StructValue { fields, .. }) = expression.node(self.ctx) else {
+        if !boolean::is_construction(self.ctx, expression) {
             return expression;
-        };
+        }
         let alias = self
             .value_type(expression)
             .and_then(|ty| self.named_application(value, &names_read(value), ty));
@@ -5147,7 +5149,7 @@ impl Checker<'_> {
         self.lifted_expressions
             .borrow_mut()
             .insert(value.source_span(), alias);
-        struct_value(self.ctx, fields, alias)
+        boolean::respelled(self.ctx, expression, alias)
     }
 
     /// The constant value a closed local `comptime` binding builds to
@@ -7219,17 +7221,6 @@ enum BuiltinFold {
     /// An argument or the instance binds no slot of the body: the call is
     /// no parameter expression.
     Unbound,
-}
-
-/// `folded`, a builtin body's value, as the value of the call
-/// `application`: a struct value it builds is spelled as the call, which
-/// the pin displays and the elaborator answers (`L(n) + L(1)` for the
-/// `Self(...)` its `__add__` returns).
-fn respelled_struct_value(ctx: &Context, folded: ParamKey, application: ParamKey) -> ParamKey {
-    match folded.node(ctx) {
-        Some(PayloadNode::StructValue { fields, .. }) => struct_value(ctx, fields, application),
-        _ => folded,
-    }
 }
 
 /// The name a callable whose symbol's base is `owner.method` is listed

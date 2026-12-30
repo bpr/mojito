@@ -13,7 +13,7 @@ use mojito_checked::ast_type::{AstType, SpelledArgument};
 use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
-use mojito_dialect::kgen::param::boolean::{read_binder, truth};
+use mojito_dialect::kgen::param::boolean::{construction_spelling, read_binder, truth};
 use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, dtype_value, holds_value};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
@@ -183,10 +183,7 @@ pub(super) fn bind_struct_origins(
 /// solves nothing. First solution wins; any other pair of expressions
 /// contributes nothing.
 fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &mut SolvedValues) {
-    let construction = |key: ParamKey| match key.node(ctx) {
-        Some(PayloadNode::StructValue { spelling, .. }) => *spelling,
-        _ => key,
-    };
+    let construction = |key: ParamKey| construction_spelling(ctx, key).unwrap_or(key);
     let (pattern, actual) = (construction(pattern), construction(actual));
     if pattern.operation(ctx).is_some() {
         let mut solved = Vec::new();

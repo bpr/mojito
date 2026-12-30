@@ -2432,7 +2432,9 @@ arithmetic and the comparisons of two `!pop` literals are four classes, each wit
 a kind of `pop::enums`, so no `ParamOperatorAttr` has a literal operand: an
 operator over a literal of any value applies its struct's dunder, whose body is
 one of the four. The difference of two signed integers is the sum
-`lhs + rhs * -1`, and any other is a `SIMDSubAttr`. One given its type apart from
+`lhs + rhs * -1`, and any other is a `SIMDSubAttr`. A comparison of two values is a
+`Bool`, and the same opcode over two `!kgen.simd` storages is the mask of their
+lanes, whose `!=` is `xor(eq(x, y), true)`. One given its type apart from
 its operands, such as a cast, holds it as its own type. Every other kind is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two

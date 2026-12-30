@@ -2479,7 +2479,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   operators fold through `kgen::param::polynomial::Polynomial`, the `Bool`
   ones, `cond`, and the `i1` casts in `kgen::param::boolean`, the comparisons
   and mask reductions in `kgen::param::comparison` (`simd_cmp` and
-  `simd_reduce` those of a vector's `Bool`), the literal conversions,
+  `simd_reduce` those of a vector's `Bool`, `lane_comparison` the lane compare a
+  parameter is), the literal conversions,
   the splat, `pop.cast`, and the attributes over literals in
   `kgen::param::literal`, a negation and a difference (`SIMDNegAttr::get`,
   `SIMDSubAttr::get`) beside the integer operators, the conversions of a dtype's code in
@@ -3991,7 +3992,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   compile-time struct value (`applied_receiver`, after `applied_owner`) and
   maps `Self(...)` to the construction of the instance `Self` is bound to. A
   folded struct result is respelled as the method's call
-  (`respelled_struct_value`). `build_ct_rest` folds any call of a builtin with
+  (`boolean::respelled`). `build_ct_rest` folds any call of a builtin with
   a folded body (`Checker::folded_builtin_application`), so a `where` clause's
   `l.small()` is its body, and `compile_generic_constraint` builds any other
   proposition in a lifting position, so an ordinary method's call is its kept
@@ -4026,7 +4027,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   storage share one canonical form (`domain::BoolDomain`): `operator::get`
   builds `&`/`|` over either with `boolean::lattice` and `^` (with `~` and
   `not`) with `boolean::xor`, and `boolean::image` maps it
-  node by node between them as `struct.extract` and `struct.create`. A symbolic
+  node by node between them as `struct.extract` and `struct.create`. The `Bool` of
+  one lane's `!=` is `not` the `Bool` of its `==`, which is spelled as the negation
+  of the call, so `boolean::construction_spelling` still gives the call. A symbolic
   `Bool` operand's operator applies its builtin dunder (`Checker::infix_value`,
   `Checker::inverted_value`), and `builtin_fold`'s `builtin_value` converts a
   body's returned storage through the result type's `@implicit` initializer.
@@ -4053,11 +4056,13 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `member_value_type` and the `raw_list_named` read in `infer` read it at that
   type. ``__mlir_op.`pop.cmp` `` and `pop.simd.reduce_and`/`reduce_or`
   (`builtin_fold::mask_op`, read by `scalar_storage_expression`'s first arm)
-  build `comparison::simd_cmp` and `simd_reduce`, the `ParamOp::{SimdCmpEq,
-  SimdCmpNe, SimdCmpLt, SimdCmpLe}` operators and the `SIMDReduceAndAttr` and
-  `SIMDReduceOrAttr` `SIMD`'s
-  comparison members fold to: `gt`/`ge` swap to `lt`/`le` and `eq`/`ne` order
-  their operands, a closed compare or reduction folds through
+  build `comparison::simd_cmp` and `simd_reduce`, the `ParamOp::{Eq, Lt, Le}`
+  operators over two storages (`comparison::lane_compare`, which `operator::get`
+  tells from a comparison of two values by the operands' types) and the
+  `SIMDReduceAndAttr` and `SIMDReduceOrAttr` `SIMD`'s
+  comparison members fold to: `gt`/`ge` swap to `lt`/`le`, `ne` is the
+  `ParamOp::BitXor` of an `eq` with `True` in every lane, `eq` orders its
+  operands, `comparison::lane_comparison` reads any of the four back, a closed compare or reduction folds through
   `scalar::{fold_lane_compare, fold_mask_reduction}`, and
   `comparison::simd_reduce`'s `reduced_comparison` reads `__eq__`'s
   `reduce_and(x.eq(y))` and `__lt__`'s `reduce_or(x.lt(y).ne(0))` as

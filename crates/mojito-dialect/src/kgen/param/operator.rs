@@ -44,17 +44,19 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
     check_arity(op, operands)?;
     match (op, operands) {
         (ParamOp::BoolAnd | ParamOp::BoolOr, _) => boolean::connective(ctx, op, operands),
-        (ParamOp::BoolXor, _) => boolean::xor(ctx, operands),
         (ParamOp::Cond, [condition, then_value, else_value]) => {
             boolean::cond(ctx, [*condition, *then_value, *else_value])
         }
         (ParamOp::Eq | ParamOp::Lt | ParamOp::Le, [left, right]) => {
-            comparison::comparison(ctx, op, *left, *right)
+            if operands
+                .iter()
+                .all(|operand| storage(ctx, operand.ty(ctx)).is_some())
+            {
+                comparison::lane_compare(ctx, op, *left, *right)
+            } else {
+                comparison::comparison(ctx, op, *left, *right)
+            }
         }
-        (
-            ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
-            [left, right],
-        ) => comparison::lane_compare(ctx, op, *left, *right),
         (
             ParamOp::Add
             | ParamOp::Mul

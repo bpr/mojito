@@ -316,11 +316,11 @@ const RING: [ParamOp; 11] = [
 
 const COMPARISONS: [ParamOp; 3] = [ParamOp::Eq, ParamOp::Lt, ParamOp::Le];
 
-const LANE_COMPARES: [ParamOp; 4] = [
-    ParamOp::SimdCmpEq,
-    ParamOp::SimdCmpNe,
-    ParamOp::SimdCmpLt,
-    ParamOp::SimdCmpLe,
+const LANE_COMPARES: [CmpPredicate; 4] = [
+    CmpPredicate::Eq,
+    CmpPredicate::Ne,
+    CmpPredicate::Lt,
+    CmpPredicate::Le,
 ];
 
 #[test]
@@ -385,7 +385,6 @@ fn boolean_operators() {
         ParamOp::BitXor,
         ParamOp::BoolAnd,
         ParamOp::BoolOr,
-        ParamOp::BoolXor,
         ParamOp::Eq,
         ParamOp::Lt,
     ];
@@ -466,10 +465,12 @@ fn comparisons_and_reductions() {
         let stored = stored(ctx, ty);
         let raw = param(ctx, 20 + at, "raw", stored);
         let own = field(ctx, v, stored);
-        for lanes in LANE_COMPARES {
+        for predicate in LANE_COMPARES {
             for (left, right) in [(own, raw), (raw, own), (own, own)] {
-                table.operator(lanes, &[left, right]);
-                let Ok(mask) = operator::get(ctx, lanes, &[left, right]) else {
+                let compared = comparison::simd_cmp(ctx, predicate, left, right);
+                let [l, r] = [left, right].map(|side| source(ctx, side));
+                table.line(&format!("lanes {}({l}, {r})", predicate.name()), &compared);
+                let Ok(mask) = compared else {
                     continue;
                 };
                 table.classes(&REDUCTIONS, &[mask]);
@@ -594,9 +595,9 @@ fn constant_folds() {
             let holds = holds.map_or(String::new(), |holds| format!(" ({holds})"));
             writeln!(text, "{infix:?} = {folded}{holds}").expect("writes");
         }
-        for compare in LANE_COMPARES {
+        for compare in COMPARISONS {
             let folded = shown(scalar::fold_lane_compare(ctx, compare, left, right));
-            writeln!(text, "{} = {folded}", compare.name()).expect("writes");
+            writeln!(text, "lanes {} = {folded}", compare.name()).expect("writes");
         }
         writeln!(text, "neg = {}", shown(scalar::fold_neg(left))).expect("writes");
         writeln!(text, "invert = {}", shown(scalar::fold_invert(left))).expect("writes");

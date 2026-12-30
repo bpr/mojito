@@ -7,7 +7,7 @@ kgen.param_decl_ref <"f", 0, "n"> : !Int // n
 kgen.param_decl_ref <"f", 0, "m"> : !Int // m
 kgen.param_index_ref <0, 1> : !Int // $0.1
 kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, mojito.param <!Int | Constant(Int(1))>]> : !Int // n + 1
-kgen.param_expr <floordiv, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_ref <"f", 1, "k"> : !Int]> : !Int // n // k
+kgen.param_expr <floor_div_s, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_ref <"f", 1, "k"> : !Int]> : !Int // n // k
 kgen.param_identical <kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_ref <"f", 1, "k"> : !Int> // n == k
 mojito.param <!Bool | Conforms<kgen.param_decl_ref <"f", 2, "T"> : kgen.type , "Copyable">> // conforms_to(T, Copyable)
 mojito.param <!Bool | Trivial<Copyable, kgen.param_decl_ref <"f", 2, "T"> : kgen.type >> // IsTriviallyCopyable[T]

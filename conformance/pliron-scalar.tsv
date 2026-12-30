@@ -756,6 +756,7 @@ assets/ok/lambda_capture_storage_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lambda_generic_comptime.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lambda_hof.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lambda_in_control_flow.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/lane_comparison_negated.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lane_gather_template_served.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lane_keyed_hash.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/lane_template_served.mojo	-	ineligible	no-scalar-entry-shape

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3806**.
+Next free ID: **R3808**.
 
 ## Ordered Work
 
@@ -1449,30 +1449,12 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   over a parameter list since R3786 (2026-12-29), and an operator, an
   application, and an identity since R3787 (2026-12-29), and 15 operations
   upstream has a class for since R3788 (2026-12-29), and the operators over
-  literals, a negation, and a difference since R3802 (2026-12-29). Every other
-  kind is still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
+  literals, a negation, and a difference since R3802 (2026-12-29). An
+  exclusive-or and a lane comparison have upstream's opcodes since R3803
+  (2026-12-29). Every other kind is still a variant of `PayloadNode` in one class,
+  `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3803 An exclusive-or or a lane comparison over parameters has an opcode of
-  its own, where upstream has `xor`, `eq`, `lt`, and `le`**
-
-  Slice W7.22m of `docs/pliron-backend-pivot-plan.md`. `BoolXor`, `SimdCmpEq`,
-  `SimdCmpNe`, `SimdCmpLt`, and `SimdCmpLe` are none of `POC`'s opcodes. Upstream's
-  `!=` over lanes is `xor(eq(x, y), true)`.
-  - Probe: `arithmetic` sends a Boolean `BitXor` to `boolean::xor`, which builds a
-    `BoolXor`. Build `BitXor` there.
-  - Probe: `bool_xor` with `True` shows as `not`, at another precedence than `^`,
-    and `!=` shows as `v.ne(w)`. The display must decide both from the operands, so
-    that no diagnostic changes.
-  - Probe: `eq`, `lt`, and `le` give a mask over lanes and a `Bool` over scalars
-    (R3079). `reduced_comparison` and `truth_tested_order` (`comparison.rs`) must
-    tell them apart by type.
-  - `floordiv` is spelled `floor_div_s`, as `POC`'s is.
-  - Done when the five opcodes are gone, `floordiv` is renamed, and no program's
-    output changes.
-  - Depends on R3802 (the operators over literals leave the opcodes first).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3804 A power over parameters is an operator, where upstream applies
   `__pow__`**
@@ -9731,6 +9713,46 @@ Track: `divergences`.
     x^`.
     With `UInt` for `Int32` both reject it.
   - Found while landing R3802 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3806 A folded builtin call keeps no source form, where upstream wraps it in
+  a `SugarAttr`**
+
+  A diagnostic shows the canonical form of a type argument, where the pin shows the
+  expression as written. Upstream's `#kgen.sugar` (`KGENAttrs.td`) holds both, and
+  a comparison reads the canonical one.
+  - Mojito keeps a spelling on a struct value alone
+    (`PayloadNode::StructValue`), so an operator that folds has none.
+  - `boolean::construction_spelling` recovers the call a lane's `!=` folded from,
+    a rule that a `SugarAttr` makes unnecessary.
+  - Probe: `Tag[a != b]` over `Bool`s shows `Tag[a ^ b]`.
+  - Probe: `Tag[(n == m) ^ b]` shows `Tag[b ^ n == m]`, which reads as another
+    expression: `display::operator_precedence` binds a `Bool`'s `^` as `not`.
+  - Probe: `Tag[d.is_floating_point() ^ b]` shows
+    `Tag[b ^ DType.is_floating_point(d)]`, where the pin shows it as written.
+  - Probe: `~a` over `a: SIMD[DType.bool, 4]` shows `a ^ [True, True, True, True] :
+    SIMD[DType.bool, 4]`, where the pin shows `not a`.
+  - R1718 is the same loss in a `where` clause's diagnostic.
+  - Found while landing R3803 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3807 `&`, `|`, and `^` over more than one lane have no canonical form**
+
+  `Box[a ^ b]` over `a, b: SIMD[DType.bool, 4]` is not `Box[b ^ a]`, where the pin
+  takes one for the other.
+  - `operator::arithmetic` (`crates/mojito-dialect/src/kgen/param/operator.rs`)
+    has a canonical form for one `Bool` lane (`boolean::xor`,
+    `boolean::lattice`). Any other operand goes to `opaque`, which neither
+    flattens nor orders.
+  - Upstream's `simplifyAssocOp` (`KGENAttrs.cpp`) flattens, orders, and folds the
+    constants of every associative operator over a vector of a known width.
+  - An operator over two `SIMD` values is also a node of its own, beside the one
+    over their storages, so one lane has the gap too.
+  - Probe: `~~a` is `a`, and `~v.ne(w)` is `v.eq(w)`, over one lane and over four.
+  - Probe: `~v.eq(w)` is `v.ne(w)`, over one lane and over four.
+  - Found while landing R3803 (2026-12-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

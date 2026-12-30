@@ -21,9 +21,10 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::lang_items::LangItem;
 
 use super::builtin_cast::is_convertible;
+use super::comparison::mask_type;
 use super::domain::{
     BoolDomain, bool_domain, is_list, is_list_among, is_numeric_literal, is_type, known_dtype,
-    same_kind, spelled,
+    same_kind, spelled, storage,
 };
 use super::error::ParamError;
 use super::generator::is_closed;
@@ -430,13 +431,18 @@ impl Verify for ParamOperatorAttr {
             | ParamOp::BitOr
             | ParamOp::BitXor
             | ParamOp::BoolAnd
-            | ParamOp::BoolOr
-            | ParamOp::BoolXor => {
+            | ParamOp::BoolOr => {
                 self.verify_no_literal(ctx)?;
                 verify_one_type(ctx, op.name(), operands)?;
                 self.verify_result(ctx, operands[0].ty(ctx))
             }
             ParamOp::Eq | ParamOp::Lt | ParamOp::Le => {
+                if storage(ctx, operands[0].ty(ctx)).is_some() {
+                    return match mask_type(ctx, op, [operands[0], operands[1]]) {
+                        Ok(mask) => self.verify_result(ctx, mask),
+                        Err(error) => input_err_noloc!("{error}"),
+                    };
+                }
                 self.verify_no_literal(ctx)?;
                 verify_one_type(ctx, op.name(), operands)?;
                 self.verify_result(ctx, named_types::bool(ctx))
@@ -494,7 +500,7 @@ impl Verify for ParamOperatorAttr {
                 )
             }
             ParamOp::Apply => self.verify_application(ctx),
-            _ => Ok(()),
+            ParamOp::Rebind => Ok(()),
         }
     }
 }

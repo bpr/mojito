@@ -7706,23 +7706,14 @@ fn entailed_by(ctx: &Context, known: &[ParamKey], goal: ParamKey) -> bool {
             || disjuncts(ctx, conjunct)
                 .iter()
                 .any(|disjunct| entailed_by(ctx, known, *disjunct))
-            || negated_operand(ctx, conjunct).is_some_and(|inner| {
+            || boolean::negated(ctx, conjunct).is_some_and(|inner| {
                 let inner = conjuncts(ctx, inner);
                 known
                     .iter()
-                    .filter_map(|known| negated_operand(ctx, *known))
+                    .filter_map(|known| boolean::negated(ctx, *known))
                     .any(|refuted| entailed_by(ctx, &inner, refuted))
             })
     })
-}
-
-/// What a negation (`not x`, which is `x ^ True`) negates, `None` for any
-/// other proposition.
-fn negated_operand(ctx: &Context, proposition: ParamKey) -> Option<ParamKey> {
-    match boolean::nested(ctx, ParamOp::BoolXor, proposition)? {
-        [operand, constant] if truth(ctx, *constant) == Some(true) => Some(*operand),
-        _ => None,
-    }
 }
 
 /// The operands of a disjunction, none for any other proposition.
@@ -8392,8 +8383,7 @@ fn applies_through_fields(ctx: &Context, expression: ParamKey) -> bool {
 
 /// Whether `expression` is an application or the struct value one folded to.
 fn is_construction(ctx: &Context, expression: ParamKey) -> bool {
-    expression.is_elaborated(ctx)
-        || matches!(expression.node(ctx), Some(PayloadNode::StructValue { .. }))
+    expression.is_elaborated(ctx) || boolean::is_construction(ctx, expression)
 }
 
 /// Whether `expression`, or a parameter below it, is one `holds` answers

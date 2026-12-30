@@ -486,6 +486,23 @@ impl CmpPredicate {
         Self::named(name, ["eq", "ne", "lt", "le", "gt", "ge"])
     }
 
+    /// The name of the predicate in `#kgen.cmp_pred<p>`, or, for an unsigned
+    /// one, in `#index.cmp_predicate<p>`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+            Self::Lt => "lt",
+            Self::Le => "le",
+            Self::Gt => "gt",
+            Self::Ge => "ge",
+            Self::Ult => "ult",
+            Self::Ule => "ule",
+            Self::Ugt => "ugt",
+            Self::Uge => "uge",
+        }
+    }
+
     /// The predicate of `#index.cmp_predicate<p>`: equality, or a signed or
     /// unsigned ordering.
     pub fn parse_index(attribute: &str) -> Option<Self> {

@@ -1336,7 +1336,7 @@ package's checked syntax.
 | W7.22c | R3787 (landed 2026-12-29) | An operator is a variant, where upstream has `ParamOperatorAttr`. Landed as that class and `ParamIdenticalAttr`, with the layout queries and the current target as opcodes. What was found is below. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
 | W7.22d | R3788 (landed 2026-12-29) | An operator upstream gives a class of its own is an opcode. Landed as 15 classes over one interface that refolds an operation. The rest is W7.22l to W7.22n. What was found is below. | No opcode is one of the 15. | W7.22c |
 | W7.22l | R3802 (landed 2026-12-29) | An operator over literals, a negation, or a difference is an opcode. Landed as eight classes, each with a verifier. What was found is below. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
-| W7.22m | R3803 | An exclusive-or or a lane comparison has an opcode of its own. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
+| W7.22m | R3803 (landed 2026-12-29) | An exclusive-or or a lane comparison has an opcode of its own. Landed as `xor`, `eq`, `lt`, and `le`. What was found is below. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
 | W7.22n | R3804 | `**` over parameters is an operator, where upstream applies `__pow__`. | `Pow` is gone. | W7.22m |
 | W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22m |
 | W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
@@ -3060,6 +3060,24 @@ package's checked syntax.
   - `run` over the 3,799 fixtures of `assets/ok`, `runtime_error`, `type_error`,
     `ownership_ok`, and `ownership_error` prints what it did.
   - The artifact is version 12.0 and the package format is 392.
+- What R3803 (W7.22m) found, on 2026-12-29:
+  - The type of the operands tells the two comparisons apart: over storages it is
+    the mask of the lanes, and over anything else a `Bool`.
+  - `ParamOp::BitXor` took `BoolXor`'s place in the canonical order. No operator
+    over integers stands between the two places, so no order moved but that of
+    one-lane masks.
+  - One lane's `!=` is an exclusive-or in the `Bool` domain, so the `Bool` made of
+    it is the negation of the one made of its `==`, as the pin has it.
+  - A struct value alone keeps the call it folded from, and that `Bool` is none:
+    `where d.is_floating_point()` showed its folded body. The negated operand is
+    now spelled as the negation of the call, and `boolean::construction_spelling`
+    reads the call back. Upstream's `SugarAttr` needs no such rule (R3806).
+  - `&`, `|`, and `^` over more than one lane are neither flattened nor ordered,
+    so the pin takes `~v.ne(w)` for `v.eq(w)` and Mojito does not (R3807).
+  - `run` over the 3,802 fixtures of `assets/ok`, `runtime_error`, `type_error`,
+    `ownership_ok`, and `ownership_error` prints what it did. Eight of them caught
+    the lost spelling, which no suite pinned.
+  - The artifact is version 13.0 and the package format is 393.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -21,15 +21,18 @@ use crate::call_contract::value_types;
 use crate::conformance::{TYPE_OF_ALL_TYPES, trivial_predicate_spelling};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
-use crate::kgen::param::boolean::read_binder;
+use crate::kgen::param::boolean::{construction_spelling, negated, read_binder, truth};
 use crate::kgen::param::builtin_cast::BuiltinCast;
+use crate::kgen::param::comparison::lane_comparison;
 use crate::kgen::param::domain::{
     BoolDomain, IntDomain, LiteralKind, bool_domain, dtype_value, int_domain, is_list,
     is_simd_length, is_string, is_type, known, length_value, literal_slot, storage, vector,
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
-use crate::kgen::param::param_op::{CALL_PRECEDENCE, PREFIX_PRECEDENCE, ParamOp, infix_precedence};
+use crate::kgen::param::param_op::{
+    CALL_PRECEDENCE, NOT_PRECEDENCE, PREFIX_PRECEDENCE, ParamOp, infix_precedence,
+};
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
@@ -190,13 +193,9 @@ pub(crate) fn print_node(
                 Some(IntDomain::Int | IntDomain::UInt)
             ) || bool_domain(ctx, key.ty(ctx)) == Some(BoolDomain::Bool);
             let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
-                return write!(f, "{}", show(spelling));
+                return write_parameter(f, printer, *spelling, parent);
             };
-            let read = BuiltinCast::FromBuiltin
-                .operand(ctx, storage)
-                .unwrap_or(storage);
-            let ty = printer.source(ParameterType(key.ty(ctx)));
-            write!(f, "{ty}(mlir_value={})", show(&read))
+            write_creation(f, printer, key.ty(ctx), storage)
         }
         PayloadNode::BindParams { generator, args } => {
             write!(f, "{}[", show(generator))?;
@@ -224,6 +223,9 @@ pub(crate) fn print_operator(
     parent: u8,
 ) -> fmt::Result {
     match key.application(printer.ctx) {
+        Some((SCALAR_FROM_STORAGE_FUNCTION, [storage])) => {
+            write_creation(f, printer, key.ty(printer.ctx), *storage)
+        }
         Some((function, args)) => write_application(f, printer, function, args),
         None if op.is_elaborated() => write_application(f, printer, op.source_operator(), operands),
         None => write_operator(f, printer, key, (op, operands), parent),
@@ -1663,6 +1665,21 @@ fn print_at<'f>(
     f.write_str(")")
 }
 
+/// The scalar of the type `ty` created from `storage`, as the `__init__` that
+/// creates it: `Int(mlir_value=i)`, over the `index` a storage casts.
+fn write_creation(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    ty: TypeHandle,
+    storage: ParamKey,
+) -> fmt::Result {
+    let read = BuiltinCast::FromBuiltin
+        .operand(printer.ctx, storage)
+        .unwrap_or(storage);
+    let ty = printer.source(ParameterType(ty));
+    write!(f, "{ty}(mlir_value={})", printer.source(read))
+}
+
 /// The operator `op` over `operands`, which `key` is.
 fn write_operator(
     f: &mut Formatter<'_>,
@@ -1672,6 +1689,10 @@ fn write_operator(
     parent: u8,
 ) -> fmt::Result {
     let ctx = printer.ctx;
+    // The `Bool` of a lane compare's `!=` shows as the call it folded from.
+    if let Some(spelling) = construction_spelling(ctx, key) {
+        return write_parameter(f, printer, spelling, parent);
+    }
     // A short-circuit selection shows as the `and` or `or` it folded from, as
     // the pin spells it: `Cond [x, y, x]` is `x and y`, and `Cond [x, x, y]`
     // is `x or y`.
@@ -1687,7 +1708,10 @@ fn write_operator(
         }
         _ => None,
     };
-    let level = short_circuit.map_or(op, |(_, op, _)| op).precedence();
+    let level = short_circuit.map_or_else(
+        || operator_precedence(ctx, key, op),
+        |(_, op, _)| op.precedence(),
+    );
     if level < parent {
         f.write_str("(")?;
     }
@@ -1702,6 +1726,18 @@ fn write_operator(
         f.write_str(")")?;
     }
     Ok(())
+}
+
+/// How tightly source binds the operator `op`, which `key` is. A lane compare is
+/// a call, and an exclusive-or over `Bool`s binds as the `not` it may be.
+fn operator_precedence(ctx: &Context, key: ParamKey, op: ParamOp) -> u8 {
+    if lane_comparison(ctx, key).is_some() {
+        CALL_PRECEDENCE
+    } else if op == ParamOp::BitXor && bool_domain(ctx, key.ty(ctx)).is_some() {
+        NOT_PRECEDENCE
+    } else {
+        op.precedence()
+    }
 }
 
 /// The operands of `op`, of precedence `level`, with the spelling between
@@ -1724,20 +1760,27 @@ fn write_operands(
             write_parameter(f, printer, pulled, CALL_PRECEDENCE)?;
             f.write_str(".__mlir_index__()")
         }
+        // An operand held as `not v.ne(w)` shows as `v.ne(w)`, the two
+        // negations gone.
+        (ParamOp::BitXor, _)
+            if bool_domain(ctx, ty(key)).is_some()
+                && operands
+                    .iter()
+                    .any(|key| negated_spelling(ctx, *key).is_some()) =>
+        {
+            write_parity(f, printer, operands, level)
+        }
         // `x ^ True` is the canonical negation.
-        (ParamOp::BoolXor, [operand, constant])
+        (ParamOp::BitXor, [operand, constant])
             if matches!(constant.value(ctx), Some(PayloadValue::Bool(true))) =>
         {
             f.write_str("not ")?;
             write_parameter(f, printer, *operand, level + 1)
         }
         // A lane compare shows as the `SIMD` member computing it (`v.lt(w)`).
-        (
-            ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
-            [left, right],
-        ) => {
-            write_parameter(f, printer, owner(ctx, *left), level)?;
-            write!(f, ".{}({})", op.source_operator(), show(owner(ctx, *right)))
+        _ if let Some((predicate, left, right)) = lane_comparison(ctx, key) => {
+            write_parameter(f, printer, owner(ctx, left), level)?;
+            write!(f, ".{}({})", predicate.name(), show(owner(ctx, right)))
         }
         // A rebind shows as the library call spelling it (`rebind[Int](v)`), and
         // a definition's read alike.
@@ -1762,6 +1805,51 @@ fn write_operands(
             Ok(())
         }
     }
+}
+
+/// What the struct value `key` is spelled as the negation of
+/// ([`construction_spelling`]).
+fn negated_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    match key.node(ctx)? {
+        PayloadNode::StructValue { spelling, .. } => negated(ctx, *spelling),
+        _ => None,
+    }
+}
+
+/// The exclusive-or of `operands`, of precedence `level`, each negated operand
+/// as what it negates, with `True` last where one negation is left.
+fn write_parity(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    operands: &[ParamKey],
+    level: u8,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    let mut odd = false;
+    let mut position = 0;
+    for operand in operands {
+        let negated = negated_spelling(ctx, *operand);
+        let one = truth(ctx, *operand) == Some(true);
+        odd ^= one || negated.is_some();
+        if one {
+            continue;
+        }
+        if position > 0 {
+            write!(f, " {} ", ParamOp::BitXor.source_operator())?;
+        }
+        let operand = negated.unwrap_or(*operand);
+        write_parameter(f, printer, operand, level + u8::from(position > 0))?;
+        position += 1;
+    }
+    if odd {
+        write!(
+            f,
+            " {} {}",
+            ParamOp::BitXor.source_operator(),
+            truth_spelling(true)
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether `ty` is a builtin `ui8` or a `ui8` scalar storage.

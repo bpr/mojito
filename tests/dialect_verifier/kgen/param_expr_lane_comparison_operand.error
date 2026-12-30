@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+parameter expression 'eq' expects a '!kgen.simd' storage, found Bool

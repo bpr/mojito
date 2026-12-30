@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-`floordiv` has type `Bool`, not `Int`
+`floor_div_s` has type `Bool`, not `Int`

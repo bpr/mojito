@@ -12,17 +12,21 @@ use mojito_ast::ast::{Dtype, is_ref_mutability_binder};
 use mojito_ast::lang_items::LangItem;
 
 use super::builtin_cast::BuiltinCast;
+use super::comparison::lane_comparison;
 use super::domain::{BoolDomain, bool_domain, erased, same_kind, spelled};
 use super::error::ParamError;
 use super::lane::CtLane;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, read};
+use super::struct_value::{
+    SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, read, struct_value,
+};
 use super::value::{PayloadLane, PayloadValue, constant};
 use super::{ParamKey, PayloadBinder, PayloadNode, order};
 use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::types::SimdType;
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::mlir::CmpPredicate;
 use crate::named_types;
 use crate::types::PayloadDtype;
 
@@ -57,14 +61,14 @@ pub fn connective(
 /// Nested ones flatten and constants fold into one parity bit. A repeated
 /// operand does not cancel: the pin keeps `b ^ b`.
 pub fn xor(ctx: &Context, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
-    let domain = require_shared_domain(ctx, ParamOp::BoolXor, operands)?;
+    let domain = require_shared_domain(ctx, ParamOp::BitXor, operands)?;
     let mut parity = false;
     let mut flat = Vec::new();
     let mut pending = operands.to_vec();
     while let Some(operand) = pending.pop() {
         if let Some(value) = truth(ctx, operand) {
             parity ^= value;
-        } else if let Some(operands) = nested(ctx, ParamOp::BoolXor, operand) {
+        } else if let Some(operands) = nested(ctx, ParamOp::BitXor, operand) {
             pending.extend(operands);
         } else {
             flat.push(operand);
@@ -74,7 +78,7 @@ pub fn xor(ctx: &Context, operands: &[ParamKey]) -> Result<ParamKey, ParamError>
     if parity {
         flat.push(bool_constant(ctx, domain, true));
     }
-    Ok(joined(ctx, ParamOp::BoolXor, domain, flat, false))
+    Ok(joined(ctx, ParamOp::BitXor, domain, flat, false))
 }
 
 /// `not operand`, which is exclusive-or with `True`.
@@ -104,7 +108,7 @@ pub fn lattice(ctx: &Context, op: ParamOp, domain: BoolDomain, operands: &[Param
         }
     }
     sort_distinct(ctx, &mut flat);
-    let complemented = |operand: &ParamKey| match nested(ctx, ParamOp::BoolXor, *operand) {
+    let complemented = |operand: &ParamKey| match nested(ctx, ParamOp::BitXor, *operand) {
         Some([inverted, one]) => {
             truth(ctx, *one) == Some(true)
                 && flat.iter().any(|held| order::same(ctx, *held, *inverted))
@@ -212,7 +216,8 @@ pub fn cast(
 /// images. A `Bool` created from a storage maps to that storage, and a
 /// `Bool`'s field to that `Bool`. Any other node is one atom: its field, or
 /// the `Bool` created from it, spelled `spelling` when it is the whole
-/// storage.
+/// storage. A lane compare's `!=` is written as one atom too, so it keeps its
+/// spelling ([`unequal_lanes`]).
 pub fn image(
     ctx: &Context,
     from: BoolDomain,
@@ -225,8 +230,18 @@ pub fn image(
     }
     let mapped = |operand: ParamKey| image(ctx, from, operand, None);
     let whole = |key: ParamKey| bool_domain(ctx, key.ty(ctx)) == Some(to);
+    let created = |storage: ParamKey| {
+        let ty = domain_type(ctx, to);
+        apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![storage], ty)
+    };
     match key.node(ctx) {
-        None if let Some((ParamOp::BoolXor, operands)) = key.operator(ctx) => {
+        None if from == BoolDomain::Storage
+            && let Some((CmpPredicate::Ne, _, _)) = lane_comparison(ctx, key)
+            && let Some((_, [equal, _])) = key.operator(ctx) =>
+        {
+            unequal_lanes(ctx, *equal, spelling.unwrap_or_else(|| created(key)))
+        }
+        None if let Some((ParamOp::BitXor, operands)) = key.operator(ctx) => {
             let operands = operands
                 .iter()
                 .map(|key| mapped(*key))
@@ -267,13 +282,43 @@ pub fn image(
             Ok(match from {
                 BoolDomain::Bool => read(ctx, ty, key, MLIR_VALUE_FIELD),
                 BoolDomain::Storage => {
-                    let spelling = spelling
-                        .unwrap_or_else(|| apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![key], ty));
+                    let spelling = spelling.unwrap_or_else(|| created(key));
                     creation(ctx, ty, key, spelling)
                 }
             })
         }
     }
+}
+
+/// The construction the parameter `key` folded from: a struct value's
+/// spelling, or that of the `Bool` of a lane compare's `!=`
+/// ([`unequal_lanes`]). `None` for any other parameter.
+pub fn construction_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    let spelled = |key: ParamKey| match key.node(ctx)? {
+        PayloadNode::StructValue { spelling, .. } => Some(*spelling),
+        _ => None,
+    };
+    spelled(key).or_else(|| negated(ctx, spelled(negated(ctx, key)?)?))
+}
+
+/// Whether `key` is a construction ([`construction_spelling`]). One spelled as a
+/// negation (`not v.ne(w)`, held as the `Bool` of an `eq`) is that operator.
+pub fn is_construction(ctx: &Context, key: ParamKey) -> bool {
+    construction_spelling(ctx, key).is_some_and(|spelling| negated(ctx, spelling).is_none())
+}
+
+/// `key` spelled `spelling`, when it is a construction ([`is_construction`]),
+/// and any other parameter as it is.
+pub fn respelled(ctx: &Context, key: ParamKey, spelling: ParamKey) -> ParamKey {
+    if !is_construction(ctx, key) {
+        return key;
+    }
+    if let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) {
+        return struct_value(ctx, fields, spelling);
+    }
+    image(ctx, BoolDomain::Bool, key, None)
+        .and_then(|storage| image(ctx, BoolDomain::Storage, storage, Some(spelling)))
+        .unwrap_or(key)
 }
 
 /// The truth a closed value of either domain holds.
@@ -358,6 +403,31 @@ pub fn nested(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<&[ParamKey]> 
     key.operator(ctx)
         .filter(|(held, _)| *held == op)
         .map(|(_, operands)| operands)
+}
+
+/// What a negation (`not x`, which is `x ^ True`) negates, `None` for any
+/// other parameter.
+pub fn negated(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    match nested(ctx, ParamOp::BitXor, key)? {
+        [operand, constant] if truth(ctx, *constant) == Some(true) => Some(*operand),
+        _ => None,
+    }
+}
+
+/// The `Bool` spelled `spelling` whose storage is the negation of the lane
+/// compare `equal`: `not` the `Bool` created from `equal`. That one is spelled
+/// `not spelling`, which it equals, so the negation gives `spelling` back
+/// ([`construction_spelling`]). A `spelling` that folded already stands for the
+/// construction it folded from.
+fn unequal_lanes(
+    ctx: &Context,
+    equal: ParamKey,
+    spelling: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let ty = domain_type(ctx, BoolDomain::Bool);
+    let spelling = construction_spelling(ctx, spelling).unwrap_or(spelling);
+    let equal = creation(ctx, ty, equal, not(ctx, spelling)?);
+    not(ctx, equal)
 }
 
 /// The one `Bool` domain every operand of `op` is in, a `Bool`'s where the

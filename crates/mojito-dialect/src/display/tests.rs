@@ -7,12 +7,13 @@ use crate::interp::StoreToMemAttr;
 use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamOperatorAttr, SIMDSplatAttr,
 };
-use crate::kgen::param::struct_value::apply;
+use crate::kgen::param::struct_value::{apply, struct_value};
 use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::constant;
-use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp};
+use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp, boolean, comparison};
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
 use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
+use crate::mlir::CmpPredicate;
 use crate::named_types;
 use crate::pop::attrs::{
     CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
@@ -335,6 +336,53 @@ fn an_application_shows_the_source_that_spells_it() {
     let index = mojito::IndexType::get(ctx).into();
     let of_index = int_of_index(ctx, named(6, "i", index)).expect("an Int");
     assert_eq!(text(ctx, of_index), "Int(mlir_value=i)");
+}
+
+/// The `Bool` of a lane compare's `!=` is the negation of the one of its `==`,
+/// and each negation of it still shows the call it folded from.
+#[test]
+fn the_negation_of_a_lane_compare_shows_the_call_it_folded_from() {
+    let ctx = &registered_context();
+    let bool_type = named_types::bool(ctx);
+    let storage = storage_type(ctx, Dtype::Int);
+    let named = |slot, name, ty| read(ctx, &binder("f", slot, name), ty);
+    let [n, m] = [(0, "n"), (1, "m")].map(|(slot, name)| named(slot, name, storage));
+    let b = named(2, "b", bool_type);
+    let called = |function, predicate| {
+        let value = comparison::simd_cmp(ctx, predicate, n, m).expect("a mask");
+        let name = MLIR_VALUE_FIELD.to_string();
+        let call = apply(ctx, function, vec![n, m], bool_type);
+        struct_value(ctx, &[PayloadField { name, value }], call)
+    };
+    let not = |key| boolean::not(ctx, key).expect("a negation");
+    let xor = |left, right| boolean::xor(ctx, &[left, right]).expect("an exclusive-or");
+    let both = |left, right| {
+        boolean::connective(ctx, ParamOp::BoolAnd, &[left, right]).expect("a conjunction")
+    };
+    let differ = called("differ", CmpPredicate::Ne);
+    let agree = called("agree", CmpPredicate::Eq);
+    assert!(order::same(ctx, differ, not(agree)));
+    assert!(boolean::is_construction(ctx, differ));
+    assert!(!boolean::is_construction(ctx, not(differ)));
+    let respelled = apply(ctx, "alias", vec![b], bool_type);
+    let shown = [
+        (differ, "differ(n, m)"),
+        (not(differ), "not differ(n, m)"),
+        (not(not(differ)), "differ(n, m)"),
+        (not(agree), "not agree(n, m)"),
+        (xor(b, differ), "b ^ differ(n, m)"),
+        (not(xor(b, differ)), "b ^ differ(n, m) ^ True"),
+        (xor(b, not(differ)), "b ^ differ(n, m) ^ True"),
+        (both(b, not(differ)), "b and not differ(n, m)"),
+        (boolean::respelled(ctx, differ, respelled), "alias(b)"),
+        (
+            boolean::respelled(ctx, not(differ), respelled),
+            "not differ(n, m)",
+        ),
+    ];
+    for (key, expected) in shown {
+        assert_eq!(text(ctx, key), expected);
+    }
 }
 
 #[test]

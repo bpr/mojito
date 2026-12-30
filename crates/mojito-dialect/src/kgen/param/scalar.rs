@@ -289,7 +289,8 @@ pub fn comparison_holds(
     fold_comparison(ctx, op, left, right).ok()?.as_bool()
 }
 
-/// `pop.cmp` over two closed storages: their lanes' `bool` mask.
+/// The comparison `==`, `<`, or `<=` over two closed storages, `pop.cmp`: their
+/// lanes' `bool` mask.
 pub fn fold_lane_compare(
     ctx: &Context,
     op: ParamOp,
@@ -297,10 +298,9 @@ pub fn fold_lane_compare(
     right: &PayloadValue,
 ) -> Result<PayloadValue, ParamError> {
     let infix = match op {
-        ParamOp::SimdCmpEq => InfixOp::Eq,
-        ParamOp::SimdCmpNe => InfixOp::Ne,
-        ParamOp::SimdCmpLt => InfixOp::Lt,
-        ParamOp::SimdCmpLe => InfixOp::Le,
+        ParamOp::Eq => InfixOp::Eq,
+        ParamOp::Lt => InfixOp::Lt,
+        ParamOp::Le => InfixOp::Le,
         _ => return Err(unsupported(&format!("'{}' is no lane compare", op.name()))),
     };
     match fold_infix(ctx, infix, left, right)? {

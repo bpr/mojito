@@ -757,6 +757,7 @@ assets/ok/lambda_capture_storage_values.mojo	main	exe-differential	sanitized
 assets/ok/lambda_generic_comptime.mojo	main	exe-differential	sanitized
 assets/ok/lambda_hof.mojo	main	exe-differential	sanitized
 assets/ok/lambda_in_control_flow.mojo	main	exe-differential	sanitized
+assets/ok/lane_comparison_negated.mojo	main	exe-differential	sanitized
 assets/ok/lane_gather_template_served.mojo	main	exe-differential	sanitized
 assets/ok/lane_keyed_hash.mojo	main	exe-differential	sanitized
 assets/ok/lane_template_served.mojo	main	exe-differential	sanitized

@@ -7,7 +7,8 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 
-use super::boolean::{bool_constant, domain_type, image, not};
+use super::attrs::SIMDSplatAttr;
+use super::boolean::{bool_constant, domain_type, image, not, truth};
 use super::domain::{BoolDomain, is_type, known_dtype, same_kind, spelled, storage};
 use super::error::ParamError;
 use super::literal::literal_at;
@@ -16,7 +17,7 @@ use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms, is_total};
 use super::struct_value::storage_owner;
 use super::value::{PayloadLane, PayloadValue, constant_of, typed_constant};
-use super::{ParamKey, PayloadNode, operator, order, scalar};
+use super::{ParamKey, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::pop::attrs::{IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr};
@@ -93,32 +94,38 @@ pub fn comparison(
 /// ``__mlir_op.`pop.cmp`[pred=p](left, right)`` over two `!kgen.simd`
 /// storages, a lane compare.
 ///
-/// `gt` and `ge` are the `lt` and `le` of the swapped operands. The unsigned
-/// predicates, which only `index.cmp` names, are refused.
+/// `gt` and `ge` are the `lt` and `le` of the swapped operands, and `ne` is
+/// `xor(eq(left, right), true)`, the `true` in every lane, as upstream builds it.
+/// The unsigned predicates, which only `index.cmp` names, are refused.
 pub fn simd_cmp(
     ctx: &Context,
     predicate: CmpPredicate,
     left: ParamKey,
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let (op, operands) = match predicate {
-        CmpPredicate::Eq => (ParamOp::SimdCmpEq, [left, right]),
-        CmpPredicate::Ne => (ParamOp::SimdCmpNe, [left, right]),
-        CmpPredicate::Lt => (ParamOp::SimdCmpLt, [left, right]),
-        CmpPredicate::Le => (ParamOp::SimdCmpLe, [left, right]),
-        CmpPredicate::Gt => (ParamOp::SimdCmpLt, [right, left]),
-        CmpPredicate::Ge => (ParamOp::SimdCmpLe, [right, left]),
-        CmpPredicate::Ult | CmpPredicate::Ule | CmpPredicate::Ugt | CmpPredicate::Uge => {
-            return Err(ParamError::Unsupported(
-                "'pop.cmp' takes no unsigned 'index.cmp' predicate".to_string(),
-            ));
+    match predicate {
+        CmpPredicate::Eq => lane_compare(ctx, ParamOp::Eq, left, right),
+        CmpPredicate::Ne => {
+            let equal = lane_compare(ctx, ParamOp::Eq, left, right)?;
+            let one = bool_constant(ctx, BoolDomain::Storage, true);
+            let ones = SIMDSplatAttr::get(ctx, one, equal.ty(ctx))?;
+            operator::get(ctx, ParamOp::BitXor, &[equal, ones])
         }
-    };
-    operator::get(ctx, op, &operands)
+        CmpPredicate::Lt => lane_compare(ctx, ParamOp::Lt, left, right),
+        CmpPredicate::Le => lane_compare(ctx, ParamOp::Le, left, right),
+        CmpPredicate::Gt => lane_compare(ctx, ParamOp::Lt, right, left),
+        CmpPredicate::Ge => lane_compare(ctx, ParamOp::Le, right, left),
+        CmpPredicate::Ult | CmpPredicate::Ule | CmpPredicate::Ugt | CmpPredicate::Uge => {
+            Err(ParamError::Unsupported(
+                "'pop.cmp' takes no unsigned 'index.cmp' predicate".to_string(),
+            ))
+        }
+    }
 }
 
-/// A lane compare over two `!kgen.simd` storages: the mask once both are
-/// closed, and otherwise the node, its `eq` and `ne` operands ordered.
+/// `op`, one of `==`, `<`, and `<=`, over the lanes of two `!kgen.simd`
+/// storages: the mask once both are closed, and otherwise the node, the operands
+/// of an `==` ordered.
 pub fn lane_compare(
     ctx: &Context,
     op: ParamOp,
@@ -132,10 +139,60 @@ pub fn lane_compare(
         return typed_constant(ctx, value, mask);
     }
     let (left, right) = match op {
-        ParamOp::SimdCmpEq | ParamOp::SimdCmpNe => order::ordered(ctx, left, right),
+        ParamOp::Eq => order::ordered(ctx, left, right),
         _ => (left, right),
     };
     Ok(node(ctx, mask, op, vec![left, right]))
+}
+
+/// The lane compare `key` is: its predicate, `eq`, `ne`, `lt`, or `le`, and the
+/// two storages it compares ([`simd_cmp`]). `None` for any other parameter, a
+/// comparison of two values, which is a `Bool`, among them.
+pub fn lane_comparison(ctx: &Context, key: ParamKey) -> Option<(CmpPredicate, ParamKey, ParamKey)> {
+    storage(ctx, key.ty(ctx))?;
+    let (predicate, left, right) = match key.operator(ctx)? {
+        (ParamOp::Eq, [left, right]) => (CmpPredicate::Eq, left, right),
+        (ParamOp::Lt, [left, right]) => (CmpPredicate::Lt, left, right),
+        (ParamOp::Le, [left, right]) => (CmpPredicate::Le, left, right),
+        (ParamOp::BitXor, [equal, ones]) if is_uniform_mask(ctx, *ones, true) => {
+            match equal.operator(ctx)? {
+                (ParamOp::Eq, [left, right]) => (CmpPredicate::Ne, left, right),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((predicate, *left, *right))
+}
+
+/// The type of `op` over the lanes of two `!kgen.simd` storages, the `bool` mask
+/// at their lane count: a closed count where either operand's is, since a
+/// substituted field read keeps its template's storage type.
+///
+/// # Errors
+///
+/// An operand that is no storage.
+pub fn mask_type(
+    ctx: &Context,
+    op: ParamOp,
+    operands: [ParamKey; 2],
+) -> Result<TypeHandle, ParamError> {
+    let mut widths = Vec::with_capacity(operands.len());
+    for operand in operands {
+        let ty = operand.ty(ctx);
+        let held = storage(ctx, ty).ok_or_else(|| ParamError::TypeMismatch {
+            operation: op.name().to_string(),
+            expected: "a '!kgen.simd' storage".to_string(),
+            found: spelled(ctx, ty),
+        })?;
+        widths.push(held.width);
+    }
+    let at = widths
+        .iter()
+        .position(|width| matches!(width, SimdWidthSlot::Known(_)))
+        .unwrap_or(0);
+    let dtype = SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool));
+    Ok(SimdType::get(ctx, widths.swap_remove(at), dtype).into())
 }
 
 impl SIMDReduceAndAttr {
@@ -209,17 +266,15 @@ fn reduced_comparison(
     mask: ParamKey,
     one_lane: bool,
 ) -> Result<Option<ParamKey>, ParamError> {
-    let Some((compare, &[left, right])) = mask.operator(ctx) else {
+    let Some((predicate, left, right)) = lane_comparison(ctx, mask) else {
         return Ok(None);
     };
     let any = reduction == SimdReduction::Or || one_lane;
     let every = reduction == SimdReduction::And || one_lane;
-    let (source, negated, left, right) = match (compare, truth_tested_order(ctx, left, right)) {
-        (ParamOp::SimdCmpEq, _) if every => (ParamOp::Eq, false, left, right),
-        (ParamOp::SimdCmpNe, Some((ordering, left, right))) if any => {
-            (ordering, false, left, right)
-        }
-        (ParamOp::SimdCmpNe, _) if one_lane => (ParamOp::Eq, true, left, right),
+    let (source, negated, left, right) = match (predicate, truth_tested_order(ctx, left, right)) {
+        (CmpPredicate::Eq, _) if every => (ParamOp::Eq, false, left, right),
+        (CmpPredicate::Ne, Some((ordering, left, right))) if any => (ordering, false, left, right),
+        (CmpPredicate::Ne, _) if one_lane => (ParamOp::Eq, true, left, right),
         _ => return Ok(None),
     };
     let (Some(left), Some(right)) = (storage_owner(ctx, left), storage_owner(ctx, right)) else {
@@ -233,32 +288,6 @@ fn reduced_comparison(
     }))
 }
 
-/// The `bool` mask type of the lane compare `op` over two `!kgen.simd`
-/// storages, at their lane count: a closed count where either operand's is,
-/// since a substituted field read keeps its template's storage type.
-fn mask_type(
-    ctx: &Context,
-    op: ParamOp,
-    operands: [ParamKey; 2],
-) -> Result<TypeHandle, ParamError> {
-    let mut widths = Vec::with_capacity(operands.len());
-    for operand in operands {
-        let ty = operand.ty(ctx);
-        let held = storage(ctx, ty).ok_or_else(|| ParamError::TypeMismatch {
-            operation: op.name().to_string(),
-            expected: "a '!kgen.simd' storage".to_string(),
-            found: spelled(ctx, ty),
-        })?;
-        widths.push(held.width);
-    }
-    let at = widths
-        .iter()
-        .position(|width| matches!(width, SimdWidthSlot::Known(_)))
-        .unwrap_or(0);
-    let dtype = SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool));
-    Ok(SimdType::get(ctx, widths.swap_remove(at), dtype).into())
-}
-
 /// The ordering compare `x.lt(y)` (or `le`) and its storages, when `left`
 /// and `right`, a `ne` compare's operands, are it and the all-`False` mask:
 /// `SIMD.__bool__`'s `self != 0` over a mask.
@@ -267,41 +296,39 @@ fn truth_tested_order(
     left: ParamKey,
     right: ParamKey,
 ) -> Option<(ParamOp, ParamKey, ParamKey)> {
-    let tested = if is_false_mask(ctx, right) {
+    let tested = if is_uniform_mask(ctx, right, false) {
         left
-    } else if is_false_mask(ctx, left) {
+    } else if is_uniform_mask(ctx, left, false) {
         right
     } else {
         return None;
     };
-    let (ordering, operands) = match tested.operator(ctx)? {
-        (ParamOp::SimdCmpLt, operands) => (ParamOp::Lt, operands),
-        (ParamOp::SimdCmpLe, operands) => (ParamOp::Le, operands),
-        _ => return None,
-    };
-    match operands {
-        [x, y] => Some((ordering, *x, *y)),
+    match lane_comparison(ctx, tested)? {
+        (CmpPredicate::Lt, x, y) => Some((ParamOp::Lt, x, y)),
+        (CmpPredicate::Le, x, y) => Some((ParamOp::Le, x, y)),
         _ => None,
     }
 }
 
-/// Whether `key` is the all-`False` mask: a closed mask no lane of which is
-/// set, or the conversion of the literal `0` into one whose lane count is
-/// still open (`Self(0)._mlir_value` in a `bool` `SIMD`'s body).
-fn is_false_mask(ctx: &Context, key: ParamKey) -> bool {
-    match key.node(ctx) {
-        Some(PayloadNode::Constant(PayloadValue::Bool(value))) => !value,
-        Some(PayloadNode::Constant(PayloadValue::Simd { dtype, lanes }))
-            if dtype.0 == Dtype::Bool =>
-        {
-            lanes
-                .iter()
-                .all(|lane| matches!(lane, PayloadLane::Bool(false)))
+/// Whether every lane of the mask `key` is `value`: a closed mask's, a splat's,
+/// whose lane count may be open, or those of the literal `0` or another converted
+/// into one (`Self(0)._mlir_value` in a `bool` `SIMD`'s body).
+fn is_uniform_mask(ctx: &Context, key: ParamKey, value: bool) -> bool {
+    match key.value(ctx) {
+        Some(PayloadValue::Bool(held)) => *held == value,
+        Some(PayloadValue::Simd { dtype, lanes }) if dtype.0 == Dtype::Bool => lanes
+            .iter()
+            .all(|lane| matches!(lane, PayloadLane::Bool(held) if *held == value)),
+        Some(_) => false,
+        None => {
+            if let Some(splat) = key.dyn_cast::<SIMDSplatAttr>(ctx) {
+                return truth(ctx, splat.arg) == Some(value);
+            }
+            let converted = key.dyn_cast::<IntLiteralConvertAttr>(ctx);
+            matches!(
+                converted.and_then(|converted| converted.input.value(ctx)),
+                Some(PayloadValue::PopIntLiteral(digits)) if (digits != "0") == value
+            )
         }
-        None if let Some(converted) = key.dyn_cast::<IntLiteralConvertAttr>(ctx) => matches!(
-            converted.input.value(ctx),
-            Some(PayloadValue::PopIntLiteral(digits)) if digits == "0"
-        ),
-        _ => false,
     }
 }

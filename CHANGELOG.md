@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An exclusive-or over `Bool` parameters is the opcode `xor` of
+  `kgen.param_expr`, and a comparison of two vectors' lanes is `eq`, `lt`, or `le`
+  (R3803), as upstream's are, where each had an opcode of its own (`bool_xor`,
+  `simd_cmp_eq`). The lanes' `!=` is `xor(eq(x, y), true)`, and `//` is spelled
+  `floor_div_s`. The artifact format is 13.0 and the package format 393, so an
+  older artifact must be written again. A `Bool` made of one lane's `!=` is now the
+  negation of the one made of its `==`, as the pin has it, where the two types
+  mismatched.
+
 - An operator over literals is an attribute class of its own (R3802), as
   upstream's are: `pop.int_literal_bin`, `pop.int_literal_cmp`,
   `pop.float_literal_bin`, and `pop.float_literal_cmp`, with a kind each, and

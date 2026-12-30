@@ -1001,6 +1001,9 @@ it an interface over a class per kind
      literals, a negation, and a difference (R3802): `int_literal_bin`,
      `int_literal_cmp`, `float_literal_bin`, `float_literal_cmp`,
      `int_to_float_literal`, `float_to_int_literal`, `simd_neg`, and `simd_sub`.
+     An exclusive-or over `Bool`s is the opcode `xor`, and a comparison of two
+     storages' lanes `eq`, `lt`, or `le`, its `!=` the `xor` of an `eq` with
+     `true` (R3803).
    - Every other kind is a `PayloadNode` variant in one class,
      `mojito.param`, whose documentation names the class it stands for. R3789
      to R3795 give each its own.

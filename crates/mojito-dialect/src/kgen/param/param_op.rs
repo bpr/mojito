@@ -26,13 +26,21 @@ pub enum ParamOp {
     Shr = 9,
     BitAnd = 10,
     BitOr = 11,
-    BitXor = 12,
+    /// Equality: a `Bool` over two values, and over two storages of one
+    /// `!kgen.simd` type the `bool` mask of their lanes, as `pop.cmp` at
+    /// `#kgen.cmp_pred<eq>` compares them. Its operands are ordered.
     Eq = 13,
+    /// `<`, of the type [`Self::Eq`] has. `>` is this over the swapped operands.
     Lt = 14,
+    /// `<=`, of the type [`Self::Eq`] has. `>=` is this over the swapped
+    /// operands.
     Le = 15,
     BoolAnd = 16,
     BoolOr = 17,
-    BoolXor = 18,
+    /// Exclusive-or, whose place is that of one over `Bool`s. It also carries
+    /// negation: `not b` is `b ^ True`, and a lane compare's `!=` is
+    /// `xor(eq(x, y), true)`.
+    BitXor = 18,
     Cond = 19,
     /// KGEN's `data_to_str`: the `!kgen.string` whose text is the bytes a
     /// compile-time string view addresses, then those of each view in a
@@ -59,20 +67,6 @@ pub enum ParamOp {
     /// reference result where a value stands (`load_from_mem l[0]`). Over
     /// a frozen reference it is the referent.
     LoadFromMem = 34,
-    /// `pop.cmp` at `#kgen.cmp_pred<eq>`: the `bool` `!kgen.simd` mask of
-    /// two storages of one `!kgen.simd` type, compared lane by lane
-    /// (upstream's `SIMD.eq` body). Its operands are ordered, as equality
-    /// commutes.
-    SimdCmpEq = 42,
-    /// `pop.cmp` at `#kgen.cmp_pred<ne>`, [`Self::SimdCmpEq`]'s
-    /// complement, which a NaN lane satisfies; operands ordered.
-    SimdCmpNe = 43,
-    /// `pop.cmp` at `#kgen.cmp_pred<lt>`, the lanes' own ordering; `gt`
-    /// is this predicate over the swapped operands.
-    SimdCmpLt = 44,
-    /// `pop.cmp` at `#kgen.cmp_pred<le>`; `ge` is this predicate over the
-    /// swapped operands.
-    SimdCmpLe = 45,
     /// `kgen.rebind` of a parameter value, upstream's
     /// `#kgen.param.expr<rebind, x> : T`: `x` itself once it is a value at
     /// `T`, and otherwise a node at `T`, which the instance that closes it
@@ -99,7 +93,7 @@ impl ParamOp {
             Self::Add => "add",
             Self::Mul => "mul",
             Self::Div => "div",
-            Self::FloorDiv => "floordiv",
+            Self::FloorDiv => "floor_div_s",
             Self::Mod => "mod",
             Self::Pow => "pow",
             Self::Shl => "shl",
@@ -112,7 +106,6 @@ impl ParamOp {
             Self::Le => "le",
             Self::BoolAnd => "bool_and",
             Self::BoolOr => "bool_or",
-            Self::BoolXor => "bool_xor",
             Self::Cond => "cond",
             Self::DataToStr => "data_to_str",
             Self::StringAddress => "string_address",
@@ -120,10 +113,6 @@ impl ParamOp {
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
             Self::LoadFromMem => "load_from_mem",
-            Self::SimdCmpEq => "simd_cmp_eq",
-            Self::SimdCmpNe => "simd_cmp_ne",
-            Self::SimdCmpLt => "simd_cmp_lt",
-            Self::SimdCmpLe => "simd_cmp_le",
             Self::Rebind => "rebind",
             Self::Apply => "apply",
             Self::CurrentTarget => "current_target",
@@ -137,7 +126,6 @@ impl ParamOp {
     pub const fn precedence(self) -> u8 {
         match self {
             Self::Cond => 1,
-            Self::BoolXor => 4,
             _ => match self.infix() {
                 Some(op) => infix_precedence(op),
                 None => CALL_PRECEDENCE,
@@ -158,7 +146,7 @@ impl ParamOp {
             Self::Shr => ">>",
             Self::BitAnd => "&",
             Self::BitOr => "|",
-            Self::BitXor | Self::BoolXor => "^",
+            Self::BitXor => "^",
             Self::Eq => "==",
             Self::Lt => "<",
             Self::Le => "<=",
@@ -171,10 +159,6 @@ impl ParamOp {
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
             Self::LoadFromMem => "load_from_mem",
-            Self::SimdCmpEq => "eq",
-            Self::SimdCmpNe => "ne",
-            Self::SimdCmpLt => "lt",
-            Self::SimdCmpLe => "le",
             Self::Rebind => "rebind",
             Self::Apply => "apply",
             Self::CurrentTarget => "kgen.current_target",
@@ -217,8 +201,8 @@ impl ParamOp {
     /// Whether this is a lane-wise arithmetic `pop` op (`pop.add`,
     /// `pop.and`, …), which also takes a `SIMD`'s
     /// `!kgen.simd` storage and computes what the operator over the
-    /// vectors does. A comparison is not one: `pop.cmp` gives a lane mask
-    /// ([`Self::SimdCmpLt`]).
+    /// vectors does. A comparison is not one: over storages it gives a lane
+    /// mask ([`Self::Eq`]).
     pub const fn is_lane_arithmetic(self) -> bool {
         matches!(
             self,
@@ -259,7 +243,7 @@ impl ParamOp {
     }
 
     /// Every operator.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 28] = [
         Self::Add,
         Self::Mul,
         Self::Div,
@@ -276,7 +260,6 @@ impl ParamOp {
         Self::Le,
         Self::BoolAnd,
         Self::BoolOr,
-        Self::BoolXor,
         Self::Cond,
         Self::DataToStr,
         Self::StringAddress,
@@ -284,10 +267,6 @@ impl ParamOp {
         Self::TargetHasFeature,
         Self::GetEnv,
         Self::LoadFromMem,
-        Self::SimdCmpEq,
-        Self::SimdCmpNe,
-        Self::SimdCmpLt,
-        Self::SimdCmpLe,
         Self::Rebind,
         Self::Apply,
         Self::CurrentTarget,
@@ -306,9 +285,9 @@ impl ParamOp {
             | Self::Mul
             | Self::BoolAnd
             | Self::BoolOr
-            | Self::BoolXor
             | Self::BitAnd
-            | Self::BitOr => arity >= 2,
+            | Self::BitOr
+            | Self::BitXor => arity >= 2,
             _ => arity == 2,
         }
     }
@@ -326,7 +305,7 @@ impl ParamOp {
             Self::Shr => InfixOp::Shr,
             Self::BitAnd => InfixOp::BitAnd,
             Self::BitOr => InfixOp::BitOr,
-            Self::BitXor | Self::BoolXor => InfixOp::BitXor,
+            Self::BitXor => InfixOp::BitXor,
             Self::Eq => InfixOp::Eq,
             Self::Lt => InfixOp::Lt,
             Self::Le => InfixOp::Le,
@@ -339,10 +318,6 @@ impl ParamOp {
             | Self::TargetHasFeature
             | Self::GetEnv
             | Self::LoadFromMem
-            | Self::SimdCmpEq
-            | Self::SimdCmpNe
-            | Self::SimdCmpLt
-            | Self::SimdCmpLe
             | Self::Rebind
             | Self::Apply
             | Self::CurrentTarget
@@ -409,6 +384,9 @@ pub const fn infix_precedence(op: InfixOp) -> u8 {
         InfixOp::Pow => 13,
     }
 }
+
+/// How tightly source binds a prefix `not`.
+pub const NOT_PRECEDENCE: u8 = 4;
 
 /// How tightly source binds a prefix `-` or `~`.
 pub const PREFIX_PRECEDENCE: u8 = 12;
