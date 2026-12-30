@@ -29,7 +29,7 @@ MutCast(OriginOf(<"f", 2, "o">) : lit.origin <Known(false)>) : lit.origin <Known
 MutCast(Binder(<"f", 2, "o">) : lit.origin <Known(true)>) : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>
 Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>] : lit.origin <Known(true)>
 Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>, Local(3) : lit.origin <Known(true)>] : lit.origin <Known(true)>
-Union[Local(1) : lit.origin <Known(true)>, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin <Known(false)>
+Union[MutCast(Local(1) : lit.origin <Known(true)>) : lit.origin <Known(false)>, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin <Known(false)>
 Union[Binder(<"f", 2, "o">) : lit.origin <Known(true)>, Local(1) : lit.origin <Known(true)>] : lit.origin <Known(true)>
 Union[Local(1) : lit.origin <Known(true)>, OriginOf(<"f", 2, "o">) : lit.origin <Known(true)>] : lit.origin <Known(true)>
 MutCast(Union[Local(1) : lit.origin <Known(true)>, Local(2) : lit.origin <Known(true)>] : lit.origin <Known(true)>) : lit.origin <Known(false)>

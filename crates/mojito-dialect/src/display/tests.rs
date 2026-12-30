@@ -31,9 +31,7 @@ use crate::pop::enums::{
 };
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
-use crate::samples::{
-    self, applied, binder, held, int, length_of, origin, origin_argument, plain, read,
-};
+use crate::samples::{self, applied, binder, held, int, length_of, origin, plain, read};
 use crate::types::PayloadDtype;
 
 fn text(ctx: &Context, key: ParamKey) -> String {
@@ -102,7 +100,7 @@ fn every_sample_shows_as_its_source() {
         assert_eq!(text(ctx, sample.node), sample.spelling);
     }
     for sample in origins {
-        let argument = origin_argument(ctx, sample.node);
+        let argument = PayloadTyArg::Origin(sample.node);
         assert_eq!(source(ctx, &argument).to_string(), sample.spelling);
     }
 }
@@ -589,7 +587,7 @@ fn held_by(ctx: &Context, symbol: &str, origin: OriginKey) -> TypeHandle {
     let arguments = vec![
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(named_types::bool(ctx)),
-        origin_argument(ctx, origin),
+        PayloadTyArg::Origin(origin),
     ];
     applied(ctx, symbol, arguments)
 }

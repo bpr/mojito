@@ -90,8 +90,11 @@ use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::{ParamType, StructType as LiteralStructType, VariantType};
+use mojito_dialect::kgen::types::{
+    GeneratorType, ParamType, StructType as LiteralStructType, VariantType,
+};
 use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
@@ -834,15 +837,19 @@ impl<'a> Emitter<'a> {
         self.call_op(ctx, target, operands, (dest, ty.0), (None, None))
     }
 
-    /// The callee `symbol` names at compile-time arguments `arguments`,
-    /// with the signature its declaration gives it.
+    /// The callee `symbol` names at compile-time arguments `arguments`, each
+    /// origin among them converted to its parameter's type, with the signature
+    /// its declaration gives it.
     pub fn applied_symbol(
         &self,
         ctx: &Context,
         symbol: &str,
-        arguments: Vec<PayloadTyArg>,
+        mut arguments: Vec<PayloadTyArg>,
     ) -> Result<FuncSymbolAttr, EmitError> {
         let signature = self.signature(ctx, symbol)?;
+        if let Some(generator) = dyn_cast::<GeneratorType>(ctx, signature) {
+            DeclaredParams::new(ctx, &generator).convert_origins(ctx, &mut arguments);
+        }
         Ok(FuncSymbolAttr {
             symbol: symbol.to_string(),
             arguments,

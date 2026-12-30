@@ -4,7 +4,7 @@ use super::*;
 use mojito_ast::ast::ArgConvention;
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::func::FuncSignature;
-use mojito_dialect::lit::origin::untracked;
+use mojito_dialect::lit::origin::{cast_to, untracked};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginSetType, OriginType};
 
@@ -49,10 +49,7 @@ fn held_origins(ctx: &mut Context) -> Vec<Sample> {
             ty: applied(
                 ctx,
                 name,
-                vec![PayloadTyArg::Origin {
-                    origin: *origin,
-                    ty,
-                }],
+                vec![PayloadTyArg::Origin(cast_to(ctx, *origin, ty))],
             ),
             spelling: format!("{name} {}", source(ctx, *origin)),
         })

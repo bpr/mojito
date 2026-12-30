@@ -707,12 +707,10 @@ fn closure_storage<S: BuildHasher>(
     let own = |list: &ParamList| list.params(ctx).own_arguments(ctx);
     let applied = |arguments| AstType(application(ctx, &declared.name, arguments));
     let mut arguments = own(&declared_list);
-    arguments.extend(
-        (declared.origin_arguments.iter())
-            .map(|origin| PayloadTyArg::undeclared_origin(ctx, *origin)),
-    );
+    arguments
+        .extend((declared.origin_arguments.iter()).map(|origin| PayloadTyArg::Origin(*origin)));
     declared_list.extend(own_origins.generator());
-    (declared_list.params(ctx)).type_origins(ctx, &mut arguments);
+    (declared_list.params(ctx)).convert_origins(ctx, &mut arguments);
     let ty = applied(own(&declared_list));
     Some(ClosureStorage {
         ty,

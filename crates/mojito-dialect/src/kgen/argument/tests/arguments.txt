@@ -42,4 +42,4 @@ T: symbolic, bound
 ?: symbolic, bound
 Int:
 T:
-o3:
+ImmOrigin(o3):

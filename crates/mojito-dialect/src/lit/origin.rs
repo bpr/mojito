@@ -13,8 +13,8 @@
 //! A reference is as mutable as its origin, so an origin a reference holds at
 //! another mutability than its own is a `#lit.origin.mutcast` of it
 //! ([`mut_cast`]). A rule that means the place the origin names reads below the
-//! cast ([`OriginKey::uncast`]). An argument still holds a type beside its origin
-//! (R3825).
+//! cast ([`OriginKey::uncast`]). An argument is its origin too, cast to the type
+//! its parameter has ([`cast_to`]).
 //!
 //! The order of two origins ([`order::same_origin`]) reads a root's type and a
 //! cast's, so one place at two mutabilities is two origins.
@@ -215,6 +215,9 @@ pub enum OriginPayload {
     Any,
     /// `#lit.origin.mutcast<operand> : !lit.origin<m>`.
     MutCast(OriginKey),
+    /// `#lit.origin.set<…>`, each member without its cast ([`origin_set`]).
+    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
+    Set(Vec<OriginKey>),
     /// `#kgen.unknown`: a struct origin slot the use site infers.
     Unbound,
     /// `#lit.implicit.origin.ref<depth, index>`: the implicit origin of an
@@ -243,6 +246,7 @@ impl OriginPayload {
             | Self::Subtree(_)
             | Self::AnyIndex(_)
             | Self::Union(_)
+            | Self::Set(_)
             | Self::MutCast(_) => false,
         }
     }
@@ -533,7 +537,7 @@ pub fn mut_cast(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> 
         return operand;
     }
     let node = match operand.get(ctx) {
-        OriginPayload::Unbound => return operand,
+        OriginPayload::Unbound => OriginPayload::Unbound,
         OriginPayload::Untracked => OriginPayload::Untracked,
         OriginPayload::Any => OriginPayload::Any,
         OriginPayload::Union(members) => {
@@ -548,7 +552,39 @@ pub fn mut_cast(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> 
 /// `origin` cast to the mutability the origin type `ty` holds ([`mut_cast`]),
 /// and `origin` itself for a type that is no `!lit.origin<m>`.
 pub fn cast_to(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> OriginKey {
+    if isa::<OriginSetType>(ctx, ty) {
+        return origin_set(ctx, [origin]);
+    }
     type_mutability(ctx, ty).map_or(origin, |mutability| mut_cast(ctx, origin, mutability))
+}
+
+/// The set of `origins`, upstream's `OriginSetAttr::get`.
+///
+/// Each member is held without its cast, a union by its members. They sort by
+/// mutability, then as a union's do, and lose their duplicates. A set of one
+/// set is that set.
+pub fn origin_set(ctx: &Context, origins: impl IntoIterator<Item = OriginKey>) -> OriginKey {
+    let set: TypeHandle = OriginSetType::get(ctx).into();
+    let mut members = Vec::new();
+    for origin in origins {
+        match origin.uncast(ctx).get(ctx) {
+            OriginPayload::Union(inner) => {
+                members.extend(inner.iter().map(|member| member.uncast(ctx)));
+            }
+            OriginPayload::Unbound => return unbound_origin(ctx, set),
+            _ => members.push(origin.uncast(ctx)),
+        }
+    }
+    let order = |left: &OriginKey, right: &OriginKey| {
+        compare_mutability(ctx, left.ty(ctx), right.ty(ctx))
+            .then_with(|| compare_members(ctx, *left, *right))
+    };
+    members.sort_by(order);
+    members.dedup_by(|left, right| order(left, right).is_eq());
+    match members[..] {
+        [member] if member.ty(ctx) == set => member,
+        _ => OriginKey::new(ctx, OriginPayload::Set(members), set),
+    }
 }
 
 /// The union of `origins`, upstream's `OriginUnionAttr::get`.
@@ -820,37 +856,10 @@ pub fn static_mutability(ctx: &Context, origin: OriginKey) -> Option<bool> {
     }
 }
 
-/// The origin and the mutability a pointer holding `origin` at `mutability`
-/// is spelled with.
-///
-/// A known cast is its operand at the cast's mutability, but for the static
-/// origin's, and a symbolic one its operand at `mutability`.
-///
-/// `None` for an origin no pointer holds, and for a mutability its origin
-/// contradicts.
-pub fn pointer_parts(
-    ctx: &Context,
-    origin: OriginKey,
-    mutability: OriginMutSlot,
-) -> Option<(OriginKey, OriginMutSlot)> {
-    if let Some((operand, cast)) = cast_parts(ctx, origin) {
-        return match cast {
-            OriginMutSlot::Known(_) if is_static(ctx, operand) => Some((origin, cast)),
-            OriginMutSlot::Known(_) => pointer_parts(ctx, operand, cast),
-            OriginMutSlot::Expr(_) => pointer_parts(ctx, operand, mutability),
-        };
-    }
-    let own = static_mutability(ctx, origin);
-    match origin.get(ctx) {
-        OriginPayload::Unbound | OriginPayload::StaticRoot => None,
-        OriginPayload::OriginOf(_) => Some((storage_of(ctx, origin), mutability)),
-        _ if own.is_some() => (own == mutability.known()).then_some((origin, mutability)),
-        OriginPayload::Union(members) => members
-            .iter()
-            .all(|member| is_closed(ctx, *member))
-            .then_some((origin, mutability)),
-        _ => is_pointer_place(ctx, origin).then_some((origin, mutability)),
-    }
+/// Whether a pointer or a reference can hold `origin`: any single origin a use
+/// does not leave to infer, and so neither a set nor an unbound one.
+pub fn is_held_by_pointer(ctx: &Context, origin: OriginKey) -> bool {
+    origin.mutability(ctx).is_some() && !matches!(origin.get(ctx), OriginPayload::Unbound)
 }
 
 /// Whether `origin` is `root` or a field or element projection of it at any
@@ -935,16 +944,19 @@ pub fn coerces_to(ctx: &Context, origin: OriginKey, expected: OriginKey) -> bool
 /// Whether a pointer or a reference under `held` converts to one under
 /// `expected`, each typed by its mutability.
 ///
-/// - A union of closed origins takes any origin within it that is at least as
-///   mutable.
-/// - An unsafe-any origin takes any origin at least as mutable.
+/// - A union takes any origin within it that is at least as mutable.
+/// - An unsafe-any origin takes any origin at least as mutable, where its own
+///   mutability is known.
 /// - An immutable origin takes its own storage at any mutability, and the
 ///   immutable untracked one any untracked origin.
 /// - Any other takes its own storage, or a field or an element of it, at its
-///   own mutability ([`pointer_parts`]).
+///   own mutability.
 pub fn provenance_coerces(ctx: &Context, held: OriginKey, expected: OriginKey) -> bool {
     let same = || order::same_origin(ctx, held, expected);
-    let parts = |origin: OriginKey| pointer_parts(ctx, origin, origin.mutability(ctx)?);
+    let parts = |origin: OriginKey| {
+        let mutability = origin.mutability(ctx)?;
+        is_held_by_pointer(ctx, origin).then(|| (storage_of(ctx, origin.uncast(ctx)), mutability))
+    };
     let Some((origin, own)) = parts(held) else {
         return same();
     };
@@ -953,17 +965,18 @@ pub fn provenance_coerces(ctx: &Context, held: OriginKey, expected: OriginKey) -
         order::same_type(ctx, ty(&own), ty(slot))
     };
     let storage = expected.uncast(ctx);
-    if let OriginPayload::Union(members) = storage.get(ctx)
-        && members.iter().all(|member| is_closed(ctx, *member))
-    {
-        return coerces_to(ctx, origin.uncast(ctx), storage)
+    if matches!(storage.get(ctx), OriginPayload::Union(_)) {
+        return coerces_to(ctx, origin, storage)
             && expected
                 .mutability(ctx)
                 .is_some_and(|slot| slot == OriginMutSlot::Known(false) || as_mutable(&slot));
     }
     match parts(expected) {
         Some((slot, _)) if matches!(slot.get(ctx), OriginPayload::Any) => {
-            static_mutability(ctx, slot) == Some(false) || own.known() == Some(true)
+            match static_mutability(ctx, slot) {
+                Some(mutable) => !mutable || own.known() == Some(true),
+                None => same(),
+            }
         }
         Some((slot, mutability)) if !matches!(origin.get(ctx), OriginPayload::Union(_)) => {
             let untracked = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Untracked);
@@ -1054,6 +1067,7 @@ pub fn holds_loan(ctx: &Context, origin: OriginKey) -> bool {
             | OriginPayload::Untracked
             | OriginPayload::Any
             | OriginPayload::MutCast(_)
+            | OriginPayload::Set(_)
             | OriginPayload::Unbound => return false,
         }
         projected = true;
@@ -1205,6 +1219,7 @@ pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Orde
         OriginPayload::Any => 9,
         OriginPayload::OriginOf(_) => 10,
         OriginPayload::Implicit { .. } => 11,
+        OriginPayload::Set(_) => 12,
         _ => 2,
     };
     let roots = || match (left.get(ctx), right.get(ctx)) {
@@ -1228,7 +1243,8 @@ pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Orde
             compare_members(ctx, *operand, *other)
                 .then_with(|| compare_mutability(ctx, left.ty(ctx), right.ty(ctx)))
         }
-        (OriginPayload::Union(left), OriginPayload::Union(right)) => {
+        (OriginPayload::Union(left), OriginPayload::Union(right))
+        | (OriginPayload::Set(left), OriginPayload::Set(right)) => {
             left.len().cmp(&right.len()).then_with(|| {
                 left.iter()
                     .zip(right)
@@ -1461,22 +1477,6 @@ fn operand_mismatch(
         operation: format!("'{member}' operand"),
         expected: expected.name().to_string(),
         found: spelled_value(ctx, found),
-    }
-}
-
-/// Whether `origin` is a place, a binder, or the receiver, or a projection of
-/// a binder or the receiver through interiors and elements alone, a subtree
-/// its last step.
-fn is_pointer_place(ctx: &Context, origin: OriginKey) -> bool {
-    let (root, path) = root_and_path(ctx, origin);
-    match root.get(ctx) {
-        OriginPayload::Local(_) => true,
-        OriginPayload::Binder(_) | OriginPayload::SelfRef | OriginPayload::Implicit { .. } => path
-            .strip_suffix(&[PayloadSeg::Subtree])
-            .unwrap_or(&path)
-            .iter()
-            .all(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Element(_))),
-        _ => false,
     }
 }
 

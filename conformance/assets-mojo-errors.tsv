@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1643
+# swept-count	1645
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -134,6 +134,7 @@ assets/type_error/origin_mutability_rejects_non_bool_binder.mojo	compile-reject	
 assets/type_error/origin_mutability_rejects_non_bool_self_member.mojo	compile-reject	agree	error: 'Origin' parameter 'mut' has 'Bool' type, but value has type 'Int'
 assets/type_error/origin_of_read_parameter_view_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'View[origin_of(xs)]' value to 'View[origin_of(xs)]': no implicit constructor found
 assets/type_error/origin_set_arguments_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'c' argument and passed mutably to 'd' argument in 'both' call
+assets/type_error/origin_set_cast_member_aliases.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'same' call
 assets/type_error/origin_unsafe_mut_cast_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'S[o]' value to 'S[origin_of(o)]': no implicit constructor found
 assets/type_error/origin_unsafe_mut_cast_ref_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/origin_value_to_mlir_origin_slot.mojo	compile-reject	agree	error: value passed to '_mlir_origin' cannot be converted from 'MutOrigin' to 'LITOrigin[$0]', it depends on an unresolved parameter '$0'
@@ -1268,6 +1269,7 @@ assets/type_error/pointer_union_origin_aliasing.mojo	compile-reject	agree	error:
 assets/type_error/pointer_union_origin_narrowing.mojo	compile-reject	agree	error: cannot implicitly convert 'Pointer[Int, origin_of(x, y)]' value to 'Pointer[Int, origin_of(x)]'
 assets/type_error/pointer_unsafe_bitcast_runtime_argument.mojo	compile-reject	agree	error: invalid call to 'unsafe_bitcast': unexpected argument
 assets/type_error/pointer_unsafe_mut_cast_false_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
+assets/type_error/pointer_unsafe_mut_cast_symbolic_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/pop_bitcast_cast_incompatible.mojo	compile-reject	agree	error: 'pop.bitcast' op input type '!kgen.scalar<ui32>' and result type '!kgen.scalar<ui16>' are cast incompatible
 assets/type_error/positional_only_by_keyword.mojo	compile-reject	agree	error: invalid call to 'first': missing required argument: 'a'
 assets/type_error/predicate_alias_arity.mojo	compile-reject	agree	error: unexpected parameter

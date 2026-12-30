@@ -14,6 +14,22 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An origin argument of a struct type or a call is one typed origin (R3825), as
+  upstream's attribute is, where it held an origin and a type beside it. An origin
+  at another mutability than its parameter's is cast to it, a set
+  (`!lit.origin.set`) holds each origin without its cast, sorted, and a `Pointer`
+  has no rule of its own any more. `verify-parameters` refuses an origin argument of
+  a call or of a function's constant at a type its parameter does not have.
+  Programs change as at the pin:
+  - a write through `p.unsafe_mut_cast[m]()`, with `m` a `Bool` parameter, is
+    refused in the generic body (R2435);
+  - a pointer converts to one over a union that names a `ref` argument beside a
+    local (`ImmOrigin(origin_of(a, y))`), where the annotation was refused (R2460);
+  - a call whose result type names `origin_of` an argument passes the
+    verifiers of a build with debug assertions.
+  The artifact format is 23.0 and the package format 403, so an older artifact must
+  be written again.
+
 - A reference holds one origin, as mutable as the reference (R3824), as upstream's
   `!lit.ref` does, where it held an origin and a type beside it. A reference at
   another mutability than its place holds a cast of the place, and a union casts

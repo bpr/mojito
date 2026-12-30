@@ -495,7 +495,7 @@ fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Term {
     match argument {
         PayloadTyArg::Ty(handle) => form(0, [ty(*handle)]),
         PayloadTyArg::Val(key) => form(1, [param(*key)]),
-        PayloadTyArg::Origin { origin, ty: of } => form(2, [origin_term(ctx, *origin), ty(*of)]),
+        PayloadTyArg::Origin(origin) => form(2, [origin_term(ctx, *origin)]),
     }
 }
 
@@ -619,7 +619,7 @@ fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Term> {
             .iter()
             .enumerate()
             .map(|(at, argument)| match argument {
-                PayloadTyArg::Origin { .. } => form(2, []),
+                PayloadTyArg::Origin(_) => form(2, []),
                 PayloadTyArg::Val(_)
                     if at == 0
                         && let Some(known) = mutability =>
@@ -699,6 +699,9 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
         OriginPayload::OriginOf(named) => form(3, [binder(named), ty(root.ty(ctx))]),
         OriginPayload::Union(members) => {
             form(6, [list(members, |member| origin_term(ctx, *member))])
+        }
+        OriginPayload::Set(members) => {
+            form(12, [list(members, |member| origin_term(ctx, *member))])
         }
         OriginPayload::Untracked => form(7, [ty(root.ty(ctx))]),
         OriginPayload::Any => form(8, [ty(root.ty(ctx))]),

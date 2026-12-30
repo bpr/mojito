@@ -384,7 +384,7 @@ impl Verify for CallOp {
             );
         }
         if let Some(index) = callee.arguments.iter().position(|argument| {
-            matches!(argument, PayloadTyArg::Origin { origin, .. }
+            matches!(argument, PayloadTyArg::Origin(origin)
                 if *origin.get(ctx) == OriginPayload::Unbound)
         }) {
             return verify_err!(

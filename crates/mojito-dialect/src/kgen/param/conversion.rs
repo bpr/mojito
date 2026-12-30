@@ -208,7 +208,7 @@ fn arguments_of(ctx: &Context, ty: TypeHandle, item: LangItem) -> Option<Vec<Typ
         .iter()
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) => Some(*ty),
-            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
         })
         .collect()
 }

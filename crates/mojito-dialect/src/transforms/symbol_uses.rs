@@ -340,7 +340,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             match argument {
                 PayloadTyArg::Ty(ty) => self.attribute_type(*ty)?,
                 PayloadTyArg::Val(value) => self.expression(*value)?,
-                PayloadTyArg::Origin { .. } => self.argument(argument)?,
+                PayloadTyArg::Origin(_) => self.argument(argument)?,
             }
         }
         Ok(())

@@ -240,7 +240,7 @@ impl StructInstance {
         let mut bindings = self.bindings.clone();
         for (param, argument) in params.iter().zip(args) {
             match (param, argument) {
-                (Parameter::Origin(id), PayloadTyArg::Origin { origin, .. }) => {
+                (Parameter::Origin(id), PayloadTyArg::Origin(origin)) => {
                     origins.set_origin_binding(&id.param_id(), *origin);
                 }
                 (Parameter::Type(binder), PayloadTyArg::Ty(ty)) => {

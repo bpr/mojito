@@ -27,7 +27,7 @@ use mojito_ast::lang_items::LangItem;
 
 use super::constraint;
 use super::func::FnMetadata;
-use super::param::boolean::{bool_constant, truth};
+use super::param::boolean::truth;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
@@ -44,13 +44,12 @@ use super::types::{
 };
 use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{ParamRef, signature_depth, signature_owner};
-use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, binder_origin, cast_to,
-    mut_cast, projected, static_mutability, symbolic_cast, type_mutability, union, union_operands,
+    mut_cast, origin_set, projected, type_mutability, union, union_operands,
 };
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
@@ -255,6 +254,14 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     union(ctx, replaced)
                 });
             }
+            OriginPayload::Set(members) => {
+                let replaced = self.each(members, Self::origin)?;
+                return Ok(if replaced == *members {
+                    origin
+                } else {
+                    origin_set(ctx, replaced)
+                });
+            }
             OriginPayload::MutCast(operand) => {
                 let ty = origin.ty(ctx);
                 let (replaced, cast) = (self.origin(*operand)?, self.ty(ty)?);
@@ -381,10 +388,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     replaced
                 })
             }
-            PayloadTyArg::Origin { origin, ty } => PayloadTyArg::Origin {
-                origin: self.origin(*origin)?,
-                ty: self.ty(*ty)?,
-            },
+            PayloadTyArg::Origin(origin) => PayloadTyArg::Origin(self.origin(*origin)?),
         })
     }
 
@@ -610,12 +614,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             }
         }
         let Some((position, elements)) = spread else {
-            let mut args = self.ty_args(&held.args)?;
+            let args = self.ty_args(&held.args)?;
             if args == held.args {
                 return Ok(ty);
-            }
-            if held.symbol == LangItem::Pointer.linked() {
-                self.pointer_mutability(&held.args, &mut args);
             }
             return Ok(application(ctx, &held.symbol, args));
         };
@@ -634,45 +635,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             }
         }
         Ok(application(ctx, &held.symbol, args))
-    }
-
-    /// Give a pointer whose binder's origin was replaced the mutability the
-    /// new origin alone decides: a known one, or a symbolic cast's own. One at
-    /// a known mutability casts the origin to it ([`mut_cast`]).
-    fn pointer_mutability(&self, before: &[PayloadTyArg], args: &mut [PayloadTyArg]) {
-        let ctx = self.ctx;
-        let [
-            _,
-            _,
-            PayloadTyArg::Origin {
-                origin: replaced, ..
-            },
-            _,
-        ] = before
-        else {
-            return;
-        };
-        let [
-            PayloadTyArg::Val(mutability),
-            _,
-            PayloadTyArg::Origin { origin, .. },
-            _,
-        ] = args
-        else {
-            return;
-        };
-        if origin == replaced {
-            return;
-        }
-        if let Some(known) = truth(ctx, *mutability) {
-            *origin = mut_cast(ctx, *origin, OriginMutSlot::Known(known));
-            return;
-        }
-        if let Some(mutable) = static_mutability(ctx, *origin) {
-            *mutability = bool_constant(ctx, BoolDomain::Bool, mutable);
-        } else if let Some(read) = symbolic_cast(ctx, *origin) {
-            *mutability = read;
-        }
     }
 
     /// The type `ty` a parameter denotes, `body`, with its parts replaced.

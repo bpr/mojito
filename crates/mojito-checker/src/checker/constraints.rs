@@ -4686,7 +4686,7 @@ impl Checker<'_> {
         match argument {
             PayloadTyArg::Val(_) => argument.bound_value(self.ctx),
             PayloadTyArg::Ty(ty) => Some(self.shape(AstType(*ty))),
-            PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Origin(_) => None,
         }
     }
 
@@ -6577,7 +6577,7 @@ impl Checker<'_> {
                         answer => decided(answer.is_proven()),
                     }
                 }
-                Some(PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. }) => decided(false),
+                Some(PayloadTyArg::Val(_) | PayloadTyArg::Origin(_)) => decided(false),
                 None => Ok(self.unknown_proposition()),
             },
             ConstraintPayload::Trivial { lifecycle, operand } => {
@@ -7081,7 +7081,7 @@ impl Checker<'_> {
         }
         let arguments = (arguments.into_iter())
             .map(|argument| match argument {
-                PayloadTyArg::Origin { ty, .. } => PayloadTyArg::Origin { origin, ty },
+                PayloadTyArg::Origin(_) => PayloadTyArg::Origin(origin),
                 other => other,
             })
             .collect();
@@ -7175,7 +7175,7 @@ impl Checker<'_> {
         let (param, argument) = (params.aligned(arguments).into_iter()).find(|(param, _)| {
             !matches!(param.decl, DeclExtra::Type { .. }) && param.keyword() == field
         })?;
-        if let PayloadTyArg::Origin { origin, .. } = argument {
+        if let PayloadTyArg::Origin(origin) = argument {
             let ty = param.origin_argument_type(self.ctx, *origin)?;
             let ty = self.substitute_at(AstType(ty), info, arguments);
             return Some(Ok(origin_value(self.ctx, *origin, ty.0)));
@@ -7236,7 +7236,7 @@ impl Checker<'_> {
                     }
                 }
                 (DeclExtra::Value { .. } | DeclExtra::Type { .. }, PayloadTyArg::Val(_))
-                | (DeclExtra::Origin { .. }, PayloadTyArg::Origin { .. }) => {
+                | (DeclExtra::Origin { .. }, PayloadTyArg::Origin(_)) => {
                     let value = self.argument_expr(param, argument)?;
                     bindings.set_decl_binding(owner, slot, value);
                 }
@@ -7791,7 +7791,7 @@ impl<'a> ConstraintEnvironment<'a> {
                 PayloadTyArg::Ty(ty) if !AstType(*ty).is_pack_spread(ctx) => {
                     evaluator.set_type_binding(ctx, (&id.owner, slot), *ty);
                 }
-                PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => {}
+                PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_) => {}
             }
         }
         for (slot, origin) in self.origin_bindings(ctx) {

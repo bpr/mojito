@@ -409,7 +409,7 @@ impl<'a> Call<'a> {
         }
         let ctx = self.ctx;
         for (pog, argument) in callee.params.pogs.iter().zip(arguments) {
-            if matches!(argument, PayloadTyArg::Origin { origin, .. }
+            if matches!(argument, PayloadTyArg::Origin(origin)
                 if *origin.get(ctx) == OriginPayload::Unbound)
             {
                 return self.refuse(&format!(
@@ -1283,7 +1283,7 @@ fn own_application(
     let closed = |arguments: &[PayloadTyArg]| -> Vec<PayloadTyArg> {
         arguments
             .iter()
-            .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+            .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
             .cloned()
             .collect()
     };

@@ -1004,7 +1004,7 @@ fn bind_member(
 ) -> Option<()> {
     use PayloadAssociatedParameter as Parameter;
     match (param, argument) {
-        (Parameter::Origin(binder), PayloadTyArg::Origin { origin, .. }) => {
+        (Parameter::Origin(binder), PayloadTyArg::Origin(origin)) => {
             evaluator.set_origin_binding(&binder.param_id(), *origin);
         }
         (Parameter::Type(binder), PayloadTyArg::Ty(ty)) => {

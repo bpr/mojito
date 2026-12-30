@@ -271,7 +271,7 @@ impl ParameterReplacer for CallerInstances {
                     .iter()
                     .zip(&held.args)
                     .map(|(argument, own)| match own {
-                        PayloadTyArg::Origin { .. } => own.clone(),
+                        PayloadTyArg::Origin(_) => own.clone(),
                         _ => argument.clone(),
                     })
                     .collect();

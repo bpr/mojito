@@ -297,7 +297,7 @@ impl Checker<'_> {
                 && applied
                     .args
                     .iter()
-                    .any(|argument| matches!(argument, PayloadTyArg::Origin { .. })) =>
+                    .any(|argument| matches!(argument, PayloadTyArg::Origin(_))) =>
             {
                 return self
                     .instance_construction(expression, expected, args, kwargs)
@@ -1286,7 +1286,7 @@ impl Checker<'_> {
         let spelled = (declared.aligned(arguments).into_iter())
             .map(|(param, argument)| {
                 let value = match (param.decl, argument) {
-                    (_, PayloadTyArg::Origin { .. }) => return None,
+                    (_, PayloadTyArg::Origin(_)) => return None,
                     _ if param.is_variadic() => return None,
                     (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
                         ParamArg::Value(source_expr::type_operand(self.ctx, *ty, applied.span)?)

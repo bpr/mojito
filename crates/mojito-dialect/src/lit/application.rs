@@ -14,8 +14,8 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
-use super::origin::{OriginKey, pointer_parts, static_at, untracked};
-use super::types::{OriginMutSlot, OriginType, RefType, StructType};
+use super::origin::{OriginKey, mut_cast, static_at, storage_of, untracked};
+use super::types::{OriginMutSlot, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
     BoolDomain, address_space_constant, dtype_constant, dtype_value as dtype_of_value,
@@ -47,7 +47,7 @@ pub fn application(ctx: &Context, symbol: &str, mut args: Vec<PayloadTyArg>) -> 
     let canonical = if symbol == LangItem::Simd.linked() {
         vector_arguments(ctx, &args)
     } else if symbol == LangItem::Pointer.linked() {
-        type_pointer_origin(ctx, &mut args);
+        convert_pointer_origin(ctx, &mut args);
         pointer_arguments(ctx, &args)
     } else {
         literal_argument(ctx, symbol, &args)
@@ -73,7 +73,7 @@ pub fn declared_application(
             .enumerate()
             .find_map(|(position, argument)| match argument {
                 PayloadTyArg::Val(list) => Some((position, known_types(ctx, *list, None)?)),
-                PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
+                PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_) => None,
             });
         if let Some((position, elements)) = bound {
             args.splice(
@@ -263,18 +263,19 @@ fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<Payload
     reference_arguments(ctx, &held)
 }
 
-/// Type the origin among `args`, a `Pointer`'s, by the mutability they give it.
-fn type_pointer_origin(ctx: &Context, args: &mut [PayloadTyArg]) {
+/// Convert the origin among `args`, a `Pointer`'s, to the mutability they give
+/// it.
+fn convert_pointer_origin(ctx: &Context, args: &mut [PayloadTyArg]) {
     if let [
         PayloadTyArg::Val(mutability),
         _,
-        PayloadTyArg::Origin { ty, .. },
+        PayloadTyArg::Origin(origin),
         _,
     ] = args
     {
         let slot = OriginMutSlot::of_argument(ctx, *mutability);
         let slot = slot.unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
-        *ty = OriginType::get(ctx, slot).into();
+        *origin = mut_cast(ctx, storage_of(ctx, *origin), slot);
     }
 }
 
@@ -283,15 +284,10 @@ fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg
     let space = address_space_key(ctx, &held.address_space);
     let slot = held.origin.mutability(ctx)?;
     let mutability = slot.argument(ctx);
-    let origin = pointer_parts(ctx, held.origin, slot)
-        .map_or_else(|| held.origin.uncast(ctx), |(origin, _)| origin);
     Some(vec![
         PayloadTyArg::Val(mutability),
         PayloadTyArg::Ty(held.referent),
-        PayloadTyArg::Origin {
-            origin,
-            ty: held.origin.ty(ctx),
-        },
+        PayloadTyArg::Origin(held.origin),
         PayloadTyArg::Val(space),
     ])
 }

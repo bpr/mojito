@@ -48,13 +48,12 @@ use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{
     Constant, ConstantAttr, ParamConstantOp, constant_of, replace_constant, set_constant,
 };
-use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
 use crate::kgen::param::domain::is_struct;
 use crate::kgen::param::order::same_type;
 use crate::kgen::types::PointerType;
 use crate::lit::application::address_space_slot;
 use crate::lit::origin::{
-    OriginKey, holds_loan, is_symbolic_cast, mut_cast, pointer_parts, reference_mutability,
+    OriginKey, holds_loan, is_held_by_pointer, mut_cast, reference_mutability,
 };
 use crate::lit::types::{OriginMutSlot, RefType, StructType};
 use crate::mlir::AtomicOp;
@@ -674,7 +673,7 @@ impl PointerStruct {
         let [
             mutability,
             PayloadTyArg::Ty(element),
-            PayloadTyArg::Origin { origin, .. },
+            PayloadTyArg::Origin(origin),
             address_space,
         ] = args
         else {
@@ -697,11 +696,11 @@ impl PointerStruct {
     }
 
     /// The `!lit.ref` the pointer holds: its element, at the origin and the
-    /// mutability its canonical form spells ([`pointer_parts`]).
+    /// mutability its `mut` argument gives it.
     ///
     /// `None` for an erased argument, for a `mut` that is neither known nor a
-    /// binder's read, for a binder's over a symbolic cast, whose own mutability
-    /// the application keeps until it folds, and for an origin no pointer holds.
+    /// binder's read, and for an origin no pointer holds
+    /// ([`is_held_by_pointer`]).
     pub fn reference(&self, ctx: &Context) -> Option<RefType> {
         let (PayloadTyArg::Val(mutability), PayloadTyArg::Val(space)) =
             (&self.mutability, &self.address_space)
@@ -709,13 +708,12 @@ impl PointerStruct {
             return None;
         };
         let mutability = reference_mutability(ctx, *mutability)?;
-        if mutability.known().is_none() && is_symbolic_cast(ctx, self.origin) {
+        if !is_held_by_pointer(ctx, self.origin) {
             return None;
         }
-        let (origin, mutability) = pointer_parts(ctx, self.origin, mutability)?;
         Some(RefType {
             referent: self.element,
-            origin: mut_cast(ctx, origin, mutability),
+            origin: mut_cast(ctx, self.origin, mutability),
             address_space: address_space_slot(ctx, *space).ok()?,
         })
     }
@@ -735,12 +733,7 @@ impl PointerStruct {
         if !is_struct(ctx, space.ty(ctx), LangItem::AddressSpace) || !holds_loan(ctx, self.origin) {
             return None;
         }
-        let decided = as_bool(ctx, *mutability);
-        if let Some(mutable) = truth(ctx, decided) {
-            return Some(OriginMutSlot::Known(mutable));
-        }
-        (reads_binder(ctx, decided) && !is_symbolic_cast(ctx, self.origin))
-            .then_some(OriginMutSlot::Expr(decided))
+        reference_mutability(ctx, *mutability)
     }
 }
 

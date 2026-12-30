@@ -2,13 +2,13 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::param::boolean::{read_binder, truth};
+use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, OwnerId, PayloadSeg, cast_to, coerces_to, implicit_origins,
     is_static, is_untracked, mut_cast, place_owner, provenance_coerces, root_and_path,
-    static_mutability, stepped, substitute_implicit, union, union_operands,
+    static_mutability, stepped, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 
@@ -37,11 +37,11 @@ pub(in crate::checker) type CallReceiver<'c> = (&'c Expr, Option<ArgConvention>)
 #[derive(Default)]
 pub(in crate::checker) struct CallOrigins {
     /// Of each `ref` argument, and of each origin parameter the call bound.
-    lent: HashMap<u32, OriginOperand>,
+    lent: HashMap<u32, OriginKey>,
     /// Of each argument the `ref` result names that is no `ref` itself. A
     /// clause naming one takes no operand of the call, since upstream checks
     /// it against the implicit origin itself.
-    borrowed: HashMap<u32, OriginOperand>,
+    borrowed: HashMap<u32, OriginKey>,
 }
 
 impl<'c> CallArguments<'c> {
@@ -340,11 +340,7 @@ impl Checker<'_> {
             }
             let argument = CalleeArgument::Regular(slot);
             if let Some(index) = references.inferred_by(ctx, argument, reference) {
-                let operand = OriginOperand {
-                    origin: actual.origin.uncast(ctx),
-                    mutability: actual.origin.mutability(ctx),
-                };
-                origins.lent.insert(index, operand);
+                origins.lent.insert(index, actual.origin);
             }
             actuals.push((slot, reference, expression, actual));
         }
@@ -367,7 +363,7 @@ impl Checker<'_> {
                         .find(|(index, _)| {
                             references.owner(**index) == Some(CalleeArgument::Regular(slot))
                         })
-                        .map(|(_, operand)| operand.origin)
+                        .map(|(_, operand)| operand.uncast(ctx))
                 });
             if let Some(origin) = lent {
                 let except = match &expression.kind {
@@ -454,14 +450,18 @@ impl Checker<'_> {
                     .or_else(|| actual.origin.mutability(ctx)),
                 convention => Some(OriginMutSlot::Known(convention == Some(ArgConvention::Mut))),
             };
-            let operand = OriginOperand {
-                origin: actual.origin.uncast(ctx),
-                mutability,
-            };
-            origins.borrowed.insert(index, operand);
+            let lent = mutability.map_or(actual.origin, |mutability| {
+                mut_cast(ctx, actual.origin, mutability)
+            });
+            origins.borrowed.insert(index, lent);
         }
-        let operand =
-            |index: u32| (origins.lent.get(&index)).or_else(|| origins.borrowed.get(&index));
+        let operand = |index| {
+            (origins
+                .lent
+                .get(&index)
+                .or_else(|| origins.borrowed.get(&index)))
+            .copied()
+        };
         // A struct origin parameter in the return (`ref[Self.o]`) resolves to
         // the origin the receiver's `ref[o]` field borrows, so the returned
         // reference records a loan on its ultimate source rather than an
@@ -470,65 +470,26 @@ impl Checker<'_> {
             Some((object, _)) => self.resolve_receiver_origin_arguments(origin, object),
             None => origin,
         };
-        // What an origin the call bound no operand to decides by itself:
-        // `ref[o]` over `o: Origin[mut=m]` has `m`'s mutability, the receiver
-        // instance's `mut` argument, else what the origin there decides, else
-        // the receiver's.
-        let decided = |origin: OriginKey| {
-            let Some(((object, _), actual)) = receiver.zip(lent_receiver.as_ref()) else {
-                return or_immutable(origin.solved_mutability(ctx));
-            };
-            let resolved = at_receiver(origin);
-            if decided_read_only(ctx, resolved) {
-                return OriginMutSlot::Known(false);
-            }
-            if let Some(mutable) = reference_binder(ctx, result)
-                .and_then(|binder| self.receiver_bool_argument(object, binder))
-            {
-                return OriginMutSlot::Known(mutable);
-            }
-            or_immutable(
-                (resolved.solved_mutability(ctx)).or_else(|| actual.origin.mutability(ctx)),
-            )
-        };
-        let decided = |origin: OriginKey| Ok(decided(origin));
-        let unbound = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Unbound);
-        let mutability = if unbound(result.origin.uncast(ctx)) {
-            union_mutability(
-                ctx,
-                (origins.lent.values()).map(|operand| operand_mutability(operand, &decided)),
-            )?
-        } else {
-            origin_mutability_of(
-                ctx,
-                result.origin.uncast(ctx),
-                &|index| {
-                    operand(index).map_or(Ok(OriginMutSlot::Known(false)), |operand| {
-                        operand_mutability(operand, &decided)
-                    })
-                },
-                &decided,
-            )?
-        };
         let declared = at_receiver(self.bind_pack_origin(
             result.origin.uncast(ctx),
             references.collector.as_ref(),
             call,
         )?);
+        let unbound = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Unbound);
         let origin = if unbound(declared) {
             let mut lent: Vec<_> = origins.lent.iter().collect();
             lent.sort_by_key(|(index, _)| **index);
-            union(ctx, lent.into_iter().map(|(_, operand)| operand.origin))
+            union(ctx, lent.into_iter().map(|(_, operand)| *operand))
         } else {
             substitute_implicit(ctx, declared, &|index| {
-                operand(index)
-                    .map(|operand| operand.origin)
-                    .or_else(|| references.owner(index).map(|_| union(ctx, [])))
+                operand(index).or_else(|| references.owner(index).map(|_| union(ctx, [])))
             })
         };
         let mutability = result_mutability
             .filter(|mutability| mutability.known().is_some())
-            .unwrap_or(mutability);
+            .or_else(|| origin.solved_mutability(ctx))
+            .or_else(|| lent_receiver.as_ref()?.origin.mutability(ctx));
+        let mutability = or_immutable(mutability);
         Ok(Some(RefType {
             referent: AstType::none(ctx).0,
             origin: mut_cast(ctx, origin, mutability),
@@ -548,7 +509,7 @@ impl Checker<'_> {
         &self,
         call: &CallArguments<'_>,
         references: &CallReferences,
-    ) -> Result<HashMap<u32, OriginOperand>, TypeError> {
+    ) -> Result<HashMap<u32, OriginKey>, TypeError> {
         let mut borrowed = HashMap::new();
         let Some(result) = &references.result else {
             return Ok(borrowed);
@@ -584,11 +545,8 @@ impl Checker<'_> {
                 }
                 Err(_) => continue,
             };
-            let operand = OriginOperand {
-                origin,
-                mutability: Some(OriginMutSlot::Known(convention == Some(ArgConvention::Mut))),
-            };
-            borrowed.insert(index, operand);
+            let mutability = OriginMutSlot::Known(convention == Some(ArgConvention::Mut));
+            borrowed.insert(index, mut_cast(self.ctx, origin, mutability));
         }
         Ok(borrowed)
     }
@@ -602,7 +560,7 @@ impl Checker<'_> {
         &self,
         call: &CallArguments<'_>,
         references: &CallReferences,
-        lent: &HashMap<u32, OriginOperand>,
+        lent: &HashMap<u32, OriginKey>,
         (argument, reference): (CalleeArgument, &RefType),
         (expression, actual): (&Expr, &RefType),
     ) -> Result<(), TypeError> {
@@ -614,9 +572,9 @@ impl Checker<'_> {
             CalleeArgument::Receiver => 0,
             CalleeArgument::Regular(slot) => slot,
         };
-        let over = |operands: &HashMap<u32, OriginOperand>| {
+        let over = |operands: &HashMap<u32, OriginKey>| {
             substitute_implicit(ctx, reference.origin.uncast(ctx), &|index| {
-                operands.get(&index).map(|operand| operand.origin)
+                operands.get(&index).copied()
             })
         };
         let mismatch = |expected: String| {
@@ -637,22 +595,8 @@ impl Checker<'_> {
         {
             return Err(mismatch(expected.to_string())?);
         }
-        let undecided = |_: OriginKey| Ok(OriginMutSlot::Known(false));
-        let demanded = origin_mutability_of(
-            ctx,
-            reference.origin.uncast(ctx),
-            &|index| match (lent.get(&index), references.owner(index)) {
-                (Some(operand), _) => operand_mutability(operand, &undecided),
-                (None, Some(CalleeArgument::Regular(slot))) => {
-                    let convention = call.conventions.get(slot).copied().flatten();
-                    Ok(OriginMutSlot::Known(
-                        convention == Some(ArgConvention::Mut) || consumes(convention),
-                    ))
-                }
-                (None, _) => Ok(OriginMutSlot::Known(false)),
-            },
-            &undecided,
-        )?;
+        let expected = over(lent);
+        let demanded = or_immutable(expected.solved_mutability(ctx));
         // A clause's own cast to an immutable origin asks for no more.
         if known_mutability(ctx, reference) != Some(false)
             && demanded.known() == Some(true)
@@ -663,7 +607,6 @@ impl Checker<'_> {
                 ty: self.infer(expression)?.display(self.printer()).to_string(),
             });
         }
-        let expected = over(lent);
         let converts = is_untracked(ctx, actual.origin.uncast(ctx))
             || origin_converts_to(ctx, actual.origin.uncast(ctx), expected)
             || (self.lent_receiver(expression).is_some()
@@ -777,19 +720,6 @@ impl Checker<'_> {
         }))
     }
 
-    /// The receiver `object`'s instance argument for the struct's `Bool`
-    /// binder `binder`, when it is one and the instance decides it.
-    fn receiver_bool_argument(&self, object: &Expr, binder: &PayloadBinder) -> Option<bool> {
-        let applied = self.nominal_struct(self.infer(object).ok()?)?;
-        let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
-        let position = (DeclaredParams::new(self.ctx, &params).params().iter())
-            .position(|param| param.is(binder))?;
-        match applied.args.get(position)? {
-            PayloadTyArg::Val(value) => truth(self.ctx, *value),
-            _ => None,
-        }
-    }
-
     /// Check `actual`, the place passed in argument `slot`, against its type
     /// `reference`: the address space its clause names (`AddressSpace.generic`
     /// when it names none), and the mutability a mutable clause origin
@@ -881,61 +811,6 @@ fn consumed_origin(
     }
 }
 
-/// The mutability of an origin the call bound no operand to.
-type DecidedMutability<'d> = &'d dyn Fn(OriginKey) -> Result<OriginMutSlot, TypeError>;
-
-/// The mutability of the signature's `origin`, `implicit` giving an implicit
-/// origin's and `decided` any other's: a union is as mutable as every member
-/// is, as upstream's `OriginUnionAttr::get` makes it, and a projection as its
-/// base.
-fn origin_mutability_of(
-    ctx: &Context,
-    origin: OriginKey,
-    implicit: &dyn Fn(u32) -> Result<OriginMutSlot, TypeError>,
-    decided: DecidedMutability<'_>,
-) -> Result<OriginMutSlot, TypeError> {
-    if place_owner(ctx, origin).is_some() {
-        return decided(origin);
-    }
-    let (root, _) = root_and_path(ctx, origin);
-    match root.get(ctx) {
-        OriginPayload::Implicit { depth: 0, index } => implicit(*index),
-        OriginPayload::MutCast(_) => {
-            Ok(or_immutable(root.mutability(ctx).and_then(|cast| {
-                OriginMutSlot::of_argument(ctx, cast.argument(ctx))
-            })))
-        }
-        OriginPayload::Union(members) => union_mutability(
-            ctx,
-            (union_operands(ctx, root, members).into_iter())
-                .map(|member| origin_mutability_of(ctx, member, implicit, decided)),
-        ),
-        _ => decided(root),
-    }
-}
-
-/// The mutability `operand` is lent at, which `decided` gives for one its
-/// origin alone decides.
-fn operand_mutability(
-    operand: &OriginOperand,
-    decided: DecidedMutability<'_>,
-) -> Result<OriginMutSlot, TypeError> {
-    (operand.mutability.clone()).map_or_else(|| decided(operand.origin), Ok)
-}
-
-/// The mutability of a union of origins as mutable as `members`.
-fn union_mutability(
-    ctx: &Context,
-    mut members: impl Iterator<Item = Result<OriginMutSlot, TypeError>>,
-) -> Result<OriginMutSlot, TypeError> {
-    let Some(first) = members.next() else {
-        return Ok(OriginMutSlot::Known(false));
-    };
-    members.try_fold(first?, |union, member| {
-        Ok(or_immutable(union.and(ctx, &member?)))
-    })
-}
-
 /// `mutability`, or a read-only one where nothing decides it.
 pub(in crate::checker) fn or_immutable(mutability: Option<OriginMutSlot>) -> OriginMutSlot {
     mutability.unwrap_or(OriginMutSlot::Known(false))
@@ -952,12 +827,6 @@ fn reference_binder<'c>(ctx: &'c Context, reference: &RefType) -> Option<&'c Pay
         OriginMutSlot::Expr(read) => read_binder(ctx, read),
         OriginMutSlot::Known(_) => None,
     }
-}
-
-/// Whether `origin`, through its projections, is decided read-only
-/// ([`static_mutability`]).
-fn decided_read_only(ctx: &Context, origin: OriginKey) -> bool {
-    static_mutability(ctx, root_and_path(ctx, origin).0) == Some(false)
 }
 
 /// The exact origin `expected` demands when `actual` does not carry it: the
@@ -1126,7 +995,7 @@ fn reconcile_origins(
                 PayloadTyArg::Ty(_) => elements
                     .next()
                     .map_or_else(|| argument.clone(), |element| PayloadTyArg::Ty(element.0)),
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => argument.clone(),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => argument.clone(),
             })
             .collect();
         return Ok(AstType(application(ctx, &held.symbol, arguments)));
@@ -1159,11 +1028,9 @@ fn reconcile_origin_arguments(
                     .map(|ty| PayloadTyArg::Ty(ty.0))
                 }
                 (
-                    PayloadTyArg::Origin { origin: actual, .. },
-                    PayloadTyArg::Origin {
-                        origin: declared, ..
-                    },
-                    PayloadTyArg::Origin { origin: bound, .. },
+                    PayloadTyArg::Origin(actual),
+                    PayloadTyArg::Origin(declared),
+                    PayloadTyArg::Origin(bound),
                 ) => {
                     if matches!(actual.get(ctx), OriginPayload::Unbound) {
                         Ok(found.clone())

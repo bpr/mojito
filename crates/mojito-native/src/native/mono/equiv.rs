@@ -147,7 +147,7 @@ fn applications_agree(
                     erase_param_origins(ctx, *a),
                     erase_param_origins(ctx, *b),
                 ),
-                (PayloadTyArg::Origin { .. }, PayloadTyArg::Origin { .. }) => true,
+                (PayloadTyArg::Origin(_), PayloadTyArg::Origin(_)) => true,
                 _ => false,
             }),
     )

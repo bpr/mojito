@@ -160,7 +160,7 @@ impl TypeNameSpeller<'_> {
                     || source(self.ctx, *key).to_string(),
                     |value| self.value(&value),
                 ),
-                PayloadTyArg::Origin { .. } => "{}".to_string(),
+                PayloadTyArg::Origin(_) => "{}".to_string(),
             })
             .collect();
         self.applied(
@@ -342,7 +342,7 @@ impl UnqualifiedSpeller<'_> {
                         || self.printer.source(argument).to_string(),
                         |types| self.names(&types),
                     ),
-                    PayloadTyArg::Origin { .. } => self.printer.source(argument).to_string(),
+                    PayloadTyArg::Origin(_) => self.printer.source(argument).to_string(),
                 })
                 .collect();
             return bracketed(unqualified_struct_name(symbol), &spelled);
@@ -358,7 +358,7 @@ impl UnqualifiedSpeller<'_> {
                         |value| self.value(&value),
                     ),
                 }),
-                origin @ PayloadTyArg::Origin { .. } => self
+                origin @ PayloadTyArg::Origin(_) => self
                     .whole_instance
                     .then(|| self.printer.source(origin).to_string()),
             }

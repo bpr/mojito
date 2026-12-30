@@ -1047,7 +1047,7 @@ mod tests {
             [
                 PayloadTyArg::Ty(_),
                 PayloadTyArg::Val(_),
-                PayloadTyArg::Origin { .. }
+                PayloadTyArg::Origin(_)
             ]
         ));
     }

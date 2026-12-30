@@ -55,6 +55,7 @@ bytecode! {
         13 MutCast(operand),
         14 Unbound,
         15 Implicit { depth, index },
+        16 Set(origins),
     }
     enum PayloadIndex { 0 Known(index), 1 Expr(index) }
     enum PayloadTag { 0 Known(name), 1 Expr(tag) }

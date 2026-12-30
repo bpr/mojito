@@ -298,10 +298,10 @@ W$mono$V$28$5f$5fgen$5bx$3a$20Int$5d$202$20$2a$20x$29
 W$mono$V$5f$5fgen$5by$3a$20Int$5d$20y
 W$mono$TAssoc$Int$Element$V$5f$5fgen$5by$3a$20Int$5d$20y
 W$mono$V$28$5f$5fgen$5by$3a$20Int$5d$20y$29
-# twice[Int, n, ImmStaticOrigin]
-W$mono$Vtwice$5bInt$2c$20n$2c$20ImmStaticOrigin$5d
-W$mono$TAssoc$Int$Element$Vtwice$5bInt$2c$20n$2c$20ImmStaticOrigin$5d
-W$mono$V$28twice$5bInt$2c$20n$2c$20ImmStaticOrigin$5d$29
+# twice[Int, n, {ImmStaticOrigin}]
+W$mono$Vtwice$5bInt$2c$20n$2c$20$7bImmStaticOrigin$7d$5d
+W$mono$TAssoc$Int$Element$Vtwice$5bInt$2c$20n$2c$20$7bImmStaticOrigin$7d$5d
+W$mono$V$28twice$5bInt$2c$20n$2c$20$7bImmStaticOrigin$7d$5d$29
 # _REMOVED_ARG
 W$mono$V$5fREMOVED$5fARG
 W$mono$TAssoc$Int$Element$V$5fREMOVED$5fARG

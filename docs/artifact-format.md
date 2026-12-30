@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 21.0
+# Mojito Artifact Format, Version 23.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <20, 0>]
+  [mojito_artifact_version: mojito.artifact_version <23, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -83,11 +83,16 @@ type to a cast, an untracked origin, and an unsafe-any one alone
 (`Untracked(lit.origin <Known(true)>)`, `MutCast<Local(3) : lit.origin <Known(false)>>`),
 where 21 gives every origin its own (`Untracked : lit.origin <Known(true)>`,
 `Local(3) : lit.origin <Known(true)>`), and prints a holder's type after `as` where
-it is not the origin's, and major 21 did so for a reference, a reference pack, and
+it is not the origin's, major 21 did so for a reference, a reference pack, and
 an access set (`Local(3) : lit.origin <Known(true)> as lit.origin <Known(false)>`),
 where 22 casts the origin
 (`MutCast(Local(3) : lit.origin <Known(true)>) : lit.origin <Known(false)>`) and
-each member of a union to the union's type. An origin argument alone keeps `as`.
+each member of a union to the union's type, and major 22 did so for an origin
+argument, a set's origins a union (`Origin<Local(3) : lit.origin <Known(true)> as
+lit.origin <Known(false)>>`, `… as lit.origin_set`), where 23 casts the argument's
+origin and spells a set by its own class
+(`Set[Local(3) : lit.origin <Known(true)>] : lit.origin_set`), each member without
+its cast. `as` is gone.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

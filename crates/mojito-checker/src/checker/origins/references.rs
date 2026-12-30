@@ -35,18 +35,9 @@ pub(in crate::checker) enum CalleeArgument {
     Regular(usize),
 }
 
-/// What a call puts in one of its callee's implicit origins.
-#[derive(Debug, Clone)]
-pub(in crate::checker) struct OriginOperand {
-    pub origin: OriginKey,
-    /// How mutable the call lends it. `None` where the origin itself decides.
-    pub mutability: Option<OriginMutSlot>,
-}
-
 /// What a call binds an origin parameter of its callee to before its
 /// operands are read; `None` for one it does not.
-pub(in crate::checker) type BoundOriginParameters<'b> =
-    &'b dyn Fn(ParamRef) -> Option<OriginOperand>;
+pub(in crate::checker) type BoundOriginParameters<'b> = &'b dyn Fn(ParamRef) -> Option<OriginKey>;
 
 /// The `!lit.ref` type of each `ref` argument of a call's callee, and of its
 /// `ref` result, every origin the callee declares named as an implicit one.
@@ -63,7 +54,7 @@ pub(in crate::checker) struct CallReferences {
     owners: HashMap<u32, CalleeArgument>,
     /// What the call bound an implicit origin to that is an origin
     /// parameter's.
-    bound: HashMap<u32, OriginOperand>,
+    bound: HashMap<u32, OriginKey>,
     /// How many implicit origins there are.
     count: u32,
 }
@@ -235,7 +226,7 @@ impl CallReferences {
     }
 
     /// What the call bound before reading its operands, by implicit origin.
-    pub(in crate::checker) const fn bound(&self) -> &HashMap<u32, OriginOperand> {
+    pub(in crate::checker) const fn bound(&self) -> &HashMap<u32, OriginKey> {
         &self.bound
     }
 
@@ -482,9 +473,8 @@ impl CallReferences {
         substitute_origin_params(ctx, origin, &|id| {
             let operand = bound(id)?;
             let mut this = this.borrow_mut();
-            let mutability = (operand.mutability.clone())
-                .or_else(|| operand.origin.mutability(ctx))
-                .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+            let mutability =
+                (operand.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
             let origin = this.implicit(ctx, mutability);
             let index = this.count - 1;
             this.bound.insert(index, operand);

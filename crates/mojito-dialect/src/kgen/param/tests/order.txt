@@ -92,7 +92,7 @@ Constant: #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "def
 Constant: #pop.array<3, 2>
 Constant: __gen[y: Int] y
 Constant: __gen[x: Int] 2 * x
-Constant: twice[Int, n, ImmStaticOrigin]
+Constant: twice[Int, n, {ImmStaticOrigin}]
 Constant: _REMOVED_ARG
 DeclRef: n
 DeclRef: m

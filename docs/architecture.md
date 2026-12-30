@@ -1804,7 +1804,7 @@ declared list (`MethodSig::declared`) the same way in
 method's parameters and result through `bind_struct_origins`, the one origin
 substitution (`replace_struct_origins` over `OriginBindings`), which binds a
 pointer's origin and `mut` arguments as any struct's (a parametric
-`Origin[mut=m]` binder's `m` at the mutability the bound origin decides, an
+`Origin[mut=m]` binder's `m` at the mutability the bound origin's type holds, an
 `ImmOrigin(o)` argument's `False`) and binds the origin binders its bracket
 left open in `resolve_call_params`'s one solve, as a free call's; a construction binds its struct's binders against its
 initializer's declared parameters with the own binders still open
@@ -4361,8 +4361,13 @@ each `Origin`/`OriginSet` binder's `PayloadTyArg::Origin` **in place**,
 infer-only ones included (bound by keyword, `VariadicList[origin=o, T, owned]`,
 or left unbound), as upstream's `!kgen.struct` attributes sit
 (`P[origin_of(xs)]` and `P[origin_of(ys)]` are different types, as upstream).
-The argument records its attribute type: an `OriginSet` binder's is upstream's
-`!lit.origin.set` (`OriginSetType`), which converts to any other set where two
+The argument is one typed attribute, the origin cast to the type its parameter
+has beside the other arguments (`DeclaredParams::convert_origins`, which
+`verify-parameters` asks again of a struct type, a call, and a function's
+constant). An `OriginSet` binder's is upstream's `#lit.origin.set`
+(`OriginPayload::Set`), which holds each origin without its cast, sorted by
+mutability and then by value, and whose type is `!lit.origin.set`
+(`OriginSetType`). It converts to any other set where two
 `Origin` arguments must agree (`AstType::arguments_coerce`), binds an
 already-bound binder without conflict (`bind_origin_argument`,
 `origins/construct.rs`), and carries for exclusivity
@@ -4987,8 +4992,8 @@ upstream's `OriginUnionAttr::get`). So one place at two mutabilities is two
 origins, and a rule that means the place reads below the cast
 (`OriginKey::uncast`, upstream's `stripMutCastAndRebind`), or a union's members
 below the casts the union gave them (`origin::union_operands`). An origin argument
-of a struct type or a call still keeps a type beside its origin (R3825). A
-`ref` argument lends its place at a mutability that can be less than the place's
+of a struct type or a call is such an origin too, a `Pointer`'s cast to its `mut`
+argument. A `ref` argument lends its place at a mutability that can be less than the place's
 own, a temporary's being immutable, so the lent origin is the cast
 (`Checker::argument_reference_actual`). A struct's
 origin argument holds the same interior and subtree projections over a binder or
@@ -4997,20 +5002,16 @@ through one rule (`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a 
 the origin a signature's `origin_of(x)` over a `ref[o] x` argument names and a
 call binding a callee's `origin_of(self)` to such a place gives, is
 `OriginPayload::OriginOf`: it is the storage `o` names wherever origins convert
-(`origin::reduced`, which coercion and `origin::pointer_parts` apply), so a
+(`origin::reduced` and `origin::storage_of`, which coercion and a pointer's
+construction apply), so a
 pointer or concrete struct never spells it, but an abstract associated
 application compares its arguments exactly, keeping
 `T.IteratorType[origin_of(o)]` apart from `T.IteratorType[o]` as the pin does.
 A provenance reader, the checker's included, reads the pointer's `!lit.ref`
 record (`AstType::pointer_lit_ref`, or `pointer_or_lit_ref` for a pointer or a
 `!lit.ref`, both a `RefType`) and asks its origin and that origin's mutability:
-`origin::pointer_parts` is the one rule saying which origin and `mut`
-a pointer holding them is spelled with (a known cast over non-static storage is
-that storage at the cast's mutability, and a place holds any mutability, a
-field below a `ref[o]` parameter or receiver its binder's;
-`None` where none exists), which the decode, `lit::application::application`'s
-canonical fold, the bracket, the origin-binding solvers, coercion,
-the type display, and the specialization-key respell all ask;
+a pointer holds any single origin a use does not leave to infer
+(`origin::is_held_by_pointer`), at any mutability, as a reference does;
 `origin::binder_projection` is the origin binder a pointer origin is rooted in
 with the projection below it, and `without_projection` (`lit/origin.rs`) drops a
 binder pattern's projection from an actual origin; `origin::loan_origin` is
@@ -5019,7 +5020,7 @@ which storage a loan keeps, `single_place` and `ends_in_subtree`
 (`lit/origin.rs`) the address rules, and `OriginMutSlot::known` the static
 permission. The checker asks each of these of the dialects' own attribute, by the
 rule of the same name in `lit/origin.rs`, wherever it types a place, an
-argument, a construction, or a bracket. A union origin argument over concrete members (`origin_of(x, y)`)
+argument, a construction, or a bracket. A union origin argument (`origin_of(x, y)`)
 is read as the `OriginPayload::Union` value: its loans are each place member's
 (`Emitter::construction_loans` for a construction,
 `mojito_emit::origin_loans::pointer_origin_loans` for a method's pointer
@@ -5049,14 +5050,12 @@ of the `Bool` binder that decides it, `m` in `o: Origin[mut=m]`
 parameter carries the parameter's `mut=` binder (`Checker::constructed_type`).
 A value substitution reaches a pointer's or reference's `mut` as any `mut=`
 argument (`ParameterEvaluator::rebound_type`), and the elaborator
-closes both at its instance, an origin that decides the mutability (an
-untracked or static one) deciding it for a pointer, and an immutable one
-keeping a `!lit.ref` immutable. `lit::application::application` folds every
-other spelling into it, `AstType::pointer_lit_ref` reads its arguments back as
+closes both at its instance, the argument and the origin's own type alike.
+`lit::application::application` casts the origin to the `mut` argument,
+`AstType::pointer_lit_ref` reads its arguments back as
 the `RefType` it is built from, and `lit::application::pointer_over` builds the
 canonical pointer back from one (through `lit::application::application`'s
-fold); an application no pointer holds (`origin::pointer_parts` answers `None`)
-stays the nominal struct. A rewrite that maps a
+fold); an application over an unbound origin stays the nominal struct. A rewrite that maps a
 pointer's pointee or address space reads its `!lit.ref` record and rebuilds
 through `lit::application::pointer_over`, keeping the origin and `mut` as
 stored. A pointer is a declared struct for member lookup, associated members,
@@ -7583,11 +7582,11 @@ A call puts its operands' origins in those types, as upstream's
 `ref` result, with every origin the callee declares named as an implicit one: an
 origin parameter the call deduces is one more implicit origin of each `ref`
 argument typed over it, and one a bracket bound is an implicit origin already
-holding its operand (`OriginOperand`). So nothing in a type the solve reads
+holding its operand. So nothing in a type the solve reads
 shares a number with one of the caller's own parameters. It says which argument
 each implicit origin is the own one of (`CalleeArgument`), since the types leave
 a register-passable one's unnamed. `Checker::solve_call_origins`
-(`origins/solve.rs`) takes each operand's origin and mutability, substitutes them
+(`origins/solve.rs`) takes each operand's origin, as mutable as its type, substitutes them
 into every argument's type (`substitute_implicit`, `lit/origin.rs`), and requires each
 operand to convert to the result, the mutability judged before the origin.
 `Checker::call_reference_result` substitutes them into the result's type, a union

@@ -58,7 +58,7 @@ use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::{body_removals, param_id};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
-use crate::kgen::call::verify_symbol_uses;
+use crate::kgen::call::{callee_symbol, verify_symbol_uses};
 use crate::kgen::constant::{Constant, ConstantAttr};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
 use crate::kgen::module::Callee;
@@ -340,7 +340,7 @@ fn misplaced_argument(
         .iter()
         .zip(args)
         .position(|(param, argument)| {
-            param.is_origin() != matches!(argument, PayloadTyArg::Origin { .. })
+            param.is_origin() != matches!(argument, PayloadTyArg::Origin(_))
         })
         .map(|position| {
             format!(
@@ -365,7 +365,9 @@ fn origin_argument(
     else {
         return Ok(());
     };
-    let expected = declared.origin_type(ctx, param, args);
+    let Some(expected) = declared.origin_type(ctx, param, args) else {
+        return Ok(());
+    };
     if same_type(ctx, held, expected) {
         return Ok(());
     }
@@ -375,6 +377,18 @@ fn origin_argument(
         spelled(ctx, held),
         spelled(ctx, expected)
     ))
+}
+
+/// Whether each origin among `args`, those a function symbol of the type
+/// `signature` binds, is of the type its parameter has at them
+/// ([`origin_argument`]).
+fn origin_arguments(ctx: &Context, signature: TypeHandle, args: &[PayloadTyArg]) -> Held {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, signature) else {
+        return Ok(());
+    };
+    (args.iter().enumerate())
+        .filter_map(|(position, argument)| Some((position, argument.as_origin()?.ty(ctx))))
+        .try_for_each(|at| origin_argument(ctx, &generator, args, at))
 }
 
 /// An origin parameter of `generator` whose `_mlir_origin=` names a raw
@@ -534,7 +548,8 @@ impl GeneratorVerifier<'_> {
     ///
     /// A call's contract restates its callee's parameters as the callee
     /// declares them, so their types name the callee's and its struct's,
-    /// which the call's own arguments bind.
+    /// which the call's own arguments bind. Each origin a function symbol binds
+    /// is of its parameter's type.
     fn attribute(&self, op: Ptr<Operation>, part: &HeldPart, scope: &Scope) -> Result<()> {
         let callee = if matches!(part, HeldPart::ParamDecls(_)) {
             call_target(self.ctx, op)
@@ -543,7 +558,13 @@ impl GeneratorVerifier<'_> {
         } else {
             None
         };
-        self.held(op, self.part(part, callee.as_ref().unwrap_or(scope)))
+        self.held(op, self.part(part, callee.as_ref().unwrap_or(scope)))?;
+        match (part, callee_symbol(self.ctx, op)) {
+            (HeldPart::TypeArgs(arguments), Some(callee)) => {
+                self.held(op, origin_arguments(self.ctx, callee.signature, arguments))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The uses in `part`, an attribute under `scope`.
@@ -816,8 +837,8 @@ impl<'a> ParameterCollector<'a> {
         let ctx = self.ctx;
         let form = constant.form.as_ref().map(|form| &form.0);
         match (constant.closed(ctx), &constant.value) {
-            (Some(PayloadValue::FuncSymbol { arguments, .. }), _) => {
-                self.arguments(None, arguments)?;
+            (Some(PayloadValue::FuncSymbol { symbol, arguments }), _) => {
+                self.function_symbol(symbol, arguments)?;
                 match form {
                     Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) => {
                         self.ty(*receiver)
@@ -970,7 +991,7 @@ impl<'a> ParameterCollector<'a> {
                 let declared = self.declared(binder)?.map(|ty| origin_type(ctx, ty));
                 self.agrees(binder, origin.ty(ctx), declared)
             }
-            OriginPayload::Union(members) => {
+            OriginPayload::Union(members) | OriginPayload::Set(members) => {
                 members.iter().try_for_each(|member| self.origin(*member))
             }
             OriginPayload::MutCast(operand) => {
@@ -1047,11 +1068,10 @@ impl<'a> ParameterCollector<'a> {
             }
             match argument {
                 PayloadTyArg::Ty(ty) => self.ty(*ty)?,
-                PayloadTyArg::Origin { origin, ty } => {
+                PayloadTyArg::Origin(origin) => {
                     self.origin(*origin)?;
-                    self.ty(*ty)?;
                     if let Some(declared) = declared {
-                        origin_argument(ctx, declared, args, (position, *ty))?;
+                        origin_argument(ctx, declared, args, (position, origin.ty(ctx)))?;
                     }
                 }
                 PayloadTyArg::Val(value) => {
@@ -1081,8 +1101,23 @@ impl<'a> ParameterCollector<'a> {
             PayloadValue::Tuple(values) | PayloadValue::List(values) => {
                 values.iter().try_for_each(|value| self.value(value))
             }
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                self.function_symbol(symbol, arguments)
+            }
             _ => Ok(()),
         }
+    }
+
+    /// The arguments the constant function `symbol` binds, each origin of the
+    /// type its parameter has at them.
+    fn function_symbol(&mut self, symbol: &str, arguments: &[PayloadTyArg]) -> Held {
+        let ctx = self.ctx;
+        self.arguments(None, arguments)?;
+        let callee =
+            (self.types.module().callee(ctx, symbol)).map_err(|error| error.to_string())?;
+        callee.map_or(Ok(()), |callee| {
+            origin_arguments(ctx, callee.signature, arguments)
+        })
     }
 
     /// An expression standing for a type. A trait is one too, whose own type
@@ -1362,7 +1397,7 @@ impl<'a> ParameterCollector<'a> {
 fn origin_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     let held = dyn_cast::<StructType>(ctx, ty).and_then(|held| {
         (held.args.iter()).find_map(|argument| match argument {
-            PayloadTyArg::Origin { ty, .. } => Some(*ty),
+            PayloadTyArg::Origin(origin) => Some(origin.ty(ctx)),
             _ => None,
         })
     });

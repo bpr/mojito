@@ -25,7 +25,7 @@ use crate::kgen::parameter_evaluator::{
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
-use crate::lit::origin::OriginKey;
+use crate::lit::origin::{OriginKey, cast_to};
 use crate::lit::types::{OriginSetType, OriginType, StructType, TraitType};
 use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -480,14 +480,14 @@ fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
 /// `ty`, is: a raw `!lit.origin<m>`, or an `Origin` value's own one.
 fn origin_argument(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> PayloadTyArg {
     if isa::<OriginType>(ctx, ty) || isa::<OriginSetType>(ctx, ty) {
-        return PayloadTyArg::Origin { origin, ty };
+        return PayloadTyArg::Origin(cast_to(ctx, origin, ty));
     }
     let held = dyn_cast::<StructType>(ctx, ty);
     let own = (held.iter())
         .flat_map(|held| &held.args)
-        .find(|argument| matches!(argument, PayloadTyArg::Origin { .. }));
+        .find(|argument| matches!(argument, PayloadTyArg::Origin(_)));
     own.map_or_else(
-        || PayloadTyArg::undeclared_origin(ctx, origin),
+        || PayloadTyArg::Origin(origin),
         |own| own.with_origin(ctx, origin),
     )
 }

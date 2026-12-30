@@ -221,7 +221,6 @@ impl Checker<'_> {
                     arguments[index] = arguments[index].with_origin(self.ctx, bound);
                 }
             }
-            declared.type_origins(self.ctx, &mut arguments);
             Ok(arguments)
         });
         let rebased = replaced(self.ctx, ty, &rule);

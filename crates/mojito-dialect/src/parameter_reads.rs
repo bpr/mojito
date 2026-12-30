@@ -742,7 +742,7 @@ impl<'d, 'a> Census<'d, 'a> {
     ) -> std::result::Result<(), ParamError> {
         let reading = match argument {
             PayloadTyArg::Val(_) => reading.whole(),
-            PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => reading,
+            PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_) => reading,
         };
         self.walk(reading, |walk| walk.ty_arg(argument).map(|_| ()))
     }

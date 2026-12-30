@@ -33,6 +33,7 @@ const fn form_name(origin: &OriginPayload) -> &'static str {
         OriginPayload::Subtree(_) => "Subtree",
         OriginPayload::AnyIndex(_) => "AnyIndex",
         OriginPayload::Union(_) => "Union",
+        OriginPayload::Set(_) => "Set",
         OriginPayload::Untracked => "Untracked",
         OriginPayload::Any => "Any",
         OriginPayload::MutCast(_) => "MutCast",
@@ -41,6 +42,8 @@ const fn form_name(origin: &OriginPayload) -> &'static str {
     }
 }
 
+/// How many of them a reference's origin takes: every one but a set, which
+/// only an argument is.
 const FORMS: usize = 16;
 
 fn place(ctx: &Context, root: u32) -> OriginKey {
@@ -475,8 +478,6 @@ fn a_cast_has_one_form() {
     assert_eq!(cast(immutable, false), immutable);
     assert_eq!(cast(static_storage(ctx), false), static_storage(ctx));
     assert_eq!(cast(untracked(ctx, true), false), untracked(ctx, false));
-    let unbound = samples::unbound(ctx);
-    assert_eq!(cast(unbound, true), unbound);
     assert!(!coerces_to(ctx, mutable, immutable));
     assert!(!coerces_to(ctx, immutable, mutable));
 }
@@ -755,34 +756,61 @@ fn an_origin_converts_to_a_wider_one() {
     assert!(!converts(true, x, false));
 }
 
-/// A pointer is spelled with the storage below a known cast, at the cast's
-/// mutability, but for the static origin's. An unbound origin, one whose own
-/// mutability is another, and a union of a parameter are spelled with none.
+/// A set holds each origin without its cast, a union by its members, in one
+/// order and once each, as upstream's `OriginSetAttr::get` builds it.
 #[test]
-fn a_pointer_is_spelled_without_a_cast() {
+fn a_set_holds_its_origins_without_their_casts() {
     let ctx = &registered_context();
-    let known = OriginMutSlot::Known;
-    let parts = |origin, mutability| pointer_parts(ctx, origin, mutability);
+    let immutable = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
     let [x, y] = [1, 2].map(|root| place(ctx, root));
+    let read = owner_origin(ctx, OwnerId(3), OriginMutSlot::Known(false));
+    let set = |origins: &[OriginKey]| origin_set(ctx, origins.iter().copied());
+    let held = |set: OriginKey| match set.get(ctx) {
+        OriginPayload::Set(members) => members.clone(),
+        other => panic!("`{}` is no set", form_name(other)),
+    };
+    assert_eq!(held(set(&[immutable(x)])), [x]);
+    assert_eq!(set(&[x, y]), set(&[y, x]));
+    assert_eq!(set(&[x, immutable(y), y, x]), set(&[x, y]));
+    assert_eq!(set(&[union(ctx, [x, read])]), set(&[read, x]));
+    assert_eq!(held(set(&[x, read])).len(), 2);
+    assert_eq!(held(set(&[])), []);
+    assert_eq!(
+        source(ctx, set(&[x, y])).to_string().matches(", ").count(),
+        1
+    );
+}
+
+/// A set of one set is that set, and one of an unbound origin is unbound.
+#[test]
+fn a_set_of_a_set_is_that_set() {
+    let ctx = &registered_context();
+    let ty: TypeHandle = OriginSetType::get(ctx).into();
+    let x = place(ctx, 1);
+    let both = origin_set(ctx, [x, place(ctx, 2)]);
+    assert_eq!(origin_set(ctx, [both]), both);
+    assert_eq!(cast_to(ctx, both, ty), both);
+    assert_eq!(cast_to(ctx, x, ty), origin_set(ctx, [x]));
+    let binder = binder_origin(ctx, &binder("f", 0, "s"), ty);
+    assert_eq!(origin_set(ctx, [binder]), binder);
+    let unbound = origin_set(ctx, [x, samples::unbound(ctx)]);
+    assert_eq!(unbound, unbound_origin(ctx, ty));
+}
+
+/// An unbound origin takes the type of the slot it is left for, and no pointer
+/// holds it, nor a set.
+#[test]
+fn an_unbound_origin_takes_its_slots_type() {
+    let ctx = &registered_context();
+    let known = OriginMutSlot::Known(false);
+    let unbound = mut_cast(ctx, samples::unbound(ctx), known.clone());
+    assert_eq!(*unbound.get(ctx), OriginPayload::Unbound);
+    assert_eq!(unbound.mutability(ctx), Some(known));
+    let x = place(ctx, 1);
     let o = own_origin(ctx, 3);
-    let both = union(ctx, [x, y]);
-    let open = deciding(ctx, 1, "m");
-    let element = reprojected(ctx, o, &[interior("element"), PayloadSeg::Subtree]);
-    for origin in [x, o, both, element] {
-        for mutability in [known(true), known(false), open.clone()] {
-            let spelled = Some((origin, mutability.clone()));
-            assert_eq!(parts(origin, mutability), spelled);
-        }
-        let immutable = mut_cast(ctx, origin, known(false));
-        assert_eq!(parts(immutable, known(true)), Some((origin, known(false))));
+    assert!(!is_held_by_pointer(ctx, unbound));
+    assert!(!is_held_by_pointer(ctx, origin_set(ctx, [x])));
+    for origin in [x, o, union(ctx, [x, o]), static_storage(ctx)] {
+        assert!(is_held_by_pointer(ctx, origin));
     }
-    let symbolic = mut_cast(ctx, o, open.clone());
-    assert_eq!(parts(symbolic, open.clone()), Some((o, open)));
-    let storage = mut_cast(ctx, static_storage(ctx), known(true));
-    assert_eq!(parts(storage, known(true)), Some((storage, known(true))));
-    let unbound = samples::unbound(ctx);
-    assert_eq!(parts(unbound, known(false)), None);
-    assert_eq!(parts(static_storage(ctx), known(true)), None);
-    assert_eq!(parts(untracked(ctx, true), known(false)), None);
-    assert_eq!(parts(union(ctx, [x, o]), known(true)), None);
 }

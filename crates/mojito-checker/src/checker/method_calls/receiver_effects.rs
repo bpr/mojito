@@ -352,7 +352,6 @@ impl Checker<'_> {
                 let mut bindings = info.instance_substitution(self.ctx, &applied.args);
                 let params = info.params.generator(self.ctx);
                 bindings.govern(self.ctx, &DeclaredParams::new(self.ctx, &params));
-                bindings.infer_mutabilities(self.ctx);
                 (bindings, info.self_instance(self.ctx, &applied.symbol))
             }
             None => (OriginBindings::default(), obj_ty),

@@ -166,12 +166,12 @@ fn bind(
         ))
     };
     match (param.decl, argument) {
-        (DeclExtra::Origin { .. }, PayloadTyArg::Origin { origin, .. }) => {
+        (DeclExtra::Origin { .. }, PayloadTyArg::Origin(origin)) => {
             evaluator.set_origin_binding(&param.param_id(), *origin);
             Ok(true)
         }
         (DeclExtra::Origin { .. }, _) => retains("origin", "type or value"),
-        (_, PayloadTyArg::Origin { .. }) => Ok(false),
+        (_, PayloadTyArg::Origin(_)) => Ok(false),
         (DeclExtra::Type { .. }, PayloadTyArg::Val(_)) if !param.is_variadic() => {
             retains("type", "value")
         }

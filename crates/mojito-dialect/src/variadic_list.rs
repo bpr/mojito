@@ -98,7 +98,7 @@ pub fn list_constructor_args(
         ("size", PayloadTyArg::Val(size)),
         (
             "container_origin",
-            PayloadTyArg::undeclared_origin(ctx, element_origin(ctx, false)),
+            PayloadTyArg::Origin(element_origin(ctx, false)),
         ),
     ];
     let list = list_arguments(ctx, element, (owned, owned), element_origin(ctx, owned));
@@ -233,11 +233,12 @@ pub fn bind_collector_origin(
     if arguments.len() != params.params().len() {
         return;
     }
-    for (param, argument) in params.params().iter().zip(arguments) {
+    for (param, argument) in params.params().iter().zip(&mut *arguments) {
         if params.is_collectors_origin(param) {
-            *argument = param.origin_argument(origin);
+            *argument = PayloadTyArg::Origin(origin);
         }
     }
+    params.convert_origins(ctx, arguments);
 }
 
 /// Whether the `VariadicPack` `ty`, or an elaborated instance of one, owns its
@@ -273,7 +274,7 @@ pub fn pack_element_types(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandl
             PayloadTyArg::Ty(pack) => dyn_cast::<RuntimePackType>(ctx, *pack)
                 .map(|held| held.0.clone())
                 .or_else(|| Some(dyn_cast::<kgen::StructType>(ctx, *pack)?.0.clone())),
-            PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Origin(_) => None,
         })
 }
 
@@ -308,7 +309,7 @@ fn pack_over(
         ctx,
         &[
             ("elt_is_mutable", flag(mutable)),
-            ("origin", PayloadTyArg::undeclared_origin(ctx, pack_origin)),
+            ("origin", PayloadTyArg::Origin(pack_origin)),
             ("element_trait", pack_trait(ctx, element)),
             ("Ts.values", list),
             ("is_owned", flag(is_owned)),
@@ -331,7 +332,7 @@ fn list_arguments(
     let flag = |value| PayloadTyArg::Val(flag(ctx, value));
     [
         ("elt_is_mutable", flag(mutable)),
-        ("origin", PayloadTyArg::undeclared_origin(ctx, list_origin)),
+        ("origin", PayloadTyArg::Origin(list_origin)),
         ("T", PayloadTyArg::Ty(element)),
         ("is_owned", flag(is_owned)),
     ]

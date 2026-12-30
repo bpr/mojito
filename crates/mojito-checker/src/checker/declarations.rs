@@ -1435,7 +1435,7 @@ impl Checker<'_> {
         };
         let argument = |name: &str| applied.args.get(self.origin_struct_slot(name)?);
         let mlir_origin = match argument("_mlir_origin") {
-            Some(PayloadTyArg::Origin { origin, .. }) => match origin.get(ctx) {
+            Some(PayloadTyArg::Origin(origin)) => match origin.get(ctx) {
                 OriginPayload::Binder(raw) => OptionalBinder::Some(raw.clone()),
                 _ => OptionalBinder::Absent,
             },
@@ -1634,9 +1634,9 @@ impl Checker<'_> {
             return is_among(reference.origin.uncast(ctx));
         }
         ty.non_pointer_struct(ctx).is_some_and(|applied| {
-            applied.args.iter().any(|argument| {
-                matches!(argument, PayloadTyArg::Origin { origin, .. } if is_among(*origin))
-            })
+            applied.args.iter().any(
+                |argument| matches!(argument, PayloadTyArg::Origin(origin) if is_among(*origin)),
+            )
         })
     }
 
@@ -5561,7 +5561,7 @@ impl Checker<'_> {
                 // A raw origin binder holds the origin its sibling binds.
                 DeclExtra::Origin { .. } => bound_origin(param)
                     .or_else(|| bound_origin(params.raw_origin_source(param)?))
-                    .map(|origin| param.origin_argument(origin)),
+                    .map(PayloadTyArg::Origin),
                 _ if param.is_mutability => {
                     let governed = params.governed_origin_position(self.ctx, param)?;
                     let origin = bound_origin(&params.params()[governed])?;
@@ -7516,7 +7516,7 @@ impl Checker<'_> {
                     let resolved = self.resolve_param_arg(&element, argument)?;
                     let attribute = resolved.bracket_attribute(self.ctx, argument);
                     attributes.bind(slots[index], position, attribute);
-                    if matches!(resolved.value, PayloadTyArg::Origin { .. }) {
+                    if matches!(resolved.value, PayloadTyArg::Origin(_)) {
                         return Err(TypeError::Unsupported(
                             "an origin argument cannot bind a type or value parameter".to_string(),
                         ));
@@ -7845,7 +7845,6 @@ fn bind_instance_origins(
             position: 0,
             attribute: None,
             origin,
-            mutability: None,
         });
         if let Some(entry) = bracket.origins.get_mut(tail) {
             *entry = origin;

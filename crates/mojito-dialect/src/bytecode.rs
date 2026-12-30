@@ -691,7 +691,7 @@ macro_rules! attributes {
 pub(crate) use attributes;
 
 bytecode! {
-    enum PayloadTyArg { 0 Ty(ty), 1 Val(value), 2 Origin { origin, ty } }
+    enum PayloadTyArg { 0 Ty(ty), 1 Val(value), 2 Origin(origin) }
     enum PayloadAddressSpace { 0 Known(space), 1 Expr(space) }
 }
 

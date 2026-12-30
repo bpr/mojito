@@ -497,7 +497,7 @@ const ELABORATOR_STACK_BYTES: usize = 256 << 20;
 fn argument_binding(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
     match argument {
         PayloadTyArg::Val(key) => elaborated_argument(ctx, *key),
-        PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
+        PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_) => None,
     }
 }
 

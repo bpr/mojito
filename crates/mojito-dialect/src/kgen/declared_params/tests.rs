@@ -483,7 +483,7 @@ fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
             match taken.args.as_slice() {
                 [
                     PayloadTyArg::Val(mutability),
-                    PayloadTyArg::Origin { origin, .. },
+                    PayloadTyArg::Origin(origin),
                     ..,
                 ] => (*mutability, *origin),
                 _ => panic!("`Origin` has a mutability and an origin"),

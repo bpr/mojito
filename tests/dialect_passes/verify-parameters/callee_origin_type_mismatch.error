@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <806, 817, Absent>>["origin_arguments.mojo": line: 25, column: 18], fused<mojito.span <806, 817, Absent>>["origin_arguments.mojo": line: 25, column: 18]]] Compilation error: invalid input program.
+`View.over`: `kgen.call`: origin argument `o` has type `LITMutOrigin`, not `LITOrigin[mut]`

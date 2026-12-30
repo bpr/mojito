@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3830**.
+Next free ID: **R3832**.
 
 ## Ordered Work
 
@@ -1470,7 +1470,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
     each class has a verifier with refused cases, and no program's output
     changes.
-  - Depends on R3825 (an origin argument is its origin alone).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### Every Compile-Time Value Is An Attribute Class
@@ -3771,28 +3771,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2435 A pointer's origin cast to a `Bool` parameter's mutability
-  keeps the cast's own binder**
-
-  A write through `var q = p.unsafe_mut_cast[m]()`, with `m` a `Bool` parameter,
-  runs, where the pin rejects it.
-  - A pointer's `mut` is an `OriginMutSlot::Expr` over any `Bool` expression, so
-    the instance reads `m`'s own value (checked 2026-12-29). What is left is
-    the write below.
-  - Probe: `q[] = 3` through `var q = p.unsafe_mut_cast[m]()` inside
-    `def k[m: Bool, o: MutOrigin](p: Pointer[Int, o])` runs, where the pin
-    rejects it ("expression must be mutable in assignment").
-  - Sites: a call's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` result
-    stays nominal while `m` is the callee's own binder, and settles to
-    `o`'s mutability once `m` is still symbolic after the call binds it
-    (`Checker::settle_symbolic_cast_pointer`, `checker/generics.rs`; and
-    `settle_symbolic_cast_pointers` for an inlined body's
-    values, `mojito-dialect`'s `instantiation.rs`, which the first asks);
-    the lever, a cast that keeps `m` until it folds, replaces both.
-  - Found while landing R2427 (2026-11-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3770 A `ref` clause's mutability cast is held beside its origin, not
   in it**
 
@@ -3857,6 +3835,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - It is upstream's `VariadicList.__getitem__` result, so the bundled one
     returns `ref[origin_of(self)]`.
   - Probe: `conformance/probes/variadic_list_getitem_origin.mojo`.
+  - Probe: `def g[o1: Origin, o2: Origin](p: Pointer[Int, origin_of(o1, o2)]) ->
+    Int` stops with "Undefined variable 'o1'". A result `Pointer[Int,
+    origin_of(o1, o2)]` does too.
   - Found while landing R743 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -13612,31 +13593,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2460 A `Pointer`'s union origin cannot name an origin binder or
-  the receiver**
-
-  `Pointer[Int, origin_of(self, y)](to=y)` in a method body fails with "the
-  origin … | origin_of(self), which names an origin binder or the receiver,
-  as a pointer's union origin", where the pin prints `5`.
-  - `origin::pointer_parts` (`crates/mojito-dialect/src/lit/origin.rs`)
-    holds a union only over concrete members (places, and static,
-    untracked, and unsafe-any origins).
-  - A binder or receiver member needs call-site substitution and rebasing
-    of each union member: `rebase_self_place_pointer`,
-    `replace_struct_origins` (`checker/origins/subst.rs`), whose
-    pointer decode guard keeps an undecodable union, and the dialects'
-    splice (`crates/mojito-dialect/src/transforms/inlining_utils.rs`).
-  - Probe: `struct S` with `def m(self, x: Int) -> Int: var y = x; var p =
-    Pointer[Int, origin_of(self, y)](to=y); return p[]`, then
-    `S(1).m(5)`.
-  - Probe: `def g[o1: Origin, o2: Origin](p: Pointer[Int, origin_of(o1,
-    o2)]) -> Int`, once R1299 lets `origin_of` read origin values.
-  - Probe: `-> Pointer[Int, origin_of(o1, o2)]` returning `{_mlir_value =
-    p._mlir_value}`, once R1299 lands.
-  - Found while landing R2429 (2026-11-21).
-  - Depends on R1299.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3829 A mutable pointer converts to one over an immutable union that
   holds its origin, which the pin refuses**
 
@@ -13711,22 +13667,31 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `def make(mut xs: List[Int]) -> P[origin_of(xs)]`, over a `struct P[m: Bool, //,
   o: Origin[mut=m]]`, is declared with an unbound origin in the result, where
   upstream's names the argument's implicit origin.
-  - The unbound origin's own type is unsolved, so a build with debug assertions
-    refuses the module: "`?` holds an unsolved parameter". A release build runs it.
-  - A `kgen.param_constant` that holds such a function's type is refused so too
-    (`main` of the `comptime_static_method_value` and `variadic_function_value`
-    fixtures).
+  - The call finds the caller's origin from the body's contract instead, so the
+    program runs. `mojito import-mojo` shows `Unbound : lit.origin <Known(true)>`
+    in the type of `make`.
   - Cause: `signature_origin_leniency` (`checker/type_resolution.rs`,
     `checker/generics.rs`) resolves the argument to an unbound origin.
-  - Probe: 21 fixtures fail so in a debug build, among them
-    `assets/ok/call_result_pointer_field_read.mojo`,
-    `assets/ok/origin_implicit_conversion.mojo`, and
-    `assets/origin_ok/transferred_param_loan_returns.mojo`.
-  - Probe: three tests of `tests/emit_test.rs` fail so:
-    `emits_accessor_and_method_references`,
-    `emits_collectors_through_function_values`, and
-    `emits_operands_a_reference_reaches`.
+  - Probe: the result of `assets/ok/call_result_pointer_field_read.mojo`'s
+    functions holds no unbound origin.
   - Found while landing R3824 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3831 A `def` argument typed over an origin of undecided mutability does not
+  match its parameter**
+
+  `forwarding(Pointer(to=x), get[origin_of(x)])`, over `def forwarding[k: Bool, //,
+  w: Origin[mut=k]](p: Pointer[Int, w], f: def(Pointer[Int, w]) thin -> Int)`, is
+  refused by a build with debug assertions: "passes a def(Pointer[Int, origin@379])
+  thin -> Int as argument #1, declared def(Pointer[Int, w]) thin -> Int". A release
+  build runs it.
+  - `kgen.call`'s verifier compares the argument's type with the parameter's before
+    the call's own `k` and `w` are in it.
+  - With `w: MutOrigin` in place of `k` and `w`, it runs.
+  - Probe: `assets/ok/origin_parameter_in_function_type.mojo` fails so, at
+    `forwarding`.
+  - Found while landing R3825 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -13819,24 +13784,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     FFI `CType`, provenance decode, and diagnostics.
   - Depends on R2501.
   - Model: Opus, Planned.
-
-- [ ] **R2503 A pointer's `mut` follows its bound origin by a rule of the
-  replacer's own, not as the struct's origin and `mut` arguments**
-
-  `pointer_mutability` (`mojito-dialect/src/kgen/parameter_replacer.rs`)
-  rewrites a pointer's `mut` argument after its origin argument is replaced, by
-  the struct's name.
-  - The checker binds a pointer as any struct application:
-    `replace_struct_origins` (`checker/origins/subst.rs`) substitutes each
-    origin argument and each `mut` argument reading a bound binder's `mut` at
-    once, and `lit::application::application` refolds the pointer.
-  - Do the same in the replacer: substitute a pointer's `mut` binder read from
-    the bound origin's `static_mutability` (a symbolic cast's `m`) as it
-    replaces the origins, then delete `pointer_mutability`.
-  - The end state has one pass, which the checker's `OriginBindings` calls too.
-  - Found while landing R2487 (2026-11-22).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R2504 The checked callable display drops a `ref` result, so a
   `ref`-result contract spells and keys as a value-result one**
@@ -16096,23 +16043,20 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3825 An origin argument holds a type beside its origin**
+- [ ] **R3830 The checker's origin resolvers return a mutability beside the
+  origin that holds it**
 
-  `PayloadTyArg::Origin` holds `{ origin, ty }`, where upstream's argument is one
-  typed attribute.
-  - A set (`!lit.origin.set`) has no payload. Upstream's `#lit.origin.set` holds
-    each origin without its cast, sorted by mutability.
-  - A `Pointer`'s origin is cast to its `mut`, so `pointer_parts`,
-    `pointer_mutability`, `type_pointer_origin`, and
-    `settle_symbolic_cast_pointer` have nothing left to decide.
-  - `DeclaredParams::type_origins` becomes a check that an argument's type is its
-    parameter's.
-  - The checker keeps a mutability beside an origin of its own, which the origin's
-    type says once an argument is typed: `OriginOperand::mutability`,
-    `OriginBindings::mutabilities`, `BoundOrigin::mutability`, and the readers
-    `origin_mutability_of` and `operand_mutability` (`checker/origins/solve.rs`).
-  - Done when the variant holds an `OriginKey` alone, and `pointer_parts` is gone.
-  - Found while landing R3819 (2026-12-30).
+  A resolver answers `(OriginKey, OriginMutSlot)`, where an origin's own type
+  says how mutable it is and upstream's `emitOriginExpr` answers the origin alone.
+  - Sites: `rg 'OriginKey, (Option<)?OriginMutSlot' crates/mojito-checker` lists 26
+    in `origins/binders.rs`, `origins/clause.rs`, `origins/construct.rs`,
+    `type_resolution.rs`, `indexing.rs`, and `checker.rs`.
+  - Lever: cast the origin where the pair is made (`origin::mut_cast`), and read
+    `OriginKey::mutability` where the second half is used.
+  - An `Option` half that is `None` is a mutability nothing has decided yet, whose
+    origin is typed unsolved.
+  - Done when the search finds nothing.
+  - Found while landing R3825 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Planned.
 

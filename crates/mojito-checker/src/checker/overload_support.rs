@@ -734,7 +734,7 @@ pub(super) fn inferred_origin_count(
         let applied = param.non_pointer_struct(ctx)?;
         let inferred = applied.args.iter().map(|argument| match argument {
             PayloadTyArg::Ty(ty) => count(ctx, AstType(*ty)).unwrap_or(0),
-            PayloadTyArg::Origin { origin, .. } => {
+            PayloadTyArg::Origin(origin) => {
                 usize::from(matches!(origin.get(ctx), OriginPayload::Unbound))
             }
             PayloadTyArg::Val(_) => 0,

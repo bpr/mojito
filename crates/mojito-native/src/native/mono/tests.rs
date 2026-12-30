@@ -2041,7 +2041,7 @@ fn struct_origins<'c>(ctx: &'c Context, types: &[TypeHandle]) -> Vec<&'c OriginP
                     .iter()
                     .flat_map(|argument| match argument {
                         PayloadTyArg::Ty(inner) => struct_origins(ctx, &[*inner]),
-                        PayloadTyArg::Origin { origin, .. } => vec![origin.get(ctx)],
+                        PayloadTyArg::Origin(origin) => vec![origin.get(ctx)],
                         PayloadTyArg::Val(_) => Vec::new(),
                     })
                     .collect()

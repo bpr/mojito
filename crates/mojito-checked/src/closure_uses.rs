@@ -1067,7 +1067,7 @@ fn binder_uses(
                             None if key.value(ctx).is_some() => {}
                             None => exprs.push(*key),
                         },
-                        PayloadTyArg::Origin { .. } => origins.extend(named_in(ctx, argument)),
+                        PayloadTyArg::Origin(_) => origins.extend(named_in(ctx, argument)),
                     }
                 }
                 if let CheckedOp::ParamConstant {
@@ -1164,7 +1164,7 @@ fn type_binder(ctx: &Context, ty: AstType) -> Option<ParamId> {
 /// parameters are applied to.
 fn nested_storage(ctx: &Context, ty: AstType) -> Option<String> {
     let applied = ty.dyn_cast::<StructType>(ctx)?;
-    let origins = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Origin { .. });
+    let origins = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Origin(_));
     (mojito_symbol::symbol::is_closure_storage_name(&applied.symbol)
         && applied.args.iter().all(origins))
     .then(|| applied.symbol.clone())

@@ -455,18 +455,14 @@ fn arguments_coerce(
             (PayloadTyArg::Val(from), PayloadTyArg::Val(to)) => {
                 same(ctx, *from, *to) || unsolved(from) || unsolved(to)
             }
-            (
-                PayloadTyArg::Origin { origin, ty },
-                PayloadTyArg::Origin {
-                    origin: expected,
-                    ty: expected_ty,
-                },
-            ) => match [ty, expected_ty].map(|ty| isa::<OriginSetType>(ctx, *ty)) {
-                // The pin converts `C[s]` to `C[t]` whichever sets they hold.
-                [true, true] => true,
-                [false, false] => origins(ctx, *origin, *expected),
-                _ => false,
-            },
+            (PayloadTyArg::Origin(origin), PayloadTyArg::Origin(expected)) => {
+                match [origin, expected].map(|origin| isa::<OriginSetType>(ctx, origin.ty(ctx))) {
+                    // The pin converts `C[s]` to `C[t]` whichever sets they hold.
+                    [true, true] => true,
+                    [false, false] => origins(ctx, *origin, *expected),
+                    _ => false,
+                }
+            }
             _ => false,
         })
 }

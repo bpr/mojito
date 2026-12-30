@@ -4619,7 +4619,7 @@ impl Checker<'_> {
         let arguments = storage
             .origin_arguments
             .iter()
-            .map(|origin| PayloadTyArg::undeclared_origin(self.ctx, *origin))
+            .map(|origin| PayloadTyArg::Origin(*origin))
             .collect();
         let mut methods = MethodTable::default();
         let declared = match storage.contract.generic_func(self.ctx) {
@@ -5093,7 +5093,7 @@ fn stores_closure(ctx: &Context, ty: AstType) -> bool {
         (applied.args.iter())
             .filter_map(|argument| match argument {
                 PayloadTyArg::Ty(argument) => Some(AstType(*argument)),
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
             })
             .collect()
     });

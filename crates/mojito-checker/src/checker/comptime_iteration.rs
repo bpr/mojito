@@ -226,7 +226,7 @@ impl Checker<'_> {
                         .iter()
                         .filter_map(|argument| match argument {
                             PayloadTyArg::Ty(element) => Some(AstType(*element)),
-                            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                            PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
                         })
                         .collect::<Vec<_>>(),
                 )

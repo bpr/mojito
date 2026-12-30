@@ -240,7 +240,7 @@ impl Checker<'_> {
             return false;
         };
         let origins = applied.args.iter().filter_map(|argument| match argument {
-            PayloadTyArg::Origin { origin, .. } => Some(*origin),
+            PayloadTyArg::Origin(origin) => Some(*origin),
             _ => None,
         });
         self.structs

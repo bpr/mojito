@@ -2397,10 +2397,7 @@ impl Checker<'_> {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(PayloadTyArg::undeclared_origin(
-                                    self.ctx,
-                                    untracked(self.ctx, false),
-                                ))
+                                Some(PayloadTyArg::Origin(untracked(self.ctx, false)))
                             }
                             constraints::AssocParamKind::Type => {
                                 Some(self.placeholder_argument(param))
@@ -2792,7 +2789,7 @@ impl Checker<'_> {
                             && (self.conforms_to(pack, trait_name)
                                 || self.binder_assumed(pack, trait_name, assumption))
                     }
-                    PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => false,
+                    PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => false,
                 },
             ),
             Conforms {
@@ -2807,7 +2804,7 @@ impl Checker<'_> {
                             assumption,
                             visiting,
                         ),
-                        PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => false,
+                        PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => false,
                     })
             }
             And(left, right) => {

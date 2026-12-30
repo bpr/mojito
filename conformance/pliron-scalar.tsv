@@ -1082,6 +1082,7 @@ assets/ok/origin_raw_binder_hole_parameter.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/origin_result_keeps_owner_through_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_set_argument_converts.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_set_binder_arguments.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/origin_set_members_uncast_unordered.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_unbound_mutability_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_unsafe_mut_cast.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/os_dir_operations.mojo	-	ineligible	no-scalar-entry-shape
@@ -1376,6 +1377,7 @@ assets/ok/pointer_tuple_field_write.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_type_argument_clone_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_type_argument_interior_clone_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_uninit_lvalue.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/pointer_union_names_ref_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_union_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_unsafe_bitcast.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/pointer_unsafe_bitcast_layout.mojo	-	ineligible	no-scalar-entry-shape

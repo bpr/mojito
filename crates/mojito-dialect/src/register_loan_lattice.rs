@@ -280,7 +280,7 @@ pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
                 out.push(NamedStorage::Param(id.param_id()));
             }
             OriginPayload::SelfRef => out.push(NamedStorage::SelfParam),
-            OriginPayload::Union(members) => {
+            OriginPayload::Union(members) | OriginPayload::Set(members) => {
                 for member in members {
                     flatten(ctx, *member, out);
                 }

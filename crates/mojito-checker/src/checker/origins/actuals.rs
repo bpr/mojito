@@ -7,8 +7,8 @@ use mojito_checked::checked::{AddressOp, DecidedOp};
 use mojito_dialect::lit::origin::{
     OriginKey, OwnerId, PayloadSeg, append_origins, binder_projection, is_static_storage,
     is_untracked, loan_origin, mut_cast, names_no_binder, origin_parameter, place_owner,
-    pointer_parts, projected_binder, reprojected, root_and_path, static_at, static_mutability,
-    step, union, untracked,
+    projected_binder, reprojected, root_and_path, static_at, static_mutability, step, union,
+    untracked,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -989,7 +989,7 @@ impl Checker<'_> {
         let ctx = self.ctx;
         let reference = litref.dyn_cast::<RefType>(ctx)?.clone();
         let held = reference.origin;
-        let parts = pointer_parts(ctx, held, reference.origin.mutability(ctx)?)?;
+        let parts = (held.uncast(ctx), held.mutability(ctx)?);
         let (named, own) = &parts;
         let binder = binder_projection(ctx, *named);
         let mutability = match (self.pointer_write_capability(operand, &parts), &binder) {
@@ -1293,7 +1293,7 @@ impl Checker<'_> {
         };
         if let Some(argument) = arguments
             .iter_mut()
-            .filter(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
+            .filter(|argument| matches!(argument, PayloadTyArg::Origin(_)))
             .nth(position)
         {
             *argument = argument.with_origin(self.ctx, origin);

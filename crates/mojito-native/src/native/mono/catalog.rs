@@ -86,7 +86,7 @@ impl StructCatalog {
         let governed = |param: &DeclaredParam<'_>| match &arguments
             [params.governed_origin_position(ctx, param)?]
         {
-            PayloadTyArg::Origin { origin, .. } => Some(*origin),
+            PayloadTyArg::Origin(origin) => Some(*origin),
             _ => None,
         };
         let known = |key: &ParamKey| {
@@ -106,18 +106,6 @@ impl StructCatalog {
                 _ => argument.clone(),
             })
             .collect()
-    }
-
-    /// Give each origin among `arguments`, an instance of the struct `name`,
-    /// the type its parameter has there ([`DeclaredParams::type_origins`]).
-    pub(super) fn type_origins(&self, ctx: &Context, name: &str, arguments: &mut [PayloadTyArg]) {
-        if arguments
-            .iter()
-            .any(|argument| argument.as_origin().is_some())
-            && let Some(generator) = self.params(ctx, name)
-        {
-            DeclaredParams::new(ctx, &generator).type_origins(ctx, arguments);
-        }
     }
 
     /// Whether the struct `name` is a generic template, which substitution

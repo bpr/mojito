@@ -213,7 +213,7 @@ impl Checker<'_> {
             (arguments.iter())
                 .filter_map(|argument| match argument {
                     PayloadTyArg::Ty(ty) => Some(AstType(*ty)),
-                    PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                    PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
                 })
                 .collect()
         };
@@ -227,12 +227,9 @@ impl Checker<'_> {
             && held.len() == declared.len()
             && (held.iter().zip(declared)).all(|(held, ty)| held.is_equal_canon(ctx, ty))
             && (actual.args.iter().zip(&expected.args)).all(|pair| match pair {
-                (
-                    PayloadTyArg::Origin { origin: held, .. },
-                    PayloadTyArg::Origin {
-                        origin: declared, ..
-                    },
-                ) => widens(*held, *declared),
+                (PayloadTyArg::Origin(held), PayloadTyArg::Origin(declared)) => {
+                    widens(*held, *declared)
+                }
                 _ => true,
             })
     }

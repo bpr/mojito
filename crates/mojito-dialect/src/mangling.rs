@@ -50,7 +50,7 @@ pub fn instance_symbol(ctx: &Context, template: &str, arguments: &[PayloadTyArg]
         .iter()
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) => KeyArg::Ty(*ty),
-            PayloadTyArg::Origin { .. } => KeyArg::Origin,
+            PayloadTyArg::Origin(_) => KeyArg::Origin,
             PayloadTyArg::Val(key) => KeyArg::Value(key.value(ctx).map_or_else(
                 || KeyValue::Residual(*key),
                 |value| KeyValue::Known(value.clone()),
@@ -164,7 +164,7 @@ impl HandleForm<'_> {
         let ctx = self.0;
         let key = match argument {
             PayloadTyArg::Ty(ty) => return KeyArg::Ty(*ty),
-            PayloadTyArg::Origin { .. } => return KeyArg::Origin,
+            PayloadTyArg::Origin(_) => return KeyArg::Origin,
             PayloadTyArg::Val(key) => *key,
         };
         let open = || open_type(ctx, key).map(PayloadValue::Type);

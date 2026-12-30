@@ -100,7 +100,7 @@ impl DefaultBindings {
         let named = parameter_references(ctx, &PayloadTyArg::Ty(closed)).ok()?;
         (!self.bound.iter().any(|bound| {
             !bound.own
-                && !matches!(bound.argument, PayloadTyArg::Origin { .. })
+                && !matches!(bound.argument, PayloadTyArg::Origin(_))
                 && named
                     .iter()
                     .any(|binder| bound.is((&binder.owner, binder.slot)))
@@ -130,7 +130,7 @@ impl DefaultBindings {
                 PayloadTyArg::Val(key) if !holds_place(ctx, *key) => {
                     evaluator.set_decl_binding(id.0, id.1, *key);
                 }
-                PayloadTyArg::Origin { origin, .. } => {
+                PayloadTyArg::Origin(origin) => {
                     evaluator.set_origin_binding(&ParamId::new(id.0, id.1 as usize), *origin);
                 }
                 PayloadTyArg::Val(_) => {}
@@ -511,7 +511,7 @@ fn default_application(
             PayloadTyArg::Ty(ty) => Ok(type_shape(ctx, *ty, TypeType::get(ctx).into())),
             PayloadTyArg::Val(key) if !holds_place(ctx, *key) => Ok(*key),
             PayloadTyArg::Val(_) => Err("an argument that is no value".to_string()),
-            PayloadTyArg::Origin { origin, .. } => application
+            PayloadTyArg::Origin(origin) => application
                 .rebound_type(ctx, param.value_type(ctx))
                 .map(|ty| origin_value(ctx, *origin, ty))
                 .ok_or_else(|| format!("no type for the origin `{}`", param.pog.name)),

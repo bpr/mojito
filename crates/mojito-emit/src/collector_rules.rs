@@ -289,7 +289,7 @@ pub fn pack_value_type(ctx: &Context, pack: TypeHandle, mutable: bool) -> Option
             .args
             .iter()
             .find_map(|argument| match argument {
-                PayloadTyArg::Origin { origin, .. } => Some(*origin),
+                PayloadTyArg::Origin(origin) => Some(*origin),
                 _ => None,
             })?;
     Some(reference_pack_at(ctx, elements, origin, mutable))

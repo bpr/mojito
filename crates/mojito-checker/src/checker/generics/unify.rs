@@ -526,7 +526,7 @@ fn pair<T: pliron::r#type::Type + Clone>(
 const fn type_argument(argument: &PayloadTyArg) -> Option<AstType> {
     match argument {
         PayloadTyArg::Ty(ty) => Some(AstType(*ty)),
-        PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+        PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
     }
 }
 

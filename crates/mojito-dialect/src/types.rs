@@ -13,8 +13,7 @@ use std::cell::Ref;
 use std::fmt;
 
 use crate::mojito::IndexType;
-use pliron::combine::parser::char::{spaces, string};
-use pliron::combine::{Parser, attempt, between, optional, token, value};
+use pliron::combine::{Parser, between, token};
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::identifier::Identifier;
@@ -45,19 +44,14 @@ pub fn isa<T: Type>(ctx: &Context, handle: TypeHandle) -> bool {
 }
 
 /// One argument of a struct type or an associated-type application.
-///
-/// An origin's text spells its type as [`HeldOrigin`]'s does.
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadTyArg {
     Ty(TypeHandle),
     Val(ParamKey),
-    /// A `lit` origin attribute, with the type of the parameter it is for:
+    /// A `lit` origin attribute of the type its parameter has:
     /// `!lit.origin<m>`, whose `m` is the one the arguments beside it give the
     /// parameter's, or `!lit.origin.set`.
-    Origin {
-        origin: OriginKey,
-        ty: TypeHandle,
-    },
+    Origin(OriginKey),
 }
 
 impl Printable for PayloadTyArg {
@@ -65,10 +59,7 @@ impl Printable for PayloadTyArg {
         match self {
             Self::Ty(ty) => write!(f, "Ty({})", ty.disp(ctx)),
             Self::Val(value) => write!(f, "Val({})", value.disp(ctx)),
-            Self::Origin { origin, ty } => {
-                let (origin, ty) = (*origin, *ty);
-                write!(f, "Origin<{}>", HeldOrigin { origin, ty }.disp(ctx))
-            }
+            Self::Origin(origin) => write!(f, "Origin<{}>", origin.disp(ctx)),
         }
     }
 }
@@ -89,8 +80,8 @@ impl Parsable for PayloadTyArg {
                 .map(Self::Val)
                 .parse_stream(state_stream)
                 .into_result(),
-            "Origin" => between(token('<'), token('>'), spaced(HeldOrigin::parser(())))
-                .map(|HeldOrigin { origin, ty }| Self::Origin { origin, ty })
+            "Origin" => between(token('<'), token('>'), spaced(OriginKey::parser(())))
+                .map(Self::Origin)
                 .parse_stream(state_stream)
                 .into_result(),
             form => input_err!(loc, "`{form}` is no kind of argument").into_parse_result(),
@@ -137,50 +128,6 @@ pub(crate) fn is_dataless(ctx: &Context, handle: TypeHandle) -> bool {
         || ty.is::<lit::OriginSetType>()
         || ty.is::<IndexType>()
         || ty.is::<mojito::InferType>()
-}
-
-/// The origin and the type an origin argument holds ([`PayloadTyArg::Origin`]).
-///
-/// Its text spells the type where it is not the origin's own
-/// (`Local(5) : lit.origin <Known(true)> as lit.origin <Known(false)>`), which
-/// upstream spells as a cast of the origin (R3825).
-struct HeldOrigin {
-    origin: OriginKey,
-    ty: TypeHandle,
-}
-
-impl Printable for HeldOrigin {
-    fn fmt(
-        &self,
-        ctx: &Context,
-        state: &printable::State,
-        f: &mut fmt::Formatter<'_>,
-    ) -> fmt::Result {
-        self.origin.fmt(ctx, state, f)?;
-        if self.ty != self.origin.ty(ctx) {
-            write!(f, " as ")?;
-            self.ty.fmt(ctx, state, f)?;
-        }
-        Ok(())
-    }
-}
-
-impl Parsable for HeldOrigin {
-    type Arg = ();
-    type Parsed = Self;
-
-    fn parse<'a>(state_stream: &mut StateStream<'a>, (): ()) -> ParseResult<'a, Self> {
-        let (origin, _) = OriginKey::parse(state_stream, ())?;
-        let (given, _) = optional(attempt(spaces().with(string("as"))).with(spaces()))
-            .then(|given| match given {
-                Some(()) => TypeHandle::parser(()).map(Some).left(),
-                None => value(None).right(),
-            })
-            .parse_stream(state_stream)
-            .into_result()?;
-        let ty = given.unwrap_or_else(|| origin.ty(state_stream.state.ctx));
-        Ok(Self { origin, ty }).into_parse_result()
-    }
 }
 
 #[cfg(test)]

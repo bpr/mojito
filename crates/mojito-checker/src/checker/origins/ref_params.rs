@@ -727,7 +727,7 @@ impl Checker<'_> {
             .map_or_default(|applied| {
                 (applied.args.iter())
                     .filter_map(|argument| match argument {
-                        PayloadTyArg::Origin { origin, .. } => Some(origin.uncast(self.ctx)),
+                        PayloadTyArg::Origin(origin) => Some(origin.uncast(self.ctx)),
                         _ => None,
                     })
                     .filter(interior)
@@ -804,7 +804,7 @@ impl Checker<'_> {
     fn declared_field_types(&self, ty: AstType) -> Vec<AstType> {
         ty.non_pointer_struct(self.ctx).map_or_default(|applied| {
             let mut arguments = applied.args.clone();
-            arguments.retain(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
+            arguments.retain(|argument| !matches!(argument, PayloadTyArg::Origin(_)));
             self.applied_fields(&applied.symbol, &arguments)
         })
     }

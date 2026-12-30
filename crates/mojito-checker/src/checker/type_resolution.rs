@@ -32,8 +32,8 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{address_space_slot, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, any_origin, cast_parts, mut_cast, pointer_parts, root_and_path,
-    unbound_origin,
+    OriginKey, OriginPayload, any_origin, cast_parts, cast_to, is_held_by_pointer, mut_cast,
+    root_and_path, unbound_origin,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
@@ -238,7 +238,7 @@ pub(super) fn bracket_attribute(
         // such an argument is an attribute like a type. So is a compile-time
         // string an application computes, which is the elaborator's frozen
         // result rather than the argument expression's own value.
-        ParamArg::Value(_) => matches!(bound, PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. })
+        ParamArg::Value(_) => matches!(bound, PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_))
             .then(|| bound.clone())
             .or_else(|| {
                 (bound.is_value()
@@ -421,8 +421,7 @@ pub(super) struct PointerBracket {
     /// A `mut=` literal; `None` when absent or spelled by a value.
     pub(super) mutability: Option<bool>,
     pub(super) element: Option<AstType>,
-    /// The `origin` argument with the `mut` it is held at, canonical
-    /// ([`pointer_parts`]).
+    /// The `origin` argument with the `mut` it is held at.
     pub(super) origin: Option<(OriginKey, OriginMutSlot)>,
     pub(super) address_space: Option<PayloadAddressSpace>,
     /// The attribute each source argument carries.
@@ -445,9 +444,6 @@ pub(super) struct BoundOrigin {
     pub(super) position: usize,
     pub(super) attribute: Option<PayloadTyArg>,
     pub(super) origin: OriginKey,
-    /// The argument's capability when known (`None` for a symbolic one):
-    /// an `ImmOrigin(o)` cast binds the slot immutably whatever `o` allows.
-    pub(super) mutability: Option<OriginMutSlot>,
 }
 
 /// A struct application's bracket bound over the struct's whole declared
@@ -1178,7 +1174,7 @@ impl Checker<'_> {
                         mlir_origin: OptionalBinder::Some(raw),
                         ..
                     } if raw.name == param.name => match slots.get(candidate)? {
-                        Some(origin @ PayloadTyArg::Origin { .. }) => Some(origin.clone()),
+                        Some(origin @ PayloadTyArg::Origin(_)) => Some(origin.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -1224,7 +1220,7 @@ impl Checker<'_> {
     }
 
     /// Give each origin among `slots`, one per parameter of `params`, the type
-    /// its parameter has at them, as [`DeclaredParams::type_origins`] does for
+    /// its parameter has at them, as [`DeclaredParams::convert_origins`] does for
     /// a declared list.
     fn type_member_origins(
         &self,
@@ -1232,7 +1228,7 @@ impl Checker<'_> {
         slots: &mut [Option<PayloadTyArg>],
     ) {
         for index in 0..params.len() {
-            if !matches!(slots.get(index), Some(Some(PayloadTyArg::Origin { .. }))) {
+            if !matches!(slots.get(index), Some(Some(PayloadTyArg::Origin(_)))) {
                 continue;
             }
             let Some(declared) = self.origin_binder_at(params, index) else {
@@ -1246,8 +1242,8 @@ impl Checker<'_> {
                 .map_or(declared.input, |slot| {
                     OriginType::get(self.ctx, slot).into()
                 });
-            if let Some(PayloadTyArg::Origin { ty, .. }) = &mut slots[index] {
-                *ty = held;
+            if let Some(PayloadTyArg::Origin(origin)) = &mut slots[index] {
+                *origin = cast_to(self.ctx, *origin, held);
             }
         }
     }
@@ -1371,7 +1367,7 @@ impl Checker<'_> {
                         && !concrete
                         && let Some(argument) = self.signature_argument_origin_of(value) =>
                 {
-                    Ok(PayloadTyArg::undeclared_origin(self.ctx, argument))
+                    Ok(PayloadTyArg::Origin(argument))
                 }
                 _ => self.lower_assoc_application_arg(param, origin, arg),
             })
@@ -1614,11 +1610,11 @@ impl Checker<'_> {
                 .origin_method_cast(expression)
                 .or_else(|| self.origin_conversion(expression))
         {
-            return read.map(|(origin, _)| PayloadTyArg::undeclared_origin(self.ctx, origin));
+            return read.map(|(origin, _)| PayloadTyArg::Origin(origin));
         }
         if origin {
             return match self.explicit_origin_argument(argument) {
-                Ok(origin) => Ok(PayloadTyArg::undeclared_origin(self.ctx, origin)),
+                Ok(origin) => Ok(PayloadTyArg::Origin(origin)),
                 // A signature may name a parameter's place only the body can
                 // resolve (`C.IteratorType[origin_of(items)]`), as a struct
                 // application's origin tail may: it is left to the call.
@@ -1626,10 +1622,7 @@ impl Checker<'_> {
                     if self.signature_origin_leniency.get()
                         && syntactic_origin_argument(argument) =>
                 {
-                    Ok(PayloadTyArg::undeclared_origin(
-                        self.ctx,
-                        self.unbound_origin(),
-                    ))
+                    Ok(PayloadTyArg::Origin(self.unbound_origin()))
                 }
                 Err(error) => Err(error),
             };
@@ -2385,7 +2378,10 @@ impl Checker<'_> {
             .iter()
             .filter(|bound| self.is_unbound(bound.origin))
             .filter_map(|bound| {
-                let mutability = bound.mutability.clone()?;
+                let mutability = bound
+                    .origin
+                    .mutability(self.ctx)
+                    .filter(|slot| !slot.is_unsolved(self.ctx))?;
                 let origin = params.declaring(&bound.id.id)?;
                 let governing = params.governing_mutability(self.ctx, origin)?;
                 self.slot_mutability(bound.origin, Some(&mutability))
@@ -3078,7 +3074,7 @@ impl Checker<'_> {
                         solved.values.bind(id, bound);
                     }
                 }
-                PayloadTyArg::Origin { origin, .. } => {
+                PayloadTyArg::Origin(origin) => {
                     let own = (declared.params().iter()).find(|own| own.pog.name == param.name);
                     if let Some(binder) = own.and_then(DeclaredParam::origin_reference) {
                         origins.insert(binder, *origin);
@@ -3990,13 +3986,7 @@ impl Checker<'_> {
                 (Some(false), _) => {
                     let immutable = OriginMutSlot::Known(false);
                     let cast = mut_cast(self.ctx, origin, immutable.clone());
-                    let Some(parts) = pointer_parts(self.ctx, cast, immutable) else {
-                        let origin = self.printed_origin_key(origin);
-                        return Err(TypeError::Unsupported(format!(
-                            "the origin {origin} as an immutable pointer's origin"
-                        )));
-                    };
-                    parts
+                    (cast, immutable)
                 }
                 _ => (origin, mutability),
             });
@@ -4132,19 +4122,13 @@ impl Checker<'_> {
                 "the origin {origin} of unknown mutability as a pointer's origin"
             )));
         };
-        if let Some(parts) = pointer_parts(self.ctx, origin, mutability) {
-            return Ok(parts);
+        if is_held_by_pointer(self.ctx, origin) {
+            return Ok((mut_cast(self.ctx, origin, mutability.clone()), mutability));
         }
         let origin = self.printed_origin_key(origin);
-        Err(TypeError::Unsupported(
-            if matches!(storage.get(self.ctx), OriginPayload::Union(_)) {
-                format!(
-                    "the origin {origin}, which names an origin binder or the receiver, as a pointer's union origin"
-                )
-            } else {
-                format!("the origin {origin} as a pointer's origin")
-            },
-        ))
+        Err(TypeError::Unsupported(format!(
+            "the origin {origin} as a pointer's origin"
+        )))
     }
 
     /// Resolve `Tuple[T1, …, Tn]` from its type arguments (each a type).
@@ -4577,7 +4561,7 @@ impl Checker<'_> {
                     self.bind_unbound_tails(AstType(*declared), AstType(*found))
                         .0,
                 ),
-                (PayloadTyArg::Origin { origin, .. }, PayloadTyArg::Origin { .. })
+                (PayloadTyArg::Origin(origin), PayloadTyArg::Origin(_))
                     if matches!(*origin.get(ctx), OriginPayload::Unbound) =>
                 {
                     found.clone()
@@ -4632,7 +4616,7 @@ impl Checker<'_> {
                 .zip(&other.args)
                 .enumerate()
                 .all(|(index, (found, expected))| match (found, expected) {
-                    (PayloadTyArg::Origin { .. }, PayloadTyArg::Origin { .. }) => true,
+                    (PayloadTyArg::Origin(_), PayloadTyArg::Origin(_)) => true,
                     (PayloadTyArg::Val(_), PayloadTyArg::Val(_)) if mutability_slot(index) => true,
                     _ => same_argument(ctx, found, expected),
                 });
@@ -4651,7 +4635,7 @@ impl Checker<'_> {
         name: &str,
         mut arguments: Vec<PayloadTyArg>,
     ) -> AstType {
-        self.type_origin_arguments(name, &mut arguments);
+        self.convert_origin_arguments(name, &mut arguments);
         AstType(declared_application(self.ctx, name, arguments))
     }
 
@@ -5037,7 +5021,7 @@ impl Checker<'_> {
     pub(super) fn is_symbolic_argument(&self, argument: &PayloadTyArg) -> bool {
         match argument {
             PayloadTyArg::Val(_) => argument.as_residual(self.ctx).is_some(),
-            PayloadTyArg::Origin { origin, .. } => matches!(
+            PayloadTyArg::Origin(origin) => matches!(
                 root_and_path(self.ctx, *origin).0.get(self.ctx),
                 OriginPayload::Binder(_) | OriginPayload::SelfRef
             ),
@@ -5220,8 +5204,7 @@ fn bind_alias_origin_placeholders(
             let declared = param.declared_mutability(ctx);
             let mutable = OriginMutSlot::Known(declared == Some(OriginMutSlot::Known(true)));
             (tails.origins).insert(origin.clone(), unbound_origin(ctx, param.input));
-            (pointers.origins).insert(origin.clone(), any_origin(ctx, mutable.clone()));
-            pointers.mutabilities.insert(origin, mutable.argument(ctx));
+            (pointers.origins).insert(origin, any_origin(ctx, mutable));
         }
     }
     let unbound = replace_struct_origins(ctx, ty, &tails);

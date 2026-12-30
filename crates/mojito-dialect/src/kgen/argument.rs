@@ -17,8 +17,8 @@ use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::types::StringType;
-use crate::lit::origin::OriginKey;
-use crate::lit::types::{MetaType, OriginMutSlot, OriginType, TraitType};
+use crate::lit::origin::{OriginKey, cast_to, mut_cast};
+use crate::lit::types::{MetaType, OriginMutSlot, TraitType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -93,7 +93,7 @@ impl PayloadTyArg {
             .map(|element| match element {
                 Self::Ty(ty) => Ok(type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())),
                 Self::Val(key) => Ok(*key),
-                Self::Origin { .. } => Err(unlisted("an origin")),
+                Self::Origin(_) => Err(unlisted("an origin")),
             })
             .collect::<Result<Vec<_>, _>>()?;
         let closed = keys.iter().all(|key| key.value(ctx).is_some());
@@ -105,24 +105,16 @@ impl PayloadTyArg {
 
     /// The argument of an `Origin[mut=mutability]` parameter, `origin`.
     pub fn origin(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> Self {
-        let ty = OriginType::get(ctx, mutability).into();
-        Self::Origin { origin, ty }
+        Self::Origin(mut_cast(ctx, origin, mutability))
     }
 
-    /// The argument `origin` of an `Origin` parameter not yet known, whose
-    /// declaration gives its type once it is
-    /// ([`DeclaredParams::type_origins`](super::declared_params::DeclaredParams::type_origins)).
-    pub fn undeclared_origin(ctx: &Context, origin: OriginKey) -> Self {
-        Self::origin(ctx, origin, OriginMutSlot::unsolved(ctx))
-    }
-
-    /// This origin argument with `origin` in place of its own, and an `Origin`
-    /// parameter's for any other argument.
+    /// `origin` in place of this argument, cast to the type of the origin this
+    /// one holds, if it holds one.
     #[must_use]
     pub fn with_origin(&self, ctx: &Context, origin: OriginKey) -> Self {
         match self {
-            Self::Origin { ty, .. } => Self::Origin { origin, ty: *ty },
-            _ => Self::undeclared_origin(ctx, origin),
+            Self::Origin(held) => Self::Origin(cast_to(ctx, origin, held.ty(ctx))),
+            _ => Self::Origin(origin),
         }
     }
 }
@@ -140,7 +132,7 @@ impl PayloadTyArg {
     /// The origin of an origin argument, a set's included.
     pub const fn as_origin(&self) -> Option<OriginKey> {
         match self {
-            Self::Origin { origin, .. } => Some(*origin),
+            Self::Origin(origin) => Some(*origin),
             _ => None,
         }
     }

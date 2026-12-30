@@ -40,8 +40,8 @@ use mojito_dialect::kgen::param::boolean::truth;
 use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    PayloadIndex, is_untracked, may_overlap, place_owner, places, pointer_parts, root_and_path,
-    static_mutability, stepped, without_subtree,
+    PayloadIndex, is_untracked, may_overlap, place_owner, places, root_and_path, static_mutability,
+    stepped, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess};
 use mojito_dialect::lit::types::RefType;
@@ -645,10 +645,12 @@ impl Checker<'_> {
             self.record_carried_places(access, AstType(reference.referent), slots);
             if slots == CarriedSlots::Declared
                 && let Some(mutability) = reference.origin.mutability(self.ctx)
-                && let Some((origin, mutability)) =
-                    pointer_parts(self.ctx, reference.origin, mutability)
             {
-                self.record_origin_places(access, origin, mutability.known());
+                self.record_origin_places(
+                    access,
+                    reference.origin.uncast(self.ctx),
+                    mutability.known(),
+                );
             }
         }
     }
@@ -688,7 +690,7 @@ impl Checker<'_> {
             })
         };
         let origins = applied.args.iter().filter_map(|argument| match argument {
-            PayloadTyArg::Origin { origin, .. } => Some(*origin),
+            PayloadTyArg::Origin(origin) => Some(*origin),
             PayloadTyArg::Ty(_) | PayloadTyArg::Val(_) => None,
         });
         let declared = (params.params().iter()).filter(|param| param.is_origin());
@@ -730,7 +732,7 @@ impl Checker<'_> {
         mutable: Option<bool>,
     ) -> Vec<(OriginKey, bool)> {
         match origin.get(self.ctx) {
-            OriginPayload::Union(members) => members
+            OriginPayload::Union(members) | OriginPayload::Set(members) => members
                 .iter()
                 .flat_map(|member| self.origin_places(*member, mutable))
                 .collect(),

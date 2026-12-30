@@ -205,7 +205,7 @@ impl Specializer<'_> {
                 trait_name,
             } => match operand(subject)? {
                 PayloadTyArg::Ty(ty) => self.type_conforms(ctx, ty, trait_name, visiting),
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => Some(false),
             },
             PackPredicate {
                 operand: list,
@@ -217,14 +217,14 @@ impl Specializer<'_> {
                 element,
             } => match operand(element)? {
                 PayloadTyArg::Ty(needle) => Some(contains(ctx, &types(list)?, needle)),
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => Some(false),
             },
             Trivial {
                 lifecycle,
                 operand: subject,
             } => match operand(subject)? {
                 PayloadTyArg::Ty(ty) => self.trivially(ctx, *lifecycle, ty, visiting),
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => Some(false),
             },
             Eq(left, right) => Some(equal(ctx, &operand(left)?, &operand(right)?)),
             Ne(left, right) => Some(!equal(ctx, &operand(left)?, &operand(right)?)),
@@ -512,7 +512,7 @@ fn contains(ctx: &Context, types: &[TypeHandle], needle: TypeHandle) -> bool {
 fn listed_types(ctx: &Context, list: &PayloadTyArg) -> Option<Vec<TypeHandle>> {
     match list {
         PayloadTyArg::Val(list) => known_types(ctx, *list, None),
-        PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
+        PayloadTyArg::Ty(_) | PayloadTyArg::Origin(_) => None,
     }
 }
 

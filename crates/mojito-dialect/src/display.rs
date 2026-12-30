@@ -55,8 +55,8 @@ use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::lit::application::address_space_slot;
 use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, cast_parts, is_static,
-    pointer_parts, root_and_path, union_operands,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, cast_parts, is_held_by_pointer,
+    is_static, root_and_path, static_mutability, storage_of, union_operands,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types as lit;
@@ -638,7 +638,7 @@ pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
             None => isa::<kgen::ParamListType>(ctx, key.ty(ctx)),
         },
         PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
-        PayloadTyArg::Origin { .. } => false,
+        PayloadTyArg::Origin(_) => false,
     }
 }
 
@@ -652,7 +652,7 @@ pub fn storage_closure_trait(
     applied
         .args
         .iter()
-        .all(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
+        .all(|argument| matches!(argument, PayloadTyArg::Origin(_)))
         .then(|| declarations.closure_trait(printer.ctx, &applied.symbol))
         .flatten()
 }
@@ -824,7 +824,7 @@ impl Display for Source<'_, &PayloadTyArg> {
                     None => write!(f, "{}", printer.source(*key)),
                 },
             },
-            PayloadTyArg::Origin { origin, .. } => write!(f, "{}", printer.source(*origin)),
+            PayloadTyArg::Origin(origin) => write!(f, "{}", printer.source(*origin)),
         }
     }
 }
@@ -1024,6 +1024,15 @@ impl Display for Source<'_, OriginKey> {
             OriginPayload::Union(members) => {
                 let members = union_operands(ctx, root, members).into_iter();
                 write_separated(f, " | ", members.map(|member| printer.source(member)))
+            }
+            OriginPayload::Set(members) => {
+                f.write_str("{")?;
+                write_separated(
+                    f,
+                    ", ",
+                    members.iter().map(|member| printer.source(*member)),
+                )?;
+                f.write_str("}")
             }
             OriginPayload::Untracked => write!(f, "{}UntrackedOrigin", access()),
             OriginPayload::Any => write!(f, "{}UnsafeAnyOrigin", access()),
@@ -1298,7 +1307,7 @@ fn write_struct(
     let shown = printer
         .displayed_arguments(&applied.symbol, &applied.args)
         .into_iter()
-        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)));
     write_brackets(f, shown.map(|argument| printer.source(argument)))
 }
 
@@ -1552,10 +1561,11 @@ fn write_cast_origin(
     }
 }
 
-/// A pointer's or a reference's origin, spelled through its canonical parts
-/// ([`pointer_parts`]) when a pointer holds them other than as a union, and
-/// otherwise as the bare origin, which a printer that names origins always
-/// shows.
+/// A pointer's or a reference's origin: its storage's root and projections, as
+/// `ImmOrigin(…)` of them where a cast makes tracked storage immutable, and as
+/// the cast itself of the static origin at a known mutability. A union
+/// is spelled by its members, and so is every origin by a printer that names
+/// origins.
 fn write_held_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
@@ -1565,21 +1575,20 @@ fn write_held_origin(
     if printer.names_origins {
         return write!(f, "{}", printer.source(held.uncast(ctx)));
     }
-    let mutability = held.mutability(ctx);
-    let immutable = Some(OriginMutSlot::Known(false));
+    let origin = storage_of(ctx, held.uncast(ctx));
+    let immutable = held.mutability(ctx) == Some(OriginMutSlot::Known(false));
     let imm = LangItem::ImmOrigin.name();
-    let parts = mutability
-        .clone()
-        .and_then(|mutability| pointer_parts(ctx, held, mutability))
-        .filter(|(origin, _)| !matches!(origin.get(ctx), OriginPayload::Union(_)));
-    let Some((origin, canonical)) = parts else {
-        let origin = printer.source(held.uncast(ctx));
-        return if mutability == immutable {
+    if is_static(ctx, origin) && static_mutability(ctx, held).is_some() {
+        return write!(f, "{}", printer.source(held));
+    }
+    if !is_held_by_pointer(ctx, held) || matches!(origin.get(ctx), OriginPayload::Union(_)) {
+        let origin = printer.source(origin);
+        return if immutable {
             write!(f, "{imm}({origin})")
         } else {
             write!(f, "{origin}")
         };
-    };
+    }
     let (root, path) = root_and_path(ctx, origin);
     let tracked = matches!(
         root.get(ctx),
@@ -1588,7 +1597,7 @@ fn write_held_origin(
             | OriginPayload::SelfRef
             | OriginPayload::Implicit { .. }
     );
-    let cast = tracked && Some(canonical) == immutable;
+    let cast = tracked && immutable;
     if cast {
         write!(f, "{imm}(")?;
     }

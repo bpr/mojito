@@ -469,7 +469,7 @@ impl<'a> Specializer<'a> {
                             constant.and_then(|held| elaborated_constant(ctx, held.clone()));
                         PayloadTyArg::Val(constant.unwrap_or(value))
                     }
-                    argument @ PayloadTyArg::Origin { .. } => argument,
+                    argument @ PayloadTyArg::Origin(_) => argument,
                 })
                 .collect(),
             owner,
@@ -1266,7 +1266,7 @@ impl<'a> Specializer<'a> {
                 PayloadTyArg::Val(value) => {
                     instance_bindings.values.insert(binder, *value);
                 }
-                PayloadTyArg::Origin { .. } => continue,
+                PayloadTyArg::Origin(_) => continue,
             }
             if keyed {
                 arguments.push(argument);

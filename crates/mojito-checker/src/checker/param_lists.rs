@@ -87,7 +87,7 @@ impl Checker<'_> {
         match argument {
             PayloadTyArg::Ty(ty) => Ok(type_shape(self.ctx, *ty, TypeType::get(self.ctx).into())),
             PayloadTyArg::Val(_) => self.bound_key(argument).map_err(param_error),
-            PayloadTyArg::Origin { origin, .. } => {
+            PayloadTyArg::Origin(origin) => {
                 let ty = param
                     .origin_argument_type(self.ctx, *origin)
                     .ok_or_else(|| {

@@ -38,7 +38,7 @@ use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, binder_origin, static_mutability, unbound_origin,
+    OriginKey, OriginPayload, binder_origin, cast_to, static_mutability, unbound_origin,
 };
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
@@ -322,7 +322,7 @@ impl<'g> DeclaredParams<'g> {
             })
             .collect();
         self.place_raw_origins(&mut arguments);
-        self.type_origins(ctx, &mut arguments);
+        self.convert_origins(ctx, &mut arguments);
         arguments
     }
 
@@ -345,47 +345,42 @@ impl<'g> DeclaredParams<'g> {
         }
     }
 
-    /// Give each origin among `arguments`, one argument for each parameter, the
-    /// type its parameter has at them, as upstream's struct type and call hold
-    /// it: `!lit.origin<m>`, `m` the argument of the `mut=` parameter that
-    /// governs it.
-    pub fn type_origins(&self, ctx: &Context, arguments: &mut [PayloadTyArg]) {
+    /// Convert each origin among `arguments`, one argument for each parameter,
+    /// to the type its parameter has at them ([`Self::origin_type`]), as
+    /// upstream's `emitImplicitConversionToType` does where a list is built: a
+    /// cast to the parameter's mutability, or a set.
+    pub fn convert_origins(&self, ctx: &Context, arguments: &mut [PayloadTyArg]) {
         if arguments.len() != self.0.len() {
             return;
         }
         for (index, param) in self.0.iter().enumerate() {
-            if is_origin(&arguments[index]) {
-                let expected = self.origin_type(ctx, param, arguments);
-                if let PayloadTyArg::Origin { ty, .. } = &mut arguments[index] {
-                    *ty = expected;
-                }
+            if let PayloadTyArg::Origin(origin) = arguments[index]
+                && let Some(expected) = self.origin_type(ctx, param, arguments)
+            {
+                arguments[index] = PayloadTyArg::Origin(cast_to(ctx, origin, expected));
             }
         }
     }
 
     /// The type of the origin parameter `param` at `arguments`, one for each
-    /// parameter ([`Self::type_origins`]): its declared one where the
-    /// parameter that governs it is not of this list, a method's
-    /// `o: Origin[mut=Self.mut]`.
+    /// parameter: `!lit.origin.set`, or `!lit.origin<m>`, `m` the argument of
+    /// the `mut=` parameter that governs it. `None` where that parameter is not
+    /// of this list, a method's `o: Origin[mut=Self.mut]`, whose type the
+    /// receiver decides.
     pub fn origin_type(
         &self,
         ctx: &Context,
         param: &DeclaredParam<'_>,
         arguments: &[PayloadTyArg],
-    ) -> TypeHandle {
-        let Some(OriginMutSlot::Expr(declared)) =
-            dyn_cast::<OriginType>(ctx, param.input).map(|ty| ty.0.clone())
-        else {
-            return param.input;
+    ) -> Option<TypeHandle> {
+        let Some(binder) = param.mutability_binder(ctx) else {
+            return Some(param.input);
         };
-        let governing = read_binder(ctx, declared)
-            .and_then(|binder| self.0.iter().position(|param| param.is(binder)));
-        governing.map_or(param.input, |position| {
-            let slot = (arguments[position].as_key())
-                .and_then(|argument| OriginMutSlot::of_argument(ctx, argument))
-                .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
-            OriginType::get(ctx, slot).into()
-        })
+        let governing = self.0.iter().position(|param| param.is(binder))?;
+        let slot = (arguments[governing].as_key())
+            .and_then(|argument| OriginMutSlot::of_argument(ctx, argument))
+            .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+        Some(OriginType::get(ctx, slot).into())
     }
 
     /// The list of the parameters a call binds by position
@@ -552,7 +547,7 @@ impl<'g> DeclaredParams<'g> {
         let mut arguments: Vec<PayloadTyArg> =
             self.0.iter().map(|param| param.own_argument(ctx)).collect();
         self.place_raw_origins(&mut arguments);
-        self.type_origins(ctx, &mut arguments);
+        self.convert_origins(ctx, &mut arguments);
         arguments
     }
 
@@ -566,7 +561,7 @@ impl<'g> DeclaredParams<'g> {
                     return param.is_own(ctx, argument);
                 }
                 let held = self.raw_origin_source(param).unwrap_or(param);
-                matches!(argument, PayloadTyArg::Origin { origin, .. }
+                matches!(argument, PayloadTyArg::Origin(origin)
                     if held.is_origin_read(ctx, *origin))
             })
     }
@@ -643,7 +638,7 @@ impl<'g> DeclaredParams<'g> {
             .filter(|param| param.is_origin())
             .map(DeclaredParam::param_id)
             .zip(arguments.iter().filter_map(|argument| match argument {
-                PayloadTyArg::Origin { origin, .. } => Some(*origin),
+                PayloadTyArg::Origin(origin) => Some(*origin),
                 _ => None,
             }))
     }
@@ -737,7 +732,7 @@ impl DeclaredParam<'_> {
                 dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
                     let mutability = ty.0.argument(ctx);
                     let own =
-                        self.origin_argument(binder_origin(ctx, &self.reference(), self.input));
+                        PayloadTyArg::Origin(binder_origin(ctx, &self.reference(), self.input));
                     let name = LangItem::Origin.linked().to_string();
                     StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
                 })
@@ -986,7 +981,7 @@ impl DeclaredParam<'_> {
                 PayloadTyArg::Ty(ParamType::get(ctx, own).into())
             }
             DeclExtra::Origin { .. } => {
-                self.origin_argument(binder_origin(ctx, &self.reference(), self.input))
+                PayloadTyArg::Origin(binder_origin(ctx, &self.reference(), self.input))
             }
             DeclExtra::Value { .. } => {
                 (self.pack_argument(ctx)).unwrap_or_else(|| PayloadTyArg::Val(self.own_read(ctx)))
@@ -1090,7 +1085,7 @@ impl DeclaredParam<'_> {
         if !self.is_origin() {
             return PayloadTyArg::Val(self.own_read(ctx));
         }
-        self.origin_argument(unbound_origin(ctx, self.input))
+        PayloadTyArg::Origin(unbound_origin(ctx, self.input))
     }
 
     /// The argument that leaves the parameter for a later argument to decide
@@ -1112,16 +1107,6 @@ impl DeclaredParam<'_> {
     /// Whether the parameter is an origin's raw `!lit.origin<m>` attribute.
     pub const fn is_raw_origin(&self) -> bool {
         matches!(self.decl, DeclExtra::Origin { lit: true, .. })
-    }
-
-    /// `origin` as the origin parameter's argument, of the type it is declared
-    /// with, which [`DeclaredParams::type_origins`] gives the application's
-    /// `mut=` argument.
-    pub const fn origin_argument(&self, origin: OriginKey) -> PayloadTyArg {
-        PayloadTyArg::Origin {
-            origin,
-            ty: self.input,
-        }
     }
 
     /// Bind the parameter to `argument`, one that is not closed included, and
@@ -1246,7 +1231,7 @@ pub fn type_arguments(arguments: &[PayloadTyArg]) -> Option<Vec<TypeHandle>> {
         .iter()
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) => Some(*ty),
-            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
         })
         .collect()
 }
@@ -1291,7 +1276,7 @@ pub fn bind_own_read(
             }
             true
         }
-        (PayloadTyArg::Origin { .. }, _) => false,
+        (PayloadTyArg::Origin(_), _) => false,
     }
 }
 
@@ -1397,7 +1382,7 @@ pub fn lone_pack_arguments(
     };
     let arguments: Vec<PayloadTyArg> = arguments
         .iter()
-        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
         .cloned()
         .collect();
     if arguments
@@ -1420,7 +1405,7 @@ pub fn lone_pack_arguments(
 }
 
 const fn is_origin(argument: &PayloadTyArg) -> bool {
-    matches!(argument, PayloadTyArg::Origin { .. })
+    matches!(argument, PayloadTyArg::Origin(_))
 }
 
 /// The list `argument` gives a type pack: its types' where each is known and
@@ -1433,7 +1418,7 @@ fn pack_list(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
             Some(pack) => pack.0.clone(),
             None => return spread_list(ctx, *ty),
         },
-        PayloadTyArg::Origin { .. } => return None,
+        PayloadTyArg::Origin(_) => return None,
     };
     (!types.iter().any(|ty| spread_list(ctx, *ty).is_some())).then(|| type_list(ctx, &types))
 }

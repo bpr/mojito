@@ -417,7 +417,7 @@ fn names_parameter(ctx: &Context, argument: &PayloadTyArg, param: &DeclaredParam
         PayloadTyArg::Ty(ty) => dyn_cast::<ParamType>(ctx, *ty).is_some_and(
             |held| matches!(&held.0, ParamTypeBody::Binder { binder, .. } if param.is(binder)),
         ),
-        PayloadTyArg::Origin { origin, .. } => param.is_origin_read(ctx, *origin),
+        PayloadTyArg::Origin(origin) => param.is_origin_read(ctx, *origin),
         PayloadTyArg::Val(_) => {
             param.leaves_open(ctx, argument)
                 || param.pack_list(ctx).is_some() && is_pack_value(ctx, argument)
@@ -489,7 +489,7 @@ fn names_a_place(ctx: &Context, ty: TypeHandle) -> bool {
             .is_some_and(|reference| is_place(ctx, reference.origin.uncast(ctx)))
             || declared_struct(ctx, ty).is_some_and(|applied| {
                 applied.args.iter().any(|argument| {
-                    matches!(argument, PayloadTyArg::Origin { origin, .. }
+                    matches!(argument, PayloadTyArg::Origin(origin)
                         if is_place(ctx, *origin))
                 })
             })
@@ -501,7 +501,9 @@ fn names_a_place(ctx: &Context, ty: TypeHandle) -> bool {
 fn is_place(ctx: &Context, origin: OriginKey) -> bool {
     match origin.get(ctx) {
         OriginPayload::Local(_) => true,
-        OriginPayload::Union(members) => members.iter().any(|member| is_place(ctx, *member)),
+        OriginPayload::Union(members) | OriginPayload::Set(members) => {
+            members.iter().any(|member| is_place(ctx, *member))
+        }
         OriginPayload::MutCast(base)
         | OriginPayload::Field { base, .. }
         | OriginPayload::Element { base, .. }

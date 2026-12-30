@@ -465,7 +465,7 @@ fn type_spelling(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
                         Some(binder) => Some(named(&binder.name, span)),
                         None => value_expr(ctx, key.value(ctx)?, span),
                     },
-                    PayloadTyArg::Origin { .. } => None,
+                    PayloadTyArg::Origin(_) => None,
                 };
                 operand.map(ParamArg::Value)
             })

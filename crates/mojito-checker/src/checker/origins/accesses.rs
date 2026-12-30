@@ -274,7 +274,7 @@ impl Checker<'_> {
         ty.mentions(self.ctx, &|candidate| {
             if let Some(held) = candidate.dyn_cast::<StructType>(self.ctx) {
                 return held.args.iter().any(
-                    |argument| matches!(argument, PayloadTyArg::Origin { origin, .. } if is_named(*origin)),
+                    |argument| matches!(argument, PayloadTyArg::Origin(origin) if is_named(*origin)),
                 );
             }
             candidate

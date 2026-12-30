@@ -1340,7 +1340,7 @@ package's checked syntax.
 | W7.22n | R3804 (landed 2026-12-29) | `**` over parameters is an operator, where upstream applies `__pow__`. Landed as the application, for `//` and `%` over an `Int` too. What was found is below. | `Pow` and `is_unfolded_call` are gone. | W7.22m |
 | W7.22e | R3789 (landed 2026-12-30) | A type, struct, or reflection expression is a variant. Landed as 14 classes, each with a verifier. A type's member is W7.22o. What was found is below. | Seven of the eight variants are gone. | W7.22m |
 | W7.22o | R3808 (landed 2026-12-30) | A type's member is a variant, which names no trait. Landed as `GetWitnessAttr`, with the trait. What was found is below. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
-| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22o, R3825 (an origin argument is its origin) |
+| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |

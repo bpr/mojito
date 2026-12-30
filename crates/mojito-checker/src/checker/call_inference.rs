@@ -269,10 +269,11 @@ impl Checker<'_> {
                 .iter()
                 .zip(&expected.args)
                 .map(|pair| match pair {
-                    (
-                        PayloadTyArg::Origin { origin, .. },
-                        expected @ PayloadTyArg::Origin { .. },
-                    ) if *origin.get(ctx) == OriginPayload::Unbound => expected.clone(),
+                    (PayloadTyArg::Origin(origin), expected @ PayloadTyArg::Origin(_))
+                        if *origin.get(ctx) == OriginPayload::Unbound =>
+                    {
+                        expected.clone()
+                    }
                     (argument, _) => argument.clone(),
                 })
                 .collect();
@@ -1983,7 +1984,7 @@ impl Checker<'_> {
         let collector = (name, variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id: ParamRef| binds_from_arguments(self.ctx, &list, &explicit, &id);
-        let solved = |id| (origins.as_ref())?.operand(&id, self);
+        let solved = |id| (origins.as_ref())?.operand(&id);
         let operands = SolvedValues::of_instance(
             self.ctx,
             &DeclaredParams::new(self.ctx, &list.generator(self.ctx)),
@@ -2168,11 +2169,11 @@ impl Checker<'_> {
         let actual = self.call_slot_origins(slots, args, kwargs);
         let mut members = members.clone();
         for (position, view) in positions {
-            let Some(PayloadTyArg::Origin { origin: slot, .. }) = explicit
+            let Some(PayloadTyArg::Origin(slot)) = explicit
                 .get(position)
                 .and_then(|index| members.get_mut(*index))
                 .filter(|member| {
-                    matches!(member, PayloadTyArg::Origin { origin, .. }
+                    matches!(member, PayloadTyArg::Origin(origin)
                         if *origin.get(ctx) == OriginPayload::Unbound)
                 })
             else {
@@ -2546,7 +2547,11 @@ impl Checker<'_> {
         )?;
         let substituted = origins.as_ref().map_or_else(
             || lent[..patterns.len()].to_vec(),
-            |origins| origins.substitute_result_all(self.ctx, &lent[..patterns.len()]),
+            |origins| {
+                (lent[..patterns.len()].iter())
+                    .map(|ty| origins.bind(self.ctx, *ty))
+                    .collect()
+            },
         );
         // A compile-time argument is checked against its parameter's type
         // with the origins the call bound, as a run-time one is, and one
@@ -2593,7 +2598,7 @@ impl Checker<'_> {
             let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
             // The `mut=` binder its type reads binds with the origin, as a
             // result's does.
-            let ty = origins.map_or(ty, |origins| origins.substitute_result(self.ctx, ty));
+            let ty = origins.map_or(ty, |origins| origins.bind(self.ctx, ty));
             let mut typed = Parameter::of(param);
             typed.input = ty.0;
             list.redeclare(at, typed);
@@ -2746,7 +2751,8 @@ impl Checker<'_> {
         );
         let mut immutable = Vec::new();
         for id in fixed {
-            if (bindings.bound_mutability(&id, self)).and_then(|bound| bound.known()) == Some(false)
+            if (bindings.bound_mutability(self.ctx, &id)).and_then(|bound| bound.known())
+                == Some(false)
             {
                 immutable.push(id);
             }
@@ -3148,7 +3154,7 @@ impl Checker<'_> {
             return None;
         }
         let unbound = |argument: &PayloadTyArg| match argument {
-            PayloadTyArg::Origin { origin, .. } => match origin.get(self.ctx) {
+            PayloadTyArg::Origin(origin) => match origin.get(self.ctx) {
                 OriginPayload::Binder(id) if own(ParamRef::from(id)) => {
                     Some(argument.with_origin(self.ctx, self.unbound_origin()))
                 }
@@ -3201,7 +3207,7 @@ impl Checker<'_> {
                 .dyn_cast::<StructType>(self.ctx)
                 .is_some_and(|applied| {
                     !applied.args.iter().any(|argument| {
-                        matches!(argument, PayloadTyArg::Origin { origin, .. }
+                        matches!(argument, PayloadTyArg::Origin(origin)
                             if *origin.get(self.ctx) == OriginPayload::Unbound)
                     })
                 })
@@ -3235,8 +3241,7 @@ impl Checker<'_> {
         use_params: &[AstType],
         params: &TableParams,
     ) -> GenericCalleeOrigins {
-        let bind =
-            |ty: AstType| origins.map_or(ty, |origins| origins.substitute_result(self.ctx, ty));
+        let bind = |ty: AstType| origins.map_or(ty, |origins| origins.bind(self.ctx, ty));
         let params = params.generator(self.ctx);
         let implicit =
             super::origins::implicit_ref_origins(&DeclaredParams::new(self.ctx, &params));
@@ -3589,7 +3594,7 @@ fn bind_unbound_origin_attributes(
         if let Some(id) = param.origin_reference()
             && let Some(origin) = origins.and_then(|origins| origins.tail(ctx, &id))
         {
-            attributes.bind(slot, position, Some(param.origin_argument(origin)));
+            attributes.bind(slot, position, Some(PayloadTyArg::Origin(origin)));
         }
     }
 }
@@ -3627,7 +3632,7 @@ fn reject_unresolved_conversions(
                     .non_pointer_struct(ctx)
                     .is_none_or(|source| source.symbol != view.symbol);
                 let id = view.args.iter().find_map(|argument| match argument {
-                    PayloadTyArg::Origin { origin, .. } => match origin.get(ctx) {
+                    PayloadTyArg::Origin(origin) => match origin.get(ctx) {
                         OriginPayload::Binder(id) => Some(ParamRef::from(id)).filter(&unresolved),
                         _ => None,
                     },

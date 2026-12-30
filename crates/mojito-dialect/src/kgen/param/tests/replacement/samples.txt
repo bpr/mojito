@@ -154,9 +154,9 @@ Copyable & Movable
 #pop.array<3, 2>
 __gen[x: Int] 2 * x
 __gen[y: Int] y
-twice[Int, n, ImmStaticOrigin]
-  closed: twice[Int, 1, ImmStaticOrigin] : _
-  open: twice[Int, j, ImmStaticOrigin] : _
+twice[Int, n, {ImmStaticOrigin}]
+  closed: twice[Int, 1, {ImmStaticOrigin}] : _
+  open: twice[Int, j, {ImmStaticOrigin}] : _
 _REMOVED_ARG
 T
   bound: Int

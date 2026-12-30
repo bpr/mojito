@@ -175,7 +175,7 @@ impl Checker<'_> {
     pub(super) fn type_parameter(&self, param: &DeclaredParam<'_>) -> Option<AstType> {
         match param.own_argument(self.ctx) {
             PayloadTyArg::Ty(ty) => Some(AstType(ty)),
-            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
         }
     }
 

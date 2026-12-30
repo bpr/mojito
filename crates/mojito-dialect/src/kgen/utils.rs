@@ -67,7 +67,7 @@ pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, key
             (None, Some(ty)) => parametric_in(ctx, ty, keyed),
             (None, None) => !(keyed && is_closed_application(ctx, *key)),
         },
-        PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
+        PayloadTyArg::Origin(origin) => origin_params(ctx, *origin)
             .iter()
             .any(|read| as_bool(ctx, *read).value(ctx).is_none()),
     }
@@ -188,7 +188,7 @@ pub fn nested_types(ctx: &Context, ty: TypeHandle) -> Vec<TypeHandle> {
     if let Some(applied) = declared_struct(ctx, ty) {
         let types = applied.args.iter().filter_map(|argument| match argument {
             PayloadTyArg::Ty(held) => Some(*held),
-            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
         });
         return types.collect();
     }
@@ -284,7 +284,7 @@ impl Parts {
             match argument {
                 PayloadTyArg::Ty(ty) => self.types.push(*ty),
                 PayloadTyArg::Val(key) => self.params.push(*key),
-                PayloadTyArg::Origin { origin, .. } => {
+                PayloadTyArg::Origin(origin) => {
                     self.params.extend(origin_params(ctx, *origin));
                 }
             }
@@ -378,6 +378,7 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
             OriginPayload::Union(members) => {
                 pending.extend(union_operands(ctx, origin, members).into_iter().rev());
             }
+            OriginPayload::Set(members) => pending.extend(members.iter().rev()),
             OriginPayload::Element { base, index } => {
                 pending.push(*base);
                 if let PayloadIndex::Expr(index) = index {

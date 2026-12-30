@@ -348,7 +348,7 @@ impl NodeNames {
                     Some(ty) => self.types.push(AstType(ty)),
                     None => self.expression(ctx, *key),
                 },
-                PayloadTyArg::Origin { .. } => self.origins.extend(named_in(ctx, value)),
+                PayloadTyArg::Origin(_) => self.origins.extend(named_in(ctx, value)),
             },
             CheckedParamArg::Named { value, .. } => self.argument(ctx, value),
             CheckedParamArg::Attribute { value: None, .. } | CheckedParamArg::Value(_) => {}

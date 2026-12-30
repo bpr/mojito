@@ -33,14 +33,12 @@ use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
 };
 use crate::kgen::module::{Callee, KgenModule};
-use crate::kgen::param::attrs::ParamListTabulateAttr;
 use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::list::{known_types, listed, selection, type_list};
-use crate::kgen::param::type_attrs::TypeParamAttr;
+use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant_of};
 use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
@@ -50,10 +48,7 @@ use crate::kgen::types::{
     self as kgen, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, VariantType,
 };
 use crate::lit::application::application;
-use crate::lit::origin::{
-    OriginKey, cast_parts, is_binder_projection, pointer_parts, reference_mutability,
-    static_mutability,
-};
+use crate::lit::origin::{OriginKey, static_mutability};
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::param::ParamListIndexOfAttr;
 use crate::mojito::slot::peeled;
@@ -101,7 +96,7 @@ impl Arguments<'_> {
         } else {
             self.compile_time
                 .iter()
-                .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+                .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
                 .collect()
         }
     }
@@ -431,7 +426,7 @@ impl<'d> Instantiation<'d> {
                         (type_list(ctx, &known_types(ctx, *list, None)?), None)
                     }
                     PayloadTyArg::Ty(pack) => (spread_list(ctx, *pack)?, named_binder(ctx, *pack)),
-                    PayloadTyArg::Origin { .. } => return None,
+                    PayloadTyArg::Origin(_) => return None,
                 };
                 self.evaluator.set_decl_binding(owner, slot, list);
                 self.types.push((binder, forwarded));
@@ -552,11 +547,6 @@ impl<'d> Instantiation<'d> {
 
 /// A call's binding: a contract's own declarations stay its callee's.
 impl Replacement for Instantiation<'_> {
-    /// A value's type is settled before it is instantiated.
-    fn value_ty(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
-        self.ty(ctx, Replacing::new(ctx, &SettledCasts).ty(ty)?)
-    }
-
     /// `ty` with every bound binder replaced by its argument, each
     /// origin binder by its origin; an error when a bound
     /// binder survives the substitution (a pack queried under a loop
@@ -631,14 +621,6 @@ pub fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
 
-/// `ty` with each symbolic cast pointer (`Pointer[m, T,
-/// o.unsafe_mut_cast[m]()]`) whose `m` a substitution left a binder's read
-/// settled to the pointer to `o` at that binder's mutability
-/// ([`SettledCasts`]).
-pub fn settle_symbolic_cast_pointers(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    Replacing::new(ctx, &SettledCasts).ty(ty).unwrap_or(ty)
-}
-
 /// `ty` with each literal type below it the type it materializes to
 /// ([`default_literal`]). `ty` itself stays, a literal type or not.
 pub fn materialize_nested_literals(ctx: &Context, ty: TypeHandle) -> TypeHandle {
@@ -646,59 +628,6 @@ pub fn materialize_nested_literals(ctx: &Context, ty: TypeHandle) -> TypeHandle 
         return ty;
     }
     default_literal(ctx, ty)
-}
-
-/// The settling of each symbolic cast pointer (`Pointer[m, T,
-/// o.unsafe_mut_cast[m]()]`) whose `m` stays a binder's read to the pointer to
-/// `o` at that binder's mutability.
-///
-/// An `m` the substitution left symbolic (an argument over the caller's own
-/// binders) drops the cast, as upstream's application is the pointer to `o` at
-/// `m`. A cast over a place or the receiver, which carries no binder, stays
-/// nominal.
-struct SettledCasts;
-
-impl ParameterReplacer for SettledCasts {
-    fn try_replace_type(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        ty: TypeHandle,
-    ) -> Replaced<TypeHandle> {
-        let ctx = walk.context();
-        let Some(held) = dyn_cast::<StructType>(ctx, ty)
-            .filter(|held| held.symbol == LangItem::Pointer.linked())
-        else {
-            return Ok(None);
-        };
-        let [
-            PayloadTyArg::Val(_),
-            PayloadTyArg::Ty(element),
-            PayloadTyArg::Origin { origin, .. },
-            space @ PayloadTyArg::Val(_),
-        ] = held.args.as_slice()
-        else {
-            return Ok(None);
-        };
-        let Some((origin, mutability)) = settled_cast(ctx, *origin) else {
-            return Ok(None);
-        };
-        let args = vec![
-            PayloadTyArg::Val(mutability),
-            PayloadTyArg::Ty(walk.ty(*element)?),
-            PayloadTyArg::undeclared_origin(ctx, origin),
-            space.clone(),
-        ];
-        Ok(Some(application(ctx, &held.symbol, args)))
-    }
-
-    /// A cast within an expression is settled where the expression is read.
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        Ok((!holds_types(walk.context(), key)).then_some(key))
-    }
 }
 
 /// The unsolving of each origin `mut=` argument that reads a mutability the
@@ -753,7 +682,6 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
                     *argument = unsolved;
                 }
             }
-            declared.type_origins(ctx, &mut args);
         }
         Ok(Some(if args == held.args {
             ty
@@ -768,42 +696,12 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
     }
 }
 
-/// Whether `key` is a constant, a type, an open list of types, or a selection
-/// among listed ones, whose types are read as a type argument's are.
-fn holds_types(ctx: &Context, key: ParamKey) -> bool {
-    key.value(ctx).is_some()
-        || key.isa::<TypeParamAttr>(ctx)
-        || key.isa::<ParamListTabulateAttr>(ctx)
-        || listed(ctx, key).is_some()
-        || selection(ctx, key).is_some()
-}
-
 /// The binder the type `ty` is, if it is one.
 fn named_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
     match dyn_cast::<ParamType>(ctx, ty).as_deref() {
         Some(ParamType(ParamTypeBody::Binder { binder, .. })) => Some(binder.clone()),
         _ => None,
     }
-}
-
-/// The origin and the mutability a pointer over the symbolic cast `origin` of
-/// a binder's projection is settled to.
-fn settled_cast(ctx: &Context, origin: OriginKey) -> Option<(OriginKey, ParamKey)> {
-    let (operand, OriginMutSlot::Expr(read)) = cast_parts(ctx, origin)? else {
-        return None;
-    };
-    if !is_binder_projection(ctx, operand) {
-        return None;
-    }
-    let mutability = reference_mutability(ctx, read)?;
-    let (origin, mutability) = pointer_parts(ctx, operand, mutability)?;
-    Some((
-        origin,
-        match mutability {
-            OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
-            OriginMutSlot::Expr(read) => read,
-        },
-    ))
 }
 
 /// `arguments`, an application's of a struct whose type and value parameters

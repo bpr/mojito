@@ -515,7 +515,7 @@ impl Checker<'_> {
             })
             .map(|ty| match expr.kind {
                 ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
-                    self.settle_implicit_origin_of(self.settle_symbolic_cast_pointer(ty))
+                    self.settle_implicit_origin_of(ty)
                 }
                 ExprKind::Call { .. } => self.settle_implicit_origin_of(ty),
                 _ => ty,

@@ -490,7 +490,6 @@ MIR form.
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | Edge types alike once origins erase, reference mutability and `!lit.ref` against `!kgen.pointer` still apart | identity after `LowerLIT` | every region edge (`alike_along_edge`) | R3096 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
-| An origin beside a second type | one typed attribute, cast where a holder's type differs | a struct type's or a call's origin argument | R3825 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
 | Function and generator type metadata (unspelled conventions, `DeclExtra`, `ConstraintPayload`) | resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3174, R3176, R3177, R3071, R3072 |
 
@@ -1220,10 +1219,9 @@ Notes:
   of its members', and a cast, an untracked origin, and an unsafe-any one the
   type they are written at. A union casts each member to its own type, and a
   reference at another mutability than its place holds a `MutCast` of the place.
-  An origin argument alone keeps a type beside its origin, the `!lit.origin<m>` or
-  `!lit.origin.set` its parameter has at the arguments beside it, where upstream
-  casts the origin (R3825). It prints ` as <type>` where that is not the origin's
-  own.
+  So does an origin argument at another type than its parameter has at the
+  arguments beside it. One a set parameter takes is a `Set`, which holds each
+  origin without its cast, sorted by mutability and then by value.
 - **Import refuses what export would not give back.** A projection with no
   step, or over a place, a projection, or the static origin, would come
   back in another shape, so import refuses it by name; export refuses the

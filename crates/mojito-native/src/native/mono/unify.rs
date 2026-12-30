@@ -240,7 +240,7 @@ pub(super) fn bind_ty_args(
     {
         let spelled: Vec<_> = args
             .iter()
-            .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+            .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
             .cloned()
             .collect();
         let elements = type_arguments(&spelled).ok_or_else(|| wrong_kind(param))?;
@@ -300,7 +300,7 @@ pub(super) fn bind_ty_args(
                 let value = declared_value(ctx, param, *value);
                 bind_value(ctx, &param.reference(), value, bindings)?;
             }
-            (_, PayloadTyArg::Origin { .. }) => {}
+            (_, PayloadTyArg::Origin(_)) => {}
             _ => return Err(wrong_kind(param)),
         }
     }

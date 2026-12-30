@@ -526,7 +526,7 @@ enum NamedParams {
 impl NamedParams {
     /// Those `part` names; an origin, which erases, names none.
     fn of(ctx: &Context, part: &PayloadTyArg) -> Self {
-        if matches!(part, PayloadTyArg::Origin { .. }) {
+        if matches!(part, PayloadTyArg::Origin(_)) {
             return Self::Read(Vec::new());
         }
         parameter_references(ctx, part).map_or(Self::Unread, Self::Read)

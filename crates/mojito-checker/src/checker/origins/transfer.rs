@@ -766,7 +766,7 @@ fn named_place_origins(ctx: &Context, ty: AstType) -> Vec<OriginKey> {
             loan_origin(ctx, reference.origin.uncast(ctx)).map(name);
         } else if let Some(applied) = ty.non_pointer_struct(ctx) {
             for argument in &applied.args {
-                if let PayloadTyArg::Origin { origin, .. } = argument {
+                if let PayloadTyArg::Origin(origin) = argument {
                     name(*origin);
                 }
             }

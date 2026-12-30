@@ -503,7 +503,6 @@ impl<'b> InstanceTypes<'b> {
                 *ty = default_literal(ctx, *ty);
             }
         }
-        self.bindings.structs.type_origins(ctx, name, &mut args);
         let instantiates =
             nominal_template(name) == name && self.bindings.structs.is_generic(ctx, name);
         let keys = instantiates
@@ -579,7 +578,7 @@ impl<'b> InstanceTypes<'b> {
                 false
             }
             PayloadTyArg::Val(_) => names_removed(ctx, argument, self.bindings),
-            PayloadTyArg::Origin { .. } => false,
+            PayloadTyArg::Origin(_) => false,
         }
     }
 
@@ -616,10 +615,8 @@ impl<'b> InstanceTypes<'b> {
         let ctx = walk.context();
         let key = match argument {
             PayloadTyArg::Ty(ty) => return walk.ty(*ty).map(PayloadTyArg::Ty),
-            PayloadTyArg::Origin { origin, ty } => {
-                let origin = self.cast_origin(ctx, *origin)?;
-                let ty = walk.ty(*ty)?;
-                return Ok(PayloadTyArg::Origin { origin, ty });
+            PayloadTyArg::Origin(origin) => {
+                return self.cast_origin(ctx, *origin).map(PayloadTyArg::Origin);
             }
             PayloadTyArg::Val(key) => *key,
         };
@@ -813,20 +810,9 @@ fn pointer(
     held: &StructType,
 ) -> Result<TypeHandle, ParamError> {
     let ctx = walk.context();
-    let decided = held.args.iter().find_map(|argument| match argument {
-        PayloadTyArg::Origin { origin, .. } => static_mutability(ctx, *origin),
-        _ => None,
-    });
-    let mut args = Vec::with_capacity(held.args.len());
-    for (index, argument) in held.args.iter().enumerate() {
-        args.push(match (argument, decided) {
-            (PayloadTyArg::Origin { .. }, _) => argument.clone(),
-            (PayloadTyArg::Val(_), Some(mutable)) if index == 0 => {
-                PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable))
-            }
-            _ => walk.ty_arg(argument)?,
-        });
-    }
+    let args = (held.args.iter())
+        .map(|argument| walk.ty_arg(argument))
+        .collect::<Result<_, _>>()?;
     Ok(application(ctx, &held.symbol, args))
 }
 
@@ -834,7 +820,7 @@ fn pointer(
 /// elaborated binding; `None` while one is symbolic.
 fn instance_keys(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
     args.iter()
-        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) if !is_elaborated_parametric(ctx, *ty) => Some(argument.clone()),
             PayloadTyArg::Val(key)

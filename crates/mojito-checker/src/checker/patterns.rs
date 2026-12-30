@@ -1581,7 +1581,7 @@ impl Checker<'_> {
                     ((&binder.owner, binder.slot) == (&read.owner, read.slot))
                         .then_some(AstType(*argument))
                 }
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
             })
             .unwrap_or(payload)
     }

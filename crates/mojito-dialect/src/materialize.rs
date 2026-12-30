@@ -542,7 +542,7 @@ fn fit_lane(lane: &CtLane, dtype: Dtype) -> Option<CtLane> {
 /// a `Span`'s does. A container's own storage pointer is untracked.
 fn borrows(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<lit::StructType>(ctx, ty).is_some_and(|applied| match applied.args.as_slice() {
-        [_, _, PayloadTyArg::Origin { origin, .. }, ..] => !matches!(
+        [_, _, PayloadTyArg::Origin(origin), ..] => !matches!(
             origin.get(ctx),
             OriginPayload::Untracked | OriginPayload::Any | OriginPayload::Unbound
         ),

@@ -51,7 +51,7 @@ use crate::kgen::utils::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, is_static_storage, loan_origin, pointer_parts, static_at,
+    OriginKey, OriginPayload, is_held_by_pointer, is_static_storage, loan_origin, static_at,
     unbound_origin,
 };
 use crate::lit::signature::PayloadEnvironment;
@@ -414,7 +414,7 @@ pub fn names_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
 /// argument that is itself unbound is its reader's to judge, and so is what an
 /// expression no argument has decided computes.
 pub fn nests_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
-    if let PayloadTyArg::Origin { origin, .. } = argument {
+    if let PayloadTyArg::Origin(origin) = argument {
         return *origin.get(ctx) != OriginPayload::Unbound && names_unbound(ctx, *origin);
     }
     let finder = UnboundOrigins(Cell::new(false));
@@ -583,7 +583,7 @@ pub fn contains_type_param(ctx: &Context, ty: TypeHandle) -> bool {
                 Some(held) => contains_type_param(ctx, held),
                 None => key.value(ctx).is_none(),
             },
-            PayloadTyArg::Origin { .. } => false,
+            PayloadTyArg::Origin(_) => false,
         });
     }
     if let Some(func) = function(ctx, ty) {
@@ -798,7 +798,7 @@ pub fn has_no_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
 /// mutability a pointer could hold.
 pub fn pointer_or_lit_ref(ctx: &Context, ty: TypeHandle) -> Option<RefType> {
     match dyn_cast::<RefType>(ctx, ty) {
-        Some(reference) => holdable_by_pointer(ctx, reference.origin).then(|| reference.clone()),
+        Some(reference) => is_held_by_pointer(ctx, reference.origin).then(|| reference.clone()),
         None => pointer_struct(ctx, ty)?.reference(ctx),
     }
 }
@@ -833,7 +833,7 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
     if let Some(applied) = declared_struct(ctx, ty) {
         return applied.args.iter().any(|argument| match argument {
             PayloadTyArg::Ty(held) => carries_references(ctx, *held),
-            PayloadTyArg::Origin { .. } => true,
+            PayloadTyArg::Origin(_) => true,
             PayloadTyArg::Val(_) => false,
         });
     }
@@ -910,7 +910,7 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
         out.push(reference.origin.uncast(ctx));
         collect_named_origins(ctx, reference.referent, out);
     } else if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
-        if holdable_by_pointer(ctx, pack.origin) {
+        if is_held_by_pointer(ctx, pack.origin) {
             out.extend(loan_origin(ctx, pack.origin.uncast(ctx)));
         }
         for element in &pack.elements {
@@ -920,7 +920,7 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
         for argument in &applied.args {
             match argument {
                 PayloadTyArg::Ty(held) => collect_named_origins(ctx, *held, out),
-                PayloadTyArg::Origin { origin, .. } => out.push(*origin),
+                PayloadTyArg::Origin(origin) => out.push(*origin),
                 PayloadTyArg::Val(key) => {
                     if let Some(held) = as_type(ctx, *key) {
                         collect_named_origins(ctx, held, out);
@@ -937,19 +937,13 @@ fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>
     }
 }
 
-/// Whether a pointer can hold `origin` at the mutability its type gives it
-/// ([`pointer_parts`]).
-fn holdable_by_pointer(ctx: &Context, origin: OriginKey) -> bool {
-    origin
-        .mutability(ctx)
-        .is_some_and(|mutability| pointer_parts(ctx, origin, mutability).is_some())
-}
-
 /// Whether `origin` is, or is built over, the unbound placeholder.
 fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
     match origin.get(ctx) {
         OriginPayload::Unbound => true,
-        OriginPayload::Union(members) => members.iter().any(|member| names_unbound(ctx, *member)),
+        OriginPayload::Union(members) | OriginPayload::Set(members) => {
+            members.iter().any(|member| names_unbound(ctx, *member))
+        }
         OriginPayload::MutCast(base)
         | OriginPayload::Field { base, .. }
         | OriginPayload::Element { base, .. }
@@ -979,7 +973,7 @@ impl ParameterReplacer for UnboundOrigins {
         let ctx = walk.context();
         let any = |arguments: &[PayloadTyArg]| {
             arguments.iter().any(|argument| {
-                matches!(argument, PayloadTyArg::Origin { origin, .. }
+                matches!(argument, PayloadTyArg::Origin(origin)
                     if names_unbound(ctx, *origin))
             })
         };
@@ -1089,7 +1083,7 @@ impl ParameterReplacer for ErasedOrigins {
             let args = vec![
                 PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
                 PayloadTyArg::Ty(walk.ty(pointer.element)?),
-                PayloadTyArg::undeclared_origin(ctx, static_at(ctx, mutable)),
+                PayloadTyArg::Origin(static_at(ctx, mutable)),
                 pointer.address_space,
             ];
             return Ok(Some(application(ctx, LangItem::Pointer.linked(), args)));
@@ -1099,8 +1093,8 @@ impl ParameterReplacer for ErasedOrigins {
                 .args
                 .iter()
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { ty, .. } => {
-                        walk.ty(*ty).map(|ty| unbound_argument(ctx, ty))
+                    PayloadTyArg::Origin(origin) => {
+                        walk.ty(origin.ty(ctx)).map(|ty| unbound_argument(ctx, ty))
                     }
                     argument => walk.ty_arg(argument),
                 })
@@ -1154,10 +1148,7 @@ impl ParameterReplacer for ErasedOrigins {
 
 /// The argument that leaves an origin parameter of the type `ty` unbound.
 fn unbound_argument(ctx: &Context, ty: TypeHandle) -> PayloadTyArg {
-    PayloadTyArg::Origin {
-        origin: unbound_origin(ctx, ty),
-        ty,
-    }
+    PayloadTyArg::Origin(unbound_origin(ctx, ty))
 }
 
 /// The replacement [`erase_origin_arguments`] is.
@@ -1174,7 +1165,9 @@ impl ParameterReplacer for UnboundOriginArguments {
             let addresses = pointer_struct(ctx, ty).is_some();
             let args = (held.args.iter())
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { ty, .. } if !addresses => Ok(unbound_argument(ctx, *ty)),
+                    PayloadTyArg::Origin(origin) if !addresses => {
+                        Ok(unbound_argument(ctx, origin.ty(ctx)))
+                    }
                     PayloadTyArg::Ty(held) => walk.ty(*held).map(PayloadTyArg::Ty),
                     argument => Ok(argument.clone()),
                 })
@@ -1410,7 +1403,7 @@ fn every_pair<T>(left: &[T], right: &[T], holds: impl Fn(&T, &T) -> bool) -> boo
 fn kept_arguments(arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
     arguments
         .iter()
-        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin(_)))
         .cloned()
         .collect()
 }

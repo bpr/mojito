@@ -18,14 +18,10 @@ use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
-use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{
-    OriginPayload, cast_parts, is_symbolic_cast, mut_cast, pointer_parts, union,
-};
+use mojito_dialect::lit::origin::{OriginPayload, cast_parts, mut_cast, union};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
 use mojito_dialect::mojito::RuntimePackType;
-use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{erase_captures, same_space};
 use mojito_dialect::types::PayloadTyArg;
 use replace::spread_bounded_by;
@@ -160,13 +156,13 @@ pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, 
 /// `ty` with every origin argument naming an explicitly bound origin
 /// binder rebound to that origin, a pointer's included, and each bound
 /// binder's `mut` at the bound origin's, as upstream infers the binder's `mut` with the origin its
-/// bracket binds ([`super::origins::OriginBindings::inferred`]).
+/// bracket binds.
 pub(super) fn bind_struct_origins(
     ctx: &Context,
     ty: AstType,
     tails: &HashMap<ParamRef, OriginKey>,
 ) -> AstType {
-    let bindings = super::origins::OriginBindings::inferred(ctx, tails.clone());
+    let bindings = super::origins::OriginBindings::of_origins(tails.clone());
     super::origins::replace_struct_origins(ctx, ty, &bindings)
 }
 
@@ -463,14 +459,13 @@ impl Checker<'_> {
     ) -> AstType {
         let ctx = self.ctx;
         let view = info.view_arguments(ctx, targs);
-        let mut origins = info.instance_substitution(ctx, targs);
-        origins.infer_mutabilities(ctx);
+        let origins = info.instance_substitution(ctx, targs);
         let declared = info.params.generator(ctx);
         let declared = DeclaredParams::new(ctx, &declared);
         let mut solved = Solutions {
             types: SolvedTypes::of_instance(ctx, &declared, &view),
             values: SolvedValues::of_instance(ctx, &declared, targs),
-            origins: origins.solutions(ctx),
+            origins: origins.solutions(),
         };
         if let Some((pack, elements)) = bound_pack_elements(ctx, &info.params, &view) {
             solved.values.bind(pack, type_list(ctx, &elements));
@@ -479,8 +474,10 @@ impl Checker<'_> {
         for param in declared.mutability_params() {
             let governed = (declared.governed_origin_position(ctx, param))
                 .and_then(|position| declared.params()[position].origin_reference());
-            if let Some(mutability) = governed.and_then(|id| origins.mutabilities.get(&id)) {
-                solved.values.bind(param.param_id(), *mutability);
+            if let Some(mutability) = governed.and_then(|id| origins.mutability(ctx, &id)) {
+                solved
+                    .values
+                    .bind(param.param_id(), mutability.argument(ctx));
                 open.retain(|id| *id != param.param_id());
             }
         }
@@ -530,32 +527,6 @@ impl Checker<'_> {
             }
         }
         open
-    }
-
-    /// A method call's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` result
-    /// whose `m` stays symbolic (a generic body's `p.unsafe_mut_cast[m]()`),
-    /// as the pointer to `o` at the mutability `o` alone has: a pointer's
-    /// `mut` names no value parameter. Any other type is `ty`.
-    pub(super) fn settle_symbolic_cast_pointer(&self, ty: AstType) -> AstType {
-        let ctx = self.ctx;
-        let pointer =
-            pointer_struct(ctx, ty.0).filter(|pointer| is_symbolic_cast(ctx, pointer.origin));
-        let Some(pointer) = pointer else {
-            return ty;
-        };
-        let base = pointer.origin.uncast(ctx);
-        let held = (base.solved_mutability(ctx))
-            .and_then(|mutability| pointer_parts(ctx, base, mutability));
-        let settled = held.map(|(origin, mutability)| {
-            let args = vec![
-                PayloadTyArg::Val(mutability.argument(ctx)),
-                PayloadTyArg::Ty(pointer.element),
-                PayloadTyArg::undeclared_origin(ctx, origin),
-                pointer.address_space.clone(),
-            ];
-            AstType(application(ctx, LangItem::Pointer.linked(), args))
-        });
-        settled.unwrap_or(ty)
     }
 
     /// `ty` with each origin argument cast to the mutability its base
@@ -1955,7 +1926,7 @@ impl Checker<'_> {
                 // is no attribute of the annotation's application.
                 let attribute = (strictness == super::StorageStrictness::Off
                     || !matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                .then(|| param.origin_argument(origin));
+                .then_some(PayloadTyArg::Origin(origin));
                 (origin, mutability, attribute)
             }
             BracketUse::Call => {
@@ -1979,9 +1950,13 @@ impl Checker<'_> {
                     origin
                 };
                 let attribute =
-                    bracket_attribute(self.ctx, argument, &param.origin_argument(origin));
+                    bracket_attribute(self.ctx, argument, &PayloadTyArg::Origin(origin));
                 (origin, own, attribute)
             }
+        };
+        let origin = match param.declared_mutability(self.ctx) {
+            Some(known @ OriginMutSlot::Known(_)) => mut_cast(self.ctx, origin, known),
+            _ => mutability.map_or(origin, |own| mut_cast(self.ctx, origin, own)),
         };
         Ok(BoundOrigin {
             slot: index,
@@ -1989,7 +1964,6 @@ impl Checker<'_> {
             position,
             attribute,
             origin,
-            mutability,
         })
     }
 
@@ -2010,7 +1984,7 @@ impl Checker<'_> {
         let origin = self
             .origin_set_argument(value)
             .ok_or_else(|| self.origin_set_argument_error(name, param, value, use_))??;
-        let set = param.origin_argument(origin);
+        let set = PayloadTyArg::Origin(origin);
         let attribute = match use_ {
             BracketUse::Type(_) => Some(set),
             BracketUse::Call => bracket_attribute(self.ctx, argument, &set),
@@ -2021,7 +1995,6 @@ impl Checker<'_> {
             position,
             attribute,
             origin,
-            mutability: None,
         })
     }
 
@@ -2091,9 +2064,8 @@ impl Checker<'_> {
                 .iter_mut()
                 .filter(|bound| governs_origin(self.ctx, params, binder, bound.slot))
             {
-                if bound.mutability != Some(OriginMutSlot::Known(false)) {
+                if bound.origin.mutability(self.ctx) != Some(OriginMutSlot::Known(false)) {
                     bound.origin = mut_cast(self.ctx, bound.origin, OriginMutSlot::Known(false));
-                    bound.mutability = Some(OriginMutSlot::Known(false));
                     if let Some(attribute) = &mut bound.attribute {
                         *attribute = attribute.with_origin(self.ctx, bound.origin);
                     }
@@ -2454,7 +2426,7 @@ fn check_origin_mutability_argument(
 ) -> Result<(), TypeError> {
     let literal = origin_mutability_literal(name, &binder.pog.name, argument)?;
     let immutable_slot = origins.iter().find(|bound| {
-        bound.mutability == Some(OriginMutSlot::Known(false))
+        bound.origin.mutability(ctx) == Some(OriginMutSlot::Known(false))
             && governs_origin(ctx, params, binder, bound.slot)
     });
     if literal == Some(true)
