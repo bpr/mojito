@@ -27,8 +27,7 @@ use mojito_dialect::kgen::types::{
     DeferredType, FuncType, NoneType, ParamListType, ParamType, ParamTypeBody,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_projection, owner_origin, root_and_path,
-    untracked,
+    OriginKey, OriginPayload, TypedOrigin, binder_projection, root_and_path, untracked,
 };
 use mojito_dialect::lit::types::{
     OriginMutSlot, OriginSetType, OriginType, RefType, StructType, TraitType,
@@ -2537,17 +2536,22 @@ impl Checker<'_> {
     }
 
     /// Declare a method's receiver `self` at `self_ty`, rooting the loans
-    /// its value carries at its own place.
+    /// its value carries at its own place, which is as mutable as `binder`, the
+    /// origin parameter its `ref` clause names.
     pub(super) fn bind_receiver(
         &mut self,
         self_ty: AstType,
         writable: bool,
+        binder: Option<OriginKey>,
     ) -> Result<(), TypeError> {
         self.declare_with_mutability("self", self_ty, writable)?;
+        if let Some(binder) = binder {
+            self.register_reference_clause_binder("self", binder);
+        }
         if self.type_carries_loans(self_ty)
             && let Some(owner) = self.lookup_owner("self")
         {
-            self.set_aggregate_origins("self", vec![owner_origin(self.ctx, owner)]);
+            self.set_aggregate_origins("self", vec![self.owner_place(owner)]);
         }
         Ok(())
     }
@@ -2561,7 +2565,7 @@ impl Checker<'_> {
         param: BodyParam<'_>,
         pty: AstType,
         writable: bool,
-        binder: Option<(ParamRef, OriginMutSlot)>,
+        binder: Option<OriginKey>,
     ) -> Result<(), TypeError> {
         let BodyParam {
             name,
@@ -2580,7 +2584,7 @@ impl Checker<'_> {
         if self.type_may_carry_loans(pty)
             && let Some(owner) = self.lookup_owner(name)
         {
-            self.set_aggregate_origins(name, vec![owner_origin(self.ctx, owner)]);
+            self.set_aggregate_origins(name, vec![self.owner_place(owner)]);
         }
         Ok(())
     }
@@ -2661,10 +2665,9 @@ impl Checker<'_> {
         self.raise_observation_frames
             .borrow_mut()
             .push((self.handled_raise_depth, false));
-        self.return_ref_contracts
-            .push(ref_return.and_then(|references| {
-                ReturnRefContract::of(self.ctx, &references, owners, self_owner)
-            }));
+        let contract = ref_return
+            .and_then(|references| ReturnRefContract::of(self, &references, owners, self_owner));
+        self.return_ref_contracts.push(contract);
         self.return_annotations.push(return_annotation);
         // A method body is a function scope for nested closures just as a
         // top-level `def` body is. In particular, an explicit capture list on a
@@ -2811,9 +2814,11 @@ impl Checker<'_> {
             }
             _ => self.custom_receiver(m)?.unwrap_or(self_ty),
         };
-        self.bind_receiver(receiver, writable)?;
+        let binder = (m.self_convention == Some(ArgConvention::Ref))
+            .then(|| self.reference_parameter_clause_binder(m.self_origin.as_deref()))
+            .flatten();
+        self.bind_receiver(receiver, writable, binder)?;
         if m.self_convention == Some(ArgConvention::Ref) {
-            let binder = self.reference_parameter_clause_binder(m.self_origin.as_deref());
             self.register_reference_parameter("self", receiver, writable, binder);
         }
         self.register_reference_binder("self", m.self_convention, m.self_origin.as_deref());
@@ -6396,14 +6401,10 @@ impl Checker<'_> {
         let params = DeclaredParams::new(self.ctx, &params);
         let explicit_types = self.explicit_type_args(&initializer, &params, explicit)?;
         let bracket = super::generics::bracket_origin_keys(explicit_types.origins());
-        let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
         let (mut patterns, mut actuals) = (Vec::new(), Vec::new());
         for (pattern, actual) in bound {
             patterns.push(super::generics::bind_struct_origins(
-                self.ctx,
-                pattern,
-                &bracket,
-                &binder_mutability,
+                self.ctx, pattern, &bracket,
             ));
             actuals.push(actual);
         }
@@ -6945,7 +6946,7 @@ fn names_own_origin_binder(ctx: &Context, origin: OriginKey, own: &[ParamRef]) -
         OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
             own.contains(&ParamRef::from(id))
         }
-        OriginPayload::MutCast { operand, .. } => names_own_origin_binder(ctx, *operand, own),
+        OriginPayload::MutCast(operand) => names_own_origin_binder(ctx, *operand, own),
         OriginPayload::Union(members) => {
             (members.iter()).any(|member| names_own_origin_binder(ctx, *member, own))
         }
@@ -7689,13 +7690,7 @@ impl OwnParameters {
     /// `ty`, a parameter type over the struct's arguments, at these own
     /// parameters too, the bracket's origins first.
     fn apply(&self, checker: &Checker, ty: AstType) -> Result<AstType, TypeError> {
-        let binder_mutability = |_, origin| checker.bound_origin_mutability(origin);
-        let ty = super::generics::bind_struct_origins(
-            checker.ctx,
-            ty,
-            &self.bracket,
-            &binder_mutability,
-        );
+        let ty = super::generics::bind_struct_origins(checker.ctx, ty, &self.bracket);
         let ty = (self.origins.as_ref()).map_or(ty, |origins| origins.bind(checker.ctx, ty));
         if self.arguments.is_empty() && self.values.is_empty() && self.open.is_empty() {
             return Ok(ty);

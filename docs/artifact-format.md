@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 20.0
+# Mojito Artifact Format, Version 21.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -74,11 +74,16 @@ function's application (`mojito.param <TYPE | Origin(o)>`), major 18 named a
 positional collector's origin by one number, `Binder(131072)`, that no function
 declared, where 19 declares it on the function as `args.origin._mlir_origin` and
 `args.origin`, gives it each call's collector's, and declares on a closure's storage
-struct each enclosing origin the closure names, and major 19 named an origin
+struct each enclosing origin the closure names, major 19 named an origin
 parameter by a number, `Binder(2)`, which its declaration repeated
 (`Origin<"f", 2, 2, false, Some(1)>`), where 20 names the declaration, as every
 other parameter's use does (`Binder(<"f", 2, "o">)`,
-`Origin<"f", 2, false, Some(<"f", 1, "$_mlir_origin_o">)>`).
+`Origin<"f", 2, false, Some(<"f", 1, "$_mlir_origin_o">)>`), and major 20 gave a
+type to a cast, an untracked origin, and an unsafe-any one alone
+(`Untracked(lit.origin <Known(true)>)`, `MutCast<Local(3) : lit.origin <Known(false)>>`),
+where 21 gives every origin its own (`Untracked : lit.origin <Known(true)>`,
+`Local(3) : lit.origin <Known(true)>`), and a holder prints its type after `as` where
+it is not the origin's.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

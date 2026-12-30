@@ -15,24 +15,16 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadSeg, TypedOrigin, binder_origin, is_specialized_within,
-    is_symbolic_cast, is_untracked, mut_cast, origin_of, origin_parameter, overlaps, place_owner,
-    place_parts, places, pointer_parts, projected_binder, reference_mutability, replace_origins,
-    reprojected, root_and_path, same_step, static_mutability, step, stepped, symbolic_cast,
-    try_replace_origins, uncast, union, without_subtree,
+    OriginKey, OwnerId, PayloadSeg, TypedOrigin, is_specialized_within, is_symbolic_cast,
+    is_untracked, mut_cast, origin_of, origin_parameter, overlaps, place_owner, place_parts,
+    places, pointer_parts, projected_binder, reference_mutability, replace_origins, reprojected,
+    root_and_path, same_step, step, stepped, symbolic_cast, try_replace_origins, uncast, union,
+    without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType, StructType};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-
-/// The mutability a parametric (`Origin[mut=mut]`) origin binder takes when
-/// bound to an origin ([`OriginBindings::inferred`]): one the origin's
-/// context decides, a binder of the scope it names included
-/// ([`crate::checker::Checker::rooted_binder_mutability`]); `None` leaves
-/// its `mut` to what the bound origin alone decides.
-pub(in crate::checker) type BinderMutability<'a> =
-    &'a dyn Fn(ParamRef, OriginKey) -> Option<OriginMutSlot>;
 
 /// What one origin substitution ([`replace_struct_origins`]) binds:
 /// each origin binder's origin, and the `mut` its implicit value binder
@@ -103,10 +95,9 @@ impl OriginBindings {
     pub(in crate::checker) fn inferred(
         ctx: &Context,
         origins: HashMap<ParamRef, OriginKey>,
-        binder_mutability: BinderMutability<'_>,
     ) -> Self {
         let mut bindings = Self::of_origins(origins);
-        bindings.infer_mutabilities(ctx, binder_mutability);
+        bindings.infer_mutabilities(ctx);
         bindings
     }
 
@@ -114,13 +105,9 @@ impl OriginBindings {
     /// ([`inferred_mut_argument`]), and learn which bound origins are
     /// already immutable ([`Self::immutable`]) whatever `mut` their binder
     /// takes.
-    pub(in crate::checker) fn infer_mutabilities(
-        &mut self,
-        ctx: &Context,
-        binder_mutability: BinderMutability<'_>,
-    ) {
+    pub(in crate::checker) fn infer_mutabilities(&mut self, ctx: &Context) {
         for (id, origin) in &self.origins {
-            let bound = bound_origin_mutability(ctx, id.clone(), *origin, binder_mutability);
+            let bound = origin.solved_mutability(ctx);
             if bound == Some(OriginMutSlot::Known(false)) {
                 self.immutable.insert(id.clone());
             }
@@ -362,7 +349,7 @@ pub(in crate::checker) fn instantiate_bound_origin(
 ) -> OriginKey {
     replace_origins(ctx, origin, &|part| match part.get(ctx) {
         OriginPayload::Binder(id) => bound_argument(ctx, tail, &ParamRef::from(id)),
-        OriginPayload::MutCast { .. } => Some(part),
+        OriginPayload::MutCast(_) => Some(part),
         _ => None,
     })
 }
@@ -376,7 +363,7 @@ pub(in crate::checker) struct DelegatedReceiver<'r> {
     pub arguments: &'r HashMap<ParamRef, OriginKey>,
     /// The enclosing binder each of the callee's is, along the receiver path
     /// ([`Checker::delegated_receiver_binder_map`]).
-    pub correspondences: &'r [(ParamRef, ParamRef)],
+    pub correspondences: &'r [(ParamRef, OriginKey)],
     /// What a binder neither of those names is, when it can be only one.
     pub fallback: Option<OriginKey>,
 }
@@ -396,7 +383,7 @@ pub(in crate::checker) fn map_delegated_origin(
             .or_else(|| {
                 (receiver.correspondences.iter())
                     .find(|(callee, _)| callee == id)
-                    .map(|(_, enclosing)| binder_origin(ctx, enclosing))
+                    .map(|(_, enclosing)| *enclosing)
             })
             .or(receiver.fallback)
             .ok_or_else(|| {
@@ -685,10 +672,10 @@ pub(in crate::checker) fn origin_is_declared(
     declared: OriginKey,
 ) -> bool {
     match (actual.get(ctx), declared.get(ctx)) {
-        (OriginPayload::MutCast { operand, .. }, _) => {
+        (OriginPayload::MutCast(operand), _) => {
             return origin_is_declared(ctx, *operand, declared);
         }
-        (_, OriginPayload::MutCast { operand, .. }) => {
+        (_, OriginPayload::MutCast(operand)) => {
             return origin_is_declared(ctx, actual, *operand);
         }
         (OriginPayload::Union(members), _) => {
@@ -724,7 +711,12 @@ pub(in crate::checker) fn translate_call_through(
 ) -> Result<Vec<TransferEffect>, TypeError> {
     let callee_slot = match &through.callee {
         CallThroughCallee::RuntimeParam(index) => {
-            Some(super::argument_slot(ctx, CalleeArgument::Regular(*index)))
+            let argument = CalleeArgument::Regular(*index);
+            Some(super::argument_slot(
+                ctx,
+                argument,
+                OriginMutSlot::unsolved(ctx),
+            ))
         }
         CallThroughCallee::ValueParam(_) => None,
     };
@@ -872,27 +864,9 @@ fn bound_argument(
     (arguments.get(id).copied()).filter(|bound| !matches!(bound.get(ctx), OriginPayload::Unbound))
 }
 
-/// The mutability the origin bound to binder `id` has as its context
-/// decides it, else as the origin alone does; `None` for an unbound slot.
-fn bound_origin_mutability(
-    ctx: &Context,
-    id: ParamRef,
-    origin: OriginKey,
-    binder_mutability: BinderMutability<'_>,
-) -> Option<OriginMutSlot> {
-    if matches!(origin.get(ctx), OriginPayload::Unbound) {
-        return None;
-    }
-    binder_mutability(id, origin)
-        .or_else(|| static_mutability(ctx, origin).map(OriginMutSlot::Known))
-}
-
 /// The `mut` an `Origin[mut=m]` binder takes bound to `origin`, as
 /// upstream infers `m` from the bound origin's type: a symbolic cast's
-/// own expression, else `bound`, the mutability its context decides (a place
-/// below a `ref` parameter at that parameter's binder, an origin rooted in a
-/// binder at that binder's `mut`) or the origin alone does
-/// ([`bound_origin_mutability`]). An unbound slot decides none.
+/// own expression, else `bound`, the mutability its type holds.
 fn inferred_mut_argument(
     ctx: &Context,
     origin: OriginKey,

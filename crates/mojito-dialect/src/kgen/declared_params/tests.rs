@@ -5,8 +5,8 @@ use mojito_ast::lang_items::LangItem;
 use super::*;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintPayload, PassingKind, PayloadOperand};
-use crate::lit::origin::static_at;
-use crate::lit::types::OriginMutSlot;
+use crate::lit::origin::{binder_origin, static_at};
+use crate::lit::types::{OriginMutSlot, OriginType};
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{
@@ -276,6 +276,7 @@ fn a_list_answers_its_views() {
     let type_own = |slot, name| PayloadTyArg::Ty(type_read(ctx, &binder("S", slot, name), &[]));
     let value_own = |slot, name, ty| PayloadTyArg::Val(read(ctx, &binder("S", slot, name), ty));
     let pack_own = |item| PayloadTyArg::Val(held(ctx, visible(item)));
+    let own_type = OriginType::get(ctx, own_mutability(ctx));
     let cases = [
         (
             origin_list(ctx),
@@ -288,7 +289,11 @@ fn a_list_answers_its_views() {
             vec![
                 value_own(0, "m", named_types::bool(ctx)),
                 type_own(1, "T"),
-                PayloadTyArg::origin(ctx, origin(ctx, &binder("S", 2, "o")), own_mutability(ctx)),
+                PayloadTyArg::origin(
+                    ctx,
+                    binder_origin(ctx, &binder("S", 2, "o"), own_type.into()),
+                    own_mutability(ctx),
+                ),
                 value_own(3, "n", int_type),
             ],
             None,

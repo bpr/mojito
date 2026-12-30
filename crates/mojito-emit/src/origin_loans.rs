@@ -449,12 +449,12 @@ fn construction_places(
                 construction_places(ctx, *member, cast, out);
             }
         }
-        OriginPayload::MutCast { operand, .. } => {
+        OriginPayload::MutCast(operand) => {
             construction_places(ctx, *operand, static_mutability(ctx, origin).or(cast), out);
         }
         OriginPayload::StaticRoot
-        | OriginPayload::Untracked(_)
-        | OriginPayload::Any(_)
+        | OriginPayload::Untracked
+        | OriginPayload::Any
         | OriginPayload::Unbound
         | OriginPayload::Implicit { .. } => {}
         _ if is_static_storage(ctx, origin) => {}
@@ -465,13 +465,12 @@ fn construction_places(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_dialect::lit::origin::{static_at, union};
-    use pliron::uniqued_any::Uniqued;
+    use mojito_dialect::lit::origin::{owner_origin, static_at, union};
 
     #[test]
     fn an_origins_place_roots_are_its_places_owners_in_order() {
         let ctx = Context::new();
-        let place = |root| Uniqued::new(&ctx, OriginPayload::Local(root));
+        let place = |root| owner_origin(&ctx, OwnerId(root), OriginMutSlot::Known(true));
         let fixed = static_at(&ctx, false).origin;
         let origin = union(&ctx, [place(3), fixed, place(1)]);
         assert_eq!(

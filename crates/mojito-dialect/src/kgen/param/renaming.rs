@@ -178,9 +178,9 @@ impl ParameterReplacer for Renaming {
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
         let ctx = walk.context();
-        Ok(renamed_binder(ctx, origin, |binder| {
-            self.binder(walk, binder)
-        }))
+        renamed_binder(ctx, origin, |binder| self.binder(walk, binder))
+            .map(|renamed| walk.root_type(renamed))
+            .transpose()
     }
 
     fn binds(&self, ScopedBinder { owner, slot }: &ScopedBinder) -> bool {

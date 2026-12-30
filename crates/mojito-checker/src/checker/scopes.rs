@@ -6,6 +6,7 @@
 use super::*;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::FuncType;
+use mojito_dialect::lit::origin::{owner_origin, self_origin};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::RefType;
 
@@ -60,7 +61,7 @@ pub(super) struct SignatureArguments {
     /// its declared `mut`: upstream types the argument as `!lit.ref<T,
     /// o>`, so `origin_of(x)` is `o` in the signature as in the body
     /// ([`Checker::reference_parameter_clause_binder`]).
-    pub(super) binders: HashMap<String, (ParamRef, OriginMutSlot)>,
+    pub(super) binders: HashMap<String, OriginKey>,
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
@@ -307,9 +308,9 @@ impl Checker<'_> {
             ));
             // A `ref[o]` argument is as mutable as `o`.
             scope.mutabilities.extend(
-                binders
-                    .iter()
-                    .map(|(name, (_, mutability))| (name.clone(), mutability.clone())),
+                binders.iter().filter_map(|(name, binder)| {
+                    Some((name.clone(), binder.mutability(self.ctx)?))
+                }),
             );
             scope.binders.extend(binders);
         }
@@ -317,14 +318,11 @@ impl Checker<'_> {
 
     /// The binder the `ref[o]` argument `name` of the innermost open
     /// signature names as its origin ([`Self::declare_signature_arguments`]).
-    pub(super) fn signature_argument_binder(
-        &self,
-        name: &str,
-    ) -> Option<(ParamRef, OriginMutSlot)> {
+    pub(super) fn signature_argument_binder(&self, name: &str) -> Option<OriginKey> {
         self.signature_arguments
             .borrow()
             .last()
-            .and_then(|scope| scope.binders.get(name).cloned())
+            .and_then(|scope| scope.binders.get(name).copied())
     }
 
     /// `f` run where an origin rooted at an argument named in `arguments`
@@ -967,12 +965,34 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The place `owner`'s storage is, as mutable as its declaration makes it
+    /// ([`Self::owner_reference_mutability`]).
+    ///
+    /// An owner no scope binds is a temporary's, upstream's anonymous
+    /// `lit.var.decl`, whose storage is mutable: an immutable borrow of it is
+    /// the borrow's own.
+    pub(super) fn owner_place(&self, owner: OwnerId) -> OriginKey {
+        let mutability = if self.binding_is_mutable(owner).is_none() {
+            OriginMutSlot::Known(true)
+        } else {
+            self.owner_reference_mutability(owner)
+        };
+        owner_origin(self.ctx, owner, mutability)
+    }
+
+    /// The enclosing method's receiver by its own origin, `origin_of(self)`, as
+    /// mutable as its convention makes it ([`Self::argument_mutability`]).
+    pub(super) fn receiver_symbol(&self) -> OriginKey {
+        let mutability =
+            (self.argument_mutability("self")).unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
+        self_origin(self.ctx, mutability)
+    }
+
     /// The place the enclosing method's receiver occupies, which its
     /// symbolic origin (`origin_of(self)`) names in the body; `None` outside
     /// a body with a bound `self`.
     pub(super) fn receiver_origin(&self) -> Option<OriginKey> {
-        self.lookup_owner("self")
-            .map(|root| Uniqued::new(self.ctx, OriginPayload::Local(root.0)))
+        self.lookup_owner("self").map(|root| self.owner_place(root))
     }
 
     /// The storage owner `name` designates. A name bound below the module
@@ -1020,6 +1040,12 @@ impl Checker<'_> {
     }
 
     pub(super) fn owner_is_mutable(&self, owner: OwnerId) -> bool {
+        self.binding_is_mutable(owner).unwrap_or(false)
+    }
+
+    /// Whether the binding `owner` identifies may be written; `None` for an
+    /// owner no scope binds, a materialized temporary's.
+    fn binding_is_mutable(&self, owner: OwnerId) -> Option<bool> {
         self.owner_scopes
             .iter()
             .zip(&self.mutable_scopes)
@@ -1034,7 +1060,6 @@ impl Checker<'_> {
                 self.installed_owner(owner)
                     .map(|(_, binding)| binding.mutable)
             })
-            .unwrap_or(false)
     }
 
     /// The outermost scope binding `owner`; a package module binding's is

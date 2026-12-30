@@ -490,7 +490,7 @@ MIR form.
 | Element types alike once origins erase | identity after `LowerLIT` | 26,041 `pop.store`s and 1,218 `pop.load`s | R3094 |
 | Edge types alike once origins erase, reference mutability and `!lit.ref` against `!kgen.pointer` still apart | identity after `LowerLIT` | every region edge (`alike_along_edge`) | R3096 |
 | `pop.load`, `pop.store`, `kgen.struct.gep`, `kgen.struct.create` over a `!lit.ref`, a `Pointer`, or a nominal `!lit.struct`; `pop.string_address` yielding a `Pointer` | the lowered `!kgen.pointer` and `!kgen.struct` | 1,213 loads and 7,705 stores through a reference, 155 loads through a `Pointer`, 59,805 geps and 216,738 creates of a nominal struct | R3095, R3096 |
-| Untyped origin nodes | `!lit.origin<m>` on each | each node but a struct type's argument, a reference's root, a cast, an untracked, and an unsafe-any origin | R3819 |
+| An origin beside a second type | one typed attribute, cast where a holder's type differs | a reference, a reference pack, an access set, and a struct type's or a call's origin argument | R3824, R3825 |
 | `origin_of(o)` and the identity-free index step | no attribute | §Origin attributes | R3157 |
 | Function and generator type metadata (unspelled conventions, `DeclExtra`, `ConstraintPayload`) | resolved conventions, one `!kgen.generator`, `#kgen.constraint` | every function type | R3174, R3176, R3177, R3071, R3072 |
 
@@ -1070,7 +1070,7 @@ node raw through `Ty::new`, so nothing folds.
 | `Struct` | `lit.struct` | `LIT_StructType` | symbol, `Vec<PayloadTyArg>` (types, value keys, origin keys with their kind) |
 | `KgenSimd`, `KgenAddressSimd` | `kgen.simd` | `KGEN_SIMDType` | width slot `Known(i64) \| Expr(key)`; dtype slot `Known(dtype) \| Address \| Expr(key)` |
 | `KgenPointer` | `kgen.pointer` | `PointerType` | element, address-space slot `Known(u32) \| Expr(key)` |
-| `Ref` | `lit.ref` | `LIT_RefType` | referent, `TypedOrigin` (the origin key typed by `!lit.origin<m>`, the reference's mutability), address-space slot |
+| `Ref` | `lit.ref` | `LIT_RefType` | referent, `TypedOrigin` (the origin key beside the `!lit.origin<m>` the reference has it at), address-space slot |
 | `LitRefPack` | `lit.ref_pack` | `LIT_RefPackType` | elements, `TypedOrigin` |
 | `Param`, `SelfType`, `Assoc`, `Dependent` | `kgen.param` | `KGEN_ParamType` | `ParamTypeBody`: `Binder` (binder, bounds, callable bound, trait binder), `SelfType`, `Assoc` (base, name, arguments), `Expr(key)` |
 | `PopArray` | `pop.array` | `POP_ArrayType` | size slot `Known(u64) \| Expr(key)`, element |
@@ -1181,9 +1181,10 @@ form, and each refusal.
 
 R3064 landed the `lit` origin attributes
 (`crates/mojito-dialect/src/lit/origin.rs`). `import_origin` saves an
-`origin::Origin` as an `OriginKey`, Pliron's `Uniqued<OriginPayload>`, and
+`origin::Origin` as an `OriginKey`, Pliron's `Uniqued<OriginNode>`, an
+`OriginPayload` with its `!lit.origin<m>` type (R3819), and
 `export_origin` rebuilds it raw. Children are keys, so equal sub-origins
-share one payload, and each `OriginPayload` variant names the upstream
+share one node, and each `OriginPayload` variant names the upstream
 class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
 
 | `Origin` | Payload | Upstream |
@@ -1200,10 +1201,10 @@ class it stands for (`LITAttrs.td`, `proposals/origin-design.md`).
 | `OriginSeg::Subtree` | `Subtree` | `#lit.origin.subtree<base>` |
 | `OriginSeg::AnyIndex` | `AnyIndex` | no attribute: an index outside the origin's identity |
 | `Union(members)` | `Union` | `#lit.origin.union<…>` |
-| `Untracked { mutable }` | `Untracked(!lit.origin<m>)` | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
+| `Untracked { mutable }` | `Untracked` | `#lit.origin.union<> : !lit.origin<m>` (`UntrackedOrigin`) |
 | `Implicit { depth, index }` | `Implicit<depth, index>` | `#lit.implicit.origin.ref<depth, index>` |
-| `UnsafeAny { mutable }` | `Any(!lit.origin<m>)` | `#lit.any.origin : !lit.origin<m>` |
-| `MutCast(o, m)` | `MutCast { o, !lit.origin<m> }` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
+| `UnsafeAny { mutable }` | `Any` | `#lit.any.origin : !lit.origin<m>` |
+| `MutCast(o, m)` | `MutCast(o)` | `#lit.origin.mutcast<o> : !lit.origin<m>` |
 | `Unbound` | `Unbound` | `#kgen.unknown` |
 
 Notes:
@@ -1214,13 +1215,14 @@ Notes:
   binder's `mut` is the key of its read
   (`Mutability::mut_argument`). Export refuses a symbolic type reading no
   binder.
-- **Only some nodes are typed.** Upstream types every origin attribute;
-  MIR holds a mutability only for a cast, an untracked origin, and an
-  unsafe-any origin, which hold their `!lit.origin<m>`, and for a
-  reference's root. An origin argument of a struct type holds the
-  `!lit.origin<m>` or `!lit.origin.set` its parameter has at the arguments
-  beside it, and a union member or a projection's base no type (R3819). A `ParamKind::Origin` node is typed by
-  its expression's meta-type.
+- **Every node is typed** (R3819), as upstream's origin attributes are, and
+  prints as `node : type`. A projection has its base's type, a union the `and`
+  of its members', and a cast, an untracked origin, and an unsafe-any one the
+  type they are written at. A holder keeps a type beside its origin: a
+  reference's, and an origin argument's, which is the `!lit.origin<m>` or
+  `!lit.origin.set` its parameter has at the arguments beside it. Upstream
+  casts the origin instead (R3824, R3825). A holder prints ` as <type>` where
+  its type is not the origin's own.
 - **Import refuses what export would not give back.** A projection with no
   step, or over a place, a projection, or the static origin, would come
   back in another shape, so import refuses it by name; export refuses the

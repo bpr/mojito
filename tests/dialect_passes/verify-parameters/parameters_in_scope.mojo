@@ -17,10 +17,12 @@
 #   `struct_argument_extra`, `struct_argument_type_mismatch`: arguments of
 #   `View` that are not one per parameter, each at its own position and type.
 #
-# The origin of `view`'s argument type is edited in two:
+# The origin of `view`'s argument type is edited in three:
 # - `origin_undeclared`: a number `view` declares no origin parameter by.
 # - `origin_argument_type_mismatch`: typed mutable, where the parameter's type
 #   is as mutable as `m`.
+# - `origin_use_type_mismatch`: `o` itself typed mutable, where it is declared
+#   as mutable as `m`.
 #
 # `raw_origin_undeclared` links `o` to no raw origin, and
 # `callee_argument_unbound` and `bracket_argument_unbound` name a missing

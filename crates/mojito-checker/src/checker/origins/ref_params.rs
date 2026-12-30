@@ -4,11 +4,11 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::origin::{
-    OriginKey, PayloadSeg, PayloadTag, append_origins, loan_origin, owner_origin, place_owner,
-    place_parts, uncast,
+    OriginKey, PayloadSeg, PayloadTag, append_origins, binder_origin, loan_origin,
+    origin_parameter, place_owner, place_parts, uncast,
 };
 use mojito_dialect::lit::signature::{PayloadCapture, PayloadEnvironment};
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{OriginType, RefType};
 use mojito_dialect::types::PayloadAddressSpace;
 
 impl Checker<'_> {
@@ -20,7 +20,7 @@ impl Checker<'_> {
         name: &str,
         referent: AstType,
         mutable: bool,
-        binder: Option<(ParamRef, OriginMutSlot)>,
+        binder: Option<OriginKey>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -31,15 +31,13 @@ impl Checker<'_> {
         if let Some(binder) = binder {
             self.register_reference_clause_binder(name, binder);
         }
+        let place = self.owner_place(owner);
+        let origin = TypedOrigin::new(self.ctx, place, OriginMutSlot::Known(mutable));
         self.reference_parameter_scopes[scope].insert(
             name.to_string(),
             RefType {
                 referent: referent.0,
-                origin: TypedOrigin::new(
-                    self.ctx,
-                    owner_origin(self.ctx, owner),
-                    OriginMutSlot::Known(mutable),
-                ),
+                origin,
                 address_space: PayloadAddressSpace::Known(0),
             },
         );
@@ -51,7 +49,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn register_reference_clause_binder(
         &mut self,
         name: &str,
-        binder: (ParamRef, OriginMutSlot),
+        binder: OriginKey,
     ) {
         if let Some(owner) = self.lookup_owner(name) {
             self.reference_parameter_binders.insert(owner, binder);
@@ -86,7 +84,7 @@ impl Checker<'_> {
         }
         let Some(binder) = self
             .lookup_reference_parameter_binder(name)
-            .map(|(_, mutability)| mutability)
+            .and_then(|binder| binder.mutability(self.ctx))
             .filter(|mutability| mutability.reads_binder(self.ctx))
         else {
             return;
@@ -110,9 +108,8 @@ impl Checker<'_> {
         }
         self.reference_parameter_binders
             .get(&owner)
-            .map_or(OriginMutSlot::Known(false), |(_, mutability)| {
-                mutability.clone()
-            })
+            .and_then(|binder| binder.mutability(self.ctx))
+            .unwrap_or(OriginMutSlot::Known(false))
     }
 
     /// Whether a body writes through its parameter `param`, whose `ref`
@@ -129,7 +126,9 @@ impl Checker<'_> {
                 && match clause {
                     Some(clause) => clause.is_mutable(self.ctx),
                     None => (self.reference_parameter_clause_binder(param.origin.as_deref()))
-                        .is_some_and(|(_, mutability)| mutability == OriginMutSlot::Known(true)),
+                        .is_some_and(|binder| {
+                            binder.mutability(self.ctx) == Some(OriginMutSlot::Known(true))
+                        }),
                 }
     }
 
@@ -142,26 +141,28 @@ impl Checker<'_> {
     pub(in crate::checker) fn reference_parameter_clause_binder(
         &self,
         origin: Option<&[Expr]>,
-    ) -> Option<(ParamRef, OriginMutSlot)> {
+    ) -> Option<OriginKey> {
         let origins = clause_origins(self.ctx, origin, &self.enclosing_params)?;
         let [expression] = &*origins else {
             return None;
         };
         let name = origin_binder_name(expression)?;
-        let (position, binder) = origin_named(self.ctx, &self.enclosing_params, name)?;
+        let (position, _) = origin_named(self.ctx, &self.enclosing_params, name)?;
         let enclosing = self.enclosing_params.generator(self.ctx);
         let enclosing = DeclaredParams::new(self.ctx, &enclosing);
-        let mutability = self.declared_origin_mutability(enclosing.params().get(position)?)?;
-        Some((binder, mutability))
+        let param = enclosing.params().get(position)?;
+        let mutability = self.declared_origin_mutability(param)?;
+        let ty = OriginType::get(self.ctx, mutability).into();
+        Some(binder_origin(self.ctx, &param.origin_reference()?, ty))
     }
 
     /// The binder recorded for a `ref` parameter binding, by name.
     pub(in crate::checker) fn lookup_reference_parameter_binder(
         &self,
         name: &str,
-    ) -> Option<(ParamRef, OriginMutSlot)> {
+    ) -> Option<OriginKey> {
         let owner = self.lookup_owner(name)?;
-        self.reference_parameter_binders.get(&owner).cloned()
+        self.reference_parameter_binders.get(&owner).copied()
     }
 
     /// The clause binder of the `ref[o]` binding `place` names, directly or
@@ -173,10 +174,7 @@ impl Checker<'_> {
     /// below it is the argument slot's projection, which each call binds to
     /// its argument's place, since an `Origin::Param` carries no field path
     /// (R1213).
-    pub(in crate::checker) fn clause_bound_place(
-        &self,
-        place: &Expr,
-    ) -> Option<(ParamRef, OriginMutSlot)> {
+    pub(in crate::checker) fn clause_bound_place(&self, place: &Expr) -> Option<OriginKey> {
         if let Some(binder) = crate::checker::places::place_path(place)
             .filter(|(_, path)| path.is_empty())
             .and_then(|(root, _)| self.signature_argument_binder(root))
@@ -195,7 +193,7 @@ impl Checker<'_> {
                             .and_then(|owner| self.reference_parameter_binders.get(&owner)),
                         _ => None,
                     }
-                    .cloned()
+                    .copied()
                 })
             }
             _ => None,
@@ -234,11 +232,8 @@ impl Checker<'_> {
         let places: HashMap<_, _> = owners
             .into_iter()
             .filter_map(|root| {
-                let (id, _) = self.reference_parameter_binders.get(&root)?;
-                Some((
-                    id.clone(),
-                    Uniqued::new(self.ctx, OriginPayload::Local(root.0)),
-                ))
+                let binder = self.reference_parameter_binders.get(&root)?;
+                Some((origin_parameter(self.ctx, *binder)?, self.owner_place(root)))
             })
             .collect();
         super::substitute_origin_params(self.ctx, origin, &|id| places.get(&id).copied())
@@ -342,7 +337,7 @@ impl Checker<'_> {
             kind => kind,
         };
         let mut origins = self.capture_origins_in_type(ty);
-        let place = owner_origin(self.ctx, binding);
+        let place = self.owner_place(binding);
         match kind {
             mojito_ast::ast::CaptureKind::Imm => origins.push(PayloadCapture::read(place)),
             mojito_ast::ast::CaptureKind::Mut | mojito_ast::ast::CaptureKind::Ref => {
@@ -403,7 +398,7 @@ impl Checker<'_> {
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
             return matches!(
                 uncast(ctx, reference.origin.origin).get(ctx),
-                OriginPayload::Any(_)
+                OriginPayload::Any
             ) || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
         }
         (held_values(ctx, ty).into_iter().flatten())
@@ -742,7 +737,7 @@ impl Checker<'_> {
         // A temporary source lends its materialized anonymous owner (a
         // frame-local slot), so the view cannot escape the frame.
         self.materialized_temporary_owner(expression)
-            .map(|owner| vec![owner_origin(self.ctx, owner)])
+            .map(|owner| vec![self.owner_place(owner)])
     }
 
     /// The origins a view-returning call's result carries when its return

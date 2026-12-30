@@ -329,7 +329,7 @@ impl Checker<'_> {
             let references = instantiated.references(self, sig, Some((&info.params, targs)));
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(sig.result_ty(self.ctx), info, targs),
+                self.substitute_at(sig.result_ty(self.ctx), info, targs),
             );
             let enclosing = info.instance_substitution(self.ctx, targs);
             let accesses = instantiated.bound_accesses(self.ctx, &sig.accesses, &enclosing);
@@ -371,7 +371,7 @@ impl Checker<'_> {
                 continue;
             }
             let close_space = |ty: AstType| {
-                let ty = self.substitute_at_instance(ty, info, targs);
+                let ty = self.substitute_at(ty, info, targs);
                 let ty = method_subst.rebound_type(self.ctx, ty);
                 self.close_method_values(ty, &call_values)
             };

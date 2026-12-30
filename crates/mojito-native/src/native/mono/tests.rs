@@ -29,10 +29,12 @@ use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::{application, pointer_over, simd, static_pointer};
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_origin, static_at, untracked,
+    OriginKey, OriginPayload, TypedOrigin, binder_origin, static_at, unbound_origin, untracked,
 };
 use mojito_dialect::lit::structs::StructDeclOp;
-use mojito_dialect::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
+use mojito_dialect::lit::types::{
+    MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType,
+};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::mojito::slot::{peeled, referent};
@@ -803,7 +805,10 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
     // strict.
     let (fixed, unbound) = (
         static_at(ctx, false).origin,
-        OriginKey::new(ctx, OriginPayload::Unbound),
+        unbound_origin(
+            ctx,
+            OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
+        ),
     );
     let pop_array = |size: u64, origin: OriginKey, element: TypeHandle| {
         let origin = PayloadTyArg::origin(ctx, origin, OriginMutSlot::Known(false));
@@ -2298,7 +2303,11 @@ fn a_type_s_fields_have_its_own_origins() {
             id: ParamId::new("caller", slot),
             name: format!("o{slot}").into(),
         };
-        binder_origin(&ctx, &declared)
+        binder_origin(
+            &ctx,
+            &declared,
+            OriginType::get(&ctx, OriginMutSlot::Known(false)).into(),
+        )
     };
     let pointer = |at: usize, pointee: TypeHandle| {
         let held = RefType {

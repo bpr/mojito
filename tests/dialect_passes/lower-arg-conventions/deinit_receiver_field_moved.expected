@@ -92,8 +92,8 @@ builtin.module @main
     {
       ^block19v1(r4_v2: kgen.pointer <lit.struct <"H" []>, Known(0)>) !2:
         r5_v3 = kgen.struct_gep (r4_v2) [] [index: builtin.integer <0: i64>]: <(kgen.pointer <lit.struct <"H" []>, Known(0)>) -> (kgen.pointer <lit.struct <"R" []>, Known(0)>)> !3;
-        r0_v4 = mojito.pointer_convert (r5_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !4;
-        r6_v5 = pop.load (r0_v4) [] []: <(lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"R" []>)> !5;
+        r0_v4 = mojito.pointer_convert (r5_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !4;
+        r6_v5 = pop.load (r0_v4) [] []: <(lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"R" []>)> !5;
         r1_v6 = kgen.call (r6_v5) [] [callee: kgen.func_symbol <"R.consume", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.simd <Known(1), Known(int)>)>, <[DeinitMem], <false, false>, <0, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"R" []>) -> (kgen.simd <Known(1), Known(int)>)> !6;
         hlcf.return r1_v6
     }

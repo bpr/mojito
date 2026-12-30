@@ -17,9 +17,9 @@ use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
 use mojito_dialect::lit::application::declared_application;
-use mojito_dialect::lit::origin::{OriginPayload, binder_origin, static_at};
+use mojito_dialect::lit::origin::{static_at, unbound_origin};
 use mojito_dialect::lit::signature::PayloadEnvironment;
-use mojito_dialect::lit::types::OriginMutSlot;
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
 use mojito_dialect::registered_context;
 use pliron::printable::Printable;
 
@@ -438,7 +438,8 @@ fn a_default_names_the_parameters_its_function_is_applied_to() {
 #[test]
 fn a_pointer_that_holds_no_reference_is_a_leaf() {
     let ctx = &registered_context();
-    let unbound = OriginKey::new(ctx, OriginPayload::Unbound);
+    let ty = OriginType::get(ctx, OriginMutSlot::unsolved(ctx)).into();
+    let unbound = unbound_origin(ctx, ty);
     let target_mut = read(ctx, &binder("f", 7, "target_mut"), AstType::bool(ctx));
     let space = PayloadAddressSpace::GENERIC;
     let space = mojito_dialect::lit::application::address_space_key(ctx, &space);

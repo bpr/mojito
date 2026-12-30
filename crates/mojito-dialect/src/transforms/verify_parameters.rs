@@ -965,18 +965,22 @@ impl<'a> ParameterCollector<'a> {
     }
 
     /// The uses in `origin`: each origin parameter it names, declared around
-    /// it, and each expression a projection or a cast holds.
+    /// it, each expression a projection holds, and the type of a root or a cast.
     fn origin(&mut self, origin: OriginKey) -> Held {
         let ctx = self.ctx;
+        if origin.get(ctx).is_root() {
+            self.ty(origin.ty(ctx))?;
+        }
         match origin.get(ctx) {
             OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) => {
-                self.reference(binder, None)
+                let declared = self.declared(binder)?.map(|ty| origin_type(ctx, ty));
+                self.agrees(binder, origin.ty(ctx), declared)
             }
             OriginPayload::Union(members) => {
                 members.iter().try_for_each(|member| self.origin(*member))
             }
-            OriginPayload::MutCast { operand, ty } => {
-                self.ty(*ty)?;
+            OriginPayload::MutCast(operand) => {
+                self.ty(origin.ty(ctx))?;
                 self.origin(*operand)
             }
             OriginPayload::Element { base, index } => {
@@ -994,8 +998,9 @@ impl<'a> ParameterCollector<'a> {
             OriginPayload::Field { base, .. }
             | OriginPayload::Subtree(base)
             | OriginPayload::AnyIndex(base) => self.origin(*base),
-            OriginPayload::Untracked(ty) | OriginPayload::Any(ty) => self.ty(*ty),
-            OriginPayload::SelfRef
+            OriginPayload::Untracked
+            | OriginPayload::Any
+            | OriginPayload::SelfRef
             | OriginPayload::Local(_)
             | OriginPayload::StaticRoot
             | OriginPayload::Unbound
@@ -1272,26 +1277,44 @@ impl<'a> ParameterCollector<'a> {
 
     /// The use of `binder`, at the type `used` when the use spells one.
     fn reference(&self, binder: &PayloadBinder, used: Option<TypeHandle>) -> Held {
+        let declared = self.declared(binder)?;
+        used.map_or(Ok(()), |used| self.agrees(binder, used, declared))
+    }
+
+    /// The type `binder` is declared with around its use; `None` for a
+    /// contract's, and for a slot that declares none.
+    fn declared(&self, binder: &PayloadBinder) -> std::result::Result<Option<TypeHandle>, String> {
         if is_contract_binder(&binder.owner) {
-            return Ok(());
+            return Ok(None);
         }
-        let (ctx, id) = (self.ctx, binder_id(binder));
+        let id = binder_id(binder);
         let inner = self
             .signatures
             .iter()
             .rev()
             .flatten()
             .find(|slot| slot.id.as_ref() == Some(&id));
-        let declared = match inner {
-            Some(slot) => slot.ty,
-            None => Some(self.scope.params.get(&id).copied().ok_or_else(|| {
+        match inner {
+            Some(slot) => Ok(slot.ty),
+            None => (self.scope.params.get(&id).copied().map(Some)).ok_or_else(|| {
                 format!(
                     "invalid use of parameter with no declaration `{}` of `{}`",
                     binder.name, binder.owner
                 )
-            })?),
-        };
-        let Some((used, declared)) = used.zip(declared) else {
+            }),
+        }
+    }
+
+    /// Whether the use of `binder` at the type `used` is of its `declared`
+    /// one.
+    fn agrees(
+        &self,
+        binder: &PayloadBinder,
+        used: TypeHandle,
+        declared: Option<TypeHandle>,
+    ) -> Held {
+        let ctx = self.ctx;
+        let Some(declared) = declared else {
             return Ok(());
         };
         // A pack's spread is its list binder's own `!kgen.param`, so a type
@@ -1338,6 +1361,18 @@ impl<'a> ParameterCollector<'a> {
             _ => Ok(()),
         }
     }
+}
+
+/// The `!lit.origin<m>` an origin parameter declared `ty` names as an origin:
+/// that of the origin an `Origin[mut=m]` holds.
+fn origin_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    let held = dyn_cast::<StructType>(ctx, ty).and_then(|held| {
+        (held.args.iter()).find_map(|argument| match argument {
+            PayloadTyArg::Origin { ty, .. } => Some(*ty),
+            _ => None,
+        })
+    });
+    held.unwrap_or(ty)
 }
 
 /// A struct's symbol with its fields and their types, or why there are none.

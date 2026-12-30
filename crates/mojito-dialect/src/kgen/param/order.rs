@@ -676,7 +676,9 @@ fn typed_origin(ctx: &Context, origin: &TypedOrigin) -> [Term; 2] {
     [origin_term(ctx, origin.origin), ty(origin.ty)]
 }
 
-/// An origin, its projections read as one path from their root.
+/// An origin, its projections read as one path from their root. The type of a
+/// root that names a place is left out: the holder's beside it says how mutable
+/// a use of the place is (R3824).
 fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
     let mut path = Vec::new();
     let mut root = origin;
@@ -706,11 +708,9 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
         OriginPayload::Union(members) => {
             form(6, [list(members, |member| origin_term(ctx, *member))])
         }
-        OriginPayload::Untracked(held) => form(7, [ty(*held)]),
-        OriginPayload::Any(held) => form(8, [ty(*held)]),
-        OriginPayload::MutCast { operand, ty: held } => {
-            form(9, [origin_term(ctx, *operand), ty(*held)])
-        }
+        OriginPayload::Untracked => form(7, [ty(root.ty(ctx))]),
+        OriginPayload::Any => form(8, [ty(root.ty(ctx))]),
+        OriginPayload::MutCast(operand) => form(9, [origin_term(ctx, *operand), ty(root.ty(ctx))]),
         OriginPayload::Unbound => form(10, []),
         OriginPayload::Implicit { depth, index } => form(11, [number(*depth), number(*index)]),
         // `StaticConstantOrigin`, a field of the static root; the root

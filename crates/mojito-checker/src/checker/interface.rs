@@ -2173,7 +2173,7 @@ fn alias_binder_hole(
 mod tests {
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_dialect::kgen::decl::FunctionForm;
-    use mojito_dialect::lit::origin::{PayloadSeg, binder_origin, stepped, union};
+    use mojito_dialect::lit::origin::{PayloadSeg, binder_origin, implicit_origin, stepped, union};
     use mojito_dialect::lit::structs::StructForm;
     use mojito_dialect::types::PayloadAddressSpace;
 
@@ -2396,7 +2396,7 @@ mod tests {
             origin: TypedOrigin::new(&ctx, origin, OriginMutSlot::Known(mutable)),
             address_space: PayloadAddressSpace::GENERIC,
         };
-        let implicit = |index| OriginKey::new(&ctx, OriginPayload::Implicit { depth: 0, index });
+        let implicit = |index| implicit_origin(&ctx, 0, index, OriginMutSlot::Known(index == 0));
         let held_ty = |held: &RefType| {
             let origin = held.origin.clone();
             RefType::get(&ctx, held.referent, origin, held.address_space.clone()).into()
@@ -2419,7 +2419,8 @@ mod tests {
             id: ParamId::new("S", 0),
             name: "o".into(),
         };
-        let clause = over(int, binder_origin(&ctx, &o), true);
+        let mutable = OriginType::get(&ctx, OriginMutSlot::Known(true)).into();
+        let clause = over(int, binder_origin(&ctx, &o, mutable), true);
         let types = FunctionTypes {
             receiver: Some(held_ty(&receiver)),
             ..FunctionTypes::positional(
@@ -2497,7 +2498,7 @@ mod tests {
     #[test]
     fn an_effect_summary_is_read_back_by_its_functions_index() {
         let mut ctx = Context::new();
-        let slot = |argument| argument_slot(&ctx, argument);
+        let slot = |argument| argument_slot(&ctx, argument, OriginMutSlot::Known(true));
         let field = PayloadSeg::Field("items".to_string());
         let dest = stepped(&ctx, slot(CalleeArgument::Receiver), [field]);
         let effect = |src| TransferEffect {

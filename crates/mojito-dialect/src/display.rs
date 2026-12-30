@@ -1002,7 +1002,7 @@ impl Display for Source<'_, OriginKey> {
             }
             return Ok(());
         }
-        let access = |ty| match origin_mutability(ctx, ty) {
+        let access = || match root.mutability(ctx) {
             Some(OriginMutSlot::Known(true)) => "Mut",
             _ => "Imm",
         };
@@ -1023,11 +1023,11 @@ impl Display for Source<'_, OriginKey> {
                 " | ",
                 members.iter().map(|member| printer.source(*member)),
             ),
-            OriginPayload::Untracked(ty) => write!(f, "{}UntrackedOrigin", access(*ty)),
-            OriginPayload::Any(ty) => write!(f, "{}UnsafeAnyOrigin", access(*ty)),
-            OriginPayload::MutCast { operand, ty } => {
+            OriginPayload::Untracked => write!(f, "{}UntrackedOrigin", access()),
+            OriginPayload::Any => write!(f, "{}UnsafeAnyOrigin", access()),
+            OriginPayload::MutCast(operand) => {
                 let operand = printer.source(*operand);
-                match origin_mutability(ctx, *ty) {
+                match root.mutability(ctx) {
                     Some(OriginMutSlot::Known(false)) => {
                         write!(f, "{}({operand})", LangItem::ImmOrigin.name())
                     }
@@ -1429,19 +1429,24 @@ fn write_captured_origin(
 ) -> fmt::Result {
     let ctx = printer.ctx;
     let (root, path) = root_and_path(ctx, origin);
-    let mutable =
-        |ty| origin_mutability(ctx, ty).and_then(|mutability| mutability.known()) == Some(true);
-    let access = |ty| if mutable(ty) { "mut" } else { "immut" };
+    let mutability = root.mutability(ctx);
+    let mutable = mutability.and_then(|mutability| mutability.known());
+    let access = if mutable == Some(true) {
+        "mut"
+    } else {
+        "immut"
+    };
     match root.get(ctx) {
         OriginPayload::Local(owner) => write!(f, "origin@{owner}"),
         _ if !path.is_empty() => f.write_str("origin-projected"),
-        OriginPayload::Untracked(ty) => write!(f, "{}-untracked", access(*ty)),
-        OriginPayload::Any(ty) => write!(f, "{}-unsafe-any", access(*ty)),
+        OriginPayload::Untracked => write!(f, "{access}-untracked"),
+        OriginPayload::Any => write!(f, "{access}-unsafe-any"),
         OriginPayload::Union(_) => f.write_str("origin-union"),
-        OriginPayload::MutCast { ty, .. } => {
-            let immutable = origin_mutability(ctx, *ty) == Some(OriginMutSlot::Known(false));
-            f.write_str(if immutable { "imm-cast" } else { "mut-cast" })
-        }
+        OriginPayload::MutCast(_) => f.write_str(if mutable == Some(false) {
+            "imm-cast"
+        } else {
+            "mut-cast"
+        }),
         _ if is_static(ctx, root) => f.write_str("static"),
         _ => write!(f, "{}", printer.source(root)),
     }

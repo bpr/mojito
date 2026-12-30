@@ -3,8 +3,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::origin::{
-    PayloadSeg, PayloadTag, append_origins, binder_projection, owner_origin, place_owner, places,
-    step, stepped, uncast,
+    PayloadSeg, PayloadTag, append_origins, binder_projection, place_owner, places, step, stepped,
+    uncast,
 };
 use mojito_dialect::lit::types::RefType;
 
@@ -142,7 +142,7 @@ impl Checker<'_> {
         owner: OwnerId,
         path: Vec<PayloadSeg>,
     ) {
-        let base = stepped(self.ctx, owner_origin(self.ctx, owner), path);
+        let base = stepped(self.ctx, self.owner_place(owner), path);
         self.record_origin_invalidation(site, base, None);
     }
 

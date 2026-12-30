@@ -12,7 +12,7 @@ use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, PayloadTag, binder_origin, has_parametric_interior, place_owner,
+    PayloadIndex, PayloadSeg, PayloadTag, has_parametric_interior, implicit_origin, place_owner,
     reprojected, root_and_path, substitute_implicit, union,
 };
 use mojito_dialect::types::PayloadAddressSpace;
@@ -314,9 +314,9 @@ impl Checker<'_> {
         } else if root == "self" && scope.encloses {
             // A function type takes no receiver, so its clause's `self` is
             // the enclosing method's.
-            let origin = Uniqued::new(self.ctx, OriginPayload::SelfRef);
-            let mutability = self
-                .bound_origin_mutability(origin)
+            let origin = self.receiver_symbol();
+            let mutability = origin
+                .solved_mutability(self.ctx)
                 .ok_or_else(|| TypeError::UndefinedVariable(root.to_string()))?;
             (origin, mutability)
         } else if scope.encloses && self.lookup_owner(root).is_some() {
@@ -339,8 +339,7 @@ impl Checker<'_> {
 
     /// The mutability `origin` has where a clause names it: a parameter's
     /// `mut=`, an argument's origin's, a projection's base's, the `and` of a
-    /// union's members', else the one the origin decides itself
-    /// ([`Self::bound_origin_mutability`]).
+    /// union's members', else the one the origin's type holds.
     pub(super) fn clause_origin_mutability(
         &self,
         origin: OriginKey,
@@ -350,7 +349,7 @@ impl Checker<'_> {
         if !path.is_empty() && place_owner(self.ctx, base).is_none() {
             return self.clause_origin_mutability(base, scope);
         }
-        let bound = || self.bound_origin_mutability(origin);
+        let bound = || origin.solved_mutability(self.ctx);
         match origin.get(self.ctx) {
             OriginPayload::Binder(id) => {
                 let declared = scope.declared.generator(self.ctx);
@@ -450,10 +449,13 @@ impl<'s> ClauseScope<'s> {
         mutability: &dyn Fn(Option<ArgConvention>) -> OriginMutSlot,
         receiver: Option<ArgConvention>,
     ) -> Self {
-        let argument = |argument, name, convention| ScopedArgument {
-            name,
-            ty: AstType::none(ctx),
-            origin: Some((argument_slot(ctx, argument), mutability(convention))),
+        let argument = |argument, name, convention| {
+            let mutability = mutability(convention);
+            ScopedArgument {
+                name,
+                ty: AstType::none(ctx),
+                origin: Some((argument_slot(ctx, argument, mutability.clone()), mutability)),
+            }
         };
         let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
         Self {
@@ -500,7 +502,7 @@ impl<'s> ClauseScope<'s> {
             return Ok(None);
         };
         self.reject_unqualified(operand, position)?;
-        Ok(Some(binder_origin(ctx, &binder)))
+        Ok(Some(binder))
     }
 
     /// Reject a bare reference to the enclosing struct's parameter at
@@ -638,7 +640,7 @@ pub(in crate::checker) struct ImplicitOrigin {
 impl ImplicitOrigin {
     /// The origin itself, of the signature that declares it.
     fn origin(&self, ctx: &Context) -> OriginKey {
-        implicit_origin(ctx, self.index)
+        implicit_origin(ctx, 0, self.index, self.mutability.clone())
     }
 
     /// The `!lit.ref<referent, *[0,index]>` of an argument taken by address

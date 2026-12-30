@@ -14,9 +14,8 @@ use super::*;
 use mojito_ast::ast::{AccessEntry, AccessKind, AccessesClause, Decorator, UncheckedAccess};
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadIndex, PayloadSeg, binder_origin, is_specialized_within,
-    may_overlap, mut_cast, owner_origin, root_and_path, static_mutability, step, stepped, uncast,
-    without_subtree,
+    OriginKey, OwnerId, PayloadIndex, PayloadSeg, is_specialized_within, may_overlap, mut_cast,
+    owner_origin, root_and_path, static_mutability, step, stepped, uncast, without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess, OriginAccessSet};
 use mojito_dialect::lit::types::{RefPackType, RefType};
@@ -171,7 +170,7 @@ impl Checker<'_> {
                 if !qualified && !name.starts_with("__") && position < signature.struct_params {
                     return Err(unqualified_struct_binder(name));
                 }
-                return Ok(AccessPath::origin(binder_origin(self.ctx, &binder)));
+                return Ok(AccessPath::origin(binder));
             }
             if let Some((origin, _)) = OriginDecls::value(self, expr) {
                 return Ok(AccessPath::origin(origin));
@@ -598,8 +597,8 @@ fn specify(
     access: SpecifiedOrigin,
 ) -> Result<(), TypeError> {
     // Paths compare below one owner, whatever root they share.
-    let place =
-        |path: &[PayloadSeg]| stepped(ctx, owner_origin(ctx, OwnerId(0)), path.iter().cloned());
+    let shared = owner_origin(ctx, OwnerId(0), OriginMutSlot::Known(true));
+    let place = |path: &[PayloadSeg]| stepped(ctx, shared, path.iter().cloned());
     if specified.iter().any(|earlier| {
         same_origin(ctx, earlier.root, access.root)
             && may_overlap(ctx, place(&earlier.path), place(&access.path)).is_some()
@@ -644,12 +643,10 @@ fn access_path_root(expr: &Expr) -> Option<&str> {
 
 /// Whether an access specifier may not name the origin `path` below `root`.
 fn names_opaque_origin(ctx: &Context, root: OriginKey, path: &[PayloadSeg]) -> bool {
-    matches!(
-        root.get(ctx),
-        OriginPayload::Any(_) | OriginPayload::Union(_)
-    ) || path
-        .iter()
-        .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
+    matches!(root.get(ctx), OriginPayload::Any | OriginPayload::Union(_))
+        || path
+            .iter()
+            .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
 }
 
 /// Whether `place` is `root` or a field or element projection of it,
@@ -673,7 +670,7 @@ mod tests {
     }
 
     fn whole(ctx: &Context, root: OwnerId) -> OriginKey {
-        owner_origin(ctx, root)
+        owner_origin(ctx, root, OriginMutSlot::Known(true))
     }
 
     /// A `mut` argument stored at `place`.

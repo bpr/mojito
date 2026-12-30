@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Every origin holds its own `!lit.origin<m>` type (R3819), as upstream's origin
+  attributes do, where only a cast, an untracked, and an unsafe-any origin held
+  one. The checker reads an origin's mutability off the origin, where it looked up
+  the declaration of its root, and `verify-parameters` refuses a use of an origin
+  parameter at a type its declaration does not have. What a program prints does not
+  change. The artifact format is 21.0 and the package format 401, so an older
+  artifact must be written again.
+
 - An origin names the parameter that declares it (R3818), as upstream's
   `#kgen.param.decl.ref<"o">` does, where it held a number that two declarations
   could share. A substitution binds a struct's origins and its other arguments in

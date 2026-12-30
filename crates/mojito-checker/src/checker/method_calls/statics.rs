@@ -370,9 +370,8 @@ impl Checker<'_> {
             // Self.o]`).
             let instance: Vec<PayloadTyArg> =
                 self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket);
-            let at_instance = |ty: AstType| {
-                self.resolve_assoc_ty(self.substitute_at_instance(ty, info, &instance))
-            };
+            let at_instance =
+                |ty: AstType| self.resolve_assoc_ty(self.substitute_at(ty, info, &instance));
             let receiver_params: Vec<AstType> = (sig.param_tys(self.ctx).into_iter())
                 .map(at_instance)
                 .collect();
@@ -419,7 +418,7 @@ impl Checker<'_> {
                 });
             let declared_ret = instantiated.bound_result(
                 self,
-                self.substitute_at_instance(
+                self.substitute_at(
                     sig.result_ty(self.ctx),
                     info,
                     solved.as_ref().unwrap_or(&instance),

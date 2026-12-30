@@ -10,17 +10,24 @@
 //! `get`.
 
 use std::cell::Ref;
+use std::fmt;
 
 use crate::mojito::IndexType;
+use pliron::combine::{Parser, between, token};
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
+use pliron::identifier::Identifier;
+use pliron::input_err;
+use pliron::irfmt::parsers::spaced;
+use pliron::parsable::{IntoParseResult, Parsable, ParseResult, StateStream, StreamLocation};
+use pliron::printable::{self, Printable};
 use pliron::r#type::{Type, TypeHandle};
 
 use mojito_ast::ast::Dtype;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::types as kgen;
-use crate::lit::origin::OriginKey;
+use crate::lit::origin::{OriginKey, TypedOrigin};
 use crate::spelled::spelled_leaf;
 use crate::{lit::types as lit, mojito, pop::types as pop};
 
@@ -37,7 +44,8 @@ pub fn isa<T: Type>(ctx: &Context, handle: TypeHandle) -> bool {
 }
 
 /// One argument of a struct type or an associated-type application.
-#[format]
+///
+/// An origin's text spells its type as [`TypedOrigin`]'s does.
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadTyArg {
     Ty(TypeHandle),
@@ -45,11 +53,48 @@ pub enum PayloadTyArg {
     /// A `lit` origin attribute, with the type of the parameter it is for:
     /// `!lit.origin<m>`, whose `m` is the one the arguments beside it give the
     /// parameter's, or `!lit.origin.set`.
-    #[format("`<` $origin ` : ` $ty `>`")]
     Origin {
         origin: OriginKey,
         ty: TypeHandle,
     },
+}
+
+impl Printable for PayloadTyArg {
+    fn fmt(&self, ctx: &Context, _: &printable::State, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ty(ty) => write!(f, "Ty({})", ty.disp(ctx)),
+            Self::Val(value) => write!(f, "Val({})", value.disp(ctx)),
+            Self::Origin { origin, ty } => {
+                let (origin, ty) = (*origin, *ty);
+                write!(f, "Origin<{}>", TypedOrigin { origin, ty }.disp(ctx))
+            }
+        }
+    }
+}
+
+impl Parsable for PayloadTyArg {
+    type Arg = ();
+    type Parsed = Self;
+
+    fn parse<'a>(state_stream: &mut StateStream<'a>, (): ()) -> ParseResult<'a, Self> {
+        let loc = state_stream.loc();
+        let (form, _) = Identifier::parse(state_stream, ())?;
+        match form.as_ref() {
+            "Ty" => between(token('('), token(')'), spaced(TypeHandle::parser(())))
+                .map(Self::Ty)
+                .parse_stream(state_stream)
+                .into_result(),
+            "Val" => between(token('('), token(')'), spaced(ParamKey::parser(())))
+                .map(Self::Val)
+                .parse_stream(state_stream)
+                .into_result(),
+            "Origin" => between(token('<'), token('>'), spaced(TypedOrigin::parser(())))
+                .map(|TypedOrigin { origin, ty }| Self::Origin { origin, ty })
+                .parse_stream(state_stream)
+                .into_result(),
+            form => input_err!(loc, "`{form}` is no kind of argument").into_parse_result(),
+        }
+    }
 }
 
 /// A [`Dtype`], spelled by its `DType.<name>`.

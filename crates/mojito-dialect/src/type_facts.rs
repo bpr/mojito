@@ -20,7 +20,6 @@ use std::cell::Cell;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
@@ -52,7 +51,8 @@ use crate::kgen::utils::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts, static_at,
+    OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts,
+    static_at, unbound_origin,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
@@ -950,7 +950,7 @@ fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
     match origin.get(ctx) {
         OriginPayload::Unbound => true,
         OriginPayload::Union(members) => members.iter().any(|member| names_unbound(ctx, *member)),
-        OriginPayload::MutCast { operand: base, .. }
+        OriginPayload::MutCast(base)
         | OriginPayload::Field { base, .. }
         | OriginPayload::Element { base, .. }
         | OriginPayload::Interior { base, .. }
@@ -961,8 +961,8 @@ fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
         | OriginPayload::Local(_)
         | OriginPayload::OriginOf(_)
         | OriginPayload::StaticRoot
-        | OriginPayload::Untracked(_)
-        | OriginPayload::Any(_)
+        | OriginPayload::Untracked
+        | OriginPayload::Any
         | OriginPayload::Implicit { .. } => false,
     }
 }
@@ -1099,10 +1099,9 @@ impl ParameterReplacer for ErasedOrigins {
                 .args
                 .iter()
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { ty, .. } => Ok(PayloadTyArg::Origin {
-                        origin: Uniqued::new(ctx, OriginPayload::Unbound),
-                        ty: walk.ty(*ty)?,
-                    }),
+                    PayloadTyArg::Origin { ty, .. } => {
+                        walk.ty(*ty).map(|ty| unbound_argument(ctx, ty))
+                    }
                     argument => walk.ty_arg(argument),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1143,12 +1142,21 @@ impl ParameterReplacer for ErasedOrigins {
             Some(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
             Some(_) => replace_type(ctx, key, walk).map(Some),
             None if key.origin(ctx).is_some() => {
-                let unbound = Uniqued::new(ctx, OriginPayload::Unbound);
-                Ok(Some(origin_value(ctx, unbound, walk.ty(key.ty(ctx))?)))
+                let ty = walk.ty(key.ty(ctx))?;
+                let unbound = unbound_origin(ctx, ty);
+                Ok(Some(origin_value(ctx, unbound, ty)))
             }
             None if key.isa::<TypeParamAttr>(ctx) || key.is_elaborated(ctx) => Ok(None),
             None => Ok(Some(key)),
         }
+    }
+}
+
+/// The argument that leaves an origin parameter of the type `ty` unbound.
+fn unbound_argument(ctx: &Context, ty: TypeHandle) -> PayloadTyArg {
+    PayloadTyArg::Origin {
+        origin: unbound_origin(ctx, ty),
+        ty,
     }
 }
 
@@ -1166,10 +1174,7 @@ impl ParameterReplacer for UnboundOriginArguments {
             let addresses = pointer_struct(ctx, ty).is_some();
             let args = (held.args.iter())
                 .map(|argument| match argument {
-                    PayloadTyArg::Origin { ty, .. } if !addresses => Ok(PayloadTyArg::Origin {
-                        origin: Uniqued::new(ctx, OriginPayload::Unbound),
-                        ty: *ty,
-                    }),
+                    PayloadTyArg::Origin { ty, .. } if !addresses => Ok(unbound_argument(ctx, *ty)),
                     PayloadTyArg::Ty(held) => walk.ty(*held).map(PayloadTyArg::Ty),
                     argument => Ok(argument.clone()),
                 })
@@ -1550,7 +1555,7 @@ mod tests {
     use crate::kgen::param::value::PayloadValue;
     use crate::lit::origin::{OriginKey, static_at};
     use crate::named_types;
-    use crate::samples::{applied, binder, held, origin_argument, own_origin, read};
+    use crate::samples::{self, applied, binder, held, origin_argument, own_origin, read};
 
     fn nests(argument: impl Fn(&Context) -> PayloadTyArg) -> bool {
         let ctx = &Context::new();
@@ -1577,7 +1582,7 @@ mod tests {
     }
 
     fn unbound(ctx: &Context) -> OriginKey {
-        OriginKey::new(ctx, OriginPayload::Unbound)
+        samples::unbound(ctx)
     }
 
     fn immortal(ctx: &Context) -> OriginKey {

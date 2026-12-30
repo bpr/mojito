@@ -48,7 +48,7 @@ use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
-use mojito_dialect::lit::origin::{TypedOrigin, owner_origin};
+use mojito_dialect::lit::origin::TypedOrigin;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -110,7 +110,12 @@ impl Checker<'_> {
                 let owner = self.fresh_owner()?;
                 temporary = Some(owner);
                 consumed = self.infer_reference_value(value).is_none() && !binds_reference(items);
-                Some(temporary_source(self.ctx, owner, vt, consumed))
+                Some(temporary_source(
+                    self.ctx,
+                    self.owner_place(owner),
+                    vt,
+                    consumed,
+                ))
             }
             source => source,
         };
@@ -570,7 +575,8 @@ impl Checker<'_> {
                 {
                     let owner = self.fresh_owner()?;
                     let held = element.ty;
-                    let source = temporary_source(self.ctx, owner, element.ty, false);
+                    let source =
+                        temporary_source(self.ctx, self.owner_place(owner), element.ty, false);
                     element.elements = self.destructure_elements(
                         inner,
                         held,
@@ -803,17 +809,13 @@ fn binds_reference(items: &[DestructureTarget]) -> bool {
     })
 }
 
-/// The reference a temporary tuple of type `vt` held under `owner` is read
+/// The reference a temporary tuple of type `vt` held at `place` is read
 /// through: mutable when its elements are `consumed`, taken out of the
 /// owned value as upstream's subscript of an owned rvalue is.
-fn temporary_source(ctx: &Context, owner: OwnerId, vt: AstType, consumed: bool) -> RefType {
+fn temporary_source(ctx: &Context, place: OriginKey, vt: AstType, consumed: bool) -> RefType {
     RefType {
         referent: vt.0,
-        origin: TypedOrigin::new(
-            ctx,
-            owner_origin(ctx, owner),
-            OriginMutSlot::Known(consumed),
-        ),
+        origin: TypedOrigin::new(ctx, place, OriginMutSlot::Known(consumed)),
         address_space: PayloadAddressSpace::Known(0),
     }
 }

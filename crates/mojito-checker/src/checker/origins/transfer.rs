@@ -4,8 +4,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::origin::{
-    PayloadSeg, append_origins, is_static, is_untracked, loan_origin, owner_origin, place_owner,
-    place_parts, places, root_and_path, stepped,
+    PayloadSeg, append_origins, is_static, is_untracked, loan_origin, place_owner, place_parts,
+    places, root_and_path, stepped,
 };
 
 impl Checker<'_> {
@@ -479,10 +479,12 @@ impl Checker<'_> {
                 // enclosing storage — keeps its place; the frame that owns
                 // the storage re-abstracts it above.
                 let derived_dest = dest_argument
-                    .map(|argument| super::argument_slot(self.ctx, argument))
+                    .map(|argument| {
+                        let mutability = self.owner_reference_mutability(owner);
+                        super::argument_slot(self.ctx, argument, mutability)
+                    })
                     .or_else(|| {
-                        (self.owner_in_enclosing_scope(owner))
-                            .then(|| owner_origin(self.ctx, owner))
+                        (self.owner_in_enclosing_scope(owner)).then(|| self.owner_place(owner))
                     })
                     .map(|base| stepped(self.ctx, base, dest_path.iter().cloned()));
                 if let Some(dest_sig) = derived_dest {
@@ -616,7 +618,8 @@ impl Checker<'_> {
         };
         let base =
             if let Some(argument) = frame_argument(&frame.param_owners, frame.self_owner, owner) {
-                super::argument_slot(self.ctx, argument)
+                let mutability = self.owner_reference_mutability(owner);
+                super::argument_slot(self.ctx, argument, mutability)
             } else if self.owner_in_enclosing_scope(owner) {
                 // A store through a CAPTURED enclosing owner (`self`/parameters
                 // reached from a nested def) is not expressible relative to this
@@ -624,7 +627,7 @@ impl Checker<'_> {
                 // concrete owner; invocation sites ground it directly and
                 // enclosing frames propagate it verbatim until the frame that
                 // owns the storage re-abstracts it.
-                owner_origin(self.ctx, owner)
+                self.owner_place(owner)
             } else {
                 // The remaining accepted-outward owners (e.g. the callee's own
                 // variadic collector) are callee-owned storage: no caller-side

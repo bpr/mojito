@@ -139,9 +139,11 @@ impl ParameterReplacer for StorageReplacement {
         walk: &mut Replacing<'_, Self>,
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
-        Ok(renamed_binder(walk.context(), origin, |binder| {
+        renamed_binder(walk.context(), origin, |binder| {
             Self::bound(walk, binder, &self.owned).map(|own| own.binder.clone())
-        }))
+        })
+        .map(|renamed| walk.root_type(renamed))
+        .transpose()
     }
 
     fn try_replace_binder(

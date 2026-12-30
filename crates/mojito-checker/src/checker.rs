@@ -68,10 +68,10 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to,
+    OriginKey, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to, unbound_origin,
 };
 use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
-use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::mangling::{contract_target, inflated_function_name};
 use mojito_dialect::mojito::{
     ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
@@ -449,7 +449,7 @@ pub struct Checker<'c> {
     /// names, by the parameter's owner: `Pointer(to=param)` mints that binder
     /// (upstream's iterator-storage shape `self.src = Pointer(to=xs)` into a
     /// `Pointer[T, Self.o]` field) instead of the parameter slot's place.
-    reference_parameter_binders: HashMap<OwnerId, (ParamRef, OriginMutSlot)>,
+    reference_parameter_binders: HashMap<OwnerId, OriginKey>,
     /// Origin-parameter declarations for callable values, parallel to the
     /// lexical value scopes. The outer vector stored per name has one entry per
     /// overload declaration. Each entry also retains the original compile-time
@@ -1127,9 +1127,10 @@ impl<'c> Checker<'c> {
         mutability_binder(self.ctx, slot)
     }
 
-    /// The origin of a slot nothing binds.
+    /// The origin of a slot nothing binds, whose mutability nothing solves.
     fn unbound_origin(&self) -> OriginKey {
-        Uniqued::new(self.ctx, OriginPayload::Unbound)
+        let unsolved = OriginMutSlot::unsolved(self.ctx);
+        unbound_origin(self.ctx, OriginType::get(self.ctx, unsolved).into())
     }
 
     /// Whether `origin` is that of a slot nothing binds.
@@ -2494,13 +2495,14 @@ impl<'c> Checker<'c> {
             (&selected.own_params, &selected.own_origins),
             &solved,
         );
+        // The constructor's own `mut=` binders hold what its source lent
+        // them, which a temporary's place does not decide.
         let own = selected.own_params.generator(self.ctx);
         let own = DeclaredParams::new(self.ctx, &own);
-        for (param, argument) in (declared.params().iter())
-            .chain(own.params())
-            .zip(&mut instantiated)
-        {
-            if is_open(self.ctx, argument)
+        let own = own.params().iter().map(|param| (param, true));
+        let of_struct = declared.params().iter().map(|param| (param, false));
+        for ((param, is_own), argument) in of_struct.chain(own).zip(&mut instantiated) {
+            if (is_own || is_open(self.ctx, argument))
                 && let Some((_, value)) = selected
                     .own_mutabilities
                     .iter()
@@ -2509,6 +2511,9 @@ impl<'c> Checker<'c> {
                 *argument = PayloadTyArg::value(self.ctx, *value);
             }
         }
+        let whole = self.joined_params(&info.params, &selected.own_params);
+        let whole = whole.generator(self.ctx);
+        DeclaredParams::new(self.ctx, &whole).type_origins(self.ctx, &mut instantiated);
         instantiated
     }
 
@@ -5145,13 +5150,14 @@ impl ReturnRefContract {
     /// The one of a body returning `references`' result, its arguments bound
     /// at `parameters` and `receiver`. `None` for a body returning a value.
     fn of(
-        ctx: &Context,
+        checker: &Checker<'_>,
         references: &origins::CallReferences,
         parameters: Vec<OwnerId>,
         receiver: Option<OwnerId>,
     ) -> Option<Self> {
+        let place = |owner| checker.owner_place(owner);
         Some(Self {
-            result: references.body_result(ctx, &parameters, receiver)?,
+            result: references.body_result(checker.ctx, &parameters, receiver, &place)?,
             parameters,
             receiver,
         })
@@ -5292,11 +5298,10 @@ impl MethodInstantiation {
     /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: AstType) -> AstType {
         let ctx = checker.ctx;
-        let mutability = |_, origin| checker.bound_origin_mutability(origin);
         let ty = origins::mark_implicit_origin_of(checker.ctx, ty, &self.implicit_origins);
-        let ty = generics::bind_struct_origins(ctx, ty, &self.bracket_origins, &mutability);
+        let ty = generics::bind_struct_origins(ctx, ty, &self.bracket_origins);
         match &self.origin_bindings {
-            Some(bindings) => bindings.substitute_result(ctx, ty, &mutability),
+            Some(bindings) => bindings.substitute_result(ctx, ty),
             None => ty,
         }
     }

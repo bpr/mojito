@@ -7,7 +7,7 @@ builtin.module @main
         r0_v0 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]> | Constant(IntLiteral("5"))>]: <() -> (lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]>)>;
         r1_v1 = mojito.literal_materialize (r0_v0) [] []: <(lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]>) -> (kgen.simd <Known(1), Known(int)>)>;
         r2_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Int(1))>]: <() -> (lit.struct <"Bool" []>)>;
-        r3_v3 = mojito.store_to_mem (r2_v2) [] []: <(lit.struct <"Bool" []>) -> (lit.ref <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)>)>;
+        r3_v3 = mojito.store_to_mem (r2_v2) [] []: <(lit.struct <"Bool" []>) -> (lit.ref <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, Untracked : lit.origin <Known(false)>, Known(0)>)>;
         hlcf.return r1_v1
     }
 }

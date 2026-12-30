@@ -55,6 +55,7 @@ use crate::kgen::pog::{
 use crate::kgen::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
 use crate::kgen::utils::space_expr;
 use crate::lit::application::application;
+use crate::lit::origin::OriginKey;
 use crate::lit::types::{RefPackType, RefType, StructType};
 use crate::mojito::call::{OptionalParam, PayloadParamArg};
 use crate::mojito::param::HoleAttr;
@@ -1074,6 +1075,16 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             walk.param(operand)?;
         }
         Ok(Some(key))
+    }
+
+    /// A root's type holds a mutability alone, no read as a reference's is
+    /// none.
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(origin.get(walk.context()).is_root().then_some(origin))
     }
 
     fn try_replace_value(

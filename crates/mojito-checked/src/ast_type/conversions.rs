@@ -126,7 +126,7 @@ impl AstType {
         let untracked = |origin: OriginKey| {
             matches!(
                 origin.get(ctx),
-                OriginPayload::Untracked(_) | OriginPayload::Any(_)
+                OriginPayload::Untracked | OriginPayload::Any
             )
         };
         if let Some((from, to)) = self.pair::<RefType>(ctx, to) {

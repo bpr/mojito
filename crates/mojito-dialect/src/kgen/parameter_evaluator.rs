@@ -415,7 +415,7 @@ const ANY_TYPE: &str = "AnyType";
 #[derive(Default)]
 struct References {
     found: RefCell<Vec<PayloadBinder>>,
-    /// Whether an origin parameter is left out.
+    /// Whether an origin parameter, and the type of an origin, is left out.
     skips_origins: bool,
 }
 
@@ -464,10 +464,11 @@ impl ParameterReplacer for References {
         walk: &mut Replacing<'_, Self>,
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
-        if let OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) =
-            origin.get(walk.context())
-            && !self.skips_origins
-        {
+        let node = origin.get(walk.context());
+        if self.skips_origins {
+            return Ok(node.is_root().then_some(origin));
+        }
+        if let OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) = node {
             self.note(walk, binder);
         }
         Ok(None)
@@ -581,9 +582,9 @@ impl ParameterReplacer for IndexDepthAdjuster {
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
         let ctx = walk.context();
-        Ok(renamed_binder(ctx, origin, |binder| {
-            self.slot(walk, binder)
-        }))
+        renamed_binder(ctx, origin, |binder| self.slot(walk, binder))
+            .map(|renamed| walk.root_type(renamed))
+            .transpose()
     }
 }
 

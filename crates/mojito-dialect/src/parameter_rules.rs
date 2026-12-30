@@ -501,7 +501,7 @@ fn is_place(ctx: &Context, origin: OriginKey) -> bool {
     match origin.get(ctx) {
         OriginPayload::Local(_) => true,
         OriginPayload::Union(members) => members.iter().any(|member| is_place(ctx, *member)),
-        OriginPayload::MutCast { operand: base, .. }
+        OriginPayload::MutCast(base)
         | OriginPayload::Field { base, .. }
         | OriginPayload::Element { base, .. }
         | OriginPayload::Interior { base, .. }
@@ -511,8 +511,8 @@ fn is_place(ctx: &Context, origin: OriginKey) -> bool {
         | OriginPayload::SelfRef
         | OriginPayload::OriginOf(_)
         | OriginPayload::StaticRoot
-        | OriginPayload::Untracked(_)
-        | OriginPayload::Any(_)
+        | OriginPayload::Untracked
+        | OriginPayload::Any
         | OriginPayload::Unbound
         | OriginPayload::Implicit { .. } => false,
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3824**.
+Next free ID: **R3826**.
 
 ## Ordered Work
 
@@ -1470,7 +1470,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
     each class has a verifier with refused cases, and no program's output
     changes.
-  - Depends on R3819 (every origin is typed first).
+  - Depends on R3825 (an origin argument is its origin alone).
   - Model: Opus, Planned.
 
 ### Every Compile-Time Value Is An Attribute Class
@@ -4058,10 +4058,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `S[UntrackedOrigin[mut=m]]()` inside `def f[m: Bool]()` is rejected ("a
   raw origin attribute whose mutability is symbolic"), where the pin
   accepts it.
-  - `OriginPayload::Untracked` and `OriginPayload::Any`
-    (`mojito-dialect/src/lit/origin.rs`) hold an `!lit.origin` type, whose
-    `OriginMutSlot` can be an expression, but `Checker::named_origin_value`
-    reads only a closed one.
+  - Every origin (`OriginKey`, `mojito-dialect/src/lit/origin.rs`) holds an
+    `!lit.origin` type, whose `OriginMutSlot` can be an expression, but
+    `Checker::named_origin_value` reads only a closed one.
   - The bundled `Pointer.as_unsafe_any_origin` needs it
     (`UnsafeAnyOrigin[mut=Self.mut]`).
   - Probe: declare `as_unsafe_any_origin` in `std/memory/pointer.mojo`;
@@ -11251,7 +11250,7 @@ Track: `divergences`.
     field names the list's element interior
     (`ref[Self.o._get_owned_interior["element"]]`), and its fixtures moved
     to `assets/ok` and `assets/origin_ok`.
-  - Depends on nothing.
+  - Depends on R3824 (no cast makes an immutable place mutable).
   - Model: Opus, Not Planned.
 
 - [ ] **R175 A function-local `comptime` constant must be named in a nested
@@ -16032,24 +16031,46 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3819 An origin holds no `!lit.origin<m>` of its own**
+- [ ] **R3824 A reference holds an origin and a type beside it, where
+  upstream's origin is typed**
 
-  Upstream types every origin attribute. Here a struct type's argument, a
-  reference's root, a cast, an untracked origin, and an unsafe-any one hold a
-  type, and the other `OriginPayload` nodes hold none.
-  - Probe: `Binder`, `Local`, `SelfRef`, `OriginOf`, `Implicit`, `Unbound`, and
-    `StaticRoot` are the roots. A type each one holds gives a projection its
-    base's, as upstream's does.
-  - Probe: a union's members have no type, where upstream's
-    `#lit.origin.union` casts each to the `and` of their mutabilities.
-  - Probe: `pointer_parts` drops a cast to a known mutability, so a pointer's
-    origin and its `mut` can differ once each origin is typed.
-  - Two keys of one place with two types are two origins, so each comparison of
-    keys that means the place must say so.
-  - Done when `TypedOrigin` and the type of `PayloadTyArg::Origin` are read off
-    the origin, which is a typed Pliron attribute.
-  - Found while landing R3068 (2026-12-30).
-  - Depends on R3818 (a parameter's declaration gives its use's type).
+  `!lit.ref`, `!lit.ref.pack`, and an access set hold a `TypedOrigin`. Where its
+  type is not the origin's own, upstream holds a `#lit.origin.mutcast`.
+  - An artifact spells each such holder with `as`.
+  - A rule that means the place strips the cast (`uncast`), as upstream's
+    `stripMutCastAndRebind`. The sites are the reads of a `TypedOrigin`'s
+    `origin`.
+  - `union` casts each member to the `and` of their mutabilities, and `mut_cast`
+    pushes a cast into a union. Probe: `Pointer(to=x) if c else Pointer(to=y)`,
+    over an immutable `x` and a mutable `y`, is refused here and runs at the pin.
+  - `order::origin_term` compares a root's type.
+  - A temporary is lent immutable to a `ref` argument, and that mutability is
+    carried beside its origin (`ConstructorOriginBindings`), where upstream's is
+    the origin's cast.
+  - No cast makes an immutable place mutable unless the program spells it. The
+    `ref` binding of an iterator does today (`mojito-emit/src/iteration.rs`),
+    which is R174.
+  - A `ref[o]` parameter's own reference is recorded immutable, where it is as
+    mutable as `o` (`origins/ref_params.rs`).
+  - Done when `TypedOrigin` and `recast` are gone, and R174's probe is refused.
+  - Found while landing R3819 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3825 An origin argument holds a type beside its origin**
+
+  `PayloadTyArg::Origin` holds `{ origin, ty }`, where upstream's argument is one
+  typed attribute.
+  - A set (`!lit.origin.set`) has no payload. Upstream's `#lit.origin.set` holds
+    each origin without its cast, sorted by mutability.
+  - A `Pointer`'s origin is cast to its `mut`, so `pointer_parts`,
+    `pointer_mutability`, `type_pointer_origin`, and
+    `settle_symbolic_cast_pointer` have nothing left to decide.
+  - `DeclaredParams::type_origins` becomes a check that an argument's type is its
+    parameter's.
+  - Done when the variant holds an `OriginKey` alone, and `pointer_parts` is gone.
+  - Found while landing R3819 (2026-12-30).
+  - Depends on R3824 (a cast is the origin's).
   - Model: Opus, Planned.
 
 - [ ] **R3820 A `def` type spelled without argument names does not take a

@@ -196,7 +196,7 @@ def forwarded_through_a_parameter[
 # A function parameter is read as a constant of its parameter, from no slot,
 # and is no argument of the function.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "called_parameter"
-# CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)
+# CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, Untracked : lit.origin <Known(true)>, Known(0)>)
 # CHECK-NOT: lit.var_decl
 # CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"called_parameter", 0, "callback">
 # CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = lit.ref_load ([[VALUE]])

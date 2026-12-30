@@ -6,8 +6,8 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
 use mojito_dialect::lit::origin::{
-    TypedOrigin, binder_origin, origin_of, place_owner, replace_origins, reprojected,
-    root_and_path, uncast,
+    TypedOrigin, origin_of, place_owner, replace_origins, reprojected, root_and_path, storage_of,
+    uncast,
 };
 
 impl Checker<'_> {
@@ -63,13 +63,14 @@ impl Checker<'_> {
         // binder, as `Pointer(to=xs)` does: `array.unsafe_ptr()` in `Span`'s
         // constructor is a `Pointer[T, Self.origin._get_owned_interior[...]]`.
         if let ExprKind::Identifier(name) = &receiver.kind
-            && let Some((id, mutability)) = self.lookup_reference_parameter_binder(name)
+            && let Some(binder) = self.lookup_reference_parameter_binder(name)
+            && let Some(mutability) = binder.mutability(self.ctx)
         {
-            return rebased(binder_origin(self.ctx, &id), mutability);
+            return rebased(binder, mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(receiver) {
-            return rebased(Uniqued::new(self.ctx, OriginPayload::SelfRef), mutability);
+            return rebased(self.receiver_symbol(), mutability);
         }
         let Ok(reference) = self.reference_actual(receiver) else {
             return ty;
@@ -121,13 +122,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn receiver_self_origin(&self, receiver: &Expr) -> Option<OriginKey> {
         match &receiver.kind {
             ExprKind::Identifier(name)
-                if let Some((id, _)) = self.lookup_reference_parameter_binder(name) =>
+                if let Some(binder) = self.lookup_reference_parameter_binder(name) =>
             {
-                Some(binder_origin(self.ctx, &id))
+                Some(binder)
             }
-            _ if self.lent_receiver(receiver).is_some() => {
-                Some(Uniqued::new(self.ctx, OriginPayload::SelfRef))
-            }
+            _ if self.lent_receiver(receiver).is_some() => Some(self.receiver_symbol()),
             _ => self
                 .reference_actual(receiver)
                 .ok()
@@ -158,7 +157,7 @@ impl Checker<'_> {
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
             let settled = replace_origins(self.ctx, origin, &|part| match part.get(self.ctx) {
                 OriginPayload::OriginOf(id) if self.is_implicit_ref_binder(&ParamRef::from(id)) => {
-                    Some(Uniqued::new(self.ctx, OriginPayload::Binder(id.clone())))
+                    Some(storage_of(self.ctx, part))
                 }
                 _ => None,
             });

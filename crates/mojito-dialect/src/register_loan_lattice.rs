@@ -231,10 +231,7 @@ pub fn tracked_pointer(ctx: &Context, ty: TypeHandle) -> bool {
 /// `!kgen.pointer`).
 pub fn untracked_reference(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| {
-        matches!(
-            reference.origin.origin.get(ctx),
-            OriginPayload::Untracked(_)
-        )
+        matches!(reference.origin.origin.get(ctx), OriginPayload::Untracked)
     })
 }
 
@@ -285,15 +282,15 @@ pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
                     flatten(ctx, *member, out);
                 }
             }
-            OriginPayload::MutCast { operand: base, .. }
+            OriginPayload::MutCast(base)
             | OriginPayload::Field { base, .. }
             | OriginPayload::Element { base, .. }
             | OriginPayload::Interior { base, .. }
             | OriginPayload::Subtree(base)
             | OriginPayload::AnyIndex(base) => flatten(ctx, *base, out),
             OriginPayload::StaticRoot
-            | OriginPayload::Untracked(_)
-            | OriginPayload::Any(_)
+            | OriginPayload::Untracked
+            | OriginPayload::Any
             | OriginPayload::Unbound
             | OriginPayload::Implicit { .. } => {}
         }

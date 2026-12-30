@@ -163,8 +163,8 @@ builtin.module @main
         pop.stack_alloc_lifetime_end (r16_v14) [] []: <(kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> ()> !20;
         pop.stack_alloc_lifetime_start (r13_v13) [] []: <(kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> ()> !21;
         pop.store (r3_v16, r13_v13) [] []: <(lit.struct <"Outer" []>, kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> ()> !22;
-        r11_v18 = mojito.pointer_convert (r13_v13) [] []: <(kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> (lit.ref <lit.struct <"Outer" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !23;
-        r12_v19 = kgen.call (r11_v18) [] [callee: kgen.func_symbol <"Outer.__deinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Outer" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !24;
+        r11_v18 = mojito.pointer_convert (r13_v13) [] []: <(kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> (lit.ref <lit.struct <"Outer" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !23;
+        r12_v19 = kgen.call (r11_v18) [] [callee: kgen.func_symbol <"Outer.__deinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Outer" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !24;
         pop.stack_alloc_lifetime_end (r13_v13) [] []: <(kgen.pointer <lit.struct <"Outer" []>, Known(0)>) -> ()> !25;
         hlcf.return 
     };

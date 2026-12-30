@@ -8,7 +8,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use exclusivity::{ArgumentAccess, ExclusivityCallee};
-use mojito_dialect::lit::origin::{owner_origin, place_parts, places, same_step};
+use mojito_dialect::lit::origin::{place_parts, places, same_step};
 
 /// The target's storage an assigned call constructs its result in, its type
 /// not being movable.
@@ -60,7 +60,7 @@ impl Checker<'_> {
             Some(reference) => places(self.ctx, reference.origin.origin),
             None => self
                 .lookup_owner(name)
-                .map(|owner| owner_origin(self.ctx, owner))
+                .map(|owner| self.owner_place(owner))
                 .into_iter()
                 .collect(),
         }

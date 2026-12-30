@@ -5,9 +5,9 @@
 use super::*;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute, binder_origin,
-    cast_parts, ends_in_subtree, mut_cast, of_attribute, place_owner, projected, reprojected,
-    root_and_path, static_mutability, uncast, union,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute, cast_parts,
+    ends_in_subtree, mut_cast, of_attribute, projected, reprojected, root_and_path,
+    static_mutability, uncast, union,
 };
 use mojito_dialect::lit::types::OriginSetType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -22,7 +22,7 @@ impl Checker<'_> {
     pub(super) fn delegated_receiver_binder_map(
         &self,
         object: &Expr,
-    ) -> Option<Vec<(ParamRef, ParamRef)>> {
+    ) -> Option<Vec<(ParamRef, OriginKey)>> {
         let mut fields = Vec::new();
         let mut root = object;
         while let ExprKind::Member { object, field } = &root.kind {
@@ -52,7 +52,14 @@ impl Checker<'_> {
             owner.clone_from(&field_ty.non_pointer_struct(self.ctx)?.symbol);
             current = Some(composed);
         }
-        current
+        let enclosing = |id: ParamRef| {
+            (self.origin_parameter_in_scope(&id.id)?.declared()).own_origin(self.ctx)
+        };
+        Some(
+            (current?.into_iter())
+                .filter_map(|(child, id)| Some((child, enclosing(id)?)))
+                .collect(),
+        )
     }
 
     /// The origin of upstream's expression-origin clause operand
@@ -158,7 +165,7 @@ impl Checker<'_> {
         // caller's binder to the callee's.
         let callee_origin_binders = single_origins(self.ctx, &info.params).len();
         let caller_binder = match single_origins(self.ctx, scope.declared()).as_slice() {
-            [origin] if callee_origin_binders == 1 => Some(binder_origin(self.ctx, origin)),
+            [origin] if callee_origin_binders == 1 => Some(*origin),
             _ => None,
         };
         // A receiver rooted at a bare carrier argument (`ref[c.current().key]`
@@ -200,29 +207,6 @@ impl Checker<'_> {
                 .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx)),
         };
         Ok(Some((origin, mutability)))
-    }
-
-    /// Whether `origin` is rooted only in storage that is writable at this
-    /// site: `Some(true)`/`Some(false)` for a concrete verdict, `None` when
-    /// the origin stays symbolic (a still-unresolved origin parameter).
-    pub(in crate::checker) fn origin_writably_rooted(&self, origin: OriginKey) -> Option<bool> {
-        if let Some(owner) = place_owner(self.ctx, origin) {
-            return Some(self.owner_is_mutable(owner));
-        }
-        match origin.get(self.ctx) {
-            OriginPayload::Union(members) => {
-                let mut verdict = Some(true);
-                for member in members {
-                    match self.origin_writably_rooted(*member) {
-                        Some(true) => {}
-                        Some(false) => return Some(false),
-                        None => verdict = None,
-                    }
-                }
-                verdict
-            }
-            _ => static_mutability(self.ctx, origin),
-        }
     }
 
     /// The origin a raw `!lit.origin` attribute names, and its mutability:
@@ -678,8 +662,8 @@ impl Checker<'_> {
                         // A `ref[o]` binding's origin is `o`, as upstream's
                         // `origin_of(x)` reads the `!lit.ref<T, o>` it
                         // types `x` as.
-                        if let Some((id, _)) = self.clause_bound_place(place) {
-                            return Ok(binder_origin(self.ctx, &id));
+                        if let Some(binder) = self.clause_bound_place(place) {
+                            return Ok(binder);
                         }
                         // `origin_of(self)` names the receiver's own origin,
                         // symbolic in the body as in the signature (upstream's
@@ -695,7 +679,7 @@ impl Checker<'_> {
                         if let Some(("self", path)) = crate::checker::places::place_path(place)
                             && (path.is_empty() || self.lookup_owner("self").is_none())
                         {
-                            return Ok(Uniqued::new(self.ctx, OriginPayload::SelfRef));
+                            return Ok(self.receiver_symbol());
                         }
                         self.reference_actual(place)
                             .map(|reference| reference.origin.origin)
@@ -721,7 +705,7 @@ impl Checker<'_> {
             // `EntryIter[Self.K, Self.V, iterable_origin]`.
             ExprKind::Identifier(name) => self
                 .enclosing_origin_type_param(name)
-                .map(|origin| binder_origin(self.ctx, &origin.declared().reference()))
+                .and_then(|origin| origin.declared().own_origin(self.ctx))
                 .or_else(|| self.origin_typed_value(name).map(|(origin, _)| origin))
                 .ok_or_else(|| TypeError::TypeMismatch {
                     expected: "origin_of(place) or a builtin Origin value".to_string(),
@@ -730,7 +714,7 @@ impl Checker<'_> {
                 }),
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(n) if n == "Self") => {
                 self.enclosing_origin_type_param(field)
-                    .map(|origin| binder_origin(self.ctx, &origin.declared().reference()))
+                    .and_then(|origin| origin.declared().own_origin(self.ctx))
                     .ok_or_else(|| TypeError::TypeMismatch {
                         expected: "origin_of(place) or a builtin Origin value".to_string(),
                         found: format!("'Self.{field}', which names no in-scope Origin parameter"),
@@ -745,11 +729,11 @@ impl Checker<'_> {
                 // A pointer alias's `_` origin (`MutPointer[T, _]`) reads as
                 // the unsafe-any origin, where upstream binds the argument's
                 // own origin per call.
-                if matches!(origin.get(self.ctx), OriginPayload::Any(_))
+                if matches!(origin.get(self.ctx), OriginPayload::Any)
                     && self.member_subject(object).is_some_and(|subject| {
                         subject.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
                             let origin = uncast(self.ctx, pointer.origin.origin);
-                            matches!(origin.get(self.ctx), OriginPayload::Any(_))
+                            matches!(origin.get(self.ctx), OriginPayload::Any)
                         })
                     })
                 {
@@ -783,7 +767,7 @@ impl Checker<'_> {
         let params = DeclaredParams::new(self.ctx, &params);
         let (slot, _) = raw_origin_param(&params)?;
         let origin = (params.source_argument(self.ctx, &applied.args, slot)?).as_origin()?;
-        Some((origin, self.bound_origin_mutability(origin)))
+        Some((origin, origin.solved_mutability(self.ctx)))
     }
 
     /// Resolve an explicit origin argument together with its known mutability
@@ -814,7 +798,7 @@ impl Checker<'_> {
             return read.map(|(origin, mutability)| {
                 let mutability = match mutability {
                     OriginMutSlot::Known(_) => Some(mutability),
-                    OriginMutSlot::Expr(_) => self.bound_origin_mutability(origin),
+                    OriginMutSlot::Expr(_) => origin.solved_mutability(self.ctx),
                 };
                 (origin, mutability)
             });
@@ -866,7 +850,7 @@ impl Checker<'_> {
                             crate::checker::places::place_path(place)
                                 .and_then(|(root, _)| self.signature_argument_binder(root))
                         })
-                        .map(|(_, mutability)| mutability)
+                        .and_then(|binder| binder.mutability(self.ctx))
                         .or_else(|| {
                             self.reference_actual(place)
                                 .ok()
@@ -1036,10 +1020,10 @@ impl Checker<'_> {
 
     /// The in-scope `OriginSet` binder `name`, which
     /// [`Self::enclosing_origin_type_param`] leaves out.
-    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> Option<ParamRef> {
+    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> Option<OriginKey> {
         self.origin_parameter_named(name)
             .filter(|origin| self.is_origin_set(origin))
-            .map(|origin| origin.declared().reference())
+            .and_then(|origin| origin.declared().own_origin(self.ctx))
     }
 
     /// The `Origin` construction whose raw attribute is `origin` at
@@ -1315,8 +1299,8 @@ impl Checker<'_> {
             let origin = self.fold_origin_mut_cast(origin);
             let mutability = match cast_parts(self.ctx, origin) {
                 Some((_, mutability)) => mutability,
-                None => self
-                    .bound_origin_mutability(origin)
+                None => origin
+                    .solved_mutability(self.ctx)
                     .filter(|mutability| mutability.known().is_some())
                     .or_else(|| bound.first().map(|(_, mutability)| mutability.clone()))
                     .unwrap_or(OriginMutSlot::Known(false)),
@@ -1474,7 +1458,7 @@ impl Checker<'_> {
             );
             self.mlir_bool_operand(&ParamArg::Value(own_mut))?
         } else {
-            match self.bound_origin_mutability(origin) {
+            match origin.solved_mutability(self.ctx) {
                 Some(known @ OriginMutSlot::Known(_)) => known,
                 Some(OriginMutSlot::Expr(_)) | None => {
                     return Err(TypeError::Unsupported(
@@ -1578,12 +1562,7 @@ impl Checker<'_> {
             && !bindings.iter().any(|(binder, _)| binder == "Self");
         Some(if reads_own_binder {
             self.enclosing_origin_type_param(MLIR_ORIGIN_BINDER)
-                .map(|origin| {
-                    (
-                        binder_origin(self.ctx, &origin.declared().reference()),
-                        true,
-                    )
-                })
+                .and_then(|origin| Some((origin.declared().own_origin(self.ctx)?, true)))
                 .ok_or_else(|| raw_origin_operand_mismatch("origin"))
         } else {
             self.resolve_origin_param_arg(&substitute_binding(raw, bindings))

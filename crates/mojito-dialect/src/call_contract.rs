@@ -15,7 +15,6 @@ use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use crate::declaration::SlotParameter;
 use std::collections::HashMap;
@@ -756,8 +755,8 @@ pub fn contract_permits_origin(ctx: &Context, contract: &RefType, returned: &Ref
             OriginPayload::Binder(_)
             | OriginPayload::Implicit { .. }
             | OriginPayload::Unbound
-            | OriginPayload::Any(_) => true,
-            OriginPayload::MutCast { operand, .. } => binds(ctx, *operand),
+            | OriginPayload::Any => true,
+            OriginPayload::MutCast(operand) => binds(ctx, *operand),
             OriginPayload::Union(members) => members.iter().any(|member| binds(ctx, *member)),
             _ => false,
         }
@@ -896,8 +895,7 @@ impl ParameterReplacer for Owners {
             return Ok(None);
         };
         let index = (self.positions.get(&index).copied()).unwrap_or(self.inputs + index);
-        let named = OriginPayload::Implicit { depth: 0, index };
-        Ok(Some(Uniqued::new(walk.context(), named)))
+        Ok(Some(origin.renumbered(walk.context(), index)))
     }
 }
 

@@ -14,9 +14,9 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{FuncType, NoneType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
-use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
+use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
-use mojito_dialect::lit::types::{OriginMutSlot, RefType};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 use pliron::context::Context;
 use pliron::parsable::{Parsable, parse_from_str};
@@ -234,4 +234,10 @@ where
         rows.push((node, spelling.to_string()));
     }
     rows
+}
+
+/// The origin parameter `binder` as an origin, whose `mut` nothing solves.
+pub fn origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
+    let ty = OriginType::get(ctx, OriginMutSlot::unsolved(ctx)).into();
+    binder_origin(ctx, binder, ty)
 }

@@ -555,7 +555,10 @@ fn a_diagnostic_elides_the_infer_only_arguments() {
 #[test]
 fn a_diagnostic_names_the_origins() {
     let ctx = &registered_context();
-    let place = |root| owner_origin(ctx, mojito_common::owner::OwnerId(root));
+    let place = |root| {
+        let owner = mojito_common::owner::OwnerId(root);
+        owner_origin(ctx, owner, OriginMutSlot::Known(true))
+    };
     let cast = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
     let declared = origin(ctx, &binder("f", 0, "o"));
     let argument = origin(ctx, &binder("f", 1, &ref_binder_names("y").1));

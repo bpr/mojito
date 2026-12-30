@@ -12,7 +12,7 @@ use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
-use super::origin::{OriginKey, OriginPayload, TypedOrigin, untracked};
+use super::origin::{OriginPayload, TypedOrigin, implicit_origin, untracked};
 use crate::kgen::param::ParamKey;
 use crate::types::{PayloadAddressSpace, PayloadTyArg};
 
@@ -118,8 +118,9 @@ impl RefType {
     /// not, over the signature's own implicit origin `index`, which upstream
     /// types an argument passed by address by.
     pub fn implicit(ctx: &Context, referent: TypeHandle, index: u32, mutable: bool) -> TypeHandle {
-        let origin = OriginKey::new(ctx, OriginPayload::Implicit { depth: 0, index });
-        let origin = TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable));
+        let mutability = OriginMutSlot::Known(mutable);
+        let origin = implicit_origin(ctx, 0, index, mutability.clone());
+        let origin = TypedOrigin::new(ctx, origin, mutability);
         Self::get(ctx, referent, origin, PayloadAddressSpace::Known(0)).into()
     }
 

@@ -53,8 +53,8 @@ builtin.module @main
         r3_v3 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"R" []>, Known(0)>)> !3;
         pop.stack_alloc_lifetime_start (r3_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()>;
         pop.store (r2_v2, r3_v3) [] []: <(lit.struct <"R" []>, kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()>;
-        r0_v4 = mojito.pointer_convert (r3_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !4;
-        r1_v5 = kgen.call (r0_v4) [] [callee: kgen.func_symbol <"R.consume", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.simd <Known(1), Known(int)>)>, <[DeinitMem], <false, false>, <0, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
+        r0_v4 = mojito.pointer_convert (r3_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !4;
+        r1_v5 = kgen.call (r0_v4) [] [callee: kgen.func_symbol <"R.consume", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.param <SelfType>) -> (kgen.simd <Known(1), Known(int)>)>, <[DeinitMem], <false, false>, <0, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
         pop.stack_alloc_lifetime_end (r3_v3) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()>;
         hlcf.return r1_v5
     }

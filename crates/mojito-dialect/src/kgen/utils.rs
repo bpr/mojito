@@ -364,15 +364,16 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// The parameters `origin` holds: each open mutability cast, interior tag,
-/// and element index.
+/// and element index. A root's own type is its declaration's, whose parameters
+/// open no instance.
 fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
     let mut params = Vec::new();
     let mut pending = vec![origin];
     while let Some(origin) = pending.pop() {
         match origin.get(ctx) {
-            OriginPayload::MutCast { operand, ty } => {
+            OriginPayload::MutCast(operand) => {
                 pending.push(*operand);
-                params.extend(Parts::of(ctx, *ty).params);
+                params.extend(Parts::of(ctx, origin.ty(ctx)).params);
             }
             OriginPayload::Union(members) => pending.extend(members.iter().rev()),
             OriginPayload::Element { base, index } => {
@@ -395,8 +396,8 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
             | OriginPayload::Local(_)
             | OriginPayload::OriginOf(_)
             | OriginPayload::StaticRoot
-            | OriginPayload::Untracked(_)
-            | OriginPayload::Any(_)
+            | OriginPayload::Untracked
+            | OriginPayload::Any
             | OriginPayload::Unbound
             | OriginPayload::Implicit { .. } => {}
         }

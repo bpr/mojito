@@ -978,7 +978,7 @@ impl Checker<'_> {
         let result = (|| {
             self.declare_value_parameters(&self.argument_params(&signature.declared))?;
             let self_writable = parameter_is_writable(&signature.self_convention);
-            self.bind_receiver(self_ty, self_writable)?;
+            self.bind_receiver(self_ty, self_writable, None)?;
             let mut regular = signature.param_tys(self.ctx).into_iter();
             for param in &wrapper.shape.params {
                 let pty = match param.kind {

@@ -12,10 +12,10 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier stores, mojito_symbol: builtin.string "stores", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block3v1():
-        s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"t", false>]: <() -> (lit.ref <lit.struct <"Token" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !0;
+        s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"t", false>]: <() -> (lit.ref <lit.struct <"Token" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !0;
         r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Token" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Token" []>)> !1;
-        lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Token" []>), true>]: <(lit.struct <"Token" []>, lit.ref <lit.struct <"Token" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !2;
-        r1_v2 = lit.ref_load (s0_v0) [] [mojito_place: mojito.place <Some(lit.struct <"Token" []>), Some(lit.struct <"Token" []>), Absent>]: <(lit.ref <lit.struct <"Token" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Token" []>)> !3;
+        lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Token" []>), true>]: <(lit.struct <"Token" []>, lit.ref <lit.struct <"Token" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> ()> !2;
+        r1_v2 = lit.ref_load (s0_v0) [] [mojito_place: mojito.place <Some(lit.struct <"Token" []>), Some(lit.struct <"Token" []>), Absent>]: <(lit.ref <lit.struct <"Token" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Token" []>)> !3;
         r2_v3 = kgen.call (r0_v1) [] [callee: kgen.func_symbol <"look", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Token" []>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"t", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Token" []>) -> (kgen.none )> !4;
         hlcf.return 
     }

@@ -9,6 +9,7 @@ use super::*;
 use crate::kgen::func::FuncSignature;
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::param::domain::spelled_type;
+use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture};
 use crate::named_types;
 use crate::registered_context;
@@ -32,9 +33,9 @@ const fn form_name(origin: &OriginPayload) -> &'static str {
         OriginPayload::Subtree(_) => "Subtree",
         OriginPayload::AnyIndex(_) => "AnyIndex",
         OriginPayload::Union(_) => "Union",
-        OriginPayload::Untracked(_) => "Untracked",
-        OriginPayload::Any(_) => "Any",
-        OriginPayload::MutCast { .. } => "MutCast",
+        OriginPayload::Untracked => "Untracked",
+        OriginPayload::Any => "Any",
+        OriginPayload::MutCast(_) => "MutCast",
         OriginPayload::Unbound => "Unbound",
         OriginPayload::Implicit { .. } => "Implicit",
     }
@@ -43,11 +44,11 @@ const fn form_name(origin: &OriginPayload) -> &'static str {
 const FORMS: usize = 16;
 
 fn place(ctx: &Context, root: u32) -> OriginKey {
-    owner_origin(ctx, OwnerId(root))
+    owner_origin(ctx, OwnerId(root), OriginMutSlot::Known(true))
 }
 
 fn implicit(ctx: &Context, depth: u32, index: u32) -> OriginKey {
-    OriginKey::new(ctx, OriginPayload::Implicit { depth, index })
+    implicit_origin(ctx, depth, index, OriginMutSlot::Known(false))
 }
 
 fn field(name: &str) -> PayloadSeg {
@@ -64,7 +65,8 @@ const fn element(index: i64) -> PayloadSeg {
 
 /// The union of `members` as it is stored, reduced or not.
 fn stored_union(ctx: &Context, members: Vec<OriginKey>) -> OriginKey {
-    OriginKey::new(ctx, OriginPayload::Union(members))
+    let ty = union_type(ctx, &members);
+    OriginKey::new(ctx, OriginPayload::Union(members), ty)
 }
 
 fn static_storage(ctx: &Context) -> OriginKey {
@@ -265,7 +267,7 @@ fn a_projection_is_dropped_where_an_origin_ends_in_it() {
     let ctx = &registered_context();
     let below = |base, path: &[PayloadSeg]| stepped(ctx, base, path.iter().cloned());
     let (place, binder) = (place(ctx, 1), own_origin(ctx, 0));
-    let receiver = OriginKey::new(ctx, OriginPayload::SelfRef);
+    let receiver = self_origin(ctx, OriginMutSlot::Known(false));
     let storage = static_storage(ctx);
     let tail = [interior("tag")];
     for (origin, tail, base) in [
@@ -292,10 +294,7 @@ fn a_projection_is_dropped_where_an_origin_ends_in_it() {
 fn a_place_and_untracked_storage_name_no_binder() {
     let ctx = &registered_context();
     let (x, binder, storage) = (place(ctx, 1), own_origin(ctx, 0), static_storage(ctx));
-    let any = |mutable| {
-        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-        OriginKey::new(ctx, OriginPayload::Any(ty))
-    };
+    let any = |mutable| any_origin(ctx, OriginMutSlot::Known(mutable));
     for (origin, expected) in [
         (x, true),
         (mut_cast(ctx, x, OriginMutSlot::Known(false)), true),
@@ -306,8 +305,8 @@ fn a_place_and_untracked_storage_name_no_binder() {
         (stored_union(ctx, vec![binder, x]), false),
         (stored_union(ctx, Vec::new()), false),
         (binder, false),
-        (OriginKey::new(ctx, OriginPayload::SelfRef), false),
-        (OriginKey::new(ctx, OriginPayload::Unbound), false),
+        (self_origin(ctx, OriginMutSlot::Known(false)), false),
+        (samples::unbound(ctx), false),
     ] {
         let named = names_no_binder(ctx, origin);
         assert_eq!(named, expected, "`{}`", shown(ctx, origin));
@@ -320,9 +319,8 @@ fn a_place_and_untracked_storage_name_no_binder() {
 fn a_named_origin_is_read_back_from_its_attribute() {
     let ctx = &registered_context();
     let shape = |attribute: &str| attribute.split_whitespace().collect::<String>();
-    let mutable = OriginType::get(ctx, OriginMutSlot::Known(true)).into();
     for (origin, mutable) in [
-        (OriginKey::new(ctx, OriginPayload::Any(mutable)), true),
+        (any_origin(ctx, OriginMutSlot::Known(true)), true),
         (untracked(ctx, false), false),
         (static_storage(ctx), false),
     ] {
@@ -474,10 +472,97 @@ fn a_cast_has_one_form() {
     assert_eq!(cast(immutable, false), immutable);
     assert_eq!(cast(static_storage(ctx), false), static_storage(ctx));
     assert_eq!(cast(untracked(ctx, true), false), untracked(ctx, false));
-    let unbound = OriginKey::new(ctx, OriginPayload::Unbound);
+    let unbound = samples::unbound(ctx);
     assert_eq!(cast(unbound, true), unbound);
     assert!(!coerces_to(ctx, mutable, immutable));
     assert!(!coerces_to(ctx, immutable, mutable));
+}
+
+/// A projection has its base's type, and a cast the one it casts to.
+#[test]
+fn a_projection_has_its_bases_type() {
+    let ctx = &registered_context();
+    let m = deciding(ctx, 1, "m");
+    let o = binder_origin(
+        ctx,
+        &binder("g", 2, "o"),
+        OriginType::get(ctx, m.clone()).into(),
+    );
+    let path = [field("a"), element(0), interior("tag"), PayloadSeg::Subtree];
+    for (base, mutability) in [(place(ctx, 1), OriginMutSlot::Known(true)), (o, m.clone())] {
+        let below = reprojected(ctx, base, &path);
+        assert_ne!(below, base);
+        assert_eq!(below.mutability(ctx), Some(mutability));
+    }
+    let cast = mut_cast(ctx, place(ctx, 1), m.clone());
+    assert_eq!(cast.mutability(ctx), Some(m.clone()));
+    assert_eq!(origin_of(ctx, o).ty(ctx), o.ty(ctx));
+    let set = binder_origin(ctx, &binder("g", 3, "s"), OriginSetType::get(ctx).into());
+    assert_eq!(set.mutability(ctx), None);
+}
+
+/// A union is as mutable as the `and` of its members, and unsolved where one
+/// member's mutability is.
+#[test]
+fn a_union_is_as_mutable_as_its_members_together() {
+    let ctx = &registered_context();
+    let (known, m) = (OriginMutSlot::Known, deciding(ctx, 1, "m"));
+    let of = |root, mutability| owner_origin(ctx, OwnerId(root), mutability);
+    let unsolved = OriginMutSlot::unsolved(ctx);
+    for (left, right, expected) in [
+        (known(true), known(true), known(true)),
+        (known(true), known(false), known(false)),
+        (known(true), m.clone(), m.clone()),
+        (known(false), m.clone(), known(false)),
+        (m.clone(), m.clone(), m.clone()),
+        (m, unsolved.clone(), unsolved),
+    ] {
+        let both = union(ctx, [of(1, left.clone()), of(2, right.clone())]);
+        assert!(matches!(both.get(ctx), OriginPayload::Union(_)));
+        assert_eq!(both.mutability(ctx).as_ref(), Some(&expected));
+        assert_eq!(
+            union(ctx, [of(1, right), of(2, left)]).mutability(ctx),
+            Some(expected)
+        );
+    }
+    let empty = stored_union(ctx, Vec::new());
+    assert_eq!(empty.mutability(ctx), Some(known(true)));
+}
+
+/// A substitution of `m` reaches the type of an origin parameter it leaves,
+/// `o: Origin[mut=m]`.
+#[test]
+fn a_substitution_rewrites_the_type_of_a_root() {
+    let ctx = &registered_context();
+    let (m, o) = (binder("g", 1, "m"), binder("g", 2, "o"));
+    let open = OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&m));
+    let at = |mutability| binder_origin(ctx, &o, OriginType::get(ctx, mutability).into());
+    let below = |origin| reprojected(ctx, origin, &[field("a")]);
+    let mut bound = ParameterEvaluator::new();
+    let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
+    bound.set_decl_binding(&m.id.owner, m.id.slot as u64, mutable);
+    let replaced = bound.rebound_origin(ctx, below(at(open)));
+    assert_eq!(replaced, Ok(below(at(OriginMutSlot::Known(true)))));
+}
+
+/// The text of a reference's origin spells the reference's type where it is not
+/// the origin's own, and reads back.
+#[test]
+fn a_typed_origin_spells_its_type_where_it_differs() {
+    let mut ctx = registered_context();
+    let x = place(&ctx, 1);
+    for (mutable, spelled) in [
+        (true, "Local(1) : lit.origin <Known(true)>"),
+        (
+            false,
+            "Local(1) : lit.origin <Known(true)> as lit.origin <Known(false)>",
+        ),
+    ] {
+        let typed = TypedOrigin::new(&ctx, x, OriginMutSlot::Known(mutable));
+        assert_eq!(typed.disp(&ctx).to_string(), spelled);
+        let parsed = parse_from_str(TypedOrigin::parser(()), &mut ctx, spelled);
+        assert_eq!(parsed.expect("the text parses"), typed);
+    }
 }
 
 /// A union is flat, in one order, holds an origin once, and absorbs what is
@@ -579,10 +664,7 @@ fn a_projection_is_within_its_base() {
 #[test]
 fn an_origin_converts_to_a_wider_one() {
     let ctx = &registered_context();
-    let any = |mutable| {
-        let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-        OriginKey::new(ctx, OriginPayload::Any(ty))
-    };
+    let any = |mutable| any_origin(ctx, OriginMutSlot::Known(mutable));
     let o = own_origin(ctx, 0);
     let element = reprojected(ctx, o, &[interior("element")]);
     let subtree = |origin| reprojected(ctx, origin, &[PayloadSeg::Subtree]);
@@ -634,7 +716,7 @@ fn a_pointer_is_spelled_without_a_cast() {
     assert_eq!(parts(symbolic, open.clone()), Some((o, open)));
     let storage = mut_cast(ctx, static_storage(ctx), known(true));
     assert_eq!(parts(storage, known(true)), Some((storage, known(true))));
-    let unbound = OriginKey::new(ctx, OriginPayload::Unbound);
+    let unbound = samples::unbound(ctx);
     assert_eq!(parts(unbound, known(false)), None);
     assert_eq!(parts(static_storage(ctx), known(true)), None);
     assert_eq!(parts(untracked(ctx, true), known(false)), None);

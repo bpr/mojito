@@ -18,8 +18,8 @@ use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts,
-    reprojected, static_mutability, uncast,
+    PayloadIndex, PayloadSeg, TypedOrigin, place_owner, place_parts, reprojected,
+    static_mutability, uncast,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::TraitType;
@@ -2630,13 +2630,12 @@ impl Checker<'_> {
                     // A reference to untracked storage returns at any origin
                     // no more mutable than it is.
                     let storage = uncast(self.ctx, actual);
-                    let untracked = matches!(storage.get(self.ctx), OriginPayload::Untracked(_))
-                        && {
-                            let demanded = result.origin.mutability(self.ctx);
-                            static_mutability(self.ctx, storage) == Some(true)
-                                || demanded.and_then(|slot| slot.known()) == Some(false)
-                                || self.origin_is_immutable(allowed)
-                        };
+                    let untracked = matches!(storage.get(self.ctx), OriginPayload::Untracked) && {
+                        let demanded = result.origin.mutability(self.ctx);
+                        static_mutability(self.ctx, storage) == Some(true)
+                            || demanded.and_then(|slot| slot.known()) == Some(false)
+                            || allowed.mutability(self.ctx) == Some(OriginMutSlot::Known(false))
+                    };
                     if !bundled_private_storage_bridge && !untracked {
                         // The returned place must be the declared origin or
                         // a field or tuple element of it; an element interior
@@ -3585,10 +3584,7 @@ impl Checker<'_> {
                         && self.type_carries_loans(bind_ty)
                         && let Some(owner) = self.lookup_owner(&param.name)
                     {
-                        self.set_aggregate_origins(
-                            &param.name,
-                            vec![owner_origin(self.ctx, owner)],
-                        );
+                        self.set_aggregate_origins(&param.name, vec![self.owner_place(owner)]);
                     }
                     if result.is_err() {
                         break;
@@ -3668,10 +3664,9 @@ impl Checker<'_> {
                 let references = callee.as_ref().map(|callee| {
                     super::CallReferences::of(self.ctx, callee, &arguments, &|_| true, &|_| None)
                 });
-                self.return_ref_contracts
-                    .push(references.and_then(|references| {
-                        ReturnRefContract::of(self.ctx, &references, owners, None)
-                    }));
+                let contract = references
+                    .and_then(|references| ReturnRefContract::of(self, &references, owners, None));
+                self.return_ref_contracts.push(contract);
                 self.return_annotations.push(Self::body_return_annotation(
                     ret_anno.as_ref(),
                     ret_reference.as_ref(),
@@ -3921,7 +3916,7 @@ impl Checker<'_> {
                             .sibling_storage(capture)
                             .map_or(capture.kind != CaptureKind::Imm, |sibling| sibling.writes);
                         let position = origin_arguments.len();
-                        origin_arguments.push(owner_origin(self.ctx, capture.binding));
+                        origin_arguments.push(self.owner_place(capture.binding));
                         Some(StorageReference {
                             mutability: OriginMutSlot::Known(writes),
                             position,
@@ -4608,14 +4603,16 @@ impl Checker<'_> {
             }
         }
         let params = storage.origin_parameters(self.ctx, &name, 0);
-        let binders: Vec<_> = params.params(self.ctx).origin_references().collect();
+        let binders: Vec<_> = (params.params(self.ctx).params().iter())
+            .filter_map(|param| param.own_origin(self.ctx))
+            .collect();
         let params = TableParams::of(self.ctx, params);
         let fields = storage
             .fields
             .iter()
             .map(|field| {
                 let ty = field.reference.as_ref().map_or(field.ty, |reference| {
-                    let origin = binder_origin(self.ctx, &binders[reference.position]);
+                    let origin = binders[reference.position];
                     let origin = TypedOrigin::new(self.ctx, origin, reference.mutability.clone());
                     let space = PayloadAddressSpace::Known(0);
                     AstType(RefType::get(self.ctx, field.ty.0, origin, space).into())

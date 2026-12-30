@@ -4389,7 +4389,7 @@ one, and a `ref` argument's clause binder's `mut=` binder (a bare `ref`'s
 implicit `x_is_mut`), which a call binds from the receiver or argument it
 lends. A pointer over the receiver's origin (`Pointer[Int, origin_of(self)]`)
 takes the same mutability (`Checker::argument_mutability` through
-`pointer_origin_arg` and `bound_origin_mutability`), so a read `self` method
+`pointer_origin_arg`, read off the origin's type), so a read `self` method
 returns a read-only pointer; a call rebases the pointer's origin onto the
 receiver but keeps a fixed `mut`, and rebinds only a bare `ref self`'s
 reference binder to the receiver's, a field of a declared `ref[o]` argument's
@@ -4970,10 +4970,22 @@ modulo origin) and never upgrades a statically immutable capability.
 
 A pointer's provenance is the struct origin argument upstream's `Pointer[mut,
 T, origin]` holds plus its `mut` argument, an `OriginKey` beside an
-`OriginMutSlot`, with no second vocabulary: a struct's origin argument holds the
-same interior and subtree projections over a binder or the receiver and the
-unsafe-any origin (`OriginPayload::Any`), and both project through one rule
-(`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
+`OriginMutSlot`, with no second vocabulary. An origin holds its own type,
+`!lit.origin<m>`, as upstream's typed attribute does: a root's is given where it
+is named (a parameter's from its declaration, a place's from its owner), a
+projection has its base's, and a cast the one it casts to, so a rule that asks an
+origin's mutability reads it (`OriginKey::mutability`, and
+`OriginKey::solved_mutability` for one that is solved) and never looks its root's
+declaration up. An unbound origin's type is unsolved until a call or an
+instance binds it. Two keys of one place at two types are two keys, so a rule
+that means the place compares by `order::same_origin`. Each holder still keeps a
+type beside its origin, where upstream casts the origin (R3824, R3825). A
+`ref` argument lends its place at a mutability that can be less than the place's
+own, a temporary's being immutable, so a construction binds a lent origin's
+mutability from the lent reference (`ConstructorOriginBindings`). A struct's
+origin argument holds the same interior and subtree projections over a binder or
+the receiver and the unsafe-any origin (`OriginPayload::Any`), and both project
+through one rule (`projected`, `lit/origin.rs`). Upstream's `origin_of(o)` of a binder,
 the origin a signature's `origin_of(x)` over a `ref[o] x` argument names and a
 call binding a callee's `origin_of(self)` to such a place gives, is
 `OriginPayload::OriginOf`: it is the storage `o` names wherever origins convert
@@ -6140,7 +6152,7 @@ of its own type: it calls `__iter__` as an ordinary method call, as upstream's
 source slot moved into its receiver, which no drop names again. The slot is
 typed with `IterationProtocol::iterator_ty`: the checked `__iter__` result,
 instantiated as an explicit `xs.__iter__()` is — the receiver instance's whole
-origin tail substituted (`Checker::substitute_at_instance`) and its
+origin tail substituted (`Checker::substitute_at`) and its
 `origin_of(self)` bound to the named source
 (`Checker::rebase_self_struct_result`) before `__next__` is instantiated on it,
 so the yielded reference names a place within the source and the loop's loan is

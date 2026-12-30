@@ -5,10 +5,10 @@
 use super::*;
 use mojito_checked::checked::{AddressOp, DecidedOp};
 use mojito_dialect::lit::origin::{
-    OriginKey, OwnerId, PayloadSeg, binder_origin, binder_projection, is_static_storage,
-    is_untracked, loan_origin, mut_cast, names_no_binder, owner_origin, place_owner, pointer_parts,
-    projected_binder, reprojected, root_and_path, static_at, static_mutability, step, uncast,
-    union, untracked,
+    OriginKey, OwnerId, PayloadSeg, append_origins, binder_projection, is_static_storage,
+    is_untracked, loan_origin, mut_cast, names_no_binder, origin_parameter, place_owner,
+    pointer_parts, projected_binder, reprojected, root_and_path, static_at, static_mutability,
+    step, uncast, union, untracked,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -30,7 +30,7 @@ pub(in crate::checker) fn mentions_origin_param_but(
         OriginPayload::Union(members) => members
             .iter()
             .any(|member| mentions_origin_param_but(ctx, *member, lent)),
-        OriginPayload::MutCast { operand, .. } => mentions_origin_param_but(ctx, *operand, lent),
+        OriginPayload::MutCast(operand) => mentions_origin_param_but(ctx, *operand, lent),
         _ => false,
     }
 }
@@ -56,7 +56,7 @@ impl Checker<'_> {
                     return Ok(reference.origin.origin);
                 }
                 self.lookup_owner(name)
-                    .map(|root| owner_origin(self.ctx, root))
+                    .map(|root| self.owner_place(root))
                     .ok_or_else(|| TypeError::UndefinedVariable(name.clone()))
             }
             ExprKind::Member { object, field } => {
@@ -86,7 +86,7 @@ impl Checker<'_> {
                 // `record_interior_reference` adds the payload's named
                 // `Interior("value")` segment after this base is resolved.
                 self.lookup_owner(name)
-                    .map(|root| owner_origin(self.ctx, root))
+                    .map(|root| self.owner_place(root))
                     .ok_or_else(|| TypeError::UndefinedVariable(name.to_string()))
             }
             // A subscript is the place its accessor's result origin names; one
@@ -118,7 +118,7 @@ impl Checker<'_> {
             _ if is_fresh_temporary(expr)
                 && let Some(owner) = self.materialized_temporary_owner(expr) =>
             {
-                Ok(owner_origin(self.ctx, owner))
+                Ok(self.owner_place(owner))
             }
             _ => Err(TypeError::Unsupported(
                 "reference binding to a non-place expression".to_string(),
@@ -368,13 +368,15 @@ impl Checker<'_> {
         };
         // A `ref[o]` binding of the enclosing signature lends `o` itself
         // (`self.ptr()` in a `ref[origin] self` body).
-        if let Some((id, mutability)) = self.clause_bound_place(expr) {
-            return lending(binder_origin(self.ctx, &id), mutability);
+        if let Some(binder) = self.clause_bound_place(expr)
+            && let Some(mutability) = binder.mutability(self.ctx)
+        {
+            return lending(binder, mutability);
         }
         // A lent receiver lends its own origin (`ptr(self)` in an `imm
         // self` body binds `o` to `origin_of(self)`).
         if let Some(mutability) = self.lent_receiver(expr) {
-            return lending(Uniqued::new(self.ctx, OriginPayload::SelfRef), mutability);
+            return lending(self.receiver_symbol(), mutability);
         }
         self.receiver_reference_actual(expr, reference).ok()
     }
@@ -390,7 +392,7 @@ impl Checker<'_> {
         mutable: bool,
     ) -> Result<OriginKey, TypeError> {
         let (root, path) = (self.temporary_field_chain(expr)).unwrap_or((expr, Vec::new()));
-        let root = owner_origin(self.ctx, self.materialize_borrow_owner(root, mutable)?);
+        let root = self.owner_place(self.materialize_borrow_owner(root, mutable)?);
         Ok(reprojected(self.ctx, root, &path))
     }
 
@@ -552,8 +554,8 @@ impl Checker<'_> {
                         return Some(union(self.ctx, carried));
                     }
                 }
-                if let Some((id, _)) = self.clause_bound_place(expression) {
-                    return Some(binder_origin(self.ctx, &id));
+                if let Some(binder) = self.clause_bound_place(expression) {
+                    return Some(binder);
                 }
                 (self.reference_actual(expression).ok()).map(|reference| reference.origin.origin)
             })
@@ -764,7 +766,7 @@ impl Checker<'_> {
                 OriginPayload::Union(members) => {
                     !members.is_empty() && members.iter().all(|member| names_no_place(ctx, *member))
                 }
-                OriginPayload::MutCast { operand, .. } => names_no_place(ctx, *operand),
+                OriginPayload::MutCast(operand) => names_no_place(ctx, *operand),
                 _ => place_owner(ctx, origin).is_none(),
             }
         }
@@ -774,7 +776,7 @@ impl Checker<'_> {
         fn names_binder(ctx: &Context, origin: OriginKey) -> bool {
             match root_and_path(ctx, origin).0.get(ctx) {
                 OriginPayload::Binder(_) | OriginPayload::OriginOf(_) => true,
-                OriginPayload::MutCast { operand, .. } => names_binder(ctx, *operand),
+                OriginPayload::MutCast(operand) => names_binder(ctx, *operand),
                 _ => false,
             }
         }
@@ -897,7 +899,7 @@ impl Checker<'_> {
                     let mapped = map
                         .iter()
                         .find(|(callee, _)| *callee == id)
-                        .map(|(_, enclosing)| binder_origin(self.ctx, enclosing));
+                        .map(|(_, enclosing)| *enclosing);
                     if mapped.is_none() {
                         unmapped.set(true);
                     }
@@ -906,10 +908,10 @@ impl Checker<'_> {
                 if unmapped.get() {
                     let callee_binders = single_origins(self.ctx, &info.params).len();
                     let enclosing = single_origins(self.ctx, &self.enclosing_params);
-                    if let ([id], 1) = (enclosing.as_slice(), callee_binders) {
+                    if let ([binder], 1) = (enclosing.as_slice(), callee_binders) {
                         origin =
                             super::origins::substitute_origin_params(self.ctx, origin, &|_| {
-                                Some(binder_origin(self.ctx, id))
+                                Some(*binder)
                             });
                     } else if !receiver_rooted_at_self(object) {
                         // A parameter-rooted delegation nothing can name
@@ -942,14 +944,14 @@ impl Checker<'_> {
     ) -> Option<OriginKey> {
         fn designates_storage(ctx: &Context, origin: OriginKey) -> bool {
             match origin.get(ctx) {
-                OriginPayload::Untracked(_) => true,
+                OriginPayload::Untracked => true,
                 OriginPayload::Union(members) => {
                     !members.is_empty()
                         && members
                             .iter()
                             .all(|member| designates_storage(ctx, *member))
                 }
-                OriginPayload::MutCast { operand, .. } => designates_storage(ctx, *operand),
+                OriginPayload::MutCast(operand) => designates_storage(ctx, *operand),
                 _ => place_owner(ctx, origin).is_some(),
             }
         }
@@ -958,7 +960,7 @@ impl Checker<'_> {
         }
         let origin = self.pointer_subscript_reference(expr)?.origin.origin;
         let origin = receiver.map_or(origin, |root| {
-            rebase_self_origin(self.ctx, origin, owner_origin(self.ctx, root))
+            rebase_self_origin(self.ctx, origin, self.owner_place(root))
         });
         designates_storage(self.ctx, origin).then_some(origin)
     }
@@ -982,9 +984,7 @@ impl Checker<'_> {
         let binder = binder_projection(ctx, *named);
         let mutability = match (self.pointer_write_capability(operand, &parts), &binder) {
             (Some(mutable), _) => OriginMutSlot::Known(mutable),
-            (None, Some(_)) => {
-                (self.rooted_binder_mutability(*named)).unwrap_or_else(|| own.clone())
-            }
+            (None, Some(_)) => named.solved_mutability(ctx).unwrap_or_else(|| own.clone()),
             (None, None) => OriginMutSlot::Known(false),
         };
         let origin = match (static_mutability(ctx, *named), binder) {
@@ -992,7 +992,7 @@ impl Checker<'_> {
             _ if is_static_storage(ctx, *named) => *named,
             (_, Some(_)) => *named,
             _ => origin_at_receiver(ctx, held, self.receiver_origin())
-                .unwrap_or_else(|| Uniqued::new(ctx, OriginPayload::SelfRef)),
+                .unwrap_or_else(|| self.receiver_symbol()),
         };
         Some(self.reference_lent(reference, origin, mutability))
     }
@@ -1061,13 +1061,12 @@ impl Checker<'_> {
                     .filter(|origins| !origins.is_empty())
                     .cloned()
                     .unwrap_or_else(|| flat.clone());
-                for origin in origins {
-                    if !retained.contains(&origin) {
-                        retained.push(origin);
-                    }
-                }
+                append_origins(self.ctx, &mut retained, origins);
             }
-            if retained.is_empty() && single_origins(self.ctx, &info.params).as_slice() == [id] {
+            let only = single_origins(self.ctx, &info.params);
+            if retained.is_empty()
+                && matches!(*only, [only] if origin_parameter(self.ctx, only) == Some(id))
+            {
                 retained.extend(flat.clone());
             }
             if retained.is_empty() {
@@ -1100,7 +1099,7 @@ impl Checker<'_> {
             let origin = if self.comptime_positions.get() != 0 {
                 static_at(self.ctx, false).origin
             } else {
-                owner_origin(self.ctx, root)
+                self.owner_place(root)
             };
             Ok(self.generic_reference(referent, origin, OriginMutSlot::Known(false)))
         })

@@ -5,7 +5,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, root_and_path, uncast, union};
+use mojito_dialect::lit::origin::{
+    PayloadSeg, PayloadTag, origin_parameter, root_and_path, uncast, union,
+};
 use mojito_dialect::types::PayloadAddressSpace;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
@@ -475,9 +477,10 @@ impl Checker<'_> {
                 && let [operand] = &*operands
                 && let Some(id) = origin_binder_name(operand)
                     .and_then(|name| origin_named(self.ctx, clauses.declared, name))
-                    .map(|(_, binder)| binder)
+                    .and_then(|(_, binder)| origin_parameter(self.ctx, binder))
             {
-                (bound.entry(id).or_default()).push(super::argument_slot(self.ctx, argument));
+                let slot = super::argument_slot(self.ctx, argument, held(convention));
+                bound.entry(id).or_default().push(slot);
             }
         }
         let scope = ClauseScope::of_view_result(self.ctx, clauses, &held, self_convention);
@@ -712,14 +715,14 @@ pub(in crate::checker) fn origin_named(
     ctx: &Context,
     params: &TableParams,
     name: &str,
-) -> Option<(usize, ParamRef)> {
+) -> Option<(usize, OriginKey)> {
     let params = params.generator(ctx);
     (DeclaredParams::new(ctx, &params)
         .params()
         .iter()
         .enumerate())
     .filter(|(_, param)| param.pog.name == name && !param.is_origin_set(ctx))
-    .find_map(|(position, param)| Some((position, param.origin_reference()?)))
+    .find_map(|(position, param)| Some((position, param.own_origin(ctx)?)))
 }
 
 /// The root of every `origin_of(...)` place a result annotation names, in

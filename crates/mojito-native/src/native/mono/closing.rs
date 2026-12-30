@@ -682,6 +682,25 @@ impl<'b> InstanceTypes<'b> {
         Replacing::new(ctx, &OriginSlots(self)).origin(origin)
     }
 
+    /// The root `origin` of the type it has at the instance, whose mutability
+    /// nothing solves where the instance removed the parameter it reads;
+    /// `None` for an origin made of others.
+    fn root(&self, ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
+        if !origin.get(ctx).is_root() {
+            return None;
+        }
+        let Some(OriginMutSlot::Expr(read)) = origin.mutability(ctx) else {
+            return Some(origin);
+        };
+        let slot = if names_removed(ctx, &PayloadTyArg::Val(read), self.bindings) {
+            OriginMutSlot::unsolved(ctx)
+        } else {
+            let read = self.slot(ctx, read);
+            OriginMutSlot::of_argument(ctx, read).unwrap_or(OriginMutSlot::Expr(read))
+        };
+        Some(origin.retyped(ctx, OriginType::get(ctx, slot).into()))
+    }
+
     fn unresolved(&self, ctx: &Context, ty: TypeHandle) -> ParamError {
         self.open(format!("unresolved type `{}`", source(ctx, ty)))
     }
@@ -766,18 +785,19 @@ impl ParameterReplacer for InstanceTypes<'_> {
     }
 
     /// A template's origin is its own binder or a place its body owns, which
-    /// the bindings carry none of ([`Bindings::erase_origins`]).
+    /// the bindings carry none of ([`Bindings::erase_origins`]): its type
+    /// alone closes.
     fn try_replace_origin(
         &self,
-        _walk: &mut Replacing<'_, Self>,
+        walk: &mut Replacing<'_, Self>,
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
+        Ok(self.root(walk.context(), origin))
     }
 }
 
 /// The replacer of the parameters an origin argument reads, each of which must
-/// close.
+/// close but those of a root's type.
 struct OriginSlots<'t, 'b>(&'t InstanceTypes<'b>);
 
 impl ParameterReplacer for OriginSlots<'_, '_> {
@@ -790,6 +810,14 @@ impl ParameterReplacer for OriginSlots<'_, '_> {
         let value =
             evaluator::evaluate(ctx, key, self.0.bindings).map_err(|error| self.0.fail(error))?;
         constant_of(ctx, value).map(Some)
+    }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(self.0.root(walk.context(), origin))
     }
 }
 

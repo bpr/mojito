@@ -51,7 +51,7 @@ use crate::kgen::types::{
 };
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, is_binder_projection, pointer_parts, reference_mutability,
+    OriginKey, cast_parts, is_binder_projection, pointer_parts, reference_mutability,
     static_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
@@ -789,17 +789,14 @@ fn named_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
 /// The origin and the mutability a pointer over the symbolic cast `origin` of
 /// a binder's projection is settled to.
 fn settled_cast(ctx: &Context, origin: OriginKey) -> Option<(OriginKey, ParamKey)> {
-    let OriginPayload::MutCast { operand, ty } = origin.get(ctx) else {
+    let (operand, OriginMutSlot::Expr(read)) = cast_parts(ctx, origin)? else {
         return None;
     };
-    let OriginMutSlot::Expr(read) = dyn_cast::<OriginType>(ctx, *ty)?.0.clone() else {
-        return None;
-    };
-    if !is_binder_projection(ctx, *operand) {
+    if !is_binder_projection(ctx, operand) {
         return None;
     }
     let mutability = reference_mutability(ctx, read)?;
-    let (origin, mutability) = pointer_parts(ctx, *operand, mutability)?;
+    let (origin, mutability) = pointer_parts(ctx, operand, mutability)?;
     Some((
         origin,
         match mutability {

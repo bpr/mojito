@@ -11,9 +11,7 @@ use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
 use mojito_dialect::lit::application::dtype_slot;
-use mojito_dialect::lit::origin::{
-    binder_origin, binder_projection, place_owner, places, root_and_path,
-};
+use mojito_dialect::lit::origin::{binder_projection, place_owner, places, root_and_path, uncast};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::types::isa;
 
@@ -1281,6 +1279,7 @@ impl Checker<'_> {
             return Some(known);
         }
         let base = root_and_path(self.ctx, *origin).0;
+        let binder = root_and_path(self.ctx, uncast(self.ctx, *origin)).0;
         match (base.get(self.ctx), binder_projection(self.ctx, *origin)) {
             (OriginPayload::SelfRef, _) => Some(self.self_mutable),
             (_, Some((id, _))) => {
@@ -1290,7 +1289,6 @@ impl Checker<'_> {
                 if self.holder_slot_is_immutable_cast(object, &id) {
                     return Some(false);
                 }
-                let binder = binder_origin(self.ctx, &id);
                 let resolved = self.resolve_receiver_origin_arguments(binder, object);
                 if (self.origin_place(object).ok())
                     .and_then(|place| place_owner(self.ctx, place))
@@ -1300,7 +1298,7 @@ impl Checker<'_> {
                 {
                     return None;
                 }
-                self.origin_writably_rooted(resolved)
+                resolved.mutability(self.ctx).and_then(|slot| slot.known())
             }
             _ => None,
         }
@@ -1593,7 +1591,7 @@ impl Checker<'_> {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                return Ok(self.substitute_at_instance(*fty, info, targs));
+                return Ok(self.substitute_at(*fty, info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the

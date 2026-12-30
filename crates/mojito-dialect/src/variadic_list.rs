@@ -27,8 +27,8 @@ use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
-use crate::lit::origin::{OriginKey, OriginPayload};
-use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
+use crate::lit::origin::{OriginKey, untracked};
+use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadTyArg, dyn_cast};
@@ -49,8 +49,7 @@ pub fn element_lit_ref_type(ctx: &Context, element: TypeHandle, owned: bool) -> 
 /// collector over them: untracked, mutable for an owned list or a `mut`
 /// pack.
 pub fn element_origin(ctx: &Context, mutable: bool) -> OriginKey {
-    let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable));
-    OriginKey::new(ctx, OriginPayload::Untracked(ty.into()))
+    untracked(ctx, mutable)
 }
 
 /// The type of the `!pop.array` holding the `length` element references of

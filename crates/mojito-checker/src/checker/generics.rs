@@ -20,8 +20,7 @@ use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
-    OriginPayload, OwnerId, cast_parts, is_symbolic_cast, mut_cast, place_owner, pointer_parts,
-    root_and_path, static_mutability, symbolic_cast, uncast, union,
+    OriginPayload, cast_parts, is_symbolic_cast, mut_cast, pointer_parts, uncast, union,
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
@@ -160,16 +159,14 @@ pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, 
 
 /// `ty` with every origin argument naming an explicitly bound origin
 /// binder rebound to that origin, a pointer's included, and each bound
-/// binder's `mut` at the mutability `binder_mutability` gives the bound
-/// origin, as upstream infers the binder's `mut` with the origin its
+/// binder's `mut` at the bound origin's, as upstream infers the binder's `mut` with the origin its
 /// bracket binds ([`super::origins::OriginBindings::inferred`]).
 pub(super) fn bind_struct_origins(
     ctx: &Context,
     ty: AstType,
     tails: &HashMap<ParamRef, OriginKey>,
-    binder_mutability: super::origins::BinderMutability<'_>,
 ) -> AstType {
-    let bindings = super::origins::OriginBindings::inferred(ctx, tails.clone(), binder_mutability);
+    let bindings = super::origins::OriginBindings::inferred(ctx, tails.clone());
     super::origins::replace_struct_origins(ctx, ty, &bindings)
 }
 
@@ -234,7 +231,7 @@ fn check_custom_receiver(
         (Some(expected), Some(found))
             if matches!(
                 uncast(ctx, expected.origin.origin).get(ctx),
-                OriginPayload::Any(_)
+                OriginPayload::Any
             ) =>
         {
             same_space(ctx, &expected.address_space, &found.address_space)
@@ -413,19 +410,6 @@ impl Checker<'_> {
         (0..params.len()).any(|index| self.is_origin_metadata(params, index))
     }
 
-    /// Substitute a member template type at a receiver's type arguments: type
-    /// parameters via [`substitute`], value parameters via the receiver's
-    /// value arguments — `other: Self` on an `Array[Int, 3]` receiver
-    /// becomes `Array[Int, 3]`, not `Array[Int, length]`.
-    pub(super) fn substitute_at(
-        &self,
-        ty: AstType,
-        info: &StructInfo,
-        targs: &[PayloadTyArg],
-    ) -> AstType {
-        self.substitute_at_with(ty, info, targs, None)
-    }
-
     /// A member's `*args` collector element at a receiver's type arguments:
     /// a bare struct pack (`*b: *Self.Ts`) closed by the receiver is the runtime
     /// pack of its elements, as a method-level pack solved from the call is. A
@@ -463,49 +447,27 @@ impl Checker<'_> {
         }
     }
 
-    /// [`Self::substitute_at`] for a member of the instance `targs` names (a
-    /// receiver's type, or a static call's explicit `View[o]`): the
-    /// instance's origin tail binds the struct's origin binders in pointer
-    /// provenances too, so `get` declared `-> Pointer[T, Self.o]` on a
-    /// `View[origin_of(x)]` names `origin_of(x)`, as upstream substitutes
-    /// every parameter of the instance type into the member's signature. A
-    /// slot holding an `ImmOrigin(...)` cast binds immutably, as the cast's
-    /// `mut=False` does upstream.
-    pub(super) fn substitute_at_instance(
-        &self,
-        ty: AstType,
-        info: &StructInfo,
-        targs: &[PayloadTyArg],
-    ) -> AstType {
-        self.substitute_at_with(
-            ty,
-            info,
-            targs,
-            Some(&|_, origin| self.bound_origin_mutability(origin)),
-        )
-    }
-
-    /// [`Self::substitute_at`], deciding each bound binder's `mut` the
-    /// instance leaves open by `binder_mutability` when given (see
-    /// [`Self::substitute_at_instance`]), else by the bound origin alone; a
-    /// pointer whose `mut` reads a binder still undecided keeps that binder.
+    /// The type `ty`, which the declaration of `info` spells, at the instance
+    /// `targs` names (a receiver's type, or a static call's explicit
+    /// `View[o]`): `other: Self` on an `Array[Int, 3]` receiver is an
+    /// `Array[Int, 3]`, and `get` declared `-> Pointer[T, Self.o]` on a
+    /// `View[origin_of(x)]` names `origin_of(x)`.
+    ///
     /// Every parameter of the instance binds at once, each origin and its
     /// `mut=` binder among them, as upstream substitutes the whole instance
-    /// into a member's type.
-    fn substitute_at_with(
+    /// into a member's type. A slot holding an `ImmOrigin(...)` cast binds
+    /// immutably, as the cast's `mut=False` does upstream, and a pointer whose
+    /// `mut` reads a binder still undecided keeps that binder.
+    pub(super) fn substitute_at(
         &self,
         ty: AstType,
         info: &StructInfo,
         targs: &[PayloadTyArg],
-        binder_mutability: Option<super::origins::BinderMutability<'_>>,
     ) -> AstType {
         let ctx = self.ctx;
         let view = info.view_arguments(ctx, targs);
         let mut origins = info.instance_substitution(ctx, targs);
-        if let Some(binder_mutability) = binder_mutability {
-            origins.infer_mutabilities(ctx, binder_mutability);
-        }
-        origins.infer_mutabilities(ctx, &|_, origin| self.rooted_binder_mutability(origin));
+        origins.infer_mutabilities(ctx);
         let declared = info.params.generator(ctx);
         let declared = DeclaredParams::new(ctx, &declared);
         let mut solved = Solutions {
@@ -573,39 +535,6 @@ impl Checker<'_> {
         open
     }
 
-    /// The mutability a parametric origin binder (`Origin[mut=mut]`) takes
-    /// when bound to `origin`: an `ImmOrigin(...)` cast's `False`, a
-    /// place's owner's, the one the receiver's convention gives
-    /// ([`Self::argument_mutability`]), a projection's base's, an untracked
-    /// or static origin's own, or a caller's own binder's declared one
-    /// (itself, when that is parametric too).
-    pub(super) fn bound_origin_mutability(&self, origin: OriginKey) -> Option<OriginMutSlot> {
-        let ctx = self.ctx;
-        if let Some(mutable) = static_mutability(ctx, origin) {
-            return Some(OriginMutSlot::Known(mutable));
-        }
-        // A projection keeps its base's `mut`, and `origin_of(o)` is `o`'s
-        // storage.
-        match root_and_path(ctx, origin).0.get(ctx) {
-            OriginPayload::Local(owner) => Some(self.owner_reference_mutability(OwnerId(*owner))),
-            OriginPayload::SelfRef => self.argument_mutability("self"),
-            // A union is mutable only when every member is.
-            OriginPayload::Union(members) => {
-                (members.iter()).try_fold(OriginMutSlot::Known(true), |union, member| {
-                    match self.bound_origin_mutability(*member)? {
-                        OriginMutSlot::Known(true) => Some(union),
-                        OriginMutSlot::Known(false) => Some(OriginMutSlot::Known(false)),
-                        OriginMutSlot::Expr(_) => None,
-                    }
-                })
-            }
-            OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-                self.enclosing_origin_mutability(&id.param_id())
-            }
-            _ => None,
-        }
-    }
-
     /// A method call's `Pointer[mut=m, T, o.unsafe_mut_cast[m]()]` result
     /// whose `m` stays symbolic (a generic body's `p.unsafe_mut_cast[m]()`),
     /// as the pointer to `o` at the mutability `o` alone has: a pointer's
@@ -618,7 +547,7 @@ impl Checker<'_> {
             return ty;
         };
         let base = uncast(ctx, pointer.origin);
-        let held = (self.bound_origin_mutability(base))
+        let held = (base.solved_mutability(ctx))
             .and_then(|mutability| pointer_parts(ctx, base, mutability));
         let settled = held.map(|(origin, mutability)| {
             let args = vec![
@@ -640,21 +569,6 @@ impl Checker<'_> {
         super::origins::map_type_origins(self.ctx, ty, &|origin| {
             Some(self.fold_origin_mut_cast(origin))
         })
-    }
-
-    /// Whether `origin` is an `Origin[mut=False]` value: a place whose owner
-    /// in scope is read-only, a binder declared `mut=False`, a cast, an
-    /// immutable builtin origin, or a union with an immutable member.
-    pub(super) fn origin_is_immutable(&self, origin: OriginKey) -> bool {
-        if (place_owner(self.ctx, origin)).is_some_and(|owner| self.owner_scope(owner).is_none()) {
-            return false;
-        }
-        match origin.get(self.ctx) {
-            OriginPayload::Union(members) => members
-                .iter()
-                .any(|member| self.origin_is_immutable(*member)),
-            _ => self.bound_origin_mutability(origin) == Some(OriginMutSlot::Known(false)),
-        }
     }
 
     /// The origin and `mut=` arguments among `bound`, a bracket's arguments
@@ -767,12 +681,7 @@ impl Checker<'_> {
         }
         let tails = bracket_origin_keys(origins);
         let Ok(bound) = callable.try_map_signature(self.ctx, |ty| {
-            Ok::<_, std::convert::Infallible>(bind_struct_origins(
-                self.ctx,
-                ty,
-                &tails,
-                &|_, origin| self.bound_origin_mutability(origin),
-            ))
+            Ok::<_, std::convert::Infallible>(bind_struct_origins(self.ctx, ty, &tails))
         });
         bound
     }
@@ -1352,9 +1261,7 @@ impl Checker<'_> {
         let declared = DeclaredParams::new(self.ctx, &declared);
         let explicit = self.explicit_type_args(name, &declared, param_args)?;
         let bracket_origins = bracket_origin_keys(explicit.origins());
-        let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
-        let bind =
-            |ty: AstType| bind_struct_origins(self.ctx, ty, &bracket_origins, &binder_mutability);
+        let bind = |ty: AstType| bind_struct_origins(self.ctx, ty, &bracket_origins);
         let params: Vec<AstType> = params.iter().copied().map(bind).collect();
         let variadic = variadic.map(bind);
         let kw_variadic = kw_variadic.map(bind);
@@ -2001,10 +1908,7 @@ impl Checker<'_> {
     /// binder declared `Origin[mut=m]` for a read of its own `m`.
     fn origin_has_mutability(&self, origin: OriginKey, mutability: &OriginMutSlot) -> bool {
         match mutability {
-            OriginMutSlot::Known(false) => self.origin_is_immutable(origin),
-            OriginMutSlot::Known(true) => {
-                self.bound_origin_mutability(origin) == Some(OriginMutSlot::Known(true))
-            }
+            OriginMutSlot::Known(_) => origin.mutability(self.ctx).as_ref() == Some(mutability),
             OriginMutSlot::Expr(read) => {
                 let OriginPayload::Binder(id) = origin.get(self.ctx) else {
                     return false;
@@ -2248,23 +2152,13 @@ impl Checker<'_> {
         let DeclExtra::Origin { lit, .. } = param.decl else {
             return Ok(());
         };
-        let Ok((origin, own)) = self.resolve_origin_param_arg(argument) else {
+        let Ok((_, Some(own))) = self.resolve_origin_param_arg(argument) else {
             return Ok(());
         };
-        // A cast to a `mut` expression over binders (`o.unsafe_mut_cast[not
-        // m]()`) has that expression's `mut`: a binder's when it reads one,
-        // else one no `Bool` or binder decides.
-        let cast = symbolic_cast(self.ctx, origin);
-        let read = match (&own, &cast) {
-            (Some(own), _) => self.mutability_binder(own),
-            (None, Some(cast)) => {
-                read_binder(self.ctx, *cast).and_then(|read| read.reference().ok())
-            }
-            (None, None) => return Ok(()),
-        };
+        let read = self.mutability_binder(&own);
         let governed = param.mutability_binder(self.ctx);
         let converts = match (param.declared_mutability(self.ctx), governed) {
-            (Some(OriginMutSlot::Known(true)), _) => own == Some(OriginMutSlot::Known(true)),
+            (Some(OriginMutSlot::Known(true)), _) => own.known() == Some(true),
             (_, Some(binder)) if !params.params().iter().any(|own| own.is(binder)) => read
                 .as_ref()
                 .is_some_and(|read| is_declared_by(binder, &read.id)),
@@ -2273,15 +2167,15 @@ impl Checker<'_> {
         if converts {
             return Ok(());
         }
-        let found = match (&read, &own, &cast) {
-            (Some(read), ..) => spelled_origin_type(read, *lit),
-            (None, None, Some(cast)) => {
+        // A cast to a `mut` expression over binders (`o.unsafe_mut_cast[not
+        // m]()`) has that expression's `mut`, no binder's.
+        let found = match (&read, &own) {
+            (Some(read), _) => spelled_origin_type(read, *lit),
+            (None, OriginMutSlot::Expr(cast)) => {
                 let cast = self.printer().source(*cast);
                 format!("{}[mut={cast}]", LangItem::Origin.name())
             }
-            (None, own, _) => {
-                super::origin_value_type(own.as_ref().and_then(OriginMutSlot::known), *lit)
-            }
+            (None, OriginMutSlot::Known(own)) => super::origin_value_type(Some(*own), *lit),
         };
         let expected = if let Some(binder) = self.origin_mutability_binder(param) {
             spelled_origin_type(&binder, *lit)

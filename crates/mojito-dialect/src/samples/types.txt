@@ -16,7 +16,7 @@ kgen.param <Assoc<!T, "IteratorType" [Val(kgen.param_decl_ref <"f", 3, "mut"> : 
 kgen.param <Expr(kgen.param_list_get <mojito.param <mojito.meta_tuple <(kgen.type , kgen.type )> | Constant(Tuple[Type(!Int), Type(!Bool)])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type )> // type_sequence[Int, Bool][n]
 kgen.param <SelfType> // Self
 !Int // Int
-lit.struct <"P" [Ty(!T), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<Field<StaticRoot, "__constants__"> : lit.origin <Known(false)>>, Origin<Field<StaticRoot, "__constants__"> : lit.origin_set >]> // P[T, n]
+lit.struct <"P" [Ty(!T), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin_set >]> // P[T, n]
 mojito.comptime_list <!Int> // <comptime-list[Int]>
 kgen.param_list <!T> // KGENParamList[T]
 lit.meta <lit.trait <"Copyable", "Movable">> // AnyTrait[Copyable & Movable]
@@ -46,5 +46,5 @@ mojito.runtime_pack <(!Int, !Bool)> // $pack[Int, Bool]
 mojito.variadic_pack <!Int> // $variadic[Int]
 kgen.variant <!Int, !Bool> // Variant[Int, Bool]
 kgen.pointer <!Int, Known(0)> // __mlir_type.`!kgen.pointer<Int>`
-lit.ref <!T, Field<StaticRoot, "__constants__"> : lit.origin <Expr(kgen.param_decl_ref <"g", 3, "m"> : !Bool)>, Expr(mojito.hole <Unbound, 2> : lit.struct <"AddressSpace" []>)> // ref[ImmStaticOrigin, ?unbound2] T
-lit.ref_pack <[!Int, !T], Field<StaticRoot, "__constants__"> : lit.origin <Known(true)>> // __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`
+lit.ref <!T, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin <Expr(kgen.param_decl_ref <"g", 3, "m"> : !Bool)>, Expr(mojito.hole <Unbound, 2> : lit.struct <"AddressSpace" []>)> // ref[ImmStaticOrigin, ?unbound2] T
+lit.ref_pack <[!Int, !T], Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin <Known(true)>> // __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`

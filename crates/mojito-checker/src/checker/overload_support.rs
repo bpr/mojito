@@ -356,10 +356,11 @@ pub(super) fn same_callable_signature(ctx: &Context, a: AstType, b: AstType) -> 
 /// effects are seeded here (the declared-metadata pattern used for interior
 /// projections) instead of inferred from bodies.
 pub(super) fn seeded_transfer_effects(ctx: &Context) -> HashMap<String, Vec<TransferEffect>> {
+    let slot = |argument| argument_slot(ctx, argument, OriginMutSlot::Known(true));
     let effect = |src: usize| {
         vec![TransferEffect {
-            dest: argument_slot(ctx, CalleeArgument::Receiver),
-            src: TransferSource::Origin(argument_slot(ctx, CalleeArgument::Regular(src))),
+            dest: slot(CalleeArgument::Receiver),
+            src: TransferSource::Origin(slot(CalleeArgument::Regular(src))),
             // `var` element parameters own a moved value: only carried
             // loans transfer, never the parameter slot's own storage.
             src_is_place: false,

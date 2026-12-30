@@ -16,12 +16,11 @@ use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::parameter_replacer::Replacing;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, place_owner, root_and_path,
-    substitute_implicit, union,
+    OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, implicit_origin, place_owner,
+    root_and_path, self_origin, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use pliron::context::Context;
-use pliron::uniqued_any::Uniqued;
 
 use super::{
     ArgConvention, CalleeType, HashMap, MethodSig, SolvedValues, TableParams, bind_origin_operands,
@@ -269,7 +268,11 @@ impl CallReferences {
     /// whose origin the arguments stand for.
     pub(in crate::checker) fn receiver_result(&self, ctx: &Context) -> Option<RefType> {
         let declared = self.result.as_ref()?;
-        let origin = self.result_at(ctx, Uniqued::new(ctx, OriginPayload::SelfRef))?;
+        let receiver = (self.receiver.as_ref()).map_or_else(
+            || OriginMutSlot::unsolved(ctx),
+            |receiver| or_unsolved(ctx, receiver),
+        );
+        let origin = self.result_at(ctx, self_origin(ctx, receiver))?;
         let mutability = declared.origin.mutability(ctx)?;
         let decided = mutability.known().is_some()
             || (mutability.reads_binder(ctx) && names_parameter(ctx, origin));
@@ -287,7 +290,7 @@ impl CallReferences {
 
     /// The `ref` result a body returning it is judged by, `parameters` the
     /// owners its regular arguments are bound at and `receiver` its `self`'s:
-    /// at the place of each argument its origin names, and of each other
+    /// at the `place` of each argument its origin names, and of each other
     /// `ref` one whose own origin lies within that
     /// (`ref a: T, ref [a] b: T` under `-> ref [a] T`), whose operand the
     /// call already converted to it.
@@ -296,6 +299,7 @@ impl CallReferences {
         ctx: &Context,
         parameters: &[OwnerId],
         receiver: Option<OwnerId>,
+        owner_place: &dyn Fn(OwnerId) -> OriginKey,
     ) -> Option<RefType> {
         let declared = self.result.as_ref()?;
         let place = |argument: CalleeArgument| {
@@ -303,7 +307,7 @@ impl CallReferences {
                 CalleeArgument::Receiver => receiver?,
                 CalleeArgument::Regular(at) => *parameters.get(at)?,
             };
-            Some(Uniqued::new(ctx, OriginPayload::Local(root.0)))
+            Some(owner_place(root))
         };
         let result = declared.origin.origin;
         let named = substitute_implicit(ctx, result, &|index| place(self.owner(index)?));
@@ -389,22 +393,26 @@ impl CallReferences {
                 .bare_reference(ctx, &id)
                 .map_or_else(|| open(id.clone()), |owner| owner == *argument);
             if infers {
-                let origin = references.implicit(ctx);
+                let origin = references.implicit(ctx, or_unsolved(ctx, reference));
                 references.owners.insert(references.count - 1, *argument);
                 inferred.entry(id).or_default().push(origin);
                 own.push((*argument, origin));
             }
         }
+        let receiver_mutability = (signature.receiver.as_ref()).map_or_else(
+            || OriginMutSlot::unsolved(ctx),
+            |(reference, _)| or_unsolved(ctx, reference),
+        );
         let receiver = (references.owners.iter())
             .find(|(_, owner)| **owner == CalleeArgument::Receiver)
             .map(|(index, _)| *index)
             .map_or_else(
                 || {
-                    let origin = references.implicit(ctx);
+                    let origin = references.implicit(ctx, receiver_mutability.clone());
                     (references.owners).insert(references.count - 1, CalleeArgument::Receiver);
                     origin
                 },
-                |index| implicit_origin(ctx, index),
+                |index| implicit_origin(ctx, 0, index, receiver_mutability.clone()),
             );
         let bound = |id| match signature.bare_reference(ctx, &id) {
             Some(_) => None,
@@ -455,10 +463,10 @@ impl CallReferences {
         }
     }
 
-    /// One more implicit origin.
-    fn implicit(&mut self, ctx: &Context) -> OriginKey {
+    /// One more implicit origin, as mutable as `mutability`.
+    fn implicit(&mut self, ctx: &Context, mutability: OriginMutSlot) -> OriginKey {
         self.count += 1;
-        implicit_origin(ctx, self.count - 1)
+        implicit_origin(ctx, 0, self.count - 1, mutability)
     }
 
     /// `origin` with each origin parameter `bound` binds named as an implicit
@@ -473,7 +481,10 @@ impl CallReferences {
         substitute_origin_params(ctx, origin, &|id| {
             let operand = bound(id)?;
             let mut this = this.borrow_mut();
-            let origin = this.implicit(ctx);
+            let mutability = (operand.mutability.clone())
+                .or_else(|| operand.origin.mutability(ctx))
+                .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+            let origin = this.implicit(ctx, mutability);
             let index = this.count - 1;
             this.bound.insert(index, operand);
             Some(origin)
@@ -502,7 +513,11 @@ pub(in crate::checker) fn infer_bare_references(
         }
         bare = true;
         let implicit = &mut spelled.origins.implicit_origins;
-        own.set_origin_binding(&param.param_id(), implicit_origin(ctx, *implicit));
+        let mutability = (param.declared_mutability(ctx))
+            .filter(|declared| declared.known().is_some())
+            .unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
+        let origin = implicit_origin(ctx, 0, *implicit, mutability);
+        own.set_origin_binding(&param.param_id(), origin);
         *implicit += 1;
         if let Some(OriginMutSlot::Expr(read)) = param.declared_mutability(ctx)
             && let Some(binder) = read_binder(ctx, read)
@@ -547,21 +562,25 @@ pub(in crate::checker) fn infer_bare_references(
     Ok(())
 }
 
-/// The implicit origin `*[0,index]` of a signature.
-pub(in crate::checker) fn implicit_origin(ctx: &Context, index: u32) -> OriginKey {
-    Uniqued::new(ctx, OriginPayload::Implicit { depth: 0, index })
+/// How a view result and a transfer effect name `argument`, as mutable as
+/// `mutability`, of the callable that declares them: the implicit origin at its
+/// [`slot_index`], whether or not the signature gives the argument an implicit
+/// origin of its own.
+pub(in crate::checker) fn argument_slot(
+    ctx: &Context,
+    argument: CalleeArgument,
+    mutability: OriginMutSlot,
+) -> OriginKey {
+    implicit_origin(ctx, 0, slot_index(argument), mutability)
 }
 
-/// How a view result and a transfer effect name `argument` of the callable
-/// that declares them: the receiver at the implicit origin 0 and the `i`-th
-/// regular argument at `i + 1`, whether or not the signature gives the
-/// argument an implicit origin of its own.
-pub(in crate::checker) fn argument_slot(ctx: &Context, argument: CalleeArgument) -> OriginKey {
-    let index = match argument {
+/// The index of `argument`'s [`argument_slot`]: 0 for the receiver, and
+/// `i + 1` for the `i`-th regular argument.
+pub(in crate::checker) const fn slot_index(argument: CalleeArgument) -> u32 {
+    match argument {
         CalleeArgument::Receiver => 0,
         CalleeArgument::Regular(at) => at as u32 + 1,
-    };
-    implicit_origin(ctx, index)
+    }
 }
 
 /// The argument `origin` is the [`argument_slot`] of. `None` for any other
@@ -633,7 +652,7 @@ fn writes(ctx: &Context, convention: Option<ArgConvention>, reference: Option<&R
 fn names_parameter(ctx: &Context, origin: OriginKey) -> bool {
     match root_and_path(ctx, origin).0.get(ctx) {
         OriginPayload::Binder(_) | OriginPayload::OriginOf(_) => true,
-        OriginPayload::MutCast { operand, .. } => names_parameter(ctx, *operand),
+        OriginPayload::MutCast(operand) => names_parameter(ctx, *operand),
         OriginPayload::Union(members) => {
             (members.iter()).any(|member| names_parameter(ctx, *member))
         }
@@ -663,6 +682,11 @@ fn holds_field(ctx: &Context, origin: OriginKey, allowed: OriginKey) -> bool {
         && holds_field(ctx, root, allowed)
 }
 
+/// How mutable `reference` is, unsolved where its type holds no mutability.
+fn or_unsolved(ctx: &Context, reference: &RefType) -> OriginMutSlot {
+    (reference.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::exclusivity::{ArgumentAccess, ArgumentSlot};
@@ -684,13 +708,12 @@ mod tests {
             origin: TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable)),
             address_space: PayloadAddressSpace::GENERIC,
         };
+        let mutable = || OriginMutSlot::Known(true);
+        let implicit = |index| implicit_origin(ctx, 0, index, mutable());
         let written = Some(ArgConvention::Mut);
         let signature = Signature {
-            receiver: Some((over(implicit_origin(ctx, 0), true), written)),
-            arguments: vec![
-                (None, None),
-                (Some(over(implicit_origin(ctx, 1), true)), written),
-            ],
+            receiver: Some((over(implicit(0), true), written)),
+            arguments: vec![(None, None), (Some(over(implicit(1), true)), written)],
             result: None,
             names: &["x".to_string(), "y".to_string()],
             params: &TableParams::empty(ctx),
@@ -704,25 +727,25 @@ mod tests {
         ]
         .map(|(slot, owner)| ArgumentAccess {
             slot: Some(slot),
-            own: vec![(owner_origin(ctx, owner), true)],
+            own: vec![(owner_origin(ctx, owner, mutable()), true)],
             ..ArgumentAccess::default()
         });
         let checker = Checker::new(ctx);
         let below = |origin| step(ctx, origin, PayloadSeg::Field("items".to_string()));
         for (index, owner) in [(0, OwnerId(1)), (1, OwnerId(3))] {
-            let root = implicit_origin(ctx, index);
+            let root = implicit(index);
             let set = OriginAccessSet {
                 root,
                 accesses: vec![over(below(root), false).origin],
             };
             let set = checker.specialized_access_set(&set, &references, &accesses);
-            let place = owner_origin(ctx, owner);
+            let place = owner_origin(ctx, owner, mutable());
             assert!(set.storage);
             assert_eq!(set.root, [place]);
             assert_eq!(set.accesses, [(below(place), false)]);
         }
-        let second = argument_slot(ctx, CalleeArgument::Regular(0));
-        assert_eq!(second, implicit_origin(ctx, 1));
+        let second = argument_slot(ctx, CalleeArgument::Regular(0), mutable());
+        assert_eq!(second, implicit(1));
         assert_eq!(slot_argument(ctx, second), Some(CalleeArgument::Regular(0)));
         assert_eq!(slot_argument(ctx, below(second)), None);
     }

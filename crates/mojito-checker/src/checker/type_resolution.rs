@@ -32,8 +32,8 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{address_space_slot, declared_application, width_slot};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, TypedOrigin, binder_origin, cast_parts, mut_cast, pointer_parts,
-    root_and_path, uncast,
+    OriginKey, OriginPayload, TypedOrigin, any_origin, cast_parts, mut_cast, pointer_parts,
+    root_and_path, unbound_origin, uncast,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
@@ -1594,8 +1594,8 @@ impl Checker<'_> {
         if !path.is_empty() {
             return None;
         }
-        let (binder, _) = self.signature_argument_binder(root)?;
-        Some(self.origin_of_reference(binder_origin(self.ctx, &binder)))
+        let binder = self.signature_argument_binder(root)?;
+        Some(self.origin_of_reference(binder))
     }
 
     fn lower_assoc_application_arg(
@@ -2625,7 +2625,7 @@ impl Checker<'_> {
         }
         binder
             .and_then(|name| self.enclosing_origin_set_binder(name))
-            .map(|binder| Ok(binder_origin(self.ctx, &binder)))
+            .map(Ok)
     }
 
     /// Whether origin argument `value` is a raw `!lit.origin` rather than
@@ -2874,7 +2874,7 @@ impl Checker<'_> {
         let ty = AstType(as_type(self.ctx, value.key()).ok_or_else(absent)?);
         // The member's type names the struct's own parameters of
         // every kind; the instance binds them all at once.
-        Ok(self.resolve_assoc_ty(self.substitute_at_instance(ty, info, targs)))
+        Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, targs)))
     }
 
     /// Expand a generic comptime alias application (`Alias[args]`) into the
@@ -2950,7 +2950,6 @@ impl Checker<'_> {
             self.ctx,
             solved.rebound_type(self.ctx, template),
             &tails,
-            &|_, origin| self.bound_origin_mutability(origin),
         );
         let substituted = bind_alias_origin_placeholders(self.ctx, substituted, &params, args);
         // The symbolic template keeps canonical `Tuple[T, ...]`; a substituted
@@ -4067,8 +4066,7 @@ impl Checker<'_> {
             )));
         }
         let immutable = OriginMutSlot::Known(false);
-        let any = OriginPayload::Any(OriginType::get(self.ctx, immutable.clone()).into());
-        Ok((Uniqued::new(self.ctx, any), immutable))
+        Ok((any_origin(self.ctx, immutable.clone()), immutable))
     }
 
     /// The address space a `Pointer`'s `address_space=` argument, or an
@@ -5221,11 +5219,8 @@ fn bind_alias_origin_placeholders(
         if let (Some(origin), Some(_)) = (param.origin_reference(), open) {
             let declared = param.declared_mutability(ctx);
             let mutable = OriginMutSlot::Known(declared == Some(OriginMutSlot::Known(true)));
-            let any = OriginPayload::Any(OriginType::get(ctx, mutable.clone()).into());
-            (tails.origins).insert(origin.clone(), Uniqued::new(ctx, OriginPayload::Unbound));
-            pointers
-                .origins
-                .insert(origin.clone(), Uniqued::new(ctx, any));
+            (tails.origins).insert(origin.clone(), unbound_origin(ctx, param.input));
+            (pointers.origins).insert(origin.clone(), any_origin(ctx, mutable.clone()));
             pointers.mutabilities.insert(origin, mutable.argument(ctx));
         }
     }

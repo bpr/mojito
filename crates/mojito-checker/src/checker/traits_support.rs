@@ -11,7 +11,9 @@ use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
 use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
-use mojito_dialect::lit::origin::{PayloadSeg, TypedOrigin, root_and_path, substitute_implicit};
+use mojito_dialect::lit::origin::{
+    PayloadSeg, TypedOrigin, binder_origin, replace_origins, root_and_path,
+};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -451,7 +453,10 @@ fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> MethodSig {
     let params = DeclaredParams::new(ctx, &params);
     for (slot, param) in params.params().iter().enumerate() {
         if param.is_origin() {
-            let origin = Uniqued::new(ctx, OriginPayload::Binder(canonical_metadata(slot)));
+            // A binder's `mut=` one precedes it, so its own type is over the
+            // names given so far.
+            let ty = (canonical.rebound_type(ctx, param.input)).unwrap_or(param.input);
+            let origin = binder_origin(ctx, &ParamRef::from(&canonical_metadata(slot)), ty);
             canonical.set_origin_binding(&param.param_id(), origin);
             renames = true;
         } else if param.is_mutability {
@@ -541,8 +546,12 @@ fn canonical_references(ctx: &Context, method: &MethodSig) -> Result<CallReferen
     let binders = OwnBinders::of(ctx, method);
     let references = CallReferences::of_method(ctx, method, &|_| false, &|_| None);
     let canonical = |reference: RefType| {
-        let origin = substitute_implicit(ctx, reference.origin.origin, &|index| {
-            (references.owner(index)).map(|argument| super::origins::argument_slot(ctx, argument))
+        let origin = replace_origins(ctx, reference.origin.origin, &|part| {
+            let OriginPayload::Implicit { depth: 0, index } = part.get(ctx) else {
+                return None;
+            };
+            let argument = references.owner(*index)?;
+            Some(part.renumbered(ctx, super::origins::slot_index(argument)))
         });
         let mutability = (reference.origin.mutability(ctx))
             .map(|slot| binders.mutability(ctx, &slot))
@@ -611,8 +620,8 @@ impl<'m> OwnBinders<'m> {
         let origins = (params.params().iter().enumerate())
             .filter(|(_, param)| param.is_origin())
             .map(|(slot, param)| {
-                let named = OriginPayload::Binder(canonical_metadata(slot));
-                (param.param_id(), Uniqued::new(ctx, named))
+                let named = ParamRef::from(&canonical_metadata(slot));
+                (param.param_id(), binder_origin(ctx, &named, param.input))
             });
         Self {
             method,

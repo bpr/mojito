@@ -15,7 +15,8 @@ use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, DeclExtra};
 use crate::kgen::types::{StringType, VariantType};
 use crate::lit::application::{simd, vector};
 use crate::lit::origin::{
-    PayloadIndex, PayloadSeg, TypedOrigin, mut_cast, recast, static_at, step, union, untracked,
+    PayloadIndex, PayloadSeg, TypedOrigin, mut_cast, recast, self_origin, static_at, step, union,
+    untracked,
 };
 use crate::lit::types::{MetaType, OriginMutSlot, RefPackType, RefType};
 use crate::mojito::{RuntimePackType, VariadicPackType};
@@ -500,7 +501,7 @@ fn bound_origins_are_replaced() {
         static_at(ctx, false).origin,
         own_origin(ctx, 4),
         untracked(ctx, true),
-        OriginKey::new(ctx, OriginPayload::SelfRef),
+        self_origin(ctx, OriginMutSlot::Known(false)),
     ] {
         let mut bound = ParameterEvaluator::new();
         bound.set_origin_binding(&origin_binder(1).id, value);

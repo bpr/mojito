@@ -3,9 +3,10 @@
 use super::*;
 use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::value::PayloadValue;
-use crate::lit::origin::{OriginKey, OriginPayload, static_at};
+use crate::lit::origin::{OriginKey, static_at};
 use crate::lit::types::OriginMutSlot;
 use crate::registered_context;
+use crate::samples;
 use crate::samples::{
     applied, held, origin, origin_argument, origin_param, structure, type_param, type_read,
 };
@@ -29,7 +30,7 @@ fn storage(ctx: &Context) -> OriginKey {
 }
 
 fn unbound(ctx: &Context) -> OriginKey {
-    OriginKey::new(ctx, OriginPayload::Unbound)
+    samples::unbound(ctx)
 }
 
 fn over(ctx: &Context, name: &str, origin: OriginKey) -> TypeHandle {

@@ -5,7 +5,6 @@
 
 use super::scopes::ScopeValue;
 use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
-use mojito_dialect::lit::origin::binder_origin;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -7071,10 +7070,7 @@ impl Checker<'_> {
     /// (`base_origin._get_owned_interior[name]`) names that binder. `None`
     /// when `name` is no origin binder typed by `Origin`.
     fn origin_binder_subject(&self, name: &str) -> Option<AstType> {
-        let binder = self
-            .enclosing_origin_type_param(name)?
-            .declared()
-            .reference();
+        let origin = (self.enclosing_origin_type_param(name)?.declared()).own_origin(self.ctx)?;
         let ty = self.lookup(name).or_else(|| {
             self.value_parameter_in_scope(name)
                 .and_then(|parameter| self.value_type(parameter))
@@ -7083,7 +7079,6 @@ impl Checker<'_> {
         if !self.is_library_origin(&head) {
             return None;
         }
-        let origin = binder_origin(self.ctx, &binder);
         let arguments = (arguments.into_iter())
             .map(|argument| match argument {
                 PayloadTyArg::Origin { ty, .. } => PayloadTyArg::Origin { origin, ty },
@@ -7182,7 +7177,7 @@ impl Checker<'_> {
         })?;
         if let PayloadTyArg::Origin { origin, .. } = argument {
             let ty = param.origin_argument_type(self.ctx, *origin)?;
-            let ty = self.substitute_at_instance(AstType(ty), info, arguments);
+            let ty = self.substitute_at(AstType(ty), info, arguments);
             return Some(Ok(origin_value(self.ctx, *origin, ty.0)));
         }
         if !argument.is_value() {

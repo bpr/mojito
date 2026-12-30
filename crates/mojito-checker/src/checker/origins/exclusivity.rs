@@ -728,7 +728,7 @@ impl Checker<'_> {
                 .iter()
                 .flat_map(|member| self.origin_places(*member, mutable))
                 .collect(),
-            OriginPayload::MutCast { operand, .. } => {
+            OriginPayload::MutCast(operand) => {
                 self.origin_places(*operand, static_mutability(self.ctx, origin).or(mutable))
             }
             _ => (place_owner(self.ctx, origin).into_iter())

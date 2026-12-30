@@ -30,7 +30,7 @@ use crate::kgen::types::{
 };
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::attrs::PayloadField;
-use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin};
+use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin, unbound_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::param::ParamNodeAttr;
@@ -280,9 +280,19 @@ pub fn structure(
     }
 }
 
-/// The origin parameter `binder` as an origin.
+/// The origin parameter `binder` as an origin, whose `mut` nothing solves.
 pub fn origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
-    binder_origin(ctx, binder)
+    binder_origin(ctx, binder, unsolved_origin_type(ctx))
+}
+
+/// The origin of a slot nothing binds.
+pub fn unbound(ctx: &Context) -> OriginKey {
+    unbound_origin(ctx, unsolved_origin_type(ctx))
+}
+
+/// The type of an origin whose mutability nothing solves.
+fn unsolved_origin_type(ctx: &Context) -> TypeHandle {
+    OriginType::get(ctx, OriginMutSlot::unsolved(ctx)).into()
 }
 
 /// The origin parameter `o<slot>` a function `f` declares in slot `slot`.

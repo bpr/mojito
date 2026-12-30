@@ -73,8 +73,8 @@ builtin.module @main
         r4_v18 = kgen.struct_create (r8_v16, r9_v17) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Pt" []>)> !18;
         pop.stack_alloc_lifetime_start (r16_v11) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
         pop.store (r4_v18, r16_v11) [] []: <(lit.struct <"Pt" []>, kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> ()>;
-        r13_v19 = mojito.pointer_convert (r16_v11) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (lit.ref <lit.struct <"Pt" []>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)>)> !19;
-        r5_v20 = kgen.call (r13_v19) [] [callee: kgen.func_symbol <"take", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <lit.struct <"Pt" []>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"p", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Pt" []>, Untracked(lit.origin <Known(false)>) : lit.origin <Known(false)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
+        r13_v19 = mojito.pointer_convert (r16_v11) [] []: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (lit.ref <lit.struct <"Pt" []>, Untracked : lit.origin <Known(false)>, Known(0)>)> !19;
+        r5_v20 = kgen.call (r13_v19) [] [callee: kgen.func_symbol <"take", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <lit.struct <"Pt" []>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"p", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Pt" []>, Untracked : lit.origin <Known(false)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
         r7_v21 = pop.add (r5_v20, r8_v16) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !21;
         hlcf.return r7_v21
     };

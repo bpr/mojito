@@ -14,7 +14,6 @@
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
@@ -30,8 +29,8 @@ use mojito_dialect::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadSeg, TypedOrigin, place_owner, place_parts, places, step,
-    union,
+    OriginKey, OriginPayload, PayloadSeg, TypedOrigin, place_owner, place_parts, places,
+    root_and_path, step, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
@@ -396,13 +395,12 @@ fn outside_interiors(ctx: &Context, origin: OriginKey) -> OriginKey {
             members.iter().map(|member| outside_interiors(ctx, *member)),
         );
     }
-    let Some((owner, path)) = place_parts(ctx, origin) else {
+    let Some((_, path)) = place_parts(ctx, origin) else {
         return origin;
     };
     path.into_iter()
         .take_while(|segment| !matches!(segment, PayloadSeg::Interior(_)))
-        .fold(
-            Uniqued::new(ctx, OriginPayload::Local(owner.0)),
-            |place, segment| step(ctx, place, segment),
-        )
+        .fold(root_and_path(ctx, origin).0, |place, segment| {
+            step(ctx, place, segment)
+        })
 }

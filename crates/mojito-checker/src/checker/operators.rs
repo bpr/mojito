@@ -11,8 +11,7 @@ use mojito_dialect::kgen::param::domain::LiteralKind;
 use mojito_dialect::kgen::param::{list, operator};
 use mojito_dialect::kgen::types::{SimdDtypeSlot, SimdWidthSlot, StringType};
 use mojito_dialect::lit::origin::{
-    PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts, same_step,
-    step, uncast,
+    PayloadSeg, TypedOrigin, place_owner, place_parts, root_and_path, same_step, step, uncast,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::pop::attrs::StringConcatAttr;
@@ -1284,17 +1283,17 @@ impl Checker<'_> {
         // Pointer(to=xs)`), so the store or return type-checks by identity
         // and the binder later resolves to the caller's source.
         if let ExprKind::Identifier(name) = &value.kind
-            && let Some((binder, mutability)) = self.clause_bound_place(value)
+            && let Some(binder) = self.clause_bound_place(value)
+            && let Some(mutability) = binder.mutability(ctx)
         {
             let referent = self
                 .lookup_reference_parameter(name)
                 .map_or_else(&infer, |reference| Ok(AstType(reference.referent)))?;
-            return address(referent, binder_origin(ctx, &binder), mutability);
+            return address(referent, binder, mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(value) {
-            let receiver = Uniqued::new(ctx, OriginPayload::SelfRef);
-            return address(infer()?, receiver, mutability);
+            return address(infer()?, self.receiver_symbol(), mutability);
         }
         if let ExprKind::Identifier(name) = &value.kind
             && (self.names_ref_binding(name) || self.lookup_reference_parameter(name).is_some())
@@ -1535,21 +1534,22 @@ fn left_convention(call: &CheckedCallContract, reflected: bool) -> Option<ArgCon
 /// `None` when a member is not a place or the owners differ.
 fn common_place(ctx: &Context, members: &[OriginKey]) -> Option<OriginKey> {
     let places = (members.iter())
-        .map(|member| place_parts(ctx, uncast(ctx, *member)))
+        .map(|member| {
+            let place = uncast(ctx, *member);
+            let (owner, path) = place_parts(ctx, place)?;
+            Some((owner, path, root_and_path(ctx, place).0))
+        })
         .collect::<Option<Vec<_>>>()?;
-    let ((owner, path), rest) = places.split_first()?;
-    if rest.iter().any(|(root, _)| root != owner) {
+    let ((owner, path, root), rest) = places.split_first()?;
+    if rest.iter().any(|(other, ..)| other != owner) {
         return None;
     }
     let shared = path.iter().enumerate().take_while(|(index, segment)| {
-        (rest.iter())
-            .all(|(_, path)| (path.get(*index)).is_some_and(|other| same_step(ctx, other, segment)))
+        (rest.iter()).all(|(_, path, _)| {
+            (path.get(*index)).is_some_and(|other| same_step(ctx, other, segment))
+        })
     });
-    Some(
-        shared.fold(owner_origin(ctx, *owner), |base, (_, segment)| {
-            step(ctx, base, segment.clone())
-        }),
-    )
+    Some(shared.fold(*root, |base, (_, segment)| step(ctx, base, segment.clone())))
 }
 
 /// Upstream's builtin naming the uninitialized place a `!kgen.pointer`

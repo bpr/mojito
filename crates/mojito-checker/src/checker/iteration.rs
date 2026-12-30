@@ -7,7 +7,7 @@ use super::*;
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
     TypedOrigin, is_static_storage, place_owner, place_parts, places, reference_mutability,
-    reprojected, root_and_path, same_step, uncast, union,
+    reprojected, root_and_path, same_step, static_mutability, uncast, union,
 };
 use mojito_dialect::lit::types::RefType;
 use mojito_symbol::symbol::TRAIT_DISPATCH;
@@ -788,7 +788,7 @@ impl Checker<'_> {
 
     /// Instantiate one nullary iterator-protocol method exactly as an ordinary
     /// method call would: its types substitute the whole receiver instance,
-    /// origin tail included ([`Self::substitute_at_instance`]), as
+    /// origin tail included ([`Self::substitute_at`]), as
     /// `resolve_struct_candidates` types a declared result. In particular, a
     /// method-level `where` clause may name
     /// either its own compile-time parameters or the receiver struct's
@@ -859,7 +859,7 @@ impl Checker<'_> {
             &struct_params.view(receiver_arguments),
         );
         let instantiate = |ty: AstType| {
-            let declared = self.substitute_at_instance(ty, info, receiver_arguments);
+            let declared = self.substitute_at(ty, info, receiver_arguments);
             let substituted =
                 method_subst.rebound_type(self.ctx, instantiated.bound_result(self, declared));
             self.resolve_dependent_ty(substituted, &values)
@@ -880,7 +880,6 @@ impl Checker<'_> {
                         (&info.params, &semantic_arguments),
                         &info.instance_origin_bindings(self.ctx, receiver_arguments),
                         signature.self_convention == Some(mojito_ast::ast::ArgConvention::Mut),
-                        &|origin| self.rooted_binder_mutability(origin),
                     )
                 });
         let result = (reference_result.as_ref())
@@ -1147,7 +1146,6 @@ fn instantiate_iterator_reference(
     (params, arguments): (&TableParams, &[PayloadTyArg]),
     receiver_tail: &HashMap<ParamRef, OriginKey>,
     mutable_receiver: bool,
-    rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
 ) -> RefType {
     let origin = iterator_result_origin(ctx, declared.origin.origin, receiver_tail);
     let slot = (declared.origin.mutability(ctx)).unwrap_or_else(|| OriginMutSlot::unsolved(ctx));
@@ -1156,16 +1154,17 @@ fn instantiate_iterator_reference(
     } else if let Some(binder) = mutability_binder(ctx, &slot) {
         match iterator_mutability_argument(ctx, params, arguments, &binder) {
             Some(mutability) => mutability,
-            None => rooted_mutability(origin).unwrap_or(OriginMutSlot::Known(false)),
+            None => origin
+                .solved_mutability(ctx)
+                .unwrap_or(OriginMutSlot::Known(false)),
         }
     } else {
         match origin.get(ctx) {
             _ if is_static_storage(ctx, origin) => OriginMutSlot::Known(false),
-            OriginPayload::Untracked(ty) | OriginPayload::Any(ty) => {
-                let typed = TypedOrigin { origin, ty: *ty };
-                OriginMutSlot::Known(typed.is_mutable(ctx))
+            OriginPayload::Untracked | OriginPayload::Any => {
+                OriginMutSlot::Known(static_mutability(ctx, origin) == Some(true))
             }
-            OriginPayload::Binder(_) if let Some(mutability) = rooted_mutability(origin) => {
+            OriginPayload::Binder(_) if let Some(mutability) = origin.solved_mutability(ctx) => {
                 mutability
             }
             _ => OriginMutSlot::Known(mutable_receiver),

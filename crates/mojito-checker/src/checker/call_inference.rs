@@ -19,7 +19,7 @@ use mojito_dialect::lit::origin::{
     OriginPayload, TypedOrigin, binder_origin, has_parametric_interior, mut_cast, static_at,
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
-use mojito_dialect::lit::types::StructType;
+use mojito_dialect::lit::types::{OriginType, StructType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg};
 
 /// A call typed against one callable: its result, rank, error type, the
@@ -2546,11 +2546,7 @@ impl Checker<'_> {
         )?;
         let substituted = origins.as_ref().map_or_else(
             || lent[..patterns.len()].to_vec(),
-            |origins| {
-                origins.substitute_result_all(self.ctx, &lent[..patterns.len()], &|_, origin| {
-                    self.bound_origin_mutability(origin)
-                })
-            },
+            |origins| origins.substitute_result_all(self.ctx, &lent[..patterns.len()]),
         );
         // A compile-time argument is checked against its parameter's type
         // with the origins the call bound, as a run-time one is, and one
@@ -2597,11 +2593,7 @@ impl Checker<'_> {
             let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
             // The `mut=` binder its type reads binds with the origin, as a
             // result's does.
-            let ty = origins.map_or(ty, |origins| {
-                origins.substitute_result(self.ctx, ty, &|_, origin| {
-                    self.bound_origin_mutability(origin)
-                })
-            });
+            let ty = origins.map_or(ty, |origins| origins.substitute_result(self.ctx, ty));
             let mut typed = Parameter::of(param);
             typed.input = ty.0;
             list.redeclare(at, typed);
@@ -3243,12 +3235,8 @@ impl Checker<'_> {
         use_params: &[AstType],
         params: &TableParams,
     ) -> GenericCalleeOrigins {
-        let binder_mutability = |_, origin| self.bound_origin_mutability(origin);
-        let bind = |ty: AstType| {
-            origins.map_or(ty, |origins| {
-                origins.substitute_result(self.ctx, ty, &binder_mutability)
-            })
-        };
+        let bind =
+            |ty: AstType| origins.map_or(ty, |origins| origins.substitute_result(self.ctx, ty));
         let params = params.generator(self.ctx);
         let implicit =
             super::origins::implicit_ref_origins(&DeclaredParams::new(self.ctx, &params));
@@ -3339,9 +3327,11 @@ pub(super) fn lent_reference_solve_pair(
             (DeclaredParams::new(ctx, &params).declaring(&id.id)?).declared_mutability(ctx)
         })
         .unwrap_or(OriginMutSlot::Known(false));
+    let ty = OriginType::get(ctx, declared).into();
+    let origin = binder_origin(ctx, id, ty);
     let declared = RefType {
         referent: parameter.0,
-        origin: TypedOrigin::new(ctx, binder_origin(ctx, id), declared),
+        origin: TypedOrigin { origin, ty },
         address_space: reference.address_space.clone(),
     };
     (

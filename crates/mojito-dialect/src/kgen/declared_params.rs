@@ -13,7 +13,6 @@ use std::collections::HashSet;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::{collector_origin_display, collector_origin_name};
 use mojito_ast::call::CompileTimeParam;
@@ -38,7 +37,9 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::library_names::binds_pack_elementwise;
-use crate::lit::origin::{OriginKey, OriginPayload, binder_origin, static_mutability};
+use crate::lit::origin::{
+    OriginKey, OriginPayload, binder_origin, static_mutability, unbound_origin,
+};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -102,11 +103,11 @@ impl<'g> DeclaredParams<'g> {
     /// declares none.
     pub fn collector_origin(&self, ctx: &Context, name: &str) -> OriginKey {
         self.named(&collector_origin_name(name))
-            .and_then(DeclaredParam::origin_reference)
-            .map_or_else(
-                || Uniqued::new(ctx, OriginPayload::Unbound),
-                |origin| binder_origin(ctx, &origin),
-            )
+            .and_then(|param| param.own_origin(ctx))
+            .unwrap_or_else(|| {
+                let ty = OriginType::get(ctx, OriginMutSlot::unsolved(ctx)).into();
+                unbound_origin(ctx, ty)
+            })
     }
 
     /// Whether `param` is a positional collector's origin
@@ -735,7 +736,8 @@ impl DeclaredParam<'_> {
             DeclExtra::Origin { .. } => {
                 dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
                     let mutability = ty.0.argument(ctx);
-                    let own = self.origin_argument(binder_origin(ctx, &self.reference()));
+                    let own =
+                        self.origin_argument(binder_origin(ctx, &self.reference(), self.input));
                     let name = LangItem::Origin.linked().to_string();
                     StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
                 })
@@ -983,7 +985,9 @@ impl DeclaredParam<'_> {
                 };
                 PayloadTyArg::Ty(ParamType::get(ctx, own).into())
             }
-            DeclExtra::Origin { .. } => self.origin_argument(binder_origin(ctx, &self.reference())),
+            DeclExtra::Origin { .. } => {
+                self.origin_argument(binder_origin(ctx, &self.reference(), self.input))
+            }
             DeclExtra::Value { .. } => {
                 (self.pack_argument(ctx)).unwrap_or_else(|| PayloadTyArg::Val(self.own_read(ctx)))
             }
@@ -1007,6 +1011,13 @@ impl DeclaredParam<'_> {
     /// ([`Self::reference`]). `None` for any other parameter.
     pub fn origin_reference(&self) -> Option<ParamRef> {
         self.is_origin().then(|| self.reference())
+    }
+
+    /// The origin an origin parameter stands for, of the type its declaration
+    /// gives it. `None` for any other parameter.
+    pub fn own_origin(&self, ctx: &Context) -> Option<OriginKey> {
+        self.origin_reference()
+            .map(|origin| binder_origin(ctx, &origin, self.input))
     }
 
     /// Whether `origin` is the origin parameter itself.
@@ -1058,9 +1069,9 @@ impl DeclaredParam<'_> {
     /// its attribute, of the type its value has ([`Self::value_type`]), and any
     /// other as its own read.
     pub fn applied(&self, ctx: &Context) -> ParamKey {
-        self.origin_reference().map_or_else(
+        self.own_origin(ctx).map_or_else(
             || self.read(ctx),
-            |origin| origin_value(ctx, binder_origin(ctx, &origin), self.value_type(ctx)),
+            |origin| origin_value(ctx, origin, self.value_type(ctx)),
         )
     }
 
@@ -1079,7 +1090,7 @@ impl DeclaredParam<'_> {
         if !self.is_origin() {
             return PayloadTyArg::Val(self.own_read(ctx));
         }
-        self.origin_argument(Uniqued::new(ctx, OriginPayload::Unbound))
+        self.origin_argument(unbound_origin(ctx, self.input))
     }
 
     /// The argument that leaves the parameter for a later argument to decide

@@ -32,7 +32,6 @@ use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefa
 use crate::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, TypeType};
 use crate::kgen::utils;
 use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use crate::lit::origin::OriginPayload;
 use crate::lit::types::OriginType;
 use crate::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,

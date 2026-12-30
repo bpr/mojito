@@ -458,16 +458,16 @@ builtin.module @main
         hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]]: <() -> ()>
         {
           ^block77v1():
-            r4_v19 = mojito.pointer_convert (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !24;
-            r5_v20 = kgen.call (r4_v19) [] [callee: kgen.func_symbol <"R.close", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !25;
+            r4_v19 = mojito.pointer_convert (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !24;
+            r5_v20 = kgen.call (r4_v19) [] [callee: kgen.func_symbol <"R.close", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !25;
             pop.stack_alloc_lifetime_end (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()> !26;
             hlcf.comptime_yield () [] []: <() -> ()>
         }
         
         {
           ^block78v1():
-            r11_v21 = mojito.pointer_convert (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !27;
-            r13_v22 = kgen.call_param (r11_v21) [] [callee: kgen.get_witness <mojito.param <kgen.type  | Constant(Type(lit.struct <"R" []>))>, "Deinitable", "__trait_dispatch.__deinit__$ov$"> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call_param: mojito.call_param <true, false, Absent, true, Some(DeinitMem), kgen.generator <[], kgen.none , <[] {}>, []>, [], Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !28;
+            r11_v21 = mojito.pointer_convert (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>)> !27;
+            r13_v22 = kgen.call_param (r11_v21) [] [callee: kgen.get_witness <mojito.param <kgen.type  | Constant(Type(lit.struct <"R" []>))>, "Deinitable", "__trait_dispatch.__deinit__$ov$"> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call_param: mojito.call_param <true, false, Absent, true, Some(DeinitMem), kgen.generator <[], kgen.none , <[] {}>, []>, [], Absent, []>]: <(lit.ref <lit.struct <"R" []>, Untracked : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !28;
             pop.stack_alloc_lifetime_end (r10_v11) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()> !29;
             hlcf.unreachable () [] []: <() -> ()>
         } !30;

@@ -43,15 +43,15 @@ use super::types::{
     SimdWidthSlot, TypeType,
 };
 use crate::kgen::param::attrs::ParamDeclRefAttr;
-use crate::kgen::param::binder::{signature_depth, signature_owner};
+use crate::kgen::param::binder::{ParamRef, signature_depth, signature_owner};
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
 use crate::lit::application::{address_space_slot, application, dtype_slot, width_slot};
 use crate::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_symbolic_cast,
-    mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability, union,
-    union_mutability,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, binder_origin,
+    mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability,
+    symbolic_cast, type_mutability, union, union_mutability,
 };
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
@@ -228,8 +228,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// The origin `origin` with its parts replaced.
     ///
-    /// A projection whose base became an origin naming no tracked storage is
-    /// that origin, which has no region to project.
+    /// A root's type is replaced as any other type is. A projection whose base
+    /// became an origin naming no tracked storage is that origin, which has no
+    /// region to project.
     pub fn origin(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
         let replacer = self.replacer;
         if let Some(replaced) = replacer.try_replace_origin(self, origin)? {
@@ -242,10 +243,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             | OriginPayload::Local(_)
             | OriginPayload::OriginOf(_)
             | OriginPayload::StaticRoot
-            | OriginPayload::Untracked(_)
-            | OriginPayload::Any(_)
+            | OriginPayload::Untracked
+            | OriginPayload::Any
             | OriginPayload::Unbound
-            | OriginPayload::Implicit { .. } => return Ok(origin),
+            | OriginPayload::Implicit { .. } => return self.root_type(origin),
             OriginPayload::Union(members) => {
                 let replaced = self.each(members, Self::origin)?;
                 return Ok(if replaced == *members {
@@ -254,14 +255,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     union(ctx, replaced)
                 });
             }
-            OriginPayload::MutCast { operand, ty } => {
-                let (replaced, cast) = (self.origin(*operand)?, self.ty(*ty)?);
-                if (replaced, cast) == (*operand, *ty) {
+            OriginPayload::MutCast(operand) => {
+                let ty = origin.ty(ctx);
+                let (replaced, cast) = (self.origin(*operand)?, self.ty(ty)?);
+                if (replaced, cast) == (*operand, ty) {
                     return Ok(origin);
                 }
-                let mutability = dyn_cast::<OriginType>(ctx, cast)
-                    .map(|ty| ty.0.clone())
-                    .ok_or_else(|| self.unlisted(cast))?;
+                let mutability = type_mutability(ctx, cast).ok_or_else(|| self.unlisted(cast))?;
                 return Ok(mut_cast(ctx, replaced, mutability));
             }
             OriginPayload::Field { base, name } => (*base, PayloadSeg::Field(name.clone())),
@@ -276,6 +276,12 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         } else {
             projected(ctx, replaced, &step).unwrap_or(replaced)
         })
+    }
+
+    /// The root `origin` with its type's parts replaced.
+    pub fn root_type(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
+        let ty = self.ty(origin.ty(self.ctx))?;
+        Ok(origin.retyped(self.ctx, ty))
     }
 
     /// The compile-time value `value` with its types, its symbols' arguments,
@@ -664,11 +670,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         }
         if let Some(mutable) = static_mutability(ctx, *origin) {
             *mutability = bool_constant(ctx, BoolDomain::Bool, mutable);
-        } else if is_symbolic_cast(ctx, *origin)
-            && let OriginPayload::MutCast { ty, .. } = origin.get(ctx)
-            && let Some(cast) = dyn_cast::<OriginType>(ctx, *ty)
-            && let OriginMutSlot::Expr(read) = cast.0
-        {
+        } else if let Some(read) = symbolic_cast(ctx, *origin) {
             *mutability = read;
         }
     }
@@ -798,7 +800,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     owner: owner.clone(),
                     slot: *slot,
                     lit: *lit,
-                    mlir_origin: self.raw_origin(mlir_origin)?,
+                    mlir_origin: self.raw_origin(mlir_origin, input)?,
                 };
                 return Ok((self.ty(input)?, decl));
             }
@@ -819,16 +821,17 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         Ok((TraitType::get(ctx, bounds).into(), decl))
     }
 
-    /// The raw binder an origin parameter's type names, under the name it has
-    /// once its own declaration moves.
-    fn raw_origin(&mut self, raw: &OptionalBinder) -> Result<OptionalBinder, ParamError> {
+    /// The raw binder an origin parameter of the type `input` names, under the
+    /// name it has once its own declaration moves.
+    fn raw_origin(
+        &mut self,
+        raw: &OptionalBinder,
+        input: TypeHandle,
+    ) -> Result<OptionalBinder, ParamError> {
         let Some(binder) = raw.as_ref() else {
             return Ok(OptionalBinder::Absent);
         };
-        let moved = self.origin(Uniqued::new(
-            self.ctx,
-            OriginPayload::Binder(binder.clone()),
-        ))?;
+        let moved = self.origin(binder_origin(self.ctx, &ParamRef::from(binder), input))?;
         Ok(match moved.get(self.ctx) {
             OriginPayload::Binder(moved) => OptionalBinder::Some(moved.clone()),
             _ => raw.clone(),

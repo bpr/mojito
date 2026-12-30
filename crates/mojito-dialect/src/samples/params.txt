@@ -12,7 +12,7 @@ kgen.param_identical <kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_
 kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , mojito.param <lit.meta <lit.trait <"Copyable">> | Constant(Trait["Copyable"])>> // conforms_to(T, Copyable)
 mojito.type_is_trivial <Copyable, kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // IsTriviallyCopyable[T]
 kgen.type <lit.struct <"Buf" [Val(kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, mojito.param <!Int | Constant(Int(1))>]> : !Int)]>> : kgen.type  // Buf[n + 1]
-mojito.param <!Int | Origin(Field<StaticRoot, "__constants__">)> // ImmStaticOrigin
+mojito.param <!Int | Origin(Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>)> // ImmStaticOrigin
 kgen.param_list_get <mojito.param <mojito.meta_tuple <(kgen.type , kgen.type )> | Constant(Tuple[Type(!Int), Type(!Bool)])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // type_sequence[Int, Bool][n]
 kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // Ts[n]
 lit.struct_extract <kgen.param_decl_ref <"f", 5, "s"> : lit.struct <"L" []>, "v"> : !Int // s.v
@@ -60,7 +60,7 @@ pop.simd_sub <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(
 pop.simd_reduce_and <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_and(mask)
 pop.simd_reduce_or <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_or(mask)
 pop.variadic_to_array <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>> : pop.array <Expr(kgen.cast_to_builtin <lit.struct_extract <kgen.param_list_size <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>>, "_mlir_value"> : kgen.simd <Known(1), Known(int)>> : mojito.index ), !Int> // Int pop.variadic_to_array vs
-interp.store_to_mem <kgen.param_decl_ref <"f", 0, "n"> : !Int> : lit.ref <!Int, Field<StaticRoot, "__constants__"> : lit.origin <Known(false)>, Known(0)> // n
+interp.store_to_mem <kgen.param_decl_ref <"f", 0, "n"> : !Int> : lit.ref <!Int, Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> // n
 mojito.hole <Unknown, 0> : !Int // ?unknown0
 kgen.unknown : mojito.meta_tuple <(mojito.meta_list <[!Bool]>, kgen.type )> // ?
 mojito.param <!Int | Constant(Int(-3))> // -3
@@ -93,5 +93,5 @@ mojito.param <kgen.target  | Constant(KgenTarget({triple="x86_64-unknown-linux-g
 mojito.param <pop.array <Known(2), !Int> | Constant(PopArray<!Int [Index(3), Index(2)]>)> // #pop.array<3, 2>
 mojito.param <kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]>, kgen.param_expr <mul, [mojito.param <!Int | Constant(Int(2))>, kgen.param_decl_ref <"$contract", 0, "x"> : !Int]> : !Int>)> // __gen[x: Int] 2 * x
 mojito.param <kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"Twice", 0>]>, kgen.param_decl_ref <"Twice", 0, "y"> : !Int>)> // __gen[y: Int] y
-mojito.param <mojito.infer  | Constant(FuncSymbol<"twice" [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<Field<StaticRoot, "__constants__"> : lit.origin_set >]>)> // twice[Int, n, ImmStaticOrigin]
+mojito.param <mojito.infer  | Constant(FuncSymbol<"twice" [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<Field<StaticRoot : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> as lit.origin_set >]>)> // twice[Int, n, ImmStaticOrigin]
 mojito.param <mojito.infer  | Constant(RemovedArg)> // _REMOVED_ARG

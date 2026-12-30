@@ -7,12 +7,10 @@ use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, coerces_to, implicit_origins,
-    is_static, is_untracked, owner_origin, place_owner, provenance_coerces, root_and_path,
-    static_mutability, stepped, substitute_implicit, uncast, union,
+    is_static, is_untracked, place_owner, provenance_coerces, root_and_path, static_mutability,
+    stepped, substitute_implicit, uncast, union,
 };
-use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
-use mojito_dialect::types::dyn_cast;
-use pliron::uniqued_any::Uniqued;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 
 /// The arguments of one call, as its solve reads them.
 #[derive(Clone, Copy)]
@@ -142,7 +140,7 @@ impl Checker<'_> {
         // origin, which does not fit its owner's.
         let self_owner = frame.and_then(|frame| frame.self_owner);
         let is_param_owner = |root| frame.is_some_and(|frame| frame.param_owners.contains(&root));
-        let receiver = self_owner.map(|root| Uniqued::new(ctx, OriginPayload::Local(root.0)));
+        let receiver = self_owner.map(|root| self.owner_place(root));
         // The receiver's symbolic origin names its place in the body, and
         // each parameter's clause binder its parameter's place.
         let here = |origin: OriginKey| {
@@ -222,18 +220,22 @@ impl Checker<'_> {
         self_owner: Option<OwnerId>,
     ) -> Option<OriginKey> {
         let abstracted = |origin| self.abstract_body_origin(origin, param_owners, self_owner);
+        // An argument's slot is as mutable as its place.
+        let mutability = || or_immutable(origin.mutability(self.ctx));
         if let Some(owner) = place_owner(self.ctx, origin) {
             return super::transfer::frame_argument(param_owners, self_owner, owner)
-                .map(|argument| super::argument_slot(self.ctx, argument))
+                .map(|argument| super::argument_slot(self.ctx, argument, mutability()))
                 .or_else(|| {
-                    (self.owner_in_enclosing_scope(owner)).then(|| owner_origin(self.ctx, owner))
+                    (self.owner_in_enclosing_scope(owner)).then(|| self.owner_place(owner))
                 });
         }
         match origin.get(self.ctx) {
-            OriginPayload::SelfRef => {
-                Some(super::argument_slot(self.ctx, CalleeArgument::Receiver))
-            }
-            OriginPayload::MutCast { operand, .. } => abstracted(*operand),
+            OriginPayload::SelfRef => Some(super::argument_slot(
+                self.ctx,
+                CalleeArgument::Receiver,
+                mutability(),
+            )),
+            OriginPayload::MutCast(operand) => abstracted(*operand),
             OriginPayload::Union(origins) => {
                 let members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
                 (!members.is_empty()).then(|| union(self.ctx, members))
@@ -264,7 +266,7 @@ impl Checker<'_> {
             OriginPayload::Union(origins) => origins
                 .iter()
                 .any(|origin| self.aggregate_origin_escapes(*origin)),
-            OriginPayload::MutCast { operand, .. } => self.aggregate_origin_escapes(*operand),
+            OriginPayload::MutCast(operand) => self.aggregate_origin_escapes(*operand),
             _ => false,
         }
     }
@@ -478,7 +480,7 @@ impl Checker<'_> {
         // the receiver's.
         let decided = |origin: OriginKey| {
             let Some(((object, _), actual)) = receiver.zip(lent_receiver.as_ref()) else {
-                return or_immutable(self.bound_origin_mutability(origin));
+                return or_immutable(origin.solved_mutability(ctx));
             };
             let resolved = at_receiver(origin);
             if decided_read_only(ctx, resolved) {
@@ -490,8 +492,7 @@ impl Checker<'_> {
                 return OriginMutSlot::Known(mutable);
             }
             or_immutable(
-                (self.decided_origin_mutability(resolved))
-                    .or_else(|| actual.origin.mutability(ctx)),
+                (resolved.solved_mutability(ctx)).or_else(|| actual.origin.mutability(ctx)),
             )
         };
         let decided = |origin: OriginKey| Ok(decided(origin));
@@ -670,7 +671,7 @@ impl Checker<'_> {
         let converts = is_untracked(ctx, actual.origin.origin)
             || origin_converts_to(ctx, actual.origin.origin, expected)
             || (self.lent_receiver(expression).is_some()
-                && origin_is_declared(ctx, Uniqued::new(ctx, OriginPayload::SelfRef), expected));
+                && origin_is_declared(ctx, self.receiver_symbol(), expected));
         if !converts {
             return Err(mismatch(self.clause_text(call, references, expected))?);
         }
@@ -901,10 +902,11 @@ fn origin_mutability_of(
     let (root, _) = root_and_path(ctx, origin);
     match root.get(ctx) {
         OriginPayload::Implicit { depth: 0, index } => implicit(*index),
-        OriginPayload::MutCast { ty, .. } => Ok(or_immutable(
-            dyn_cast::<OriginType>(ctx, *ty)
-                .and_then(|cast| OriginMutSlot::of_argument(ctx, cast.0.argument(ctx))),
-        )),
+        OriginPayload::MutCast(_) => {
+            Ok(or_immutable(root.mutability(ctx).and_then(|cast| {
+                OriginMutSlot::of_argument(ctx, cast.argument(ctx))
+            })))
+        }
         OriginPayload::Union(members) => union_mutability(
             ctx,
             (members.iter()).map(|member| origin_mutability_of(ctx, *member, implicit, decided)),
@@ -971,7 +973,7 @@ fn exact_origin_mismatch(
         return (!is_static(ctx, actual)).then_some(LangItem::ImmStaticOrigin.name());
     }
     let untracked = |origin: OriginKey| {
-        matches!(origin.get(ctx), OriginPayload::Untracked(_))
+        matches!(origin.get(ctx), OriginPayload::Untracked)
             .then(|| static_mutability(ctx, origin) == Some(true))
     };
     let mutable = untracked(expected)?;
@@ -1198,7 +1200,7 @@ fn body_place_origin(ctx: &Context, origin: OriginKey) -> bool {
         OriginPayload::Union(members) => {
             (members.iter()).all(|member| body_place_origin(ctx, *member))
         }
-        OriginPayload::MutCast { operand, .. } => body_place_origin(ctx, *operand),
+        OriginPayload::MutCast(operand) => body_place_origin(ctx, *operand),
         _ => place_owner(ctx, origin).is_some(),
     }
 }

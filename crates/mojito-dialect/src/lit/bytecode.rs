@@ -3,7 +3,7 @@
 //! fields, in the order they are written.
 
 use super::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
-use super::origin::{OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
+use super::origin::{OriginNode, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
 use super::signature::{
     AccessContract, FnOriginMetadata, NestedOriginAccess, OriginAccessSet, PayloadCapture,
     PayloadEnvironment,
@@ -28,7 +28,7 @@ types! {
 
 attributes! {
     crate::LIT;
-    0x80 OriginPayload,
+    0x80 OriginNode,
 }
 
 expressions! {
@@ -50,9 +50,9 @@ bytecode! {
         8 Subtree(base),
         9 AnyIndex(base),
         10 Union(origins),
-        11 Untracked(ty),
-        12 Any(ty),
-        13 MutCast { operand, ty },
+        11 Untracked,
+        12 Any,
+        13 MutCast(operand),
         14 Unbound,
         15 Implicit { depth, index },
     }
@@ -65,6 +65,7 @@ bytecode! {
 
 bytecode! {
     struct PayloadField { name, value }
+    struct OriginNode { node, ty }
     struct TypedOrigin { origin, ty }
     struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }
