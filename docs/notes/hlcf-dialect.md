@@ -992,8 +992,15 @@ it an interface over a class per kind
      operand is the callee's symbol, typed as a generator with no parameters
      over the function applied. `kgen.param_identical` is
      `ParamIdenticalAttr`.
+   - An operation upstream has a class for is that class (R3788):
+     `kgen.cast_to_builtin`, `kgen.cast_from_builtin`, `kgen.simd_splat`,
+     `interp.store_to_mem`, and in `pop` `string_size`, `string_concat`,
+     `dtype_to_ui8`, `dtype_from_ui8`, `float_literal_isa`, `cast`,
+     `int_literal_convert`, `float_literal_convert`, `simd_reduce_and`,
+     `simd_reduce_or`, and `variadic_to_array`. The operators over literals are
+     still opcodes (R3802).
    - Every other kind is a `PayloadNode` variant in one class,
-     `mojito.param`, whose documentation names the class it stands for. R3788
+     `mojito.param`, whose documentation names the class it stands for. R3789
      to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.

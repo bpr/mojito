@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `kgen.cast_to_builtin` has type `__mlir_type.`!kgen.scalar<index>``, not a `!kgen.simd` that holds a `__mlir_type.ui8`

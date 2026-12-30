@@ -20,26 +20,34 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
 
+use super::builtin_cast::is_convertible;
 use super::domain::{
-    BoolDomain, bool_domain, is_list, is_list_among, is_numeric_literal, is_type, same_kind,
-    spelled,
+    BoolDomain, bool_domain, is_list, is_list_among, is_numeric_literal, is_type, known_dtype,
+    same_kind, spelled,
 };
 use super::error::ParamError;
 use super::generator::is_closed;
 use super::list::{elements, is_index, listed};
-use super::order::{Term, binder, form, number, param, params, same_type, text};
-use super::param_op::ParamOp;
+use super::order::{
+    OPERATION_RANK, Term, binder, form, number, operation, param, params, same_type, text,
+};
+use super::param_op::{OperationPlace, ParamOp};
 use super::struct_value::apply;
+use super::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
 use super::value::PayloadValue;
 use super::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, operator, proposition};
-use crate::display::{PackList, PrinterContext, print_operator, write_applied, write_parameters};
+use crate::display::{
+    PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
+    print_operator, write_applied, write_parameters,
+};
 use crate::kgen::attr_interfaces::{
-    ContextuallyEvaluatedAttrInterface, ParameterAttr, SubElementReplacer, replace_type,
+    ContextuallyEvaluatedAttrInterface, OperationAttr, ParameterAttr, SubElementReplacer,
+    replace_type,
 };
 use crate::kgen::parameter_evaluation_context::ParameterEvaluationContext;
 use crate::kgen::parameter_replacer::Replaced;
 use crate::kgen::types::{
-    FuncType, GeneratorType, ParamListType, PointerType, StringType, TargetType,
+    FuncType, GeneratorType, ParamListType, PointerType, SimdType, StringType, TargetType,
 };
 use crate::lit::types::RefType;
 use crate::mojito::IndexType;
@@ -276,9 +284,9 @@ impl ParameterAttr for UnknownAttr {
 
 /// `#kgen.param.expr<opcode, …>`: an operator over parameters.
 ///
-/// The string, cast, and literal operators are `pop` and `kgen` attributes of
-/// their own upstream (`#pop.string_concat`, `#pop.cast`,
-/// `#kgen.simd_splat`).
+/// An operator over literals is a `pop` attribute of its own upstream
+/// (`#pop<int_literal_bin>`), and so are a negation and a difference
+/// (`#pop.simd_neg`, `#pop.simd_sub`).
 #[pliron_attr(
     name = "kgen.param_expr",
     format = "`<` $opcode `, [` vec($operands, CharSpace(`,`)) `]> : ` $ty"
@@ -552,7 +560,11 @@ impl ParameterAttr for ParamOperatorAttr {
     }
 
     fn rank(&self, _: &Context) -> u8 {
-        if self.opcode.0.is_elaborated() { 12 } else { 3 }
+        if self.opcode.0.is_elaborated() {
+            12
+        } else {
+            OPERATION_RANK
+        }
     }
 
     /// An `apply`'s callee is known by its symbol, the arguments and the result
@@ -562,7 +574,7 @@ impl ParameterAttr for ParamOperatorAttr {
         let (head, operands) = match self.application(ctx) {
             Some((function, args)) => (text(function), args),
             None if op.is_elaborated() => (text(op.source_operator()), self.operands.as_slice()),
-            None => (number(op as u8), self.operands.as_slice()),
+            None => return operation(op as u8, &self.operands),
         };
         let operands = operands.iter().map(|operand| param(*operand)).collect();
         vec![head, Term::Parts(operands)]
@@ -576,6 +588,26 @@ impl ParameterAttr for ParamOperatorAttr {
         parent: u8,
     ) -> fmt::Result {
         print_operator(f, printer, key, (self.opcode.0, &self.operands), parent)
+    }
+}
+
+#[attr_interface_impl]
+impl OperationAttr for ParamOperatorAttr {
+    fn place(&self) -> u8 {
+        self.opcode.0 as u8
+    }
+
+    fn is_typed_apart(&self) -> bool {
+        self.opcode.0.is_typed_apart()
+    }
+
+    fn fold_over(
+        &self,
+        ctx: &Context,
+        operands: &[ParamKey],
+        ty: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        operator::get_typed(ctx, self.opcode.0, operands, ty)
     }
 }
 
@@ -1204,6 +1236,218 @@ impl ParameterAttr for ParamListConcatAttr {
         }
         f.write_str(")")
     }
+}
+
+/// `#kgen.cast_to_builtin`: a `!kgen.simd` storage as the MLIR builtin value it
+/// holds: an `Int`'s as an `index` (`Int.__mlir_index__()`), a `Bool`'s as an
+/// `i1` (`Bool.__mlir_i1__()`), and a `UInt8`'s as a `ui8`.
+///
+/// It is a ring isomorphism on the canonical polynomial, as the pin folds it:
+/// the cast of a sum or product is the sum or product of the casts, so only an
+/// atom is ever cast.
+#[pliron_attr(name = "kgen.cast_to_builtin", format = "`<` $arg `> : ` $ty")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct CastToBuiltinAttr {
+    pub arg: ParamKey,
+    pub ty: TypeHandle,
+}
+
+impl Verify for CastToBuiltinAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let holds = is_convertible(ctx, self.arg.ty(ctx), self.ty);
+        verify_operand(
+            ctx,
+            "kgen.cast_to_builtin",
+            self.arg,
+            &held_as(ctx, self.ty),
+            holds,
+        )
+    }
+}
+
+impl UnaryOperation for CastToBuiltinAttr {
+    const IS_TYPED_APART: bool = false;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::CastToBuiltin
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.arg
+    }
+
+    fn result_type(&self, _: &Context) -> TypeHandle {
+        self.ty
+    }
+
+    fn at_type(&self, ty: TypeHandle) -> Self {
+        Self { ty, ..self.clone() }
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        _: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_cast_to_builtin(f, printer, self.arg, parent)
+    }
+}
+
+/// `#kgen.cast_from_builtin`: an MLIR builtin value in the `!kgen.simd` storage
+/// that holds it (`Int(mlir_value=i)`), [`CastToBuiltinAttr`]'s inverse.
+#[pliron_attr(name = "kgen.cast_from_builtin", format = "`<` $arg `> : ` $ty")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct CastFromBuiltinAttr {
+    pub arg: ParamKey,
+    pub ty: TypeHandle,
+}
+
+impl Verify for CastFromBuiltinAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let builtin = self.arg.ty(ctx);
+        let holds = is_convertible(ctx, self.ty, builtin);
+        verify_result(
+            ctx,
+            "kgen.cast_from_builtin",
+            self.ty,
+            &held_as(ctx, builtin),
+            holds,
+        )
+    }
+}
+
+impl UnaryOperation for CastFromBuiltinAttr {
+    const IS_TYPED_APART: bool = false;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::CastFromBuiltin
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.arg
+    }
+
+    fn result_type(&self, _: &Context) -> TypeHandle {
+        self.ty
+    }
+
+    fn at_type(&self, ty: TypeHandle) -> Self {
+        Self { ty, ..self.clone() }
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        _: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_cast_from_builtin(f, printer, self.arg, parent)
+    }
+}
+
+/// `#kgen.simd_splat`: a one-lane storage in every lane of the `!kgen.simd` type
+/// `ty`.
+#[pliron_attr(name = "kgen.simd_splat", format = "`<` $arg `> : ` $ty")]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct SIMDSplatAttr {
+    pub arg: ParamKey,
+    pub ty: TypeHandle,
+}
+
+impl Verify for SIMDSplatAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let operation = "kgen.simd_splat";
+        let scalar = dyn_cast::<SimdType>(ctx, self.arg.ty(ctx));
+        verify_operand(
+            ctx,
+            operation,
+            self.arg,
+            "a `!kgen.simd`'s",
+            scalar.is_some(),
+        )?;
+        let vector = dyn_cast::<SimdType>(ctx, self.ty);
+        verify_result(
+            ctx,
+            operation,
+            self.ty,
+            "a `!kgen.simd`'s",
+            vector.is_some(),
+        )?;
+        let dtypes = (scalar.zip(vector))
+            .and_then(|(scalar, vector)| known_dtype(ctx, &scalar).zip(known_dtype(ctx, &vector)));
+        let holds = dtypes.is_none_or(|(scalar, vector)| scalar == vector);
+        verify_operand(ctx, operation, self.arg, "one of the vector's dtype", holds)
+    }
+}
+
+impl UnaryOperation for SIMDSplatAttr {
+    const IS_TYPED_APART: bool = true;
+
+    fn place(&self) -> OperationPlace {
+        OperationPlace::SimdSplat
+    }
+
+    fn operand(&self) -> ParamKey {
+        self.arg
+    }
+
+    fn result_type(&self, _: &Context) -> TypeHandle {
+        self.ty
+    }
+
+    fn at_type(&self, ty: TypeHandle) -> Self {
+        Self { ty, ..self.clone() }
+    }
+
+    fn fold(
+        &self,
+        ctx: &Context,
+        operand: ParamKey,
+        ty: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        Self::get(ctx, operand, ty)
+    }
+
+    fn print(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        parent: u8,
+    ) -> fmt::Result {
+        print_conversion(f, printer, (self.ty, "pop.simd.splat", self.arg), parent)
+    }
+}
+
+unary_operations!(CastToBuiltinAttr, CastFromBuiltinAttr, SIMDSplatAttr);
+
+/// The types a storage holding a value of the type `builtin` has, in words.
+fn held_as(ctx: &Context, builtin: TypeHandle) -> String {
+    format!("a `!kgen.simd` that holds a `{}`", spelled(ctx, builtin))
 }
 
 /// Each of `keys` with its parts replaced.

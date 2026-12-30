@@ -69,7 +69,9 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, canonical_operator, spelled_param};
+use crate::kgen::param::{
+    ParamKey, PayloadBinder, PayloadNode, canonical_operation, spelled_param,
+};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalNumber, OptionalType,
@@ -1050,7 +1052,12 @@ impl<'a> ParameterCollector<'a> {
                     spelled(ctx, ty)
                 ));
             }
-            None => canonical_operator(ctx, value)?,
+            None => {
+                canonical_operation(ctx, value)?;
+                if let Some(given) = value.given_type(ctx) {
+                    self.ty(given)?;
+                }
+            }
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 self.ty(*ty)?;
             }

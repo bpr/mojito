@@ -15,6 +15,7 @@ use mojito_dialect::lit::origin::{
     step, uncast,
 };
 use mojito_dialect::lit::types::RefType;
+use mojito_dialect::pop::attrs::StringConcatAttr;
 
 /// The type two merging values share, as upstream's `findCommonType`
 /// reports it.
@@ -858,7 +859,7 @@ impl Checker<'_> {
                 rt.display(self.printer())
             )));
         };
-        operator::get(self.ctx, ParamOp::StringConcat, &[left, right])
+        StringConcatAttr::get(self.ctx, left, right)
             .map(|text| AstType::string_literal(self.ctx, text))
             .map_err(param_error)
     }

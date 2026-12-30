@@ -32,6 +32,21 @@ kgen.param_list <kgen.param_decl_ref <"f", 0, "n"> : !Int, mojito.param <!Int | 
 mojito.param <!Int | BindParams<kgen.param_decl_ref <"g", 0, "G"> : !Int [Bound(kgen.param_decl_ref <"f", 0, "n"> : !Int), Unbound]>> // G[n, _]
 mojito.param <lit.struct <"L" []> | StructValue<["v": kgen.param_decl_ref <"f", 0, "n"> : !Int], kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(!Int, !Int) -> (lit.struct <"L" []>)>, <[Unspelled, Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"L.__init__$2" []>)>, kgen.param_decl_ref <"f", 0, "n"> : !Int, mojito.param <!Int | Constant(Int(0))>]> : lit.struct <"L" []>>> // L(n, 0)
 kgen.unknown : !Bool // ?
+kgen.cast_to_builtin <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> : mojito.index  // raw.__mlir_index__()
+kgen.cast_from_builtin <kgen.param_decl_ref <"f", 6, "i"> : mojito.index > : kgen.simd <Known(1), Known(int)> // Int(mlir_value=i)._mlir_value
+kgen.simd_splat <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> : kgen.simd <Known(4), Known(int)> // __mlir_type.`!kgen.simd<4, index>` pop.simd.splat raw
+pop.cast <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> : kgen.simd <Known(1), Known(float32)> // __mlir_type.`!kgen.scalar<f32>` pop.cast raw
+pop.string_size <kgen.param_decl_ref <"f", 7, "s"> : kgen.string > // s
+pop.string_concat <kgen.param_decl_ref <"f", 7, "s"> : kgen.string , kgen.param_decl_ref <"f", 7, "s"> : kgen.string > // s pop.string_concat s
+pop.dtype_to_ui8 <kgen.param_decl_ref <"f", 8, "dt"> : kgen.dtype > // dt._as_ui8()
+pop.dtype_from_ui8 <kgen.param_decl_ref <"f", 9, "byte"> : builtin.integer ui8> // DType._from_ui8(byte)
+pop.float_literal_isa <NegZero, kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > // x
+pop.int_literal_convert <kgen.param_decl_ref <"f", 11, "l"> : pop.int_literal > : kgen.simd <Known(4), Known(int)> // __mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
+pop.float_literal_convert <kgen.param_decl_ref <"f", 10, "x"> : pop.float_literal > : kgen.simd <Known(1), Known(float32)> // __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+pop.simd_reduce_and <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_and(mask)
+pop.simd_reduce_or <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4), Known(bool)>> : kgen.simd <Known(1), Known(bool)> // reduce_or(mask)
+pop.variadic_to_array <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>> : pop.array <Expr(kgen.cast_to_builtin <mojito.param <kgen.simd <Known(1), Known(int)> | Field<kgen.param_list_size <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>>, "_mlir_value">>> : mojito.index ), !Int> // Int pop.variadic_to_array vs
+interp.store_to_mem <kgen.param_decl_ref <"f", 0, "n"> : !Int> : lit.ref <!Int, Field<StaticRoot, "__constants__"> : lit.origin <Known(false)>, Known(0)> // n
 mojito.hole <Unknown, 0> : !Int // ?unknown0
 kgen.unknown : mojito.meta_tuple <(mojito.meta_list <[!Bool]>, kgen.type )> // ?
 mojito.param <!Int | Constant(Int(-3))> // -3

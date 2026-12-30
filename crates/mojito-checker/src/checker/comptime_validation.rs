@@ -12,6 +12,7 @@ use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::{LangItem, STUBS_MODULE};
 use mojito_dialect::conformance::Conformance;
 use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
+use mojito_dialect::interp::StoreToMemAttr;
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
 use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListGetAttr, ParamListSizeAttr};
@@ -21,7 +22,7 @@ use mojito_dialect::kgen::param::domain::{
     BoolDomain, is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
 };
 use mojito_dialect::kgen::param::generator::generator_converts;
-use mojito_dialect::kgen::param::memory::{load_from_mem, referent, store_to_mem};
+use mojito_dialect::kgen::param::memory::{load_from_mem, referent};
 use mojito_dialect::kgen::param::order::{compare, same_value};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::scalar::vector;
@@ -2599,7 +2600,7 @@ impl Checker<'_> {
         // A `ref` source is passed as the compile-time memory holding it.
         let by_reference = conversion.source_borrow.is_some();
         let argument = if by_reference {
-            store_to_mem(self.ctx, argument)
+            StoreToMemAttr::get(self.ctx, argument)
                 .map_err(|error| TypeError::NotComptime(error.to_string()))?
         } else {
             argument
@@ -3155,7 +3156,7 @@ impl Checker<'_> {
         let mut arguments = self.own_parameter_arguments(&params, &own, resolve)?;
         if let Some(receiver) = receiver {
             arguments.push(if contract.receiver_requires_place {
-                store_to_mem(self.ctx, receiver).ok()?
+                StoreToMemAttr::get(self.ctx, receiver).ok()?
             } else {
                 receiver
             });
@@ -3184,7 +3185,7 @@ impl Checker<'_> {
                 None => self.applied_default(default.as_ref()?, ty)?,
             };
             applied_params.push(if argument.requires_place {
-                store_to_mem(self.ctx, value).ok()?
+                StoreToMemAttr::get(self.ctx, value).ok()?
             } else {
                 value
             });
@@ -4213,7 +4214,7 @@ impl Checker<'_> {
                                 PayloadNode::TypeShape(ty)
                                 | PayloadNode::Constant(PayloadValue::Type(ty)),
                             ) => vec![*ty],
-                            _ => return,
+                            _ => part.given_type(self.ctx).into_iter().collect(),
                         };
                         for embedded in embedded {
                             typed |= !self.read_type_binder(AstType(embedded), &mut read);

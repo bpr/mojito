@@ -16,8 +16,7 @@ use super::domain::{
 };
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::param_op::ParamOp;
-use super::scalar::{host_scalar, lane_vector, vector as lanes_of};
+use super::scalar::{cast_lanes, host_scalar, vector as lanes_of};
 use super::value::{
     PayloadValue, constant, constant_of, is_symbolic, spelled_value, type_of, typed_constant,
 };
@@ -136,7 +135,7 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
             };
             if literal != Some(own) {
                 let (dtype, _) = vector.filter(|(_, width)| *width == 1)?;
-                return lane_vector(ParamOp::Cast, value, dtype, 1);
+                return cast_lanes(value, dtype, 1);
             }
             true
         }

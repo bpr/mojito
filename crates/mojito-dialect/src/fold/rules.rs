@@ -26,10 +26,9 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::same_type;
-use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::scalar::{
-    fold_infix, fold_invert, fold_neg, host_scalar, lane_vector, lanes_constant, unary_constant,
-    vector,
+    converted_lanes, fold_infix, fold_invert, fold_neg, host_scalar, lanes_constant,
+    unary_constant, vector,
 };
 use crate::kgen::param::value::{PayloadValue, PayloadValueField};
 use crate::kgen::types::{FuncType, GeneratorType};
@@ -197,19 +196,13 @@ pub fn literal_materialize(
     literal: &Operand,
     target: TypeHandle,
 ) -> Option<PayloadValue> {
-    let (op, literal) = match literal.value(ctx)? {
-        PayloadValue::IntLiteral(digits) => (
-            ParamOp::IntLiteralConvert,
-            PayloadValue::PopIntLiteral(digits.clone()),
-        ),
-        PayloadValue::FloatLiteral(text) => (
-            ParamOp::FloatLiteralConvert,
-            PayloadValue::PopFloatLiteral(text.clone()),
-        ),
+    let literal = match literal.value(ctx)? {
+        PayloadValue::IntLiteral(digits) => PayloadValue::PopIntLiteral(digits.clone()),
+        PayloadValue::FloatLiteral(text) => PayloadValue::PopFloatLiteral(text.clone()),
         _ => return None,
     };
     let (dtype, width) = known(ctx, &storage(ctx, target)?)?;
-    let value = (width > 0).then(|| lane_vector(op, &literal, dtype, width));
+    let value = (width > 0).then(|| converted_lanes(&literal, dtype, width));
     held_value(ctx, value.flatten()?, target)
 }
 

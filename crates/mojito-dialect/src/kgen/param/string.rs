@@ -19,57 +19,62 @@ use super::value::{
 use crate::display::KGEN_STRING_TYPE_SPELLING;
 use crate::kgen::types::StringType;
 use crate::lit::application::{scalar, static_pointer};
+use crate::pop::attrs::{StringConcatAttr, StringSizeAttr};
 use crate::pop::scalar::index_scalar;
 
-/// `op`, `data_to_str` over a string view and a list of views, or
-/// `#pop.string_concat` over two strings: the `!kgen.string` of their text
-/// once both are constant, and otherwise the node.
-pub fn joined_text(
-    ctx: &Context,
-    op: ParamOp,
-    left: ParamKey,
-    right: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let constants = (left.value(ctx), right.value(ctx));
-    if let (Some(first), Some(second)) = constants {
-        let text = if op == ParamOp::DataToStr {
-            fold_data_to_str(ctx, first, second)
-        } else {
-            fold_concat(first, second)
-        };
-        return constant_of(ctx, PayloadValue::KgenString(text?));
+impl StringConcatAttr {
+    /// The `!kgen.string` of the texts of `lhs` and `rhs` once both are
+    /// constant, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// A constant that is no `!kgen.string`.
+    pub fn get(ctx: &Context, lhs: ParamKey, rhs: ParamKey) -> Result<ParamKey, ParamError> {
+        match (lhs.value(ctx), rhs.value(ctx)) {
+            (Some(left), Some(right)) => {
+                constant_of(ctx, PayloadValue::KgenString(fold_concat(left, right)?))
+            }
+            _ => Ok(ParamKey::new(ctx, Self { lhs, rhs })),
+        }
     }
-    let ty = StringType::get(ctx).into();
-    Ok(node(ctx, ty, op, vec![left, right]))
 }
 
-/// `op`, `pop.string.size` or `pop.string.address` over a `!kgen.string`:
-/// its byte length, a `!kgen.scalar<index>` as at the pin, or the address of
-/// its bytes once the string is constant, and otherwise the node.
-pub fn string_read(ctx: &Context, op: ParamOp, string: ParamKey) -> Result<ParamKey, ParamError> {
-    let sizes = op == ParamOp::StringSize;
-    let ty = if sizes {
-        index_scalar(ctx)
-    } else {
-        static_pointer(ctx, scalar(ctx, Dtype::UInt8))
-    };
-    let Some(value) = string.value(ctx) else {
-        return Ok(node(ctx, ty, op, vec![string]));
-    };
-    let PayloadValue::KgenString(text) = value else {
-        let read = if sizes { "size" } else { "address" };
-        return Err(unsupported(&format!(
-            "'pop.string.{read}' expects a compile-time '{KGEN_STRING_TYPE_SPELLING}'"
-        )));
-    };
-    let read = if sizes {
-        i64::try_from(text.len())
-            .map(PayloadValue::Int)
-            .map_err(|_| unsupported("'pop.string.size' reads a string too long for an 'Int'"))?
-    } else {
-        static_bytes(text)
-    };
-    typed_constant(ctx, read, ty)
+impl StringSizeAttr {
+    /// The byte length of `string` once it is constant, a
+    /// `!kgen.scalar<index>` as at the pin, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// A constant that is no `!kgen.string`, or a string too long for an `Int`.
+    pub fn get(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
+        let Some(value) = string.value(ctx) else {
+            return Ok(ParamKey::new(ctx, Self { string }));
+        };
+        let length = i64::try_from(string_text(value, "size")?.len())
+            .map_err(|_| unsupported("'pop.string.size' reads a string too long for an 'Int'"))?;
+        typed_constant(ctx, PayloadValue::Int(length), index_scalar(ctx))
+    }
+}
+
+/// `data_to_str` over a string view and a list of views: the `!kgen.string` of
+/// their text once both are constant, and otherwise the node.
+pub fn data_to_str(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<ParamKey, ParamError> {
+    if let (Some(first), Some(rest)) = (left.value(ctx), right.value(ctx)) {
+        let text = fold_data_to_str(ctx, first, rest)?;
+        return constant_of(ctx, PayloadValue::KgenString(text));
+    }
+    let ty = StringType::get(ctx).into();
+    Ok(node(ctx, ty, ParamOp::DataToStr, vec![left, right]))
+}
+
+/// `pop.string.address` of a `!kgen.string`: the address of its bytes once it
+/// is constant, and otherwise the node.
+pub fn string_address(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
+    let ty = static_pointer(ctx, scalar(ctx, Dtype::UInt8));
+    match string.value(ctx) {
+        Some(value) => typed_constant(ctx, static_bytes(string_text(value, "address")?), ty),
+        None => Ok(node(ctx, ty, ParamOp::StringAddress, vec![string])),
+    }
 }
 
 /// The text of the view `string`, then of each view in the list `rest`.
@@ -91,6 +96,16 @@ pub fn fold_data_to_str(
     }
     String::from_utf8(bytes)
         .map_err(|_| unsupported("'data_to_str' reads bytes that are not UTF-8"))
+}
+
+/// The text of the constant `value`, whose `read` is asked.
+fn string_text<'v>(value: &'v PayloadValue, read: &str) -> Result<&'v str, ParamError> {
+    match value {
+        PayloadValue::KgenString(text) => Ok(text),
+        _ => Err(unsupported(&format!(
+            "'pop.string.{read}' expects a compile-time '{KGEN_STRING_TYPE_SPELLING}'"
+        ))),
+    }
 }
 
 /// The pointer to the bytes of `text` and their nul terminator, frozen as

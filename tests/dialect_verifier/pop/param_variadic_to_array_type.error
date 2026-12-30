@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`pop.variadic_to_array` has type `!pop.array<TypeList[vs.values]().length.__mlir_index__(), Bool>`, not an array's of the list's elements

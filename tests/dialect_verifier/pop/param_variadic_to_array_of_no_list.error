@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.variadic_to_array` has type `Int`, not a parameter list's

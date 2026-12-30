@@ -8,108 +8,138 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::literal::FloatLiteral;
 
-use super::domain::{
-    int_domain, known, lane_type, spelled, spelled_type, storage, value_type, vector,
-};
+use super::attrs::SIMDSplatAttr;
+use super::domain::{held_vector, int_domain, known, require_lanes, spelled, spelled_type, vector};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::scalar::{lane_vector, unsupported};
+use super::scalar::{cast_lanes, converted_lanes, unsupported};
 use super::struct_value::{apply, struct_value};
+use super::type_value::type_shape;
 use super::value::{
     PayloadValue, constant, constant_of, float_literal, int_literal, spelled_value, typed_constant,
 };
-use super::{ParamKey, PayloadField, PayloadNode};
+use super::{ParamKey, PayloadField};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
-use crate::mojito::param::ParamNodeAttr;
-use crate::named_types;
+use crate::pop::attrs::{
+    CastAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatLiteralSpecialValues,
+    IntLiteralConvertAttr,
+};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 
-/// `op`, `#pop.int_literal_convert` or `#pop<float_literal_convert>`, of
-/// `literal` at the `!kgen.simd` storage type `result` names.
-pub fn literal_convert(
-    ctx: &Context,
-    op: ParamOp,
-    result: ParamKey,
-    literal: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let expected = if op == ParamOp::IntLiteralConvert {
-        IntLiteralType::get(ctx).into()
-    } else {
-        FloatLiteralType::get(ctx).into()
-    };
-    require_type(ctx, op, literal, expected)?;
-    lane_op(ctx, op, result, literal)
+impl IntLiteralConvertAttr {
+    /// The `!pop.int_literal` `input` in every lane of the `!kgen.simd` type
+    /// `ty`: the constant once both are closed, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// An `input` of another type, and lanes the literal has no value in.
+    pub fn get(ctx: &Context, ty: TypeHandle, input: ParamKey) -> Result<ParamKey, ParamError> {
+        let operation = "int_literal_convert";
+        require_type(ctx, operation, input, IntLiteralType::get(ctx).into())?;
+        let lanes = every_lane(ctx, operation, (input, ty), converted_lanes)?;
+        Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { ty, input })))
+    }
 }
 
-/// `op`, a literal conversion, `pop.simd.splat`, or `pop.cast`, of `value`
-/// at the `!kgen.simd` storage type `result` names.
-///
-/// It is the storage of the vector holding the converted value in every lane
-/// once both are constant, and otherwise the node, a value of that type.
-pub fn lane_op(
-    ctx: &Context,
-    op: ParamOp,
-    result: ParamKey,
-    value: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let ty = lane_type(ctx, op, result)?;
-    let closed = result.value(ctx).is_some();
-    let Some(constant) = value.value(ctx).filter(|_| closed) else {
-        return Ok(node(ctx, value_type(ctx, ty), op, vec![result, value]));
-    };
-    let vector = storage(ctx, ty)
-        .or_else(|| vector(ctx, ty))
-        .and_then(|vector| known(ctx, &vector))
-        .and_then(|(dtype, width)| lane_vector(op, constant, dtype, width))
-        .ok_or_else(|| {
-            unsupported(&format!(
-                "'{}' of '{}' at '{}' has no compile-time value",
-                op.name(),
-                spelled_value(ctx, constant),
-                spelled_type(ctx, ty)
-            ))
-        })?;
-    typed_constant(ctx, vector, ty)
+impl FloatLiteralConvertAttr {
+    /// The `!pop.float_literal` `input` in every lane of the `!kgen.simd` type
+    /// `ty`: the constant once both are closed, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// An `input` of another type, and lanes the literal has no value in.
+    pub fn get(ctx: &Context, ty: TypeHandle, input: ParamKey) -> Result<ParamKey, ParamError> {
+        let operation = "float_literal_convert";
+        require_type(ctx, operation, input, FloatLiteralType::get(ctx).into())?;
+        let lanes = every_lane(ctx, operation, (input, ty), converted_lanes)?;
+        Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { ty, input })))
+    }
 }
 
-/// `op`, a `#pop` attribute over one literal attribute: the conversion of
-/// one kind of literal to the other, truncating toward zero, or a
-/// `float_literal_isa` test.
+impl SIMDSplatAttr {
+    /// The one-lane `arg` in every lane of the `!kgen.simd` type `ty`: the
+    /// constant once both are closed, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// Lanes `arg` has no value in.
+    pub fn get(ctx: &Context, arg: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
+        let lanes = every_lane(ctx, "simd_splat", (arg, ty), cast_lanes)?;
+        Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { arg, ty })))
+    }
+}
+
+impl CastAttr {
+    /// The one-lane `arg` converted to the `!kgen.simd` type `ty`: the constant
+    /// once both are closed, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// Lanes `arg` has no value in.
+    pub fn get(ctx: &Context, arg: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
+        let lanes = every_lane(ctx, "cast", (arg, ty), cast_lanes)?;
+        Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { arg, ty })))
+    }
+}
+
+impl FloatLiteralIsaAttr {
+    /// Whether the `!pop.float_literal` `input` is of `kind`, a `Bool` once it
+    /// is constant. A literal is finite, so none is not a number.
+    ///
+    /// # Errors
+    ///
+    /// An `input` of another type.
+    pub fn get(
+        ctx: &Context,
+        kind: FloatLiteralSpecialValues,
+        input: ParamKey,
+    ) -> Result<ParamKey, ParamError> {
+        let operation = format!("float_literal_isa_{}", kind.mnemonic());
+        require_type(ctx, &operation, input, FloatLiteralType::get(ctx).into())?;
+        let Some(PayloadValue::PopFloatLiteral(text)) = input.value(ctx) else {
+            return Ok(ParamKey::new(ctx, Self { kind, input }));
+        };
+        let value = float_literal(text).map_err(|error| unsupported(&error.to_string()))?;
+        let holds = match kind {
+            FloatLiteralSpecialValues::Nan => false,
+            FloatLiteralSpecialValues::NegZero => value.is_negative_zero(),
+            FloatLiteralSpecialValues::Normal => !value.is_negative_zero(),
+        };
+        constant_of(ctx, PayloadValue::Bool(holds))
+    }
+}
+
+/// `op`, `#pop<int_to_float_literal>` or `#pop<float_to_int_literal>`: the
+/// literal of one kind as the other's, truncated toward zero.
 ///
-/// It is folded once the operand is constant. A literal is finite, so
-/// `isa<nan>` is always `False`.
-pub fn literal_attribute(
+/// It is folded once the operand is constant.
+pub fn literal_kind_change(
     ctx: &Context,
     op: ParamOp,
     literal: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let int: TypeHandle = IntLiteralType::get(ctx).into();
     let float: TypeHandle = FloatLiteralType::get(ctx).into();
-    let (operand, ty) = match op {
-        ParamOp::IntToFloatLiteral => (int, float),
-        ParamOp::FloatToIntLiteral => (float, int),
-        _ => (float, named_types::bool(ctx)),
+    let (operand, ty) = if op == ParamOp::IntToFloatLiteral {
+        (int, float)
+    } else {
+        (float, int)
     };
-    require_type(ctx, op, literal, operand)?;
+    require_type(ctx, op.name(), literal, operand)?;
     let folded = match literal.value(ctx) {
         Some(PayloadValue::PopIntLiteral(digits)) => int_literal(digits).map(|value| {
             let value = FloatLiteral::from_int(&value);
             PayloadValue::PopFloatLiteral(value.to_string())
         }),
-        Some(PayloadValue::PopFloatLiteral(text)) => float_literal(text).map(|value| match op {
-            ParamOp::FloatToIntLiteral => {
-                PayloadValue::PopIntLiteral(value.trunc_to_int().to_string())
-            }
-            ParamOp::FloatLiteralIsNegZero => PayloadValue::Bool(value.is_negative_zero()),
-            ParamOp::FloatLiteralIsNormal => PayloadValue::Bool(!value.is_negative_zero()),
-            _ => PayloadValue::Bool(false),
-        }),
+        Some(PayloadValue::PopFloatLiteral(text)) => float_literal(text)
+            .map(|value| PayloadValue::PopIntLiteral(value.trunc_to_int().to_string())),
         _ => return Ok(node(ctx, ty, op, vec![literal])),
     };
     constant_of(
@@ -134,29 +164,33 @@ pub fn literal_at(ctx: &Context, operand: ParamKey, other: TypeHandle) -> ParamK
     ) else {
         return operand;
     };
-    let (op, init, slot) = match value {
+    let (convert, init, slot): (fn(&_, _, _) -> _, _, _) = match value {
         PayloadValue::IntLiteral(digits) => (
-            ParamOp::IntLiteralConvert,
+            IntLiteralConvertAttr::get,
             LangMethod::SimdFromIntLiteral,
             PayloadValue::PopIntLiteral(digits.clone()),
         ),
         PayloadValue::FloatLiteral(text) => (
-            ParamOp::FloatLiteralConvert,
+            FloatLiteralConvertAttr::get,
             LangMethod::SimdFromFloatLiteral,
             PayloadValue::PopFloatLiteral(text.clone()),
         ),
         _ => return operand,
     };
     if let Some((dtype, width)) = known(ctx, &vector) {
-        return lane_vector(op, &slot, dtype, width)
+        return converted_lanes(&slot, dtype, width)
             .map_or(operand, |value| constant(ctx, other, value));
     }
     let converted = constant_of(ctx, slot).and_then(|literal| {
-        let storage: TypeHandle = SimdType::get(ctx, vector.width, vector.dtype).into();
-        literal_convert(ctx, op, type_shape(ctx, storage), literal).map(|value| (literal, value))
+        let storage = SimdType::get(ctx, vector.width, vector.dtype).into();
+        convert(ctx, storage, literal).map(|value| (literal, value))
     });
     converted.map_or(operand, |(literal, value)| {
-        let args = vec![type_shape(ctx, other), literal, operand];
+        let args = vec![
+            type_shape(ctx, other, TypeType::get(ctx).into()),
+            literal,
+            operand,
+        ];
         let spelling = apply(ctx, init.symbol(), args, other);
         let field = PayloadField {
             name: MLIR_VALUE_FIELD.to_string(),
@@ -166,10 +200,35 @@ pub fn literal_at(ctx: &Context, operand: ParamKey, other: TypeHandle) -> ParamK
     })
 }
 
-/// Refuse an operand of `op` whose type is not `expected`.
+/// The storage of the vector of the type `ty` that `lanes` gives the constant
+/// `value`, for `operation`; `None` while either is open.
+fn every_lane(
+    ctx: &Context,
+    operation: &str,
+    (value, ty): (ParamKey, TypeHandle),
+    lanes: fn(&PayloadValue, Dtype, i64) -> Option<PayloadValue>,
+) -> Result<Option<ParamKey>, ParamError> {
+    require_lanes(ctx, ty)?;
+    let Some(constant) = value.value(ctx).filter(|_| !is_parametric(ctx, ty)) else {
+        return Ok(None);
+    };
+    let vector = held_vector(ctx, ty)
+        .and_then(|vector| known(ctx, &vector))
+        .and_then(|(dtype, width)| lanes(constant, dtype, width))
+        .ok_or_else(|| {
+            unsupported(&format!(
+                "'{operation}' of '{}' at '{}' has no compile-time value",
+                spelled_value(ctx, constant),
+                spelled_type(ctx, ty)
+            ))
+        })?;
+    typed_constant(ctx, vector, ty).map(Some)
+}
+
+/// Refuse an operand of `operation` whose type is not `expected`.
 fn require_type(
     ctx: &Context,
-    op: ParamOp,
+    operation: &str,
     operand: ParamKey,
     expected: TypeHandle,
 ) -> Result<(), ParamError> {
@@ -178,20 +237,8 @@ fn require_type(
         return Ok(());
     }
     Err(ParamError::TypeMismatch {
-        operation: op.name().to_string(),
+        operation: operation.to_string(),
         expected: spelled(ctx, expected),
         found: spelled(ctx, found),
     })
-}
-
-/// The type `ty`, no function's, as a parameter: a constant once it names no
-/// parameter.
-fn type_shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
-    let node = if is_parametric(ctx, ty) {
-        PayloadNode::TypeShape(ty)
-    } else {
-        PayloadNode::Constant(PayloadValue::Type(ty))
-    };
-    let ty = TypeType::get(ctx).into();
-    ParamNodeAttr::get(ctx, ty, node)
 }

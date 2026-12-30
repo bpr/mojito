@@ -204,6 +204,17 @@ pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
     }
 }
 
+/// The place in the canonical order of every operation that is folded from its
+/// operands, whichever class it is of.
+pub const OPERATION_RANK: u8 = 3;
+
+/// What tells one operation from another: its place among them, then its
+/// operands.
+pub fn operation(place: u8, operands: &[ParamKey]) -> Vec<Term> {
+    let operands = operands.iter().map(|operand| param(*operand)).collect();
+    vec![number(place), Term::Parts(operands)]
+}
+
 /// The order over the keys and the type handles of one context.
 struct KeyOrder<'c> {
     ctx: &'c Context,

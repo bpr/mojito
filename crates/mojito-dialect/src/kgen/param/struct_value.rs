@@ -6,14 +6,13 @@ use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use super::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr};
 use super::boolean::{domain_type, image};
 use super::domain::{
     BoolDomain, IntDomain, LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector,
 };
 use super::error::ParamError;
-use super::operator::{
-    arithmetic, closed_value, domain_name, get, machine_type, map_polynomial, node,
-};
+use super::operator::{arithmetic, closed_value, domain_name, machine_type, map_polynomial, node};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
@@ -277,20 +276,20 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
 
 /// The `Int` whose `_mlir_value` is the storage cast from the `index` `operand`.
 pub fn int_of_index(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
-    scalar_from_storage(ctx, get(ctx, ParamOp::CastFromBuiltin, &[operand])?)
+    scalar_from_storage(ctx, CastFromBuiltinAttr::get(ctx, operand)?)
 }
 
 /// The `Bool` whose `_mlir_value` is the storage cast from the `i1` `operand`,
 /// `Bool.__init__(out self, value: i1)` folded.
 pub fn bool_of_i1(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
-    scalar_from_storage(ctx, get(ctx, ParamOp::CastFromBuiltin, &[operand])?)
+    scalar_from_storage(ctx, CastFromBuiltinAttr::get(ctx, operand)?)
 }
 
 /// The `i1` the `Bool` `operand` is, `Bool.__mlir_i1__` folded.
 pub fn i1_of_bool(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let ty = domain_type(ctx, BoolDomain::Storage);
     let storage = field(ctx, operand, MLIR_VALUE_FIELD, ty)?;
-    get(ctx, ParamOp::CastToBuiltin, &[storage])
+    CastToBuiltinAttr::get(ctx, storage)
 }
 
 /// The `Int`, `UInt`, or `Bool` created from `storage`, a value of its

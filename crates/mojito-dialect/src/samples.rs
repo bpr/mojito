@@ -16,10 +16,9 @@ use pliron::r#type::TypeHandle;
 use crate::declaration::{DeclaredStruct, StructDeclaration, StructTypes};
 use crate::display::{ParameterType, source};
 use crate::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
-use crate::kgen::param::attrs::ParamDeclRefAttr;
+use crate::kgen::param::attrs::{CastToBuiltinAttr, ParamDeclRefAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
 use crate::kgen::param::{
     ParamKey, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
@@ -311,7 +310,7 @@ pub fn stored(ctx: &Context, ty: TypeHandle, node: PayloadNode) -> ParamKey {
 pub fn length_of(ctx: &Context, count: ParamKey) -> ParamKey {
     let scalar = storage(ctx, Dtype::Int, 1);
     let field = struct_value::field(ctx, count, MLIR_VALUE_FIELD, scalar).expect("a storage read");
-    let index = operator::get(ctx, ParamOp::CastToBuiltin, &[field]).expect("an index");
+    let index = CastToBuiltinAttr::get(ctx, field).expect("an index");
     let length = named_types::simd_length(ctx);
     let spelling = struct_value::apply(ctx, "SIMDLength.__init__", vec![count], length);
     let fields = [PayloadField {

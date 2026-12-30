@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.string_size` has type `Int`, not a string's

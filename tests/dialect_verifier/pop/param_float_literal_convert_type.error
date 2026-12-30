@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`pop.float_literal_convert` has type `__mlir_type.`!kgen.string``, not a `!kgen.simd`'s

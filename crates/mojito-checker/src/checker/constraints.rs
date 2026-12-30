@@ -15,7 +15,8 @@ use mojito_dialect::conformance::Conformance;
 use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
 use mojito_dialect::kgen::param::attrs::{
-    ParamDeclRefAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr, UnknownAttr,
+    CastToBuiltinAttr, ParamDeclRefAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
+    UnknownAttr,
 };
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, connective, domain_type, truth};
 use mojito_dialect::kgen::param::comparison::{simd_cmp, simd_reduce};
@@ -31,9 +32,7 @@ use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
 };
 use mojito_dialect::kgen::param::target::{KgenTarget, LayoutQuery, layout_query};
-use mojito_dialect::kgen::param::type_value::{
-    as_type, resolve, type_expr, type_member, type_shape,
-};
+use mojito_dialect::kgen::param::type_value::{as_type, resolve, type_member, type_shape};
 use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
 };
@@ -55,6 +54,10 @@ use mojito_dialect::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
 };
 use mojito_dialect::mojito::{IndexType, InferType};
+use mojito_dialect::pop::attrs::{
+    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatLiteralSpecialValues, IntLiteralConvertAttr,
+    StringConcatAttr, VariadicToArrayAttr,
+};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 use mojito_symbol::symbol::OverloadLookup;
@@ -96,14 +99,23 @@ pub(super) fn is_module_constant_attribute(ctx: &Context, value: &PayloadValue) 
 
 /// The literal conversion a whitespace-free bracketed attribute spells,
 /// `#pop.int_literal_convert<v> : T` or `#pop<float_literal_convert<v>> : T`
-/// over a literal `v` and a `!kgen.simd` type `T`.
-pub(super) fn literal_convert_op(shape: &str) -> Option<ParamOp> {
+/// over a literal `v` and a `!kgen.simd` type `T`: its name and the `get` of its
+/// attribute class.
+pub(super) fn literal_convert_op(shape: &str) -> Option<(&'static str, LiteralConvertOp)> {
     match shape {
-        "#pop.int_literal_convert<{}>:{}" => Some(ParamOp::IntLiteralConvert),
-        "#pop<float_literal_convert<{}>>:{}" => Some(ParamOp::FloatLiteralConvert),
+        "#pop.int_literal_convert<{}>:{}" => {
+            Some(("int_literal_convert", IntLiteralConvertAttr::get))
+        }
+        "#pop<float_literal_convert<{}>>:{}" => {
+            Some(("float_literal_convert", FloatLiteralConvertAttr::get))
+        }
         _ => None,
     }
 }
+
+/// The `get` of a literal conversion: the type it converts to, and the literal.
+pub(super) type LiteralConvertOp =
+    fn(&Context, TypeHandle, ParamKey) -> Result<ParamKey, ParamError>;
 
 /// Why a declaration's body did not lower as a type template
 /// ([`Checker::lower_parameterized_member`]).
@@ -2953,7 +2965,8 @@ impl Checker<'_> {
     /// compare and mask reduction `SIMD`'s comparison bodies fold over
     /// ([`super::builtin_fold::mask_op`]), and the typed
     /// ``__mlir_op.`pop.simd.splat` `` and ``__mlir_op.`pop.cast` `` are
-    /// `ParamOp::SimdSplat` and `ParamOp::Cast` at the storage their
+    /// [`SIMDSplatAttr`](mojito_dialect::kgen::param::attrs::SIMDSplatAttr)
+    /// and [`CastAttr`](mojito_dialect::pop::attrs::CastAttr) at the storage their
     /// `_type=` names, and ``__mlir_op.`kgen.rebind` `` is `ParamOp::Rebind`
     /// at the type its `_type=` names
     /// ([`super::builtin_fold::kgen_rebind_op`]). Between an `Int` and the MLIR builtin `index`,
@@ -2977,10 +2990,10 @@ impl Checker<'_> {
                 let rebound = operator::get_typed(ctx, ParamOp::Rebind, &[operand], ty);
                 Some(rebound.map_err(param_error))
             }
-            _ if let Some((op, ty, operand)) = super::builtin_fold::typed_lane_op(expr) => {
-                let ty = self.shape(self.lane_op_storage(ty)?);
+            _ if let Some((get, ty, operand)) = super::builtin_fold::typed_lane_op(expr) => {
+                let AstType(ty) = self.lane_op_storage(ty)?;
                 let operand = self.build_ct(operand, recording).ok()?;
-                Some(operator::get(ctx, op, &[ty, operand]).map_err(param_error))
+                Some(get(ctx, operand, ty).map_err(param_error))
             }
             _ if let Some((op, operands)) = super::builtin_fold::mask_op(expr) => {
                 let operands = operands
@@ -3001,9 +3014,9 @@ impl Checker<'_> {
                 };
                 Some(built.map_err(param_error))
             }
-            _ if let Some((op, operand)) = super::builtin_fold::dtype_code_op(expr) => {
+            _ if let Some((get, operand)) = super::builtin_fold::dtype_code_op(expr) => {
                 let operand = self.build_ct(operand, recording).ok()?;
-                Some(operator::get(ctx, op, &[operand]).map_err(param_error))
+                Some(get(ctx, operand).map_err(param_error))
             }
             _ if let Some(operator) = super::builtin_fold::mlir_op_operator(expr) => {
                 Some(self.build_ct(&operator, recording))
@@ -3037,7 +3050,7 @@ impl Checker<'_> {
                 }) {
                     return None;
                 }
-                Some(operator::get(ctx, ParamOp::CastToBuiltin, &[value]).map_err(param_error))
+                Some(CastToBuiltinAttr::get(ctx, value).map_err(param_error))
             }
             ExprKind::MethodCall {
                 object,
@@ -4122,7 +4135,7 @@ impl Checker<'_> {
             ("#kgen.param_list.size<:{}{}>:index", [list_type, list]) => {
                 let list = self.bracket_raw_list(list_type, list, recording)?;
                 ParamListSizeAttr::get(ctx, list)
-                    .and_then(|length| operator::get(ctx, ParamOp::CastToBuiltin, &[length]))
+                    .and_then(|length| CastToBuiltinAttr::get(ctx, length))
                     .map_err(param_error)
             }
             // A raw list of values as the `!pop.array` of them
@@ -4137,7 +4150,7 @@ impl Checker<'_> {
                         found: self.spelled_kind(list),
                         context: "the list operand of '#pop.variadic_to_array'".to_string(),
                     })?;
-                list::variadic_to_array(ctx, type_expr(ctx, element), list).map_err(param_error)
+                VariadicToArrayAttr::get(ctx, list, element).map_err(param_error)
             }
             ("#kgen.param_list.get<:{}{},{}>:{}", [list_type, list, index, element]) => {
                 let list = self.bracket_raw_list(list_type, list, recording)?;
@@ -4303,7 +4316,7 @@ impl Checker<'_> {
                         context: "the operands of '#pop.string_concat'".to_string(),
                     });
                 }
-                operator::get(ctx, ParamOp::StringConcat, &[left, right]).map_err(param_error)
+                StringConcatAttr::get(ctx, left, right).map_err(param_error)
             }
             // An `IntLiteral`'s value as an `index`, wrapped
             // (`IntLiteral.__mlir_index__`).
@@ -4312,24 +4325,24 @@ impl Checker<'_> {
                 [literal],
             ) => {
                 let literal = self.bracket_operand(literal, recording)?;
-                let storage = self.shape(AstType::scalar_storage(ctx, Dtype::Int));
-                operator::get(ctx, ParamOp::IntLiteralConvert, &[storage, literal])
-                    .and_then(|storage| operator::get(ctx, ParamOp::CastToBuiltin, &[storage]))
+                let AstType(storage) = AstType::scalar_storage(ctx, Dtype::Int);
+                IntLiteralConvertAttr::get(ctx, storage, literal)
+                    .and_then(|storage| CastToBuiltinAttr::get(ctx, storage))
                     .map_err(param_error)
             }
             // A literal in every lane of a `SIMD`'s storage (upstream's
             // `SIMD.__init__(IntLiteral)` and `SIMD.__init__(FloatLiteral)`),
             // a value of that storage.
-            (shape, [literal, ty]) if let Some(op) = literal_convert_op(shape) => {
+            (shape, [literal, ty]) if let Some((name, get)) = literal_convert_op(shape) => {
                 let storage = self
                     .lane_op_storage(ty)
                     .ok_or_else(|| TypeError::TypeMismatch {
                         expected: "a '!kgen.simd' type".to_string(),
                         found: format!("{ty:?}"),
-                        context: format!("the result type of '{}'", op.name()),
+                        context: format!("the result type of '{name}'"),
                     })?;
                 let literal = self.bracket_operand(literal, recording)?;
-                operator::get(ctx, op, &[self.shape(storage), literal]).map_err(param_error)
+                get(ctx, storage.0, literal).map_err(param_error)
             }
             // A typed struct attribute: the value of the named struct type
             // whose fields its dictionary spells
@@ -4341,9 +4354,13 @@ impl Checker<'_> {
             {
                 self.lit_struct_attribute(fields, ty, recording)
             }
-            (shape, [literal]) if let Some(op) = literal_attribute_op(shape) => {
+            (shape, [literal]) if let Some(attribute) = literal_attribute(shape) => {
                 let literal = self.bracket_operand(literal, recording)?;
-                operator::get(ctx, op, &[literal]).map_err(param_error)
+                match attribute {
+                    LiteralAttribute::KindChange(op) => operator::get(ctx, op, &[literal]),
+                    LiteralAttribute::Isa(kind) => FloatLiteralIsaAttr::get(ctx, kind, literal),
+                }
+                .map_err(param_error)
             }
             // Upstream's literal operator dunders (`IntLiteral.__add__`,
             // `FloatLiteral.__lt__`): an arithmetic operator or a
@@ -7532,7 +7549,10 @@ impl Checker<'_> {
         };
         !reads(ctx, *body, &|part| match part.node(ctx) {
             None if let Some(binder) = part.decl_ref(ctx) => !owned(binder),
-            None if part.operator(ctx).is_some() => false,
+            None if part.operation(ctx).is_some() => {
+                (part.given_type(ctx)).is_some_and(|ty| !closed(&ty))
+            }
+            None if part.is_elaborated(ctx) => false,
             None => part.operands(ctx).is_empty() || asks_of_list(part),
             Some(PayloadNode::Conforms { subject, .. }) => is_list(ctx, subject.ty(ctx)),
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
@@ -8254,16 +8274,27 @@ impl mojito_ast::visit::Visitor for NamesSpelled {
     }
 }
 
+/// A literal attribute over one operand.
+enum LiteralAttribute {
+    /// A kind change between `!pop.int_literal` and `!pop.float_literal`.
+    KindChange(ParamOp),
+    /// A `float_literal_isa` predicate.
+    Isa(FloatLiteralSpecialValues),
+}
+
 /// The literal attribute a whitespace-free `#pop<…>` shape over one
-/// operand applies: a kind change between `!pop.int_literal` and
-/// `!pop.float_literal`, or a `float_literal_isa` predicate.
-fn literal_attribute_op(shape: &str) -> Option<ParamOp> {
+/// operand applies.
+fn literal_attribute(shape: &str) -> Option<LiteralAttribute> {
+    use FloatLiteralSpecialValues::{Nan, NegZero, Normal};
+    use LiteralAttribute::{Isa, KindChange};
     Some(match shape {
-        "#pop<int_to_float_literal<{}>>:!pop.float_literal" => ParamOp::IntToFloatLiteral,
-        "#pop<float_to_int_literal<{}>>:!pop.int_literal" => ParamOp::FloatToIntLiteral,
-        "#pop<float_literal_isa<nan{}>>:i1" => ParamOp::FloatLiteralIsNan,
-        "#pop<float_literal_isa<neg_zero{}>>:i1" => ParamOp::FloatLiteralIsNegZero,
-        "#pop<float_literal_isa<normal{}>>:i1" => ParamOp::FloatLiteralIsNormal,
+        "#pop<int_to_float_literal<{}>>:!pop.float_literal" => {
+            KindChange(ParamOp::IntToFloatLiteral)
+        }
+        "#pop<float_to_int_literal<{}>>:!pop.int_literal" => KindChange(ParamOp::FloatToIntLiteral),
+        "#pop<float_literal_isa<nan{}>>:i1" => Isa(Nan),
+        "#pop<float_literal_isa<neg_zero{}>>:i1" => Isa(NegZero),
+        "#pop<float_literal_isa<normal{}>>:i1" => Isa(Normal),
         _ => return None,
     })
 }

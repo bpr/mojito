@@ -256,8 +256,8 @@ pub fn fold_source_operator(
                 _ => Err(unsupported("a comparison expects a 'Bool'")),
             };
         }
-        Eq => ParamOp::SimdReduceAnd,
-        Lt | Gt | Le | Ge => ParamOp::SimdReduceOr,
+        Eq => SimdReduction::And,
+        Lt | Gt | Le | Ge => SimdReduction::Or,
         _ => return fold_infix(ctx, op, left, right),
     };
     match fold_infix(ctx, op, left, right)? {
@@ -334,17 +334,10 @@ pub fn fold_lane_compare(
 
 /// `pop.simd.reduce_and` or `reduce_or` over a closed `bool` mask: whether
 /// every lane, or some lane, is set.
-pub fn fold_mask_reduction(op: ParamOp, mask: &PayloadValue) -> Result<bool, ParamError> {
-    let reduction = match op {
-        ParamOp::SimdReduceAnd => SimdReduction::And,
-        ParamOp::SimdReduceOr => SimdReduction::Or,
-        _ => {
-            return Err(unsupported(&format!(
-                "'{}' is no mask reduction",
-                op.name()
-            )));
-        }
-    };
+pub fn fold_mask_reduction(
+    reduction: SimdReduction,
+    mask: &PayloadValue,
+) -> Result<bool, ParamError> {
     let lanes = match mask {
         PayloadValue::Bool(value) => vec![*value],
         PayloadValue::Simd { lanes, .. } => lanes
@@ -359,39 +352,45 @@ pub fn fold_mask_reduction(op: ParamOp, mask: &PayloadValue) -> Result<bool, Par
     Ok(reduction.reduce_bools(lanes.into_iter()))
 }
 
-/// The vector of `width` lanes of `dtype` that `op`, a literal conversion,
-/// `pop.simd.splat`, or `pop.cast`, gives the one-lane `value`, in its host
-/// form: an `Int`, a `UInt`, or a `Float64` is held as that scalar.
+/// The `#pop` literal `literal` converted into each of `width` lanes of `dtype`
+/// ([`splat_lane`]), as `#pop.int_literal_convert` and
+/// `#pop<float_literal_convert>` do.
 ///
-/// A conversion takes a `#pop` literal, and the others an exact literal or a
-/// scalar, whose lane [`cast_lane`] converts. An integer lane wraps an exact
-/// integer as the pin does, a float lane rounds the exact value once, and a
-/// `bool` lane is whether the integer is nonzero. A float literal converts
-/// only into float lanes.
-pub fn lane_vector(
-    op: ParamOp,
-    value: &PayloadValue,
-    dtype: Dtype,
-    width: i64,
-) -> Option<PayloadValue> {
-    let lane = match (op, value) {
-        (ParamOp::IntLiteralConvert, PayloadValue::PopIntLiteral(digits))
-        | (ParamOp::SimdSplat | ParamOp::Cast, PayloadValue::IntLiteral(digits)) => {
+/// An integer lane wraps the exact integer as the pin does, a
+/// float lane rounds the exact value once, and a `bool` lane is whether the
+/// integer is nonzero. A float literal converts only into float lanes.
+pub fn converted_lanes(literal: &PayloadValue, dtype: Dtype, width: i64) -> Option<PayloadValue> {
+    let lane = match literal {
+        PayloadValue::PopIntLiteral(digits) => {
             CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)?
         }
-        (ParamOp::FloatLiteralConvert, PayloadValue::PopFloatLiteral(text))
-        | (ParamOp::SimdSplat | ParamOp::Cast, PayloadValue::FloatLiteral(text)) => {
+        PayloadValue::PopFloatLiteral(text) => {
             CtLane::of_float_literal(&float_literal(text).ok()?, dtype)?
-        }
-        (ParamOp::SimdSplat | ParamOp::Cast, value) => {
-            let (source, lane) = scalar_lane(value)?;
-            CtLane::of_lane(cast_lane(source, dtype, lane.lane()))
         }
         _ => return None,
     };
-    let hosted = (width == 1).then(|| host_scalar(dtype, &lane)).flatten();
-    let width = usize::try_from(width).ok()?;
-    Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
+    splat_lane(lane, dtype, width)
+}
+
+/// The one-lane `value` in each of `width` lanes of `dtype` ([`splat_lane`]), as
+/// `pop.simd.splat` and `pop.cast` give it.
+///
+/// An exact literal is converted as [`converted_lanes`] converts it, and a
+/// scalar's lane as [`cast_lane`] does.
+pub fn cast_lanes(value: &PayloadValue, dtype: Dtype, width: i64) -> Option<PayloadValue> {
+    let lane = match value {
+        PayloadValue::IntLiteral(digits) => {
+            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)?
+        }
+        PayloadValue::FloatLiteral(text) => {
+            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)?
+        }
+        value => {
+            let (source, lane) = scalar_lane(value)?;
+            CtLane::of_lane(cast_lane(source, dtype, lane.lane()))
+        }
+    };
+    splat_lane(lane, dtype, width)
 }
 
 /// The host scalar that one `lane` of `dtype` is, an `Int`, a `UInt`, or a
@@ -580,6 +579,14 @@ fn exact(value: &PayloadValue) -> Result<Option<FloatLiteral>, ParamError> {
         PayloadValue::FloatLiteral(text) => Some(rational(text)?),
         integer => integer_value(integer).map(|value| FloatLiteral::from_int(&value)),
     })
+}
+
+/// The vector of `width` lanes, each `lane` of `dtype`, in its host form: an
+/// `Int`, a `UInt`, or a `Float64` is held as that scalar.
+fn splat_lane(lane: CtLane, dtype: Dtype, width: i64) -> Option<PayloadValue> {
+    let hosted = (width == 1).then(|| host_scalar(dtype, &lane)).flatten();
+    let width = usize::try_from(width).ok()?;
+    Some(hosted.unwrap_or_else(|| vector(dtype, &vec![lane; width])))
 }
 
 /// A literal as its `#pop` attribute; any other value itself.

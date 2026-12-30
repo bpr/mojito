@@ -15,10 +15,9 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 
+use super::ParamKey;
 use super::error::ParamError;
-use super::param_op::ParamOp;
 use super::value::{PayloadValue, PayloadValueField};
-use super::{ParamKey, PayloadNode};
 use crate::display::{ParameterType, laneless_simd_message, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -112,28 +111,15 @@ pub fn spelled_type(ctx: &Context, ty: TypeHandle) -> String {
     source(ctx, ty).to_string()
 }
 
-/// The type `result`, an operand of `op`, names.
-pub fn named_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHandle, ParamError> {
-    match result.node(ctx) {
-        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => Ok(*ty),
-        _ => Err(ParamError::TypeMismatch {
-            operation: op.name().to_string(),
-            expected: "a type".to_string(),
-            found: spelled(ctx, result.ty(ctx)),
-        }),
-    }
-}
-
-/// The type `result` names, whose lanes `op` gives a value: one with a dtype
-/// no lane exists for is unsupported.
-pub fn lane_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHandle, ParamError> {
-    let ty = named_type(ctx, op, result)?;
+/// Refuse the type `ty` of a value given to every lane when it has a dtype no
+/// lane exists for.
+pub fn require_lanes(ctx: &Context, ty: TypeHandle) -> Result<(), ParamError> {
     match laneless_dtype(ctx, ty) {
         Some(dtype) => Err(ParamError::Unsupported(format!(
             "{} are not supported yet",
             laneless_simd_message(dtype)
         ))),
-        None => Ok(ty),
+        None => Ok(()),
     }
 }
 

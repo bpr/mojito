@@ -1334,8 +1334,11 @@ package's checked syntax.
 | W7.22 | R3587 (landed 2026-12-29) | Every parameter expression is one attribute class, where upstream has a class for each kind. Landed with the interface `ParameterAttr`, a handle over any class of it, and the classes of the leaves. The rest is W7.22b to W7.22k. What was found is below. | An op's slot takes any `ParameterAttr`, and no leaf is a variant of `PayloadNode`. | W7.21 |
 | W7.22b | R3786 (landed 2026-12-29) | A list or pack expression is a variant of `PayloadNode`. Landed as five `kgen` classes and three `mojito` ones. What was found is below. | The six variants are gone. | W7.22 |
 | W7.22c | R3787 (landed 2026-12-29) | An operator is a variant, where upstream has `ParamOperatorAttr`. Landed as that class and `ParamIdenticalAttr`, with the layout queries and the current target as opcodes. What was found is below. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
-| W7.22d | R3788 | An operator upstream gives a class of its own is an opcode. | `ParamOp` holds only `POC`'s opcodes. | W7.22c |
-| W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22d |
+| W7.22d | R3788 (landed 2026-12-29) | An operator upstream gives a class of its own is an opcode. Landed as 15 classes over one interface that refolds an operation. The rest is W7.22l to W7.22n. What was found is below. | No opcode is one of the 15. | W7.22c |
+| W7.22l | R3802 | An operator over literals, a negation, or a difference is an opcode. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
+| W7.22m | R3803 | An exclusive-or or a lane comparison has an opcode of its own. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
+| W7.22n | R3804 | `**` over parameters is an operator, where upstream applies `__pow__`. | `Pow` is gone. | W7.22m |
+| W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22m |
 | W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
@@ -3021,6 +3024,26 @@ package's checked syntax.
   - `run` over the 3,867 fixtures prints what it did, and `emit-mir` over one that
     builds operators and applications prints what it did once the old text is
     respelled.
+- What R3788 (W7.22d) found, on 2026-12-29:
+  - The slice was larger than one session: 23 classes and several merges. Fifteen
+    landed. The classes over literals are R3802, the opcodes to merge R3803, and `**`
+    R3804. `and` and `or` over parameters leave `ParamOp` with R2070.
+  - `StringConcat` is `#pop.string_concat`, which the library spells, and not the
+    `str_concat` opcode of `POC`.
+  - Refolding matched on an operator, so an operation in a class of its own would
+    have stayed unfolded once its operands closed, and unification would have
+    stopped at it. `OperationAttr` gives both what they read.
+  - A cast's type was an operand, and a walk over operands read the parameters in
+    it. Seven walks now ask for the given type (`ParamKey::given_type`), and so see
+    the type of a `rebind` and a `get_env` too, which R3787 had taken out of the
+    operands.
+  - The canonical order does not move: each class sorts where its opcode did.
+    Upstream's order waits for W7.22k.
+  - No fixture reached the new verifiers with a type they refuse, in the smoke
+    suites or in 345 programs run with a debug build, which verifies each pass.
+  - The artifact is version 11.0 and the package format is 391.
+  - `run` over the 3,624 fixtures of `assets/ok`, `runtime_error`, and
+    `type_error` prints what it did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

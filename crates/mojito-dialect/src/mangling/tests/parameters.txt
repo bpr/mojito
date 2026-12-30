@@ -85,6 +85,51 @@ W$mono$TAssoc$Int$Element$VL$28n$2c$200$29
 # ?
 W$mono$V$3f
 W$mono$TAssoc$Int$Element$V$3f
+# raw.__mlir_index__()
+W$mono$Vraw$2e$5f$5fmlir$5findex$5f$5f$28$29
+W$mono$TAssoc$Int$Element$Vraw$2e$5f$5fmlir$5findex$5f$5f$28$29
+# Int(mlir_value=i)._mlir_value
+W$mono$VInt$28mlir$5fvalue$3di$29$2e$5fmlir$5fvalue
+W$mono$TAssoc$Int$Element$VInt$28mlir$5fvalue$3di$29$2e$5fmlir$5fvalue
+# __mlir_type.`!kgen.simd<4, index>` pop.simd.splat raw
+W$mono$V$5f$5fmlir$5ftype$2e$60$21kgen$2esimd$3c4$2c$20index$3e$60$20pop$2esimd$2esplat$20raw
+W$mono$H9c7f1c2f79f3da7c374d7402a1cbf0d8
+# __mlir_type.`!kgen.scalar<f32>` pop.cast raw
+W$mono$V$5f$5fmlir$5ftype$2e$60$21kgen$2escalar$3cf32$3e$60$20pop$2ecast$20raw
+W$mono$TAssoc$Int$Element$V$5f$5fmlir$5ftype$2e$60$21kgen$2escalar$3cf32$3e$60$20pop$2ecast$20raw
+# s
+W$mono$Vs
+W$mono$TAssoc$Int$Element$Vs
+# s pop.string_concat s
+W$mono$Vs$20pop$2estring$5fconcat$20s
+W$mono$TAssoc$Int$Element$Vs$20pop$2estring$5fconcat$20s
+# dt._as_ui8()
+W$mono$Vdt$2e$5fas$5fui8$28$29
+W$mono$TAssoc$Int$Element$Vdt$2e$5fas$5fui8$28$29
+# DType._from_ui8(byte)
+W$mono$VDType$2e$5ffrom$5fui8$28byte$29
+W$mono$TAssoc$Int$Element$VDType$2e$5ffrom$5fui8$28byte$29
+# x
+W$mono$Vx
+W$mono$TAssoc$Int$Element$Vx
+# __mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
+W$mono$V$5f$5fmlir$5ftype$2e$60$21kgen$2esimd$3c4$2c$20index$3e$60$20pop$2eint$5fliteral$5fconvert$20l
+W$mono$Ha48bd5a35717b6d68fbbdc189d7b1136
+# __mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+W$mono$V$5f$5fmlir$5ftype$2e$60$21kgen$2escalar$3cf32$3e$60$20pop$2efloat$5fliteral$5fconvert$20x
+W$mono$H6c8bad236e009d8209734790ce5e8d71
+# reduce_and(mask)
+W$mono$Vreduce$5fand$28mask$29
+W$mono$TAssoc$Int$Element$Vreduce$5fand$28mask$29
+# reduce_or(mask)
+W$mono$Vreduce$5for$28mask$29
+W$mono$TAssoc$Int$Element$Vreduce$5for$28mask$29
+# Int pop.variadic_to_array vs
+W$mono$VInt$20pop$2evariadic$5fto$5farray$20vs
+W$mono$TAssoc$Int$Element$VInt$20pop$2evariadic$5fto$5farray$20vs
+# n
+W$mono$Vn
+W$mono$TAssoc$Int$Element$Vn
 # ?unknown0
 W$mono$V$3funknown0
 W$mono$TAssoc$Int$Element$V$3funknown0

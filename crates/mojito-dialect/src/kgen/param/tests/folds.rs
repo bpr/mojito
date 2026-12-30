@@ -22,7 +22,10 @@ use super::{
     ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr,
 };
 use crate::display::source;
-use crate::kgen::param::attrs::ParamIndexRefAttr;
+use crate::interp::StoreToMemAttr;
+use crate::kgen::param::attrs::{
+    CastFromBuiltinAttr, CastToBuiltinAttr, ParamIndexRefAttr, SIMDSplatAttr,
+};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
@@ -35,6 +38,11 @@ use crate::lit::application::{simd, vector};
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::named_types;
+use crate::pop::attrs::{
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
+    FloatLiteralSpecialValues, IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr,
+    StringConcatAttr, StringSizeAttr, VariadicToArrayAttr,
+};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::registered_context;
 use crate::samples::{
@@ -44,6 +52,17 @@ use crate::samples::{
 use crate::types::{PayloadDtype, PayloadTyArg};
 
 type Fold = Result<ParamKey, ParamError>;
+
+/// An operation over one operand with an attribute class of its own: its name
+/// and the class's `get`.
+type Operation = (&'static str, fn(&Context, ParamKey) -> Fold);
+
+const TO_BUILTIN: Operation = ("cast_to_builtin", CastToBuiltinAttr::get);
+const FROM_BUILTIN: Operation = ("cast_from_builtin", CastFromBuiltinAttr::get);
+const REDUCTIONS: [Operation; 2] = [
+    ("simd_reduce_and", SIMDReduceAndAttr::get),
+    ("simd_reduce_or", SIMDReduceOrAttr::get),
+];
 
 /// The folds of one test, one a line.
 struct Table<'c> {
@@ -83,6 +102,34 @@ impl<'c> Table<'c> {
         }
     }
 
+    /// `operation` over `operand`.
+    fn class(&mut self, (name, get): Operation, operand: ParamKey) {
+        let what = format!("{name}({})", source(self.ctx, operand));
+        self.line(&what, &get(self.ctx, operand));
+    }
+
+    /// Each of `operations` over each of `operands`.
+    fn classes(&mut self, operations: &[Operation], operands: &[ParamKey]) {
+        for operation in operations {
+            for operand in operands {
+                self.class(*operation, *operand);
+            }
+        }
+    }
+
+    /// The operation `name` that gives `operand` the type `ty`, which `get`
+    /// builds.
+    fn conversion(
+        &mut self,
+        (name, get): (&str, impl Fn(TypeHandle, ParamKey) -> Fold),
+        ty: TypeHandle,
+        operand: ParamKey,
+    ) {
+        let ctx = self.ctx;
+        let what = format!("{name}({}, {})", source(ctx, ty), source(ctx, operand));
+        self.line(&what, &get(ty, operand));
+    }
+
     /// `op` over `operand` at the type `ty`.
     fn typed_operator(&mut self, op: ParamOp, operand: ParamKey, ty: TypeHandle) {
         let ctx = self.ctx;
@@ -105,6 +152,13 @@ impl<'c> Table<'c> {
                 }
             }
         }
+    }
+
+    /// Every operator of a ring over every pair of `operands`, and the cast of
+    /// each of them to a builtin value.
+    fn ring(&mut self, title: &str, operands: &[ParamKey]) {
+        self.operators(title, &RING, operands);
+        self.classes(&[TO_BUILTIN], operands);
     }
 
     fn assert(&self, expected: &ExpectFile) {
@@ -222,7 +276,7 @@ fn types_value(ctx: &Context) -> PayloadValue {
     ])
 }
 
-const RING: [ParamOp; 14] = [
+const RING: [ParamOp; 13] = [
     ParamOp::Add,
     ParamOp::Mul,
     ParamOp::Neg,
@@ -236,7 +290,6 @@ const RING: [ParamOp; 14] = [
     ParamOp::BitAnd,
     ParamOp::BitOr,
     ParamOp::BitXor,
-    ParamOp::CastToBuiltin,
 ];
 
 const COMPARISONS: [ParamOp; 3] = [ParamOp::Eq, ParamOp::Lt, ParamOp::Le];
@@ -248,23 +301,22 @@ const LANE_COMPARES: [ParamOp; 4] = [
     ParamOp::SimdCmpLe,
 ];
 
-const REDUCTIONS: [ParamOp; 2] = [ParamOp::SimdReduceAnd, ParamOp::SimdReduceOr];
-
 #[test]
 fn integer_operators() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
-    table.operators("Int", &RING, &ints(ctx));
+    table.ring("Int", &ints(ctx));
     let u = param(ctx, 1, "u", named_types::uint(ctx));
-    table.operators("UInt", &RING, &[u, held(ctx, PayloadValue::UInt(3))]);
+    table.ring("UInt", &[u, held(ctx, PayloadValue::UInt(3))]);
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
-    let sum = op(ctx, ParamOp::CastToBuiltin, &[ints(ctx)[1]]);
-    let from = [ParamOp::Add, ParamOp::Mul, ParamOp::CastFromBuiltin];
+    let sum = CastToBuiltinAttr::get(ctx, ints(ctx)[1]).expect("an index");
     let one = held(ctx, PayloadValue::Index(1));
-    table.operators("index", &from, &[i, sum, one]);
+    let indexes = [i, sum, one];
+    table.operators("index", &[ParamOp::Add, ParamOp::Mul], &indexes);
+    table.classes(&[FROM_BUILTIN], &indexes);
     let slot = param(ctx, 3, "v", IntLiteralType::get(ctx).into());
     let two = held(ctx, PayloadValue::PopIntLiteral("2".to_string()));
-    table.operators("!pop.int_literal", &RING, &[slot, two]);
+    table.ring("!pop.int_literal", &[slot, two]);
     let open = applied(
         ctx,
         LangItem::IntLiteral.linked(),
@@ -272,19 +324,16 @@ fn integer_operators() {
     );
     let open = param(ctx, 4, "x", open);
     let big = PayloadValue::IntLiteral("-123456789012345678901234567890".to_string());
-    table.operators(
-        "IntLiteral",
-        &RING,
-        &[open, held(ctx, literal(2)), held(ctx, big)],
-    );
+    table.ring("IntLiteral", &[open, held(ctx, literal(2)), held(ctx, big)]);
     let half = held(ctx, float_literal("5/2"));
     let zero = held(ctx, float_literal("0.0"));
-    table.operators("FloatLiteral", &RING, &[half, zero]);
+    table.ring("FloatLiteral", &[half, zero]);
     let raw = param(ctx, 5, "raw", storage(ctx, Dtype::Int, 1));
     let n = field(ctx, ints(ctx)[0], storage(ctx, Dtype::Int, 1));
-    table.operators("!kgen.scalar<index>", &RING, &[raw, n]);
+    table.ring("!kgen.scalar<index>", &[raw, n]);
     let byte = param(ctx, 6, "byte", named_types::ui8(ctx));
-    table.operators("ui8", &[ParamOp::CastFromBuiltin], &[byte]);
+    table.section("ui8");
+    table.class(FROM_BUILTIN, byte);
     let wide = [
         int(ctx, i64::MAX),
         int(ctx, i64::MIN),
@@ -324,19 +373,23 @@ fn boolean_operators() {
         ParamOp::BoolXor,
         ParamOp::Eq,
         ParamOp::Lt,
-        ParamOp::CastToBuiltin,
     ];
     let b = param(ctx, 0, "b", named_types::bool(ctx));
     let c = param(ctx, 1, "c", named_types::bool(ctx));
     let not = boolean::not(ctx, b).expect("negates");
     let both = op(ctx, ParamOp::BoolAnd, &[b, c]);
     let truth = [true, false].map(|value| held(ctx, PayloadValue::Bool(value)));
-    table.operators("Bool", &ops, &[b, not, both, truth[0], truth[1]]);
+    let bools = [b, not, both, truth[0], truth[1]];
+    table.operators("Bool", &ops, &bools);
+    table.classes(&[TO_BUILTIN], &bools);
     let scalar = storage(ctx, Dtype::Bool, 1);
     let raw = param(ctx, 2, "raw", scalar);
     let bit = param(ctx, 3, "bit", named_types::i1(ctx));
-    table.operators("!kgen.scalar<bool>", &ops, &[raw, field(ctx, b, scalar)]);
-    table.operators("i1", &[ParamOp::CastFromBuiltin], &[bit]);
+    let storages = [raw, field(ctx, b, scalar)];
+    table.operators("!kgen.scalar<bool>", &ops, &storages);
+    table.classes(&[TO_BUILTIN], &storages);
+    table.section("i1");
+    table.class(FROM_BUILTIN, bit);
     table.section("cond");
     let n = param(ctx, 4, "n", named_types::int(ctx));
     let ty = param(ctx, 5, "T", TypeType::get(ctx).into());
@@ -404,9 +457,7 @@ fn comparisons_and_reductions() {
                 let Ok(mask) = operator::get(ctx, lanes, &[left, right]) else {
                     continue;
                 };
-                for reduction in REDUCTIONS {
-                    table.operator(reduction, &[mask]);
-                }
+                table.classes(&REDUCTIONS, &[mask]);
             }
         }
     }
@@ -421,7 +472,8 @@ fn comparisons_and_reductions() {
         mask(&[false; 4]),
         mask(&[true, false]),
     ];
-    table.operators("masks", &REDUCTIONS, &masks);
+    table.section("masks");
+    table.classes(&REDUCTIONS, &masks);
     table.section("by a predicate");
     let n = param(ctx, 0, "n", storage(ctx, Dtype::Int, 1));
     let m = param(ctx, 1, "m", storage(ctx, Dtype::Int, 1));
@@ -533,9 +585,12 @@ fn constant_folds() {
         }
         writeln!(text, "neg = {}", shown(scalar::fold_neg(left))).expect("writes");
         writeln!(text, "invert = {}", shown(scalar::fold_invert(left))).expect("writes");
-        for reduction in REDUCTIONS {
+        for (name, reduction) in [
+            ("simd_reduce_and", SimdReduction::And),
+            ("simd_reduce_or", SimdReduction::Or),
+        ] {
             let folded = scalar::fold_mask_reduction(reduction, left).map(PayloadValue::Bool);
-            writeln!(text, "{} = {}", reduction.name(), shown(folded)).expect("writes");
+            writeln!(text, "{name} = {}", shown(folded)).expect("writes");
         }
         text.push('\n');
     }
@@ -564,30 +619,45 @@ fn literal_conversions() {
         param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
         held(ctx, PayloadValue::PopFloatLiteral("5/2".to_string())),
     ];
-    for (op, literals) in [
-        (ParamOp::IntLiteralConvert, &ints[..]),
-        (ParamOp::FloatLiteralConvert, &floats[..]),
+    type Convert = fn(&Context, TypeHandle, ParamKey) -> Fold;
+    for (name, get, literals) in [
+        (
+            "int_literal_convert",
+            IntLiteralConvertAttr::get as Convert,
+            &ints[..],
+        ),
+        (
+            "float_literal_convert",
+            FloatLiteralConvertAttr::get,
+            &floats[..],
+        ),
     ] {
-        table.section(op.name());
+        table.section(name);
+        let convert = |ty, literal| get(ctx, ty, literal);
         for ty in &types {
             for literal in literals {
-                table.operator(op, &[shape(ctx, *ty), *literal]);
+                table.conversion((name, convert), *ty, *literal);
             }
         }
         let n = param(ctx, 2, "n", named_types::int(ctx));
-        table.operator(op, &[shape(ctx, types[0]), n]);
-        table.operator(op, &[n, literals[0]]);
+        table.conversion((name, convert), types[0], n);
     }
-    let unary = [
-        ParamOp::IntToFloatLiteral,
-        ParamOp::FloatToIntLiteral,
-        ParamOp::FloatLiteralIsNan,
-        ParamOp::FloatLiteralIsNegZero,
-        ParamOp::FloatLiteralIsNormal,
+    let kind_changes = [ParamOp::IntToFloatLiteral, ParamOp::FloatToIntLiteral];
+    let predicates: [Operation; 3] = [
+        ("float_literal_isa_nan", |ctx, input| {
+            FloatLiteralIsaAttr::get(ctx, FloatLiteralSpecialValues::Nan, input)
+        }),
+        ("float_literal_isa_neg_zero", |ctx, input| {
+            FloatLiteralIsaAttr::get(ctx, FloatLiteralSpecialValues::NegZero, input)
+        }),
+        ("float_literal_isa_normal", |ctx, input| {
+            FloatLiteralIsaAttr::get(ctx, FloatLiteralSpecialValues::Normal, input)
+        }),
     ];
     let zero = held(ctx, PayloadValue::PopFloatLiteral("-0.0".to_string()));
     let operands = [ints[0], ints[1], floats[0], floats[1], zero];
-    table.operators("literal attributes", &unary, &operands);
+    table.operators("literal attributes", &kind_changes, &operands);
+    table.classes(&predicates, &operands);
     table.assert(&expect_file!["folds/literal_conversions.txt"]);
 }
 
@@ -639,9 +709,18 @@ fn strings_dtypes_targets_and_memory() {
     let string = param(ctx, 0, "text", StringType::get(ctx).into());
     let texts = ["", "é"].map(|it| held(ctx, text(it)));
     let strings = [string, texts[0], texts[1]];
-    let one = [ParamOp::StringSize, ParamOp::StringAddress];
-    table.operators("a string", &one, &strings);
-    table.operators("strings", &[ParamOp::StringConcat], &strings);
+    table.section("a string");
+    table.classes(&[("string_size", StringSizeAttr::get)], &strings);
+    for string in strings {
+        table.operator(ParamOp::StringAddress, &[string]);
+    }
+    table.section("strings");
+    for lhs in strings {
+        for rhs in strings {
+            let what = format!("string_concat({}, {})", source(ctx, lhs), source(ctx, rhs));
+            table.line(&what, &StringConcatAttr::get(ctx, lhs, rhs));
+        }
+    }
     table.section("data_to_str");
     let views = [
         view(b"abc", 1, 2),
@@ -661,13 +740,14 @@ fn strings_dtypes_targets_and_memory() {
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
     let code = param(ctx, 2, "code", named_types::ui8(ctx));
     let float32 = held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Float32)));
+    let from_code: Operation = ("dtype_from_ui8", DTypeFromUI8Attr::get);
     for operand in [dtype, float32, code] {
-        table.operator(ParamOp::DtypeToUi8, &[operand]);
-        if let Ok(code) = operator::get(ctx, ParamOp::DtypeToUi8, &[operand]) {
-            table.operator(ParamOp::DtypeFromUi8, &[code]);
+        table.class(("dtype_to_ui8", DTypeToUI8Attr::get), operand);
+        if let Ok(code) = DTypeToUI8Attr::get(ctx, operand) {
+            table.class(from_code, code);
         }
     }
-    table.operator(ParamOp::DtypeFromUi8, &[code]);
+    table.class(from_code, code);
     table.section("targets");
     let target = param(ctx, 3, "target", TargetType::get(ctx).into());
     let known = PayloadValue::KgenTarget(value::PayloadTarget {
@@ -705,10 +785,10 @@ fn strings_dtypes_targets_and_memory() {
     });
     table.section("memory");
     let n = param(ctx, 4, "n", named_types::int(ctx));
-    let stored = op(ctx, ParamOp::StoreToMem, &[n]);
+    let stored = StoreToMemAttr::get(ctx, n).expect("a reference");
     let reference = param(ctx, 5, "r", stored.ty(ctx));
     for operand in [n, int(ctx, 5), dtype] {
-        table.operator(ParamOp::StoreToMem, &[operand]);
+        table.class(("store_to_mem", StoreToMemAttr::get), operand);
     }
     let kept = held(ctx, PayloadValue::StoreToMem(vec![PayloadValue::Int(5)]));
     for operand in [reference, stored, kept, n] {
@@ -732,11 +812,15 @@ fn casts_and_rebinds() {
         storage(ctx, Dtype::Float32, 1),
     );
     let n = param(ctx, 1, "n", named_types::int(ctx));
-    for op in [ParamOp::SimdSplat, ParamOp::Cast] {
-        table.section(op.name());
+    type Convert = fn(&Context, ParamKey, TypeHandle) -> Fold;
+    for (name, get) in [
+        ("simd_splat", SIMDSplatAttr::get as Convert),
+        ("cast", CastAttr::get),
+    ] {
+        table.section(name);
         for ty in &types {
             for value in [raw, half.clone().expect("a scalar"), n] {
-                table.operator(op, &[shape(ctx, *ty), value]);
+                table.conversion((name, |ty, value| get(ctx, value, ty)), *ty, value);
             }
         }
     }
@@ -759,8 +843,8 @@ fn casts_and_rebinds() {
     let ints = param(ctx, 4, "vs", list_type(ctx, named_types::int(ctx)));
     let known = PayloadValue::Tuple(vec![PayloadValue::Int(4), PayloadValue::Int(5)]);
     for list in [ints, held(ctx, known), any, n] {
-        let element = shape(ctx, named_types::int(ctx));
-        table.operator(ParamOp::VariadicToArray, &[element, list]);
+        let to_array = |element, list| VariadicToArrayAttr::get(ctx, list, element);
+        table.conversion(("variadic_to_array", to_array), named_types::int(ctx), list);
     }
     table.section("storages");
     let bit = param(ctx, 5, "bit", named_types::i1(ctx));

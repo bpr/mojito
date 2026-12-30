@@ -13,15 +13,15 @@ use pliron::r#type::TypeHandle;
 use mojito_common::literal::IntLiteral;
 
 use super::attrs::{
-    ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
-    ParamListTabulateAttr,
+    CastToBuiltinAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
+    ParamListSizeAttr, ParamListTabulateAttr,
 };
 use super::domain::{
     IntDomain, LiteralKind, holds_value, int_domain, is_function, is_list_of, is_simd_length,
-    is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
+    is_trait, is_type, is_type_list, literal_slot, spelled,
 };
 use super::error::ParamError;
-use super::operator::{closed_value, get, node};
+use super::operator::{closed_value, get};
 use super::param_op::ParamOp;
 use super::scalar::integer_value;
 use super::struct_value::{apply, field, int_of_index, struct_value};
@@ -35,6 +35,7 @@ use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::named_types;
+use crate::pop::attrs::VariadicToArrayAttr;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 
@@ -327,31 +328,30 @@ impl ParamListConcatAttr {
     }
 }
 
-/// `#pop.variadic_to_array` of `list` at the element type `element` names:
-/// the closed `!pop.array` once both are closed, and otherwise the node, a
-/// `!pop.array` as long as the list.
-pub fn variadic_to_array(
-    ctx: &Context,
-    element: ParamKey,
-    list: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let op = ParamOp::VariadicToArray;
-    let ty = named_type(ctx, op, element)?;
-    if element.value(ctx).is_some()
-        && let Some(value) = list.value(ctx)
-        && let Some(elements) = value.iteration_elements()
-    {
-        let elements = elements.into_iter().cloned().collect();
-        let element = ty;
-        return constant_of(ctx, PayloadValue::PopArray { element, elements });
+impl VariadicToArrayAttr {
+    /// The array of the values of the list `variadic`, each of the type
+    /// `element`: the closed `!pop.array` once both are closed, and otherwise
+    /// the node, a `!pop.array` as long as the list.
+    ///
+    /// # Errors
+    ///
+    /// A `variadic` that is no list.
+    pub fn get(
+        ctx: &Context,
+        variadic: ParamKey,
+        element: TypeHandle,
+    ) -> Result<ParamKey, ParamError> {
+        if !is_parametric(ctx, element)
+            && let Some(value) = variadic.value(ctx)
+            && let Some(elements) = value.iteration_elements()
+        {
+            let elements = elements.into_iter().cloned().collect();
+            return constant_of(ctx, PayloadValue::PopArray { element, elements });
+        }
+        let size = CastToBuiltinAttr::get(ctx, ParamListSizeAttr::get(ctx, variadic)?)?;
+        let ty = ArrayType::get(ctx, array_size(ctx, size)?, element).into();
+        Ok(ParamKey::new(ctx, Self { variadic, ty }))
     }
-    let size = get(
-        ctx,
-        ParamOp::CastToBuiltin,
-        &[ParamListSizeAttr::get(ctx, list)?],
-    )?;
-    let array = ArrayType::get(ctx, array_size(ctx, size)?, ty).into();
-    Ok(node(ctx, array, op, vec![element, list]))
 }
 
 /// The type at `index` of a finite sequence of types, a parameter of the
@@ -627,7 +627,7 @@ pub fn length_of_lanes(
     let spelling = apply(ctx, conversion, vec![lanes], length);
     let field = PayloadField {
         name: MLIR_VALUE_FIELD.to_string(),
-        value: get(ctx, ParamOp::CastToBuiltin, &[lanes])?,
+        value: CastToBuiltinAttr::get(ctx, lanes)?,
     };
     Ok(struct_value(ctx, &[field], spelling))
 }

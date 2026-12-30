@@ -5,172 +5,103 @@ use mojito_ast::ast::InfixOp;
 
 /// The primitive operators. An enum case does not make a source operation
 /// supported: arity and operand domains are checked per opcode.
+///
+/// A discriminant is the operator's place in the canonical order. The numbers
+/// missing are of the operations that are classes of their own
+/// ([`OperationPlace`]).
+#[repr(u8)]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum ParamOp {
-    Add,
-    Mul,
+    Add = 0,
+    Mul = 1,
     /// Unary `-` on a symbolic operand; an opaque atom, as the pin keeps it.
-    Neg,
+    Neg = 2,
     /// Subtraction outside the integer domains, where no rewrite applies.
-    Sub,
-    Div,
-    FloorDiv,
-    Mod,
+    Sub = 3,
+    Div = 4,
+    FloorDiv = 5,
+    Mod = 6,
     /// The deferred power of an unresolved base or exponent. It is never
     /// expanded: the pin does not equate `n ** 2` with `n * n`.
-    Pow,
-    Shl,
-    Shr,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Eq,
-    Lt,
-    Le,
-    BoolAnd,
-    BoolOr,
-    BoolXor,
-    Cond,
-    /// `pop.cast_to_builtin`, `Int.__mlir_index__()`: an `Int` as the
-    /// `index` it stores. A ring isomorphism on the canonical polynomial, as
-    /// the pin folds it: the cast of a sum or product is the sum or product
-    /// of the casts, so only an atom is ever cast. At the `bool` pair,
-    /// `Bool.__mlir_i1__()`, a `Bool`'s `!kgen.scalar<bool>` storage as the
-    /// `i1` it holds.
-    CastToBuiltin,
-    /// `pop.cast_from_builtin`, `Int(mlir_value=i)`: an `index` as the `Int`
-    /// whose storage it is, or an `i1` as a `Bool`'s storage;
-    /// [`Self::CastToBuiltin`]'s inverse.
-    CastFromBuiltin,
+    Pow = 7,
+    Shl = 8,
+    Shr = 9,
+    BitAnd = 10,
+    BitOr = 11,
+    BitXor = 12,
+    Eq = 13,
+    Lt = 14,
+    Le = 15,
+    BoolAnd = 16,
+    BoolOr = 17,
+    BoolXor = 18,
+    Cond = 19,
     /// KGEN's `data_to_str`: the `!kgen.string` whose text is the bytes a
     /// compile-time string view addresses, then those of each view in a
     /// list, concatenated (upstream's `_get_kgen_string`).
-    DataToStr,
-    /// `#pop.string_concat`: the `!kgen.string` of two `!kgen.string`s'
-    /// texts, the left's first (upstream's `StringLiteral.__add__`).
-    StringConcat,
-    /// `pop.string.size`: the byte length of a `!kgen.string`, as an
-    /// `Int`'s `!kgen.scalar<index>` storage (upstream's
-    /// `StringLiteral.byte_length`).
-    StringSize,
+    DataToStr = 22,
     /// `pop.string.address`: the address of a `!kgen.string`'s
     /// nul-terminated bytes, which live for the whole program (upstream's
     /// `StringLiteral.ptr`).
-    StringAddress,
-    /// `pop.simd.splat`: a one-lane value across every lane of the
-    /// `!kgen.simd` storage type its first operand names, a type shape
-    /// (upstream's `_type=`); the node is a value of that storage.
-    SimdSplat,
-    /// `pop.cast`: a one-lane value converted to the one-lane `!kgen.simd`
-    /// storage type its first operand names, a type shape.
-    Cast,
+    StringAddress = 25,
     /// KGEN's `target_get_field`: the field of a `!kgen.target` its second
     /// operand names, a `!kgen.string` ([`KgenTarget::field`](super::target::KgenTarget::field)).
-    TargetGetField,
+    TargetGetField = 28,
     /// KGEN's `target_has_feature`: whether a `!kgen.target`'s feature list
     /// enables the feature its second operand names, a `!kgen.string`
     /// ([`KgenTarget::has_feature`](super::target::KgenTarget::has_feature)).
-    TargetHasFeature,
+    TargetHasFeature = 29,
     /// KGEN's `get_env`: the compile-time define its operand names, a
     /// `!kgen.string`, read at the operator's type: whether it is defined (an
     /// `i1`), or its value as a `!kgen.string` or an `index`, which fails over
     /// an undefined name.
-    GetEnv,
-    /// `pop.dtype.to_ui8`: a `!kgen.dtype`'s code, the builtin `ui8`
-    /// (upstream's `DType._as_ui8`), whose mask bits `DType`'s builtin
-    /// predicates test. The checker builds it where a folded builtin body
-    /// spells the op.
-    DtypeToUi8,
-    /// `pop.dtype.from_ui8`: the `!kgen.dtype` a builtin `ui8` code names
-    /// (upstream's `DType._from_ui8`); a code no member has fails to fold.
-    DtypeFromUi8,
-    /// KGEN's `store_to_mem`: a reference to its operand stored in
-    /// compile-time memory, which a compile-time call passes at a `ref`
-    /// parameter, as upstream's `apply` does (`apply(f, store_to_mem(v))`).
-    /// Over a constant it is the frozen reference
-    /// ([`PayloadValue::StoreToMem`](super::value::PayloadValue)).
-    StoreToMem,
+    GetEnv = 30,
     /// KGEN's `load_from_mem`: the value its operand, a reference into
     /// compile-time memory, designates, which reads a compile-time call's
     /// reference result where a value stands (`load_from_mem l[0]`). Over
     /// a frozen reference it is the referent.
-    LoadFromMem,
-    /// `#pop.int_literal_convert<v> : T`: a `!pop.int_literal`, the second
-    /// operand, converted into every lane of the `!kgen.simd` storage type
-    /// the first operand names, a type shape as [`ParamOp::SimdSplat`]'s is
-    /// (upstream's `SIMD.__init__(IntLiteral)`, and
-    /// `IntLiteral.__mlir_index__` at `!kgen.scalar<index>`). A lane wraps
-    /// to its dtype, and a `bool` lane is whether the literal is nonzero
-    /// ([`CtLane::of_int_literal`](super::lane::CtLane::of_int_literal)).
-    IntLiteralConvert,
-    /// `#pop<float_literal_convert<v>> : T`: a `!pop.float_literal`, the
-    /// second operand, rounded once into every lane of the float
-    /// `!kgen.simd` storage type the first operand names (upstream's
-    /// `SIMD.__init__(FloatLiteral)`).
-    FloatLiteralConvert,
+    LoadFromMem = 34,
     /// `#pop<int_to_float_literal>`: a `!pop.int_literal` as the
     /// `!pop.float_literal` of the same value (upstream's implicit
     /// `FloatLiteral` initializer from an `IntLiteral`).
-    IntToFloatLiteral,
+    IntToFloatLiteral = 37,
     /// `#pop<float_to_int_literal>`: a `!pop.float_literal` truncated toward
     /// zero to a `!pop.int_literal` (upstream's
     /// `FloatLiteral.__int_literal__`).
-    FloatToIntLiteral,
-    /// `#pop<float_literal_isa<nan>>`: whether a `!pop.float_literal` is
-    /// not a number, an `i1`.
-    FloatLiteralIsNan,
-    /// `#pop<float_literal_isa<neg_zero>>`: whether a `!pop.float_literal`
-    /// is negative zero, an `i1`.
-    FloatLiteralIsNegZero,
-    /// `#pop<float_literal_isa<normal>>`: whether a `!pop.float_literal` is
-    /// no special value (neither not a number, an infinity, nor negative
-    /// zero), an `i1`.
-    FloatLiteralIsNormal,
+    FloatToIntLiteral = 38,
     /// `pop.cmp` at `#kgen.cmp_pred<eq>`: the `bool` `!kgen.simd` mask of
     /// two storages of one `!kgen.simd` type, compared lane by lane
     /// (upstream's `SIMD.eq` body). Its operands are ordered, as equality
     /// commutes.
-    SimdCmpEq,
+    SimdCmpEq = 42,
     /// `pop.cmp` at `#kgen.cmp_pred<ne>`, [`Self::SimdCmpEq`]'s
     /// complement, which a NaN lane satisfies; operands ordered.
-    SimdCmpNe,
+    SimdCmpNe = 43,
     /// `pop.cmp` at `#kgen.cmp_pred<lt>`, the lanes' own ordering; `gt`
     /// is this predicate over the swapped operands.
-    SimdCmpLt,
+    SimdCmpLt = 44,
     /// `pop.cmp` at `#kgen.cmp_pred<le>`; `ge` is this predicate over the
     /// swapped operands.
-    SimdCmpLe,
-    /// `pop.simd.reduce_and` over a `bool` mask: whether every lane is set,
-    /// a `!kgen.scalar<bool>` that `Bool(mlir_value=…)` creates its `Bool`
-    /// from.
-    SimdReduceAnd,
-    /// `pop.simd.reduce_or` over a `bool` mask: whether some lane is set.
-    /// Over one lane it is [`Self::SimdReduceAnd`], its canonical spelling.
-    SimdReduceOr,
+    SimdCmpLe = 45,
     /// `kgen.rebind` of a parameter value, upstream's
     /// `#kgen.param.expr<rebind, x> : T`: `x` itself once it is a value at
     /// `T`, and otherwise a node at `T`, which the instance that closes it
     /// judges as a `rebind` it inlines.
-    Rebind,
-    /// `#pop.variadic_to_array<:!kgen.param_list<T> list>`, over the
-    /// element type `T` and `list`: the `!pop.array<n, T>` of the list's
-    /// `n` values, in order (upstream's `POP_VariadicToArrayAttr`, which
-    /// `ParameterList.get_span` maps into a `global_constant`).
-    VariadicToArray,
+    Rebind = 48,
     /// KGEN's `apply`: the compile-time application of its first operand, a
     /// function symbol, to the others. The elaborator runs it.
-    Apply,
+    Apply = 50,
     /// KGEN's `current_target`: the compilation's `!kgen.target`, which the
     /// elaborator answers.
-    CurrentTarget,
+    CurrentTarget = 51,
     /// KGEN's `get_sizeof`: the size of the type its first operand is, under
     /// the target its second is, an `index` the elaborator answers.
-    GetSizeOf,
+    GetSizeOf = 52,
     /// KGEN's `get_alignof`: the alignment of a type, as [`Self::GetSizeOf`]
     /// its size.
-    GetAlignOf,
+    GetAlignOf = 53,
 }
 
 impl ParamOp {
@@ -197,36 +128,19 @@ impl ParamOp {
             Self::BoolOr => "bool_or",
             Self::BoolXor => "bool_xor",
             Self::Cond => "cond",
-            Self::CastToBuiltin => "cast_to_builtin",
-            Self::CastFromBuiltin => "cast_from_builtin",
             Self::DataToStr => "data_to_str",
-            Self::StringConcat => "string_concat",
-            Self::StringSize => "string_size",
             Self::StringAddress => "string_address",
-            Self::SimdSplat => "simd_splat",
-            Self::Cast => "cast",
             Self::TargetGetField => "target_get_field",
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
-            Self::DtypeToUi8 => "dtype_to_ui8",
-            Self::DtypeFromUi8 => "dtype_from_ui8",
-            Self::StoreToMem => "store_to_mem",
             Self::LoadFromMem => "load_from_mem",
-            Self::IntLiteralConvert => "int_literal_convert",
-            Self::FloatLiteralConvert => "float_literal_convert",
             Self::IntToFloatLiteral => "int_to_float_literal",
             Self::FloatToIntLiteral => "float_to_int_literal",
-            Self::FloatLiteralIsNan => "float_literal_isa_nan",
-            Self::FloatLiteralIsNegZero => "float_literal_isa_neg_zero",
-            Self::FloatLiteralIsNormal => "float_literal_isa_normal",
             Self::SimdCmpEq => "simd_cmp_eq",
             Self::SimdCmpNe => "simd_cmp_ne",
             Self::SimdCmpLt => "simd_cmp_lt",
             Self::SimdCmpLe => "simd_cmp_le",
-            Self::SimdReduceAnd => "simd_reduce_and",
-            Self::SimdReduceOr => "simd_reduce_or",
             Self::Rebind => "rebind",
-            Self::VariadicToArray => "variadic_to_array",
             Self::Apply => "apply",
             Self::CurrentTarget => "current_target",
             Self::GetSizeOf => "get_sizeof",
@@ -251,40 +165,23 @@ impl ParamOp {
             Self::Mul | Self::Div | Self::FloorDiv | Self::Mod => 11,
             Self::Neg => 12,
             Self::Pow => 13,
-            Self::CastToBuiltin
-            | Self::CastFromBuiltin
-            | Self::DataToStr
-            | Self::StringConcat
-            | Self::StringSize
+            Self::DataToStr
             | Self::StringAddress
-            | Self::SimdSplat
-            | Self::Cast
             | Self::TargetGetField
             | Self::TargetHasFeature
             | Self::GetEnv
-            | Self::DtypeToUi8
-            | Self::DtypeFromUi8
-            | Self::StoreToMem
             | Self::LoadFromMem
-            | Self::IntLiteralConvert
-            | Self::FloatLiteralConvert
             | Self::IntToFloatLiteral
             | Self::FloatToIntLiteral
-            | Self::FloatLiteralIsNan
-            | Self::FloatLiteralIsNegZero
-            | Self::FloatLiteralIsNormal
             | Self::SimdCmpEq
             | Self::SimdCmpNe
             | Self::SimdCmpLt
             | Self::SimdCmpLe
-            | Self::SimdReduceAnd
-            | Self::SimdReduceOr
             | Self::Rebind
-            | Self::VariadicToArray
             | Self::Apply
             | Self::CurrentTarget
             | Self::GetSizeOf
-            | Self::GetAlignOf => 14,
+            | Self::GetAlignOf => CALL_PRECEDENCE,
         }
     }
 
@@ -310,36 +207,19 @@ impl ParamOp {
             Self::BoolOr => "or",
             Self::Neg => "-",
             Self::Cond => "if",
-            Self::CastToBuiltin => ".__mlir_index__()",
-            Self::CastFromBuiltin => Self::CastFromBuiltin.name(),
             Self::DataToStr => "data_to_str",
-            Self::StringConcat => "pop.string_concat",
-            Self::StringSize => "pop.string.size",
             Self::StringAddress => "pop.string.address",
-            Self::SimdSplat => "pop.simd.splat",
-            Self::Cast => "pop.cast",
             Self::TargetGetField => "target_get_field",
             Self::TargetHasFeature => "target_has_feature",
             Self::GetEnv => "get_env",
-            Self::DtypeToUi8 => "pop.dtype.to_ui8",
-            Self::DtypeFromUi8 => "pop.dtype.from_ui8",
-            Self::StoreToMem => "store_to_mem",
             Self::LoadFromMem => "load_from_mem",
-            Self::IntLiteralConvert => "pop.int_literal_convert",
-            Self::FloatLiteralConvert => "pop.float_literal_convert",
             Self::IntToFloatLiteral => "pop.int_to_float_literal",
             Self::FloatToIntLiteral => "pop.float_to_int_literal",
-            Self::FloatLiteralIsNan => "pop.float_literal_isa<nan>",
-            Self::FloatLiteralIsNegZero => "pop.float_literal_isa<neg_zero>",
-            Self::FloatLiteralIsNormal => "pop.float_literal_isa<normal>",
             Self::SimdCmpEq => "eq",
             Self::SimdCmpNe => "ne",
             Self::SimdCmpLt => "lt",
             Self::SimdCmpLe => "le",
-            Self::SimdReduceAnd => "reduce_and",
-            Self::SimdReduceOr => "reduce_or",
             Self::Rebind => "rebind",
-            Self::VariadicToArray => "pop.variadic_to_array",
             Self::Apply => "apply",
             Self::CurrentTarget => "kgen.current_target",
             Self::GetSizeOf => "kgen.get_sizeof",
@@ -427,7 +307,7 @@ impl ParamOp {
     }
 
     /// Every operator.
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 37] = [
         Self::Add,
         Self::Mul,
         Self::Neg,
@@ -448,36 +328,19 @@ impl ParamOp {
         Self::BoolOr,
         Self::BoolXor,
         Self::Cond,
-        Self::CastToBuiltin,
-        Self::CastFromBuiltin,
         Self::DataToStr,
-        Self::StringConcat,
-        Self::StringSize,
         Self::StringAddress,
-        Self::SimdSplat,
-        Self::Cast,
         Self::TargetGetField,
         Self::TargetHasFeature,
         Self::GetEnv,
-        Self::DtypeToUi8,
-        Self::DtypeFromUi8,
-        Self::StoreToMem,
         Self::LoadFromMem,
-        Self::IntLiteralConvert,
-        Self::FloatLiteralConvert,
         Self::IntToFloatLiteral,
         Self::FloatToIntLiteral,
-        Self::FloatLiteralIsNan,
-        Self::FloatLiteralIsNegZero,
-        Self::FloatLiteralIsNormal,
         Self::SimdCmpEq,
         Self::SimdCmpNe,
         Self::SimdCmpLt,
         Self::SimdCmpLe,
-        Self::SimdReduceAnd,
-        Self::SimdReduceOr,
         Self::Rebind,
-        Self::VariadicToArray,
         Self::Apply,
         Self::CurrentTarget,
         Self::GetSizeOf,
@@ -488,21 +351,10 @@ impl ParamOp {
     pub const fn accepts_arity(self, arity: usize) -> bool {
         match self {
             Self::Neg
-            | Self::CastToBuiltin
-            | Self::CastFromBuiltin
-            | Self::StringSize
             | Self::StringAddress
-            | Self::DtypeToUi8
-            | Self::DtypeFromUi8
-            | Self::StoreToMem
             | Self::LoadFromMem
             | Self::IntToFloatLiteral
             | Self::FloatToIntLiteral
-            | Self::FloatLiteralIsNan
-            | Self::FloatLiteralIsNegZero
-            | Self::FloatLiteralIsNormal
-            | Self::SimdReduceAnd
-            | Self::SimdReduceOr
             | Self::Rebind
             | Self::GetEnv => arity == 1,
             Self::CurrentTarget => arity == 0,
@@ -541,36 +393,19 @@ impl ParamOp {
             Self::BoolOr => InfixOp::Or,
             Self::Neg
             | Self::Cond
-            | Self::CastToBuiltin
-            | Self::CastFromBuiltin
             | Self::DataToStr
-            | Self::StringConcat
-            | Self::StringSize
             | Self::StringAddress
-            | Self::SimdSplat
-            | Self::Cast
             | Self::TargetGetField
             | Self::TargetHasFeature
             | Self::GetEnv
-            | Self::DtypeToUi8
-            | Self::DtypeFromUi8
-            | Self::StoreToMem
             | Self::LoadFromMem
-            | Self::IntLiteralConvert
-            | Self::FloatLiteralConvert
             | Self::IntToFloatLiteral
             | Self::FloatToIntLiteral
-            | Self::FloatLiteralIsNan
-            | Self::FloatLiteralIsNegZero
-            | Self::FloatLiteralIsNormal
             | Self::SimdCmpEq
             | Self::SimdCmpNe
             | Self::SimdCmpLt
             | Self::SimdCmpLe
-            | Self::SimdReduceAnd
-            | Self::SimdReduceOr
             | Self::Rebind
-            | Self::VariadicToArray
             | Self::Apply
             | Self::CurrentTarget
             | Self::GetSizeOf
@@ -578,3 +413,32 @@ impl ParamOp {
         })
     }
 }
+
+/// The place of each operation that is an attribute class of its own among the
+/// operators ([`ParamOp`]) in the canonical order. Upstream orders two classes
+/// by their names.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationPlace {
+    CastToBuiltin = 20,
+    CastFromBuiltin = 21,
+    StringConcat = 23,
+    StringSize = 24,
+    SimdSplat = 26,
+    Cast = 27,
+    DTypeToUi8 = 31,
+    DTypeFromUi8 = 32,
+    StoreToMem = 33,
+    IntLiteralConvert = 35,
+    FloatLiteralConvert = 36,
+    FloatLiteralIsNan = 39,
+    FloatLiteralIsNegZero = 40,
+    FloatLiteralIsNormal = 41,
+    SimdReduceAnd = 46,
+    SimdReduceOr = 47,
+    VariadicToArray = 49,
+}
+
+/// How tightly source binds a call, a member read, or a subscript: tighter
+/// than any operator.
+pub const CALL_PRECEDENCE: u8 = 14;

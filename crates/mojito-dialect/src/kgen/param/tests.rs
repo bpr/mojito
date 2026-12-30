@@ -16,9 +16,11 @@ use mojito_ast::lang_items::LangItem;
 
 use super::error::ParamError;
 use super::*;
+use crate::interp::StoreToMemAttr;
 use crate::kgen::param::attrs::{
-    ParamIdenticalAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
-    ParamListSizeAttr, ParamListTabulateAttr, ParamOperatorAttr, UnknownAttr,
+    CastFromBuiltinAttr, CastToBuiltinAttr, ParamIdenticalAttr, ParamIndexRefAttr, ParamListAttr,
+    ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr, ParamListTabulateAttr,
+    ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
@@ -30,6 +32,11 @@ use crate::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
 };
 use crate::named_types;
+use crate::pop::attrs::{
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
+    IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr, StringConcatAttr, StringSizeAttr,
+    VariadicToArrayAttr,
+};
 use crate::registered_context;
 use crate::samples::{
     self, applied, binder, function, held, infix, int, list, plain, read, type_param, type_read,
@@ -56,6 +63,21 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<ParamListSatisfiesAttr>(ctx) => "ParamListSatisfies",
             () if key.isa::<ParamListContainsAttr>(ctx) => "ParamListContains",
             () if key.isa::<ParamListIndexOfAttr>(ctx) => "ParamListIndexOf",
+            () if key.isa::<CastToBuiltinAttr>(ctx) => "CastToBuiltin",
+            () if key.isa::<CastFromBuiltinAttr>(ctx) => "CastFromBuiltin",
+            () if key.isa::<SIMDSplatAttr>(ctx) => "SIMDSplat",
+            () if key.isa::<StringSizeAttr>(ctx) => "StringSize",
+            () if key.isa::<StringConcatAttr>(ctx) => "StringConcat",
+            () if key.isa::<DTypeToUI8Attr>(ctx) => "DTypeToUI8",
+            () if key.isa::<DTypeFromUI8Attr>(ctx) => "DTypeFromUI8",
+            () if key.isa::<FloatLiteralIsaAttr>(ctx) => "FloatLiteralIsa",
+            () if key.isa::<CastAttr>(ctx) => "Cast",
+            () if key.isa::<IntLiteralConvertAttr>(ctx) => "IntLiteralConvert",
+            () if key.isa::<FloatLiteralConvertAttr>(ctx) => "FloatLiteralConvert",
+            () if key.isa::<SIMDReduceAndAttr>(ctx) => "SIMDReduceAnd",
+            () if key.isa::<SIMDReduceOrAttr>(ctx) => "SIMDReduceOr",
+            () if key.isa::<VariadicToArrayAttr>(ctx) => "VariadicToArray",
+            () if key.isa::<StoreToMemAttr>(ctx) => "StoreToMem",
             () => panic!("no sample names the class of {key:?}"),
         };
     };
@@ -73,7 +95,7 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 25;
+const NODES: usize = 40;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
@@ -209,7 +231,7 @@ fn a_non_canonical_operator_is_found() {
     };
     let stored = ParamKey::new(ctx, sum);
     assert_eq!(
-        canonical_operator(ctx, stored),
+        canonical_operation(ctx, stored),
         Err(
             "the stored `add` node `1 + 2` is not canonical: the front end rebuilds it as `3`"
                 .to_string()
@@ -348,9 +370,9 @@ fn integer_operators_are_canonical() {
         get(ParamOp::Mul, &[int(ctx, 2), k, n])
     );
     let sum = get(ParamOp::Add, &[n, int(ctx, 1)]);
-    let index = get(ParamOp::CastToBuiltin, &[sum]);
-    let storage = get(ParamOp::CastFromBuiltin, &[index]);
-    assert_eq!(get(ParamOp::CastToBuiltin, &[storage]), index);
+    let index = CastToBuiltinAttr::get(ctx, sum).expect("folds");
+    let storage = CastFromBuiltinAttr::get(ctx, index).expect("folds");
+    assert_eq!(CastToBuiltinAttr::get(ctx, storage), Ok(index));
     let zero = int(ctx, 0);
     let kept = get(ParamOp::Div, &[n, zero]);
     assert_eq!(kept.operator(ctx), Some((ParamOp::Div, &[n, zero][..])));

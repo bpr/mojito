@@ -41,7 +41,7 @@ use pliron::{input_err, input_err_noloc};
 
 use crate::conformance::TrivialLifecycle;
 use crate::display::source;
-use crate::kgen::attr_interfaces::ParameterAttr;
+use crate::kgen::attr_interfaces::{OperationAttr, ParameterAttr};
 use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamOperatorAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
 use crate::kgen::param::param_op::ParamOp;
@@ -53,6 +53,7 @@ pub mod arithmetic;
 pub mod attrs;
 pub mod binder;
 pub mod boolean;
+pub mod builtin_cast;
 pub mod comparison;
 pub mod conversion;
 pub mod domain;
@@ -74,6 +75,7 @@ pub mod string;
 pub mod struct_value;
 pub mod target;
 pub mod type_value;
+pub mod unary;
 pub mod value;
 
 use value::PayloadValue;
@@ -158,6 +160,22 @@ impl ParamKey {
     /// ([`ParamOp::is_elaborated`]).
     pub fn is_elaborated(self, ctx: &Context) -> bool {
         self.operator(ctx).is_some_and(|(op, _)| op.is_elaborated())
+    }
+
+    /// The expression as the operation it is folded from, an operator or a
+    /// class with one of its own ([`OperationAttr`]). `None` for one the
+    /// elaborator answers, which no constructor folds.
+    pub fn operation(self, ctx: &Context) -> Option<&dyn OperationAttr> {
+        attr_cast::<dyn OperationAttr>(&**self.0.get(ctx)).filter(|_| !self.is_elaborated(ctx))
+    }
+
+    /// The type an operation is given apart from its operands, as the `T` of a
+    /// cast to `T` is. It is a type the expression holds, which no operand
+    /// names.
+    pub fn given_type(self, ctx: &Context) -> Option<TypeHandle> {
+        self.operation(ctx)
+            .filter(|operation| operation.is_typed_apart())
+            .map(|operation| operation.get_type(ctx))
     }
 
     /// The value a constant is; `None` for an expression.
@@ -504,22 +522,28 @@ pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
     source(ctx, key).to_string()
 }
 
-/// Whether the operator `key` stores, when it stores one, is the one its
+/// Whether the operation `key` stores, when it stores one, is the one its
 /// constructor builds: the finding that it is not, in words. Any other node
 /// is.
-pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::Result<(), String> {
-    let Some((op, operands)) = key.operator(ctx) else {
-        return Ok(());
-    };
+pub(crate) fn canonical_operation(ctx: &Context, key: ParamKey) -> std::result::Result<(), String> {
     let stored = || spelled_param(ctx, key);
-    let rebuilt = operator::rebuild(ctx, op, operands, key.ty(ctx))
-        .map_err(|error| format!("`{}` does not rebuild: {error}", stored()))?;
+    let rebuilt = if let Some((op, operands)) = key.operator(ctx) {
+        operator::rebuild(ctx, op, operands, key.ty(ctx))
+    } else if let Some(operation) = key.operation(ctx) {
+        operation.fold_over(ctx, &key.operands(ctx), key.ty(ctx))
+    } else {
+        return Ok(());
+    }
+    .map_err(|error| format!("`{}` does not rebuild: {error}", stored()))?;
     if order::same(ctx, rebuilt, key) {
         return Ok(());
     }
+    let name = match key.operator(ctx) {
+        Some((op, _)) => op.name().to_string(),
+        None => key.attribute(ctx).get_attr_id().to_string(),
+    };
     Err(format!(
-        "the stored `{}` node `{}` is not canonical: the front end rebuilds it as `{}`",
-        op.name(),
+        "the stored `{name}` node `{}` is not canonical: the front end rebuilds it as `{}`",
         stored(),
         spelled_param(ctx, rebuilt)
     ))

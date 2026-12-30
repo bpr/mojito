@@ -5,8 +5,9 @@ use super::decl::FunctionForm;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::ops::Signature;
 use super::param::attrs::{
-    ParamDeclRefAttr, ParamIdenticalAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr,
-    ParamListGetAttr, ParamListSizeAttr, ParamListTabulateAttr, ParamOperatorAttr, UnknownAttr,
+    CastFromBuiltinAttr, CastToBuiltinAttr, ParamDeclRefAttr, ParamIdenticalAttr,
+    ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
+    ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
 use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
@@ -65,6 +66,9 @@ expressions! {
     0x8a ParamListConcatAttr { param_lists, ty },
     0x8b ParamOperatorAttr { opcode, operands, ty },
     0x8c ParamIdenticalAttr { operands },
+    0x8d CastToBuiltinAttr { arg, ty },
+    0x8e CastFromBuiltinAttr { arg, ty },
+    0x8f SIMDSplatAttr { arg, ty },
 }
 
 bytecode! {

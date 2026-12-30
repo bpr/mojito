@@ -11,6 +11,7 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::{Dtype, is_ref_mutability_binder};
 use mojito_ast::lang_items::LangItem;
 
+use super::builtin_cast::BuiltinCast;
 use super::domain::{BoolDomain, bool_domain, erased, same_kind, spelled};
 use super::error::ParamError;
 use super::lane::CtLane;
@@ -169,21 +170,25 @@ pub fn short_circuit(
 /// A constant casts to the other domain's constant, a cast of the inverse
 /// cast is its operand, and any other operand is one atom. A `Bool` operand
 /// casts its storage.
-pub fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
+pub fn cast(
+    ctx: &Context,
+    cast: BuiltinCast,
+    operand: ParamKey,
+) -> Result<Option<ParamKey>, ParamError> {
     let i1 = named_types::i1(ctx);
     let storage = domain_type(ctx, BoolDomain::Storage);
     let ty = operand.ty(ctx);
-    let (operand, to, inverse) = match op {
-        ParamOp::CastToBuiltin => {
+    let (operand, to) = match cast {
+        BuiltinCast::ToBuiltin => {
             let operand = match bool_domain(ctx, ty) {
                 Some(BoolDomain::Bool) => image(ctx, BoolDomain::Bool, operand, None)?,
                 Some(BoolDomain::Storage) => operand,
                 None => return Ok(None),
             };
-            (operand, i1, ParamOp::CastFromBuiltin)
+            (operand, i1)
         }
-        _ if ty == i1 => (operand, storage, ParamOp::CastToBuiltin),
-        _ => return Ok(None),
+        BuiltinCast::FromBuiltin if ty == i1 => (operand, storage),
+        BuiltinCast::FromBuiltin => return Ok(None),
     };
     if let Some(value) = truth(ctx, operand) {
         return Ok(Some(if to == i1 {
@@ -192,10 +197,11 @@ pub fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<Para
             bool_constant(ctx, BoolDomain::Storage, value)
         }));
     }
-    Ok(Some(match nested(ctx, inverse, operand) {
-        Some([inner]) if inner.ty(ctx) == to => *inner,
-        _ => node(ctx, to, op, vec![operand]),
-    }))
+    Ok(Some(
+        (cast.inverse().operand(ctx, operand))
+            .filter(|inner| inner.ty(ctx) == to)
+            .unwrap_or_else(|| cast.node(ctx, operand, to)),
+    ))
 }
 
 /// `key`, a value of the `Bool` domain `from`, mapped node by node into the

@@ -362,6 +362,7 @@ impl NodeNames {
             {
                 self.types.push(AstType(*ty));
             }
+            self.types.extend(key.given_type(ctx).map(AstType));
         });
     }
 }

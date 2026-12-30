@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Fifteen operations over parameters are attribute classes of their own (R3788),
+  as upstream's are, where they were opcodes of `kgen.param_expr`:
+  `kgen.cast_to_builtin`, `kgen.cast_from_builtin`, `kgen.simd_splat`,
+  `interp.store_to_mem`, and eleven in `pop`, among them `pop.cast`,
+  `pop.string_concat`, and `pop.variadic_to_array`. One that converts to a type
+  holds it as its own type, where it was an operand. Each class refuses operands
+  and results of the wrong type. The artifact format is 11.0 and the package
+  format 391, so an older artifact must be written again. No program's output
+  changes.
+
 - An operator over parameters is upstream's `#kgen.param.expr` (R3787), an
   attribute class of its own spelled `kgen.param_expr`: an opcode, its operands,
   and its type. A compile-time application is its opcode `apply`, whose callee is

@@ -45,7 +45,9 @@ use crate::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
     PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType, VariantType,
 };
-use crate::kgen::utils::{elements, function, mentions, positional_elements, signature_types};
+use crate::kgen::utils::{
+    elements, function, is_parametric, mentions, positional_elements, signature_types,
+};
 use crate::lit::application::application;
 use crate::lit::origin::{
     OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts, static_at,
@@ -1527,6 +1529,7 @@ fn keeps_every_argument_of(ctx: &Context, erased: TypeHandle, concrete: TypeHand
 /// Whether a type is written into the parameter `key`, an operand's included.
 fn over_type_pattern(ctx: &Context, key: ParamKey) -> bool {
     matches!(key.node(ctx), Some(PayloadNode::TypeShape(_)))
+        || (key.given_type(ctx)).is_some_and(|ty| is_parametric(ctx, ty))
         || key
             .operands(ctx)
             .iter()

@@ -10,48 +10,74 @@ use super::ParamKey;
 use super::domain::spelled;
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::operator::{cast_operand, node};
-use super::param_op::ParamOp;
 use super::scalar::{unsupported, vector};
 use super::value::{PayloadLane, PayloadValue, typed_constant};
 use crate::display::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING};
 use crate::kgen::types::DTypeType;
 use crate::named_types;
+use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr};
 use crate::types::PayloadDtype;
 
-/// `op`, `pop.dtype.to_ui8` over a `!kgen.dtype` or `pop.dtype.from_ui8`
-/// over a builtin `ui8`.
-///
-/// It is the code, or the dtype the code names, once the operand is
-/// constant. A conversion of the inverse one is its operand.
-pub fn dtype_conversion(
+impl DTypeToUI8Attr {
+    /// The code of the `!kgen.dtype` `value` once it is constant, the code a
+    /// `value` read from one is, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// A `value` of another type.
+    pub fn get(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
+        if let Some(dtype) = value.value(ctx) {
+            return typed_constant(ctx, code_of(dtype)?, named_types::ui8(ctx));
+        }
+        let dtype = DTypeType::get(ctx).into();
+        require_type(
+            ctx,
+            "dtype_to_ui8",
+            value,
+            (dtype, KGEN_DTYPE_TYPE_SPELLING),
+        )?;
+        Ok(match value.dyn_cast::<DTypeFromUI8Attr>(ctx) {
+            Some(named) => named.value,
+            None => ParamKey::new(ctx, Self { value }),
+        })
+    }
+}
+
+impl DTypeFromUI8Attr {
+    /// The `!kgen.dtype` the builtin `ui8` `value` names once it is constant,
+    /// the dtype a `value` is the code of, and otherwise the node.
+    ///
+    /// # Errors
+    ///
+    /// A `value` of another type, or a code no member has.
+    pub fn get(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
+        if let Some(code) = value.value(ctx) {
+            return typed_constant(ctx, dtype_of_code(code)?, DTypeType::get(ctx).into());
+        }
+        let code = named_types::ui8(ctx);
+        require_type(ctx, "dtype_from_ui8", value, (code, MLIR_UI8_TYPE_SPELLING))?;
+        Ok(match value.dyn_cast::<DTypeToUI8Attr>(ctx) {
+            Some(coded) => coded.value,
+            None => ParamKey::new(ctx, Self { value }),
+        })
+    }
+}
+
+/// Refuse an operand of `operation` whose type is not `expected`, spelled so.
+fn require_type(
     ctx: &Context,
-    op: ParamOp,
+    operation: &str,
     operand: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let dtype: TypeHandle = DTypeType::get(ctx).into();
-    let code = named_types::ui8(ctx);
-    let (from, spelling, to, inverse) = if op == ParamOp::DtypeToUi8 {
-        (dtype, KGEN_DTYPE_TYPE_SPELLING, code, ParamOp::DtypeFromUi8)
-    } else {
-        (code, MLIR_UI8_TYPE_SPELLING, dtype, ParamOp::DtypeToUi8)
-    };
-    if let Some(value) = operand.value(ctx) {
-        let folded = if op == ParamOp::DtypeToUi8 {
-            code_of(value)
-        } else {
-            dtype_of_code(value)
-        };
-        return typed_constant(ctx, folded?, to);
+    (expected, spelling): (TypeHandle, &str),
+) -> Result<(), ParamError> {
+    if operand.ty(ctx) == expected {
+        return Ok(());
     }
-    if operand.ty(ctx) != from {
-        return Err(ParamError::TypeMismatch {
-            operation: op.name().to_string(),
-            expected: spelling.to_string(),
-            found: spelled(ctx, operand.ty(ctx)),
-        });
-    }
-    Ok(cast_operand(ctx, inverse, operand).unwrap_or_else(|| node(ctx, to, op, vec![operand])))
+    Err(ParamError::TypeMismatch {
+        operation: operation.to_string(),
+        expected: spelling.to_string(),
+        found: spelled(ctx, operand.ty(ctx)),
+    })
 }
 
 /// The code of a closed `!kgen.dtype`, a `ui8`.

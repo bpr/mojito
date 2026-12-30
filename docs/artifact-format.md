@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 10.0
+# Mojito Artifact Format, Version 11.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <10, 0>]
+  [mojito_artifact_version: mojito.artifact_version <11, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -40,10 +40,13 @@ parameter list as a kind of `mojito.param`, where 9 writes each under its own
 class's name (`kgen.param_list`, `kgen.param_list_size`, `kgen.param_list_get`,
 `kgen.param_list_tabulate`, `kgen.param_list_concat`,
 `mojito.param_list_satisfies`, `mojito.param_list_contains`, and
-`mojito.param_list_index_of`), and major 9 wrote an operator, an application, and
+`mojito.param_list_index_of`), major 9 wrote an operator, an application, and
 an identity as kinds of `mojito.param`, where 10 writes the first two as
 `kgen.param_expr<opcode, [operands]> : TYPE` and the last as
-`kgen.param_identical<a, b>`. A reader refuses a module without the attribute
+`kgen.param_identical<a, b>`, and major 10 wrote as an opcode of `kgen.param_expr`
+each operation upstream has a class for, where 11 writes it under that class's
+name (`kgen.cast_to_builtin<x> : TYPE`, `kgen.simd_splat<x> : TYPE`,
+`pop.string_concat<a, b>`, `interp.store_to_mem<x> : TYPE`). A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito
 import-mojo` print and the pass goldens under `tests/dialect_passes` hold.

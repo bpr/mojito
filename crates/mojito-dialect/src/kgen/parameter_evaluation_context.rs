@@ -30,7 +30,7 @@ use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
 use super::param::type_value::type_shape;
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
-use super::param::{ParamKey, PayloadNode, PayloadReflect, list, operator};
+use super::param::{ParamKey, PayloadNode, PayloadReflect, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::kgen::param::domain::BoolDomain;
@@ -240,14 +240,14 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamKey::constant(ctx, ty, value))
 }
 
-/// `key` through its folding constructor: the value of an operator a
+/// `key` through its folding constructor: the value of an operation a
 /// replacement left unfolded, a construction from a value's own fields, and the
-/// constant a construction's spelling is answered by. An operator with no value
+/// constant a construction's spelling is answered by. An operation with no value
 /// (a division by zero) stays.
 pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
     let folded = match key.node(ctx) {
-        None if let Some((op, operands)) = key.operator(ctx) => {
-            operator::get_typed(ctx, op, operands, key.ty(ctx))?
+        None if let Some(operation) = key.operation(ctx) => {
+            operation.fold_over(ctx, &operation.operands(ctx), key.ty(ctx))?
         }
         Some(PayloadNode::StructValue { spelling, .. }) if spelling.value(ctx).is_some() => {
             *spelling

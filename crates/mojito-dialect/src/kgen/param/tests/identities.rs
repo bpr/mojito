@@ -4,6 +4,8 @@
 use super::super::value::{PayloadLane, Wide, typed_constant};
 use super::super::{boolean, comparison, list, memory, operator, struct_value};
 use super::*;
+use crate::interp::StoreToMemAttr;
+use crate::kgen::param::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr};
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::MAX_MONOMIALS;
@@ -16,6 +18,7 @@ use crate::lit::origin::static_at;
 use crate::lit::types::OriginMutSlot;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
+use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr};
 use crate::samples::{list_type, storage, traits};
 use crate::types::{PayloadAddressSpace, PayloadDtype};
 
@@ -158,8 +161,8 @@ fn builtin_casts_distribute_and_cancel() {
     let ctx = &registered_context();
     let [k, j] = [(0, "k"), (1, "j")].map(|(slot, name)| int_param(ctx, slot, name));
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
-    let to = |value| get(ctx, ParamOp::CastToBuiltin, &[value]);
-    let from = |value| get(ctx, ParamOp::CastFromBuiltin, &[value]);
+    let to = |value| CastToBuiltinAttr::get(ctx, value).expect("a builtin value");
+    let from = |value| CastFromBuiltinAttr::get(ctx, value).expect("a storage");
     let created = |index| struct_value::int_of_index(ctx, index).expect("an index is an Int");
     let sum = infix(ctx, InfixOp::Add, k, j);
     assert_eq!(to(sum), infix(ctx, InfixOp::Add, to(j), to(k)));
@@ -168,8 +171,8 @@ fn builtin_casts_distribute_and_cancel() {
     assert_eq!(to(created(i)), i);
 
     let dtype = param(ctx, 3, "d", DTypeType::get(ctx).into());
-    let code = get(ctx, ParamOp::DtypeToUi8, &[dtype]);
-    assert_eq!(get(ctx, ParamOp::DtypeFromUi8, &[code]), dtype);
+    let code = DTypeToUI8Attr::get(ctx, dtype).expect("a code");
+    assert_eq!(DTypeFromUI8Attr::get(ctx, code), Ok(dtype));
     assert_eq!(to(from(code)), code);
 }
 
@@ -192,7 +195,7 @@ fn an_ints_storage_is_inverse_to_its_creation() {
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
     let index = struct_value::int_of_index(ctx, i).expect("an index is an Int");
     let two = held(ctx, PayloadValue::IntLiteral("2".to_string()));
-    let cast = get(ctx, ParamOp::CastFromBuiltin, &[i]);
+    let cast = CastFromBuiltinAttr::get(ctx, i).expect("a storage");
     assert_eq!(
         read(infix(ctx, InfixOp::Mul, two, index)),
         infix(ctx, InfixOp::Mul, two, cast)
@@ -457,8 +460,8 @@ fn a_nested_closed_construction_is_a_constant() {
 fn a_loaded_store_is_the_stored_value() {
     let ctx = &registered_context();
     let n = int_param(ctx, 0, "n");
-    let stored = memory::store_to_mem(ctx, n).expect("a reference builds");
-    let closed = memory::store_to_mem(ctx, int(ctx, 2)).expect("a reference builds");
+    let stored = StoreToMemAttr::get(ctx, n).expect("a reference builds");
+    let closed = StoreToMemAttr::get(ctx, int(ctx, 2)).expect("a reference builds");
     assert_eq!(memory::load_from_mem(ctx, stored), Ok(n));
     assert_eq!(memory::load_from_mem(ctx, closed), Ok(int(ctx, 2)));
     let mut bound = ParameterEvaluator::new();

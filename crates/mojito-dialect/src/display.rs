@@ -22,14 +22,14 @@ use crate::conformance::{TYPE_OF_ALL_TYPES, trivial_predicate_spelling};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::read_binder;
+use crate::kgen::param::builtin_cast::BuiltinCast;
 use crate::kgen::param::domain::{
     BoolDomain, IntDomain, LiteralKind, bool_domain, dtype_value, int_domain, is_list,
     is_simd_length, is_string, is_type, known, length_value, literal_slot, storage, vector,
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
-use crate::kgen::param::operator::cast_operand;
-use crate::kgen::param::param_op::ParamOp;
+use crate::kgen::param::param_op::{CALL_PRECEDENCE, ParamOp};
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
@@ -184,7 +184,9 @@ pub(crate) fn print_node(
             let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
                 return write!(f, "{}", show(spelling));
             };
-            let read = cast_operand(ctx, ParamOp::CastFromBuiltin, storage).unwrap_or(storage);
+            let read = BuiltinCast::FromBuiltin
+                .operand(ctx, storage)
+                .unwrap_or(storage);
             let ty = printer.source(ParameterType(key.ty(ctx)));
             write!(f, "{ty}(mlir_value={})", show(&read))
         }
@@ -218,6 +220,120 @@ pub(crate) fn print_operator(
         None if op.is_elaborated() => write_application(f, printer, op.source_operator(), operands),
         None => write_operator(f, printer, key, (op, operands), parent),
     }
+}
+
+/// An operation that binds as a call does, which `write` writes, where an
+/// operator of precedence `parent` holds it.
+pub(crate) fn print_call<'f>(
+    f: &mut Formatter<'f>,
+    parent: u8,
+    write: impl FnOnce(&mut Formatter<'f>) -> fmt::Result,
+) -> fmt::Result {
+    if CALL_PRECEDENCE >= parent {
+        return write(f);
+    }
+    f.write_str("(")?;
+    write(f)?;
+    f.write_str(")")
+}
+
+/// The operation `name` that gives the operand a value of the type `ty`, which
+/// source has no spelling for: the type, the op, and the operand.
+pub(crate) fn print_conversion(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    (ty, name, operand): (TypeHandle, &str, ParamKey),
+    parent: u8,
+) -> fmt::Result {
+    print_call(f, parent, |f| {
+        write!(f, "{} {name} ", printer.source(ty))?;
+        write_parameter(f, printer, operand, CALL_PRECEDENCE + 1)
+    })
+}
+
+/// The reduction `name` of `mask`, a call (`reduce_and(v.eq(w))`).
+pub(crate) fn print_reduction(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    (name, mask): (&str, ParamKey),
+    parent: u8,
+) -> fmt::Result {
+    let mask = printer.source(owner(printer.ctx, mask));
+    print_call(f, parent, |f| write!(f, "{name}({mask})"))
+}
+
+/// The cast of the storage `operand` to the builtin value it holds: the member
+/// of the `Bool` or the `Int` that reads it. A `ui8` cast has no sugar, and
+/// shows as the op.
+pub(crate) fn print_cast_to_builtin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    operand: ParamKey,
+    parent: u8,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    let ty = |key: ParamKey| key.ty(ctx);
+    let bit = bool_domain(ctx, ty(operand)) == Some(BoolDomain::Storage);
+    if !bit && is_byte(ctx, ty(operand)) {
+        let operand = printer.source(operand);
+        return print_call(f, parent, |f| {
+            write!(f, "__mlir_op.`pop.cast_to_builtin`({operand})")
+        });
+    }
+    let read = stored(ctx, operand).filter(|base| {
+        if bit {
+            bool_domain(ctx, ty(*base)) == Some(BoolDomain::Bool)
+        } else {
+            matches!(
+                int_domain(ctx, ty(*base)),
+                Some(IntDomain::Int | IntDomain::UInt)
+            )
+        }
+    });
+    let member = if bit { "__mlir_i1__" } else { "__mlir_index__" };
+    print_call(f, parent, |f| {
+        write_parameter(f, printer, read.unwrap_or(operand), CALL_PRECEDENCE)?;
+        write!(f, ".{member}()")
+    })
+}
+
+/// The cast of the builtin value `operand` into the storage that holds it: the
+/// field of the `Bool` or the `Int` created from it. A `ui8` cast shows as the
+/// op.
+pub(crate) fn print_cast_from_builtin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    operand: ParamKey,
+    parent: u8,
+) -> fmt::Result {
+    let (ctx, ty) = (printer.ctx, operand.ty(printer.ctx));
+    let operand = printer.source(operand);
+    if is_byte(ctx, ty) {
+        return print_call(f, parent, |f| {
+            write!(f, "__mlir_op.`pop.cast_from_builtin`({operand})")
+        });
+    }
+    let bit = dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 1);
+    let (scalar, keyword) = if bit {
+        (LangItem::Bool, "value")
+    } else {
+        (LangItem::Int, "mlir_value")
+    };
+    let scalar = scalar.name();
+    print_call(f, parent, |f| {
+        write!(f, "{scalar}({keyword}={operand})._mlir_value")
+    })
+}
+
+/// The parameter `key` where an operator of precedence `parent` holds it.
+pub(crate) fn write_parameter(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    key: ParamKey,
+    parent: u8,
+) -> fmt::Result {
+    let expression = key.expression(printer.ctx);
+    expression.print_display_value(f, printer, key, parent)
 }
 
 /// A pack query's pack as upstream spells its list: a binder's `Ts.values`,
@@ -1472,24 +1588,13 @@ fn write_projection(
     }
 }
 
-/// The parameter `key` where an operator of precedence `parent` holds it.
-fn write_parameter(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    key: ParamKey,
-    parent: u8,
-) -> fmt::Result {
-    let expression = key.expression(printer.ctx);
-    expression.print_display_value(f, printer, key, parent)
-}
-
 /// The `SIMDLength` whose lane count the parameter `key` is: the `Int` created
 /// from the storage cast from its field ([`lane_count`]).
 fn counted_length(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) else {
         return None;
     };
-    let cast = cast_operand(ctx, ParamOp::CastFromBuiltin, one_field(fields)?)?;
+    let cast = BuiltinCast::FromBuiltin.operand(ctx, one_field(fields)?)?;
     if int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Int) {
         return None;
     }
@@ -1502,6 +1607,12 @@ fn stored(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
         Some(PayloadNode::Field { base, name }) if name == MLIR_VALUE_FIELD => Some(*base),
         _ => None,
     }
+}
+
+/// The value a lane operation over the storage `key` reads: the one whose
+/// storage it is, or itself.
+fn owner(ctx: &Context, key: ParamKey) -> ParamKey {
+    stored(ctx, key).unwrap_or(key)
 }
 
 /// The operator `op` over `operands`, which `key` is.
@@ -1537,7 +1648,7 @@ fn write_operator(
         write!(f, " {} ", connective.source_operator())?;
         write_parameter(f, printer, right, level + 1)?;
     } else {
-        write_operands(f, printer, key, (op, operands), (level, parent))?;
+        write_operands(f, printer, key, (op, operands), level)?;
     }
     if level < parent {
         f.write_str(")")?;
@@ -1552,78 +1663,21 @@ fn write_operands(
     printer: PrinterContext<'_>,
     key: ParamKey,
     (op, operands): (ParamOp, &[ParamKey]),
-    (level, parent): (u8, u8),
+    level: u8,
 ) -> fmt::Result {
     let ctx = printer.ctx;
     let show = |key: ParamKey| printer.source(key);
     let ty = |key: ParamKey| key.ty(ctx);
-    let owner = |key: ParamKey| stored(ctx, key).unwrap_or(key);
     match (op, operands) {
         (ParamOp::Neg, [operand]) => {
             f.write_str("-")?;
             write_parameter(f, printer, *operand, level)
         }
-        (ParamOp::CastToBuiltin, [operand])
-            if bool_domain(ctx, ty(*operand)) == Some(BoolDomain::Storage) =>
-        {
-            let read = stored(ctx, *operand)
-                .filter(|base| bool_domain(ctx, ty(*base)) == Some(BoolDomain::Bool));
-            write_parameter(f, printer, read.unwrap_or(*operand), level)?;
-            f.write_str(".__mlir_i1__()")
-        }
-        // A `ui8` cast has no sugar: it shows as the op.
-        (ParamOp::CastToBuiltin | ParamOp::CastFromBuiltin, [operand])
-            if is_byte(ctx, ty(*operand)) =>
-        {
-            let name = if op == ParamOp::CastToBuiltin {
-                "pop.cast_to_builtin"
-            } else {
-                "pop.cast_from_builtin"
-            };
-            write!(f, "__mlir_op.`{name}`({})", show(*operand))
-        }
-        // An `Int`'s storage cast shows as `Int.__mlir_index__()`, which reads
-        // it.
-        (ParamOp::CastToBuiltin, [operand]) => {
-            let read = stored(ctx, *operand).filter(|base| {
-                matches!(
-                    int_domain(ctx, ty(*base)),
-                    Some(IntDomain::Int | IntDomain::UInt)
-                )
-            });
-            write_parameter(f, printer, read.unwrap_or(*operand), level)?;
-            f.write_str(".__mlir_index__()")
-        }
-        (ParamOp::CastFromBuiltin, [operand]) => {
-            let bit = dyn_cast::<IntegerType>(ctx, ty(*operand)).is_some_and(|ty| ty.width() == 1);
-            let (scalar, keyword) = if bit {
-                (LangItem::Bool, "value")
-            } else {
-                (LangItem::Int, "mlir_value")
-            };
-            let scalar = scalar.name();
-            write!(f, "{scalar}({keyword}={})._mlir_value", show(*operand))
-        }
-        (ParamOp::DtypeToUi8, [operand]) => {
-            write_parameter(f, printer, *operand, level)?;
-            f.write_str("._as_ui8()")
-        }
-        (ParamOp::DtypeFromUi8, [operand]) => {
-            write!(
-                f,
-                "{}._from_ui8({})",
-                LangItem::DType.name(),
-                show(*operand)
-            )
-        }
-        // A reference shows as its referent, as the pin spells the call that
-        // passes it (`bc(String("ab"))`).
-        (ParamOp::StoreToMem, [operand]) => write_parameter(f, printer, *operand, parent),
         (ParamOp::LoadFromMem, [operand]) => write!(f, "(load_from_mem {})", show(*operand)),
         // An `index` sum or product of casts shows the cast pulled outward, as
         // the pin does: `(k + 1).__mlir_index__()`.
         (ParamOp::Add | ParamOp::Mul, _) if let Some(pulled) = pulled_cast(ctx, key) => {
-            write_parameter(f, printer, pulled, ParamOp::CastToBuiltin.precedence())?;
+            write_parameter(f, printer, pulled, CALL_PRECEDENCE)?;
             f.write_str(".__mlir_index__()")
         }
         // `x ^ True` is the canonical negation.
@@ -1638,15 +1692,11 @@ fn write_operands(
             ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
             [left, right],
         ) => {
-            write_parameter(f, printer, owner(*left), level)?;
-            write!(f, ".{}({})", op.source_operator(), show(owner(*right)))
+            write_parameter(f, printer, owner(ctx, *left), level)?;
+            write!(f, ".{}({})", op.source_operator(), show(owner(ctx, *right)))
         }
-        // A mask reduction shows as a call (`reduce_and(v.eq(w))`), a rebind as
-        // the library call spelling it (`rebind[Int](v)`), and a definition's
-        // read alike.
-        (ParamOp::SimdReduceAnd | ParamOp::SimdReduceOr, [mask]) => {
-            write!(f, "{}({})", op.source_operator(), show(owner(*mask)))
-        }
+        // A rebind shows as the library call spelling it (`rebind[Int](v)`), and
+        // a definition's read alike.
         (ParamOp::Rebind | ParamOp::GetEnv, [value]) => {
             let (result, value) = (printer.source(ParameterType(ty(key))), show(*value));
             write!(f, "{}[{result}]({value})", op.source_operator())
@@ -1684,7 +1734,7 @@ fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     }
     let polynomial = Polynomial::of(ctx, IntDomain::Index, key, ZeroTerms::Drop).ok()?;
     let is_cast = |atom: &ParamKey| {
-        cast_operand(ctx, ParamOp::CastToBuiltin, *atom)
+        (BuiltinCast::ToBuiltin.operand(ctx, *atom))
             .is_some_and(|operand| int_domain(ctx, operand.ty(ctx)) == Some(IntDomain::IntStorage))
     };
     polynomial
@@ -1755,7 +1805,7 @@ fn write_operator_application(
     else {
         return Ok(false);
     };
-    let postfix = ParamOp::CastToBuiltin.precedence();
+    let postfix = CALL_PRECEDENCE;
     let mut subscript = values;
     if matches!(method, "__getitem__" | "__getitem_param__") {
         while let [first, _, _, ..] = subscript

@@ -408,7 +408,7 @@ fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bo
     let held = match key.node(ctx) {
         Some(PayloadNode::TypeShape(ty)) => mentions(ctx, *ty, holds),
         Some(PayloadNode::Constant(value)) => value_mentions(ctx, value, holds),
-        _ => false,
+        _ => (key.given_type(ctx)).is_some_and(|ty| mentions(ctx, ty, holds)),
     };
     held || key
         .operands(ctx)

@@ -30,7 +30,6 @@ int_literal_convert(SIMD[DType.int32, w], i) = SIMD[DType.int32, w] pop.int_lite
 int_literal_convert(SIMD[DType.int32, w], 300) = SIMD[DType.int32, w] pop.int_literal_convert 300 : SIMD[DType.int32, w]
 int_literal_convert(SIMD[DType.int32, w], 0) = SIMD[DType.int32, w] pop.int_literal_convert 0 : SIMD[DType.int32, w]
 int_literal_convert(Int, n) = error: parameter expression 'int_literal_convert' expects __mlir_type.`!pop.int_literal`, found Int
-int_literal_convert(n, i) = error: parameter expression 'int_literal_convert' expects a type, found Int
 
 # float_literal_convert
 float_literal_convert(Int, f) = Int pop.float_literal_convert f : Int
@@ -54,7 +53,6 @@ float_literal_convert(Scalar[dt], 5/2) = Scalar[dt] pop.float_literal_convert 5/
 float_literal_convert(SIMD[DType.int32, w], f) = SIMD[DType.int32, w] pop.float_literal_convert f : SIMD[DType.int32, w]
 float_literal_convert(SIMD[DType.int32, w], 5/2) = SIMD[DType.int32, w] pop.float_literal_convert 5/2 : SIMD[DType.int32, w]
 float_literal_convert(Int, n) = error: parameter expression 'float_literal_convert' expects __mlir_type.`!pop.float_literal`, found Int
-float_literal_convert(n, f) = error: parameter expression 'float_literal_convert' expects a type, found Int
 
 # literal attributes
 int_to_float_literal(i) = i : __mlir_type.`!pop.float_literal`

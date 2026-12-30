@@ -3,7 +3,10 @@ use std::fmt::Write as _;
 use expect_test::expect_file;
 
 use super::*;
-use crate::kgen::param::attrs::ParamOperatorAttr;
+use crate::interp::StoreToMemAttr;
+use crate::kgen::param::attrs::{
+    CastFromBuiltinAttr, CastToBuiltinAttr, ParamOperatorAttr, SIMDSplatAttr,
+};
 use crate::kgen::param::struct_value::apply;
 use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::constant;
@@ -11,6 +14,11 @@ use crate::kgen::param::{PayloadBinder, PayloadField, PayloadOp};
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
 use crate::lit::origin::{TypedOrigin, mut_cast, owner_origin, static_at, step};
 use crate::named_types;
+use crate::pop::attrs::{
+    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
+    FloatLiteralSpecialValues, IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr,
+    StringConcatAttr, StringSizeAttr, VariadicToArrayAttr,
+};
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
 use crate::samples::{
@@ -51,9 +59,8 @@ fn operands(ctx: &Context) -> Vec<ParamKey> {
     let n = named(0, "n", named_types::int(ctx));
     let b = named(1, "b", named_types::bool(ctx));
     let held_n = storage(n, Dtype::Int);
-    let cast = ParamOperatorAttr {
-        opcode: PayloadOp(ParamOp::CastToBuiltin),
-        operands: vec![held_n],
+    let cast = CastToBuiltinAttr {
+        arg: held_n,
         ty: index,
     };
     vec![
@@ -153,6 +160,85 @@ fn operators_show_their_source() {
         }
     }
     expect_file!["tests/operators.txt"].assert_eq(&shown);
+}
+
+/// Every operation with a class of its own over every operand, canonical or not,
+/// alone and as the operand of a product.
+#[test]
+fn operations_show_their_source() {
+    let ctx = &registered_context();
+    let operands = operands(ctx);
+    let ty = storage_type(ctx, Dtype::Int);
+    let classes: [(&str, &dyn Fn(ParamKey) -> ParamKey); 17] = [
+        ("cast_to_builtin", &|arg| {
+            ParamKey::new(ctx, CastToBuiltinAttr { arg, ty })
+        }),
+        ("cast_from_builtin", &|arg| {
+            ParamKey::new(ctx, CastFromBuiltinAttr { arg, ty })
+        }),
+        ("simd_splat", &|arg| {
+            ParamKey::new(ctx, SIMDSplatAttr { arg, ty })
+        }),
+        ("string_size", &|string| {
+            ParamKey::new(ctx, StringSizeAttr { string })
+        }),
+        ("string_concat", &|lhs| {
+            let rhs = operands[3];
+            ParamKey::new(ctx, StringConcatAttr { lhs, rhs })
+        }),
+        ("dtype_to_ui8", &|value| {
+            ParamKey::new(ctx, DTypeToUI8Attr { value })
+        }),
+        ("dtype_from_ui8", &|value| {
+            ParamKey::new(ctx, DTypeFromUI8Attr { value })
+        }),
+        ("float_literal_isa_nan", &|input| {
+            let kind = FloatLiteralSpecialValues::Nan;
+            ParamKey::new(ctx, FloatLiteralIsaAttr { kind, input })
+        }),
+        ("float_literal_isa_neg_zero", &|input| {
+            let kind = FloatLiteralSpecialValues::NegZero;
+            ParamKey::new(ctx, FloatLiteralIsaAttr { kind, input })
+        }),
+        ("float_literal_isa_normal", &|input| {
+            let kind = FloatLiteralSpecialValues::Normal;
+            ParamKey::new(ctx, FloatLiteralIsaAttr { kind, input })
+        }),
+        ("cast", &|arg| ParamKey::new(ctx, CastAttr { arg, ty })),
+        ("int_literal_convert", &|input| {
+            ParamKey::new(ctx, IntLiteralConvertAttr { ty, input })
+        }),
+        ("float_literal_convert", &|input| {
+            ParamKey::new(ctx, FloatLiteralConvertAttr { ty, input })
+        }),
+        ("simd_reduce_and", &|vector| {
+            ParamKey::new(ctx, SIMDReduceAndAttr { vector, ty })
+        }),
+        ("simd_reduce_or", &|vector| {
+            ParamKey::new(ctx, SIMDReduceOrAttr { vector, ty })
+        }),
+        ("variadic_to_array", &|variadic| {
+            ParamKey::new(ctx, VariadicToArrayAttr { variadic, ty })
+        }),
+        ("store_to_mem", &|value| {
+            ParamKey::new(ctx, StoreToMemAttr { value, ty })
+        }),
+    ];
+    let mut shown = String::new();
+    for (name, class) in classes {
+        writeln!(shown, "# {name}").expect("writes");
+        for operand in &operands {
+            let inner = class(*operand);
+            let product = ParamOperatorAttr {
+                opcode: PayloadOp(ParamOp::Mul),
+                operands: vec![*operand, inner],
+                ty: operand.ty(ctx),
+            };
+            let outer = ParamKey::new(ctx, product);
+            writeln!(shown, "{} | {}", text(ctx, inner), text(ctx, outer)).expect("writes");
+        }
+    }
+    expect_file!["tests/operations.txt"].assert_eq(&shown);
 }
 
 #[test]

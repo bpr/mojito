@@ -115,6 +115,48 @@ pub trait ContextuallyEvaluatedAttrInterface: ParameterAttr {
     }
 }
 
+/// An attribute that is the value an operation gives over its operands, an
+/// operator or a class with one of its own (`#pop.cast`, `#kgen.simd_splat`),
+/// so it can be built again over others.
+///
+/// MLIR rebuilds any attribute over other sub-elements
+/// (`replaceImmediateSubElements`). An expression that is no such value (a
+/// reference, a query, a list) is not read this way.
+#[attr_interface]
+pub trait OperationAttr: ParameterAttr {
+    /// The operation's place among the operations in the canonical order, which
+    /// also tells it from every other one: a [`ParamOp`]'s discriminant or an
+    /// [`OperationPlace`].
+    ///
+    /// [`ParamOp`]: super::param::param_op::ParamOp
+    /// [`OperationPlace`]: super::param::param_op::OperationPlace
+    fn place(&self) -> u8;
+
+    /// Whether the operation is given its result's type, the operands not
+    /// deciding it.
+    fn is_typed_apart(&self) -> bool;
+
+    /// The same operation over `operands`, folded, of the type `ty` where they
+    /// do not decide it.
+    ///
+    /// # Errors
+    ///
+    /// Operands it does not take, and a fold that has no value.
+    fn fold_over(
+        &self,
+        ctx: &Context,
+        operands: &[ParamKey],
+        ty: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError>;
+
+    fn verify(_attr: &dyn Attribute, _ctx: &Context) -> Result<()>
+    where
+        Self: Sized,
+    {
+        Ok(())
+    }
+}
+
 /// The replacement under way, as [`ParameterAttr::replace_sub_elements`]
 /// replaces an attribute's parts: a
 /// [`Replacing`](super::parameter_replacer::Replacing) of any replacer.

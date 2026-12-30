@@ -25,6 +25,7 @@ use mojito_dialect::kgen::types::{PointerType, StringType, StructType as Literal
 use mojito_dialect::lit::application::{scalar, static_pointer};
 use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_dialect::mojito::IndexType;
+use mojito_dialect::pop::attrs::StringSizeAttr;
 use mojito_dialect::types::PayloadAddressSpace;
 
 impl Checker<'_> {
@@ -121,12 +122,12 @@ impl Checker<'_> {
             return self.infer_pop_array_gep(span, call);
         }
         if method == STRING_SIZE {
-            return self.infer_string_op(span, method, ParamOp::StringSize, call);
+            return self.infer_string_op(span, method, StringOp::Size, call);
         }
         if method == STRING_ADDRESS
             && super::super::overload_support::is_bundled_kgen_string_source(span.source.as_deref())
         {
-            return self.infer_string_op(span, method, ParamOp::StringAddress, call);
+            return self.infer_string_op(span, method, StringOp::Address, call);
         }
         if !matches!(method, INITIALIZED | DESTROYED) {
             return self.infer_pop_op(span, method, call);
@@ -675,7 +676,7 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        op: ParamOp,
+        op: StringOp,
         call: MethodCallArguments<'_>,
     ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
@@ -716,8 +717,11 @@ impl Checker<'_> {
         }
         match self.compile_dependent_ct_expr(operand) {
             Ok(string) => {
-                let value = operator::get(self.ctx, op, &[string])
-                    .map_err(|error| TypeError::Unsupported(error.to_string()))?;
+                let folded = match op {
+                    StringOp::Size => StringSizeAttr::get(self.ctx, string),
+                    StringOp::Address => operator::get(self.ctx, ParamOp::StringAddress, &[string]),
+                };
+                let value = folded.map_err(|error| TypeError::Unsupported(error.to_string()))?;
                 self.record_at(span.clone()).operation = Some(Box::new(
                     mojito_checked::checked::DecidedOp::ParamConstant {
                         value: value.into(),
@@ -728,21 +732,24 @@ impl Checker<'_> {
             Err(_) => self.record_mlir_op(
                 span.clone(),
                 mojito_checked::checked::MlirOpKind::Pop {
-                    op: if op == ParamOp::StringSize {
-                        mojito_dialect::mlir::MlirOp::PopStringSize
-                    } else {
-                        mojito_dialect::mlir::MlirOp::PopStringAddress
+                    op: match op {
+                        StringOp::Size => mojito_dialect::mlir::MlirOp::PopStringSize,
+                        StringOp::Address => mojito_dialect::mlir::MlirOp::PopStringAddress,
                     },
                     fastmath: None,
                 },
             ),
         }
-        if op == ParamOp::StringSize {
-            return Ok(AstType::scalar_storage(self.ctx, Dtype::Int));
-        }
-        Ok(AstType(static_pointer(
-            self.ctx,
-            scalar(self.ctx, Dtype::UInt8),
-        )))
+        Ok(match op {
+            StringOp::Size => AstType::scalar_storage(self.ctx, Dtype::Int),
+            StringOp::Address => AstType(static_pointer(self.ctx, scalar(self.ctx, Dtype::UInt8))),
+        })
     }
+}
+
+/// The read of a `!kgen.string` an op makes.
+#[derive(Clone, Copy)]
+enum StringOp {
+    Size,
+    Address,
 }

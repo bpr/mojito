@@ -2,6 +2,8 @@
 //! SIMD vector ops, atomic ops, and foreign calls.
 //!
 //! - [`types`] (`POPTypes.td`): arrays and the literal types.
+//! - [`attrs`] (`POPAttrs.td`): the parameter expressions over strings, dtypes,
+//!   literals, and lanes.
 //! - [`array`]: an array's creation, repetition, element read, and element
 //!   replacement.
 //! - [`memory`]: the stack allocation, the load and store, the array
@@ -17,6 +19,7 @@
 
 pub mod array;
 pub mod atomic;
+pub mod attrs;
 pub(crate) mod bytecode;
 pub mod call;
 pub mod memory;

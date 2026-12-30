@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`kgen.simd_splat` has type `Int`, not a `!kgen.simd`'s

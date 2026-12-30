@@ -17,14 +17,15 @@ use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
 use mojito_dialect::kgen::param::PayloadField;
+use mojito_dialect::kgen::param::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr, SIMDSplatAttr};
 use mojito_dialect::kgen::param::conversion::materialized;
 use mojito_dialect::kgen::param::domain::value_type;
-use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::{apply, construction, field, struct_value};
 use mojito_dialect::kgen::param::value::typed_constant;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mlir::{MlirLowering, MlirOp, PopOp};
+use mojito_dialect::pop::attrs::{CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr};
 use std::collections::BTreeSet;
 
 /// The builtin callables of the module being checked whose bodies have not
@@ -1670,15 +1671,21 @@ pub(super) fn mask_op(expr: &Expr) -> Option<(MlirOp, &[Expr])> {
     }
 }
 
+/// The `get` of an operation given the lanes' type: the operand, and the type.
+pub(super) type LaneOp = fn(&Context, ParamKey, TypeHandle) -> Result<ParamKey, ParamError>;
+
+/// The `get` of an operation of a dtype or its code.
+pub(super) type DtypeCodeOp = fn(&Context, ParamKey) -> Result<ParamKey, ParamError>;
+
 /// The op, `_type=` attribute, and operand of ``__mlir_op.`pop.simd.splat`[_type=T](x)``
 /// or ``__mlir_op.`pop.cast`[_type=T](x)``, the typed ops a builtin
-/// `SIMD` initializer folds over, as `ParamOp::SimdSplat` and
-/// `ParamOp::Cast`. `None` for any other expression.
-pub(super) fn typed_lane_op(expr: &Expr) -> Option<(ParamOp, &mojito_ast::ast::ParamArg, &Expr)> {
+/// `SIMD` initializer folds over, as the `get` of its attribute class. `None`
+/// for any other expression.
+pub(super) fn typed_lane_op(expr: &Expr) -> Option<(LaneOp, &mojito_ast::ast::ParamArg, &Expr)> {
     let (name, ty, operand) = typed_mlir_op(expr)?;
     let op = match name {
-        "pop.simd.splat" => ParamOp::SimdSplat,
-        "pop.cast" => ParamOp::Cast,
+        "pop.simd.splat" => SIMDSplatAttr::get as LaneOp,
+        "pop.cast" => CastAttr::get,
         _ => return None,
     };
     Some((op, ty, operand))
@@ -1697,9 +1704,8 @@ pub(super) fn kgen_rebind_op(expr: &Expr) -> Option<(&mojito_ast::ast::ParamArg,
 /// ``__mlir_op.`pop.dtype.from_ui8`(c)``, or a builtin cast between the
 /// MLIR `ui8` and its `!kgen.scalar<ui8>` storage, the ops `DType`'s
 /// builtin bodies read its code through (`_as_ui8`, `_from_ui8`), as
-/// `ParamOp::{DtypeToUi8, DtypeFromUi8, CastToBuiltin, CastFromBuiltin}`.
-/// `None` for any other expression.
-pub(super) fn dtype_code_op(expr: &Expr) -> Option<(ParamOp, &Expr)> {
+/// the `get` of its attribute class. `None` for any other expression.
+pub(super) fn dtype_code_op(expr: &Expr) -> Option<(DtypeCodeOp, &Expr)> {
     let (object, name, param_args, args) = match &expr.kind {
         ExprKind::MethodCall {
             object,
@@ -1734,15 +1740,17 @@ pub(super) fn dtype_code_op(expr: &Expr) -> Option<(ParamOp, &Expr)> {
         _ => false,
     };
     let op = match (op.lowering(), op) {
-        (MlirLowering::Pop(PopOp::DtypeToUi8), _) if param_args.is_empty() => ParamOp::DtypeToUi8,
+        (MlirLowering::Pop(PopOp::DtypeToUi8), _) if param_args.is_empty() => {
+            DTypeToUI8Attr::get as DtypeCodeOp
+        }
         (MlirLowering::Pop(PopOp::DtypeFromUi8), _) if param_args.is_empty() => {
-            ParamOp::DtypeFromUi8
+            DTypeFromUI8Attr::get
         }
         (MlirLowering::BuiltinCast, MlirOp::PopCastToBuiltin) if ui8_cast(false) => {
-            ParamOp::CastToBuiltin
+            CastToBuiltinAttr::get
         }
         (MlirLowering::BuiltinCast, MlirOp::PopCastFromBuiltin) if ui8_cast(true) => {
-            ParamOp::CastFromBuiltin
+            CastFromBuiltinAttr::get
         }
         _ => return None,
     };

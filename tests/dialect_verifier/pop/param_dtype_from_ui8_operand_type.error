@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.dtype_from_ui8` has type `__mlir_type.`!kgen.dtype``, not a `ui8`'s

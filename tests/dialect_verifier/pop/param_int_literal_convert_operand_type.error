@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `pop.int_literal_convert` has type `__mlir_type.`!pop.float_literal``, not a `!pop.int_literal`'s

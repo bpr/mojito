@@ -19,6 +19,7 @@ use super::value::{PayloadLane, PayloadValue, constant_of, typed_constant};
 use super::{ParamKey, PayloadNode, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::{CmpPredicate, SimdReduction};
+use crate::pop::attrs::{IntLiteralConvertAttr, SIMDReduceAndAttr, SIMDReduceOrAttr};
 use crate::types::PayloadDtype;
 
 /// `op`, one of `==`, `<`, and `<=`, over two values. Constants fold, one
@@ -116,20 +117,6 @@ pub fn simd_cmp(
     operator::get(ctx, op, &operands)
 }
 
-/// ``__mlir_op.`pop.simd.reduce_and`(mask)`` or `reduce_or` over a `bool`
-/// mask's storage.
-pub fn simd_reduce(
-    ctx: &Context,
-    reduction: SimdReduction,
-    mask: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    let op = match reduction {
-        SimdReduction::And => ParamOp::SimdReduceAnd,
-        SimdReduction::Or => ParamOp::SimdReduceOr,
-    };
-    operator::get(ctx, op, &[mask])
-}
-
 /// A lane compare over two `!kgen.simd` storages: the mask once both are
 /// closed, and otherwise the node, its `eq` and `ne` operands ordered.
 pub fn lane_compare(
@@ -151,7 +138,30 @@ pub fn lane_compare(
     Ok(node(ctx, mask, op, vec![left, right]))
 }
 
-/// A reduction of a `bool` mask, a `!kgen.scalar<bool>`, as the pin's
+impl SIMDReduceAndAttr {
+    /// Whether every lane of the mask `vector` is set ([`simd_reduce`]).
+    ///
+    /// # Errors
+    ///
+    /// A `vector` that is no `bool` mask.
+    pub fn get(ctx: &Context, vector: ParamKey) -> Result<ParamKey, ParamError> {
+        simd_reduce(ctx, SimdReduction::And, vector)
+    }
+}
+
+impl SIMDReduceOrAttr {
+    /// Whether some lane of the mask `vector` is set ([`simd_reduce`]).
+    ///
+    /// # Errors
+    ///
+    /// A `vector` that is no `bool` mask.
+    pub fn get(ctx: &Context, vector: ParamKey) -> Result<ParamKey, ParamError> {
+        simd_reduce(ctx, SimdReduction::Or, vector)
+    }
+}
+
+/// ``__mlir_op.`pop.simd.reduce_and`(mask)`` or `reduce_or`: the
+/// reduction of a `bool` mask, a `!kgen.scalar<bool>`, as the pin's
 /// simplifier folds the `SIMD` comparison dunders' bodies.
 ///
 /// A closed mask reduces, and a source comparison is that `Bool`'s storage.
@@ -161,43 +171,49 @@ pub fn lane_compare(
 /// truth-tested `x.lt(y)` is `x < y`, over any other `x.ne(y)` is
 /// `not x == y`, and any other is `reduce_and`. A vector's other reductions
 /// stay nodes.
-pub fn reduction(ctx: &Context, op: ParamOp, mask: ParamKey) -> Result<ParamKey, ParamError> {
+pub fn simd_reduce(
+    ctx: &Context,
+    reduction: SimdReduction,
+    mask: ParamKey,
+) -> Result<ParamKey, ParamError> {
     let Some(held) = storage(ctx, mask.ty(ctx))
         .filter(|held| known_dtype(ctx, held).is_none_or(|dtype| dtype == Dtype::Bool))
     else {
         return Err(ParamError::TypeMismatch {
-            operation: op.name().to_string(),
+            operation: format!("simd_reduce_{}", reduction.mnemonic()),
             expected: "a 'bool' '!kgen.simd' mask".to_string(),
             found: spelled(ctx, mask.ty(ctx)),
         });
     };
     if let Some(value) = mask.value(ctx)
-        && let Ok(value) = scalar::fold_mask_reduction(op, value)
+        && let Ok(value) = scalar::fold_mask_reduction(reduction, value)
     {
         return Ok(bool_constant(ctx, BoolDomain::Storage, value));
     }
     let one_lane = held.width == SimdWidthSlot::Known(1);
-    if let Some(compared) = reduced_comparison(ctx, op, mask, one_lane)? {
+    if let Some(compared) = reduced_comparison(ctx, reduction, mask, one_lane)? {
         return image(ctx, BoolDomain::Bool, compared, None);
     }
-    let op = if one_lane { ParamOp::SimdReduceAnd } else { op };
-    let ty = domain_type(ctx, BoolDomain::Storage);
-    Ok(node(ctx, ty, op, vec![mask]))
+    let (vector, ty) = (mask, domain_type(ctx, BoolDomain::Storage));
+    Ok(match reduction {
+        SimdReduction::Or if !one_lane => ParamKey::new(ctx, SIMDReduceOrAttr { vector, ty }),
+        _ => ParamKey::new(ctx, SIMDReduceAndAttr { vector, ty }),
+    })
 }
 
-/// The source comparison the reduction `op` of `mask` is, or `None` when it
+/// The source comparison the `reduction` of `mask` is, or `None` when it
 /// is none or a compared storage has no value to compare.
 fn reduced_comparison(
     ctx: &Context,
-    op: ParamOp,
+    reduction: SimdReduction,
     mask: ParamKey,
     one_lane: bool,
 ) -> Result<Option<ParamKey>, ParamError> {
     let Some((compare, &[left, right])) = mask.operator(ctx) else {
         return Ok(None);
     };
-    let any = op == ParamOp::SimdReduceOr || one_lane;
-    let every = op == ParamOp::SimdReduceAnd || one_lane;
+    let any = reduction == SimdReduction::Or || one_lane;
+    let every = reduction == SimdReduction::And || one_lane;
     let (source, negated, left, right) = match (compare, truth_tested_order(ctx, left, right)) {
         (ParamOp::SimdCmpEq, _) if every => (ParamOp::Eq, false, left, right),
         (ParamOp::SimdCmpNe, Some((ordering, left, right))) if any => {
@@ -282,9 +298,10 @@ fn is_false_mask(ctx: &Context, key: ParamKey) -> bool {
                 .iter()
                 .all(|lane| matches!(lane, PayloadLane::Bool(false)))
         }
-        None if let Some((ParamOp::IntLiteralConvert, [_, literal])) = key.operator(ctx) => {
-            matches!(literal.value(ctx), Some(PayloadValue::PopIntLiteral(digits)) if digits == "0")
-        }
+        None if let Some(converted) = key.dyn_cast::<IntLiteralConvertAttr>(ctx) => matches!(
+            converted.input.value(ctx),
+            Some(PayloadValue::PopIntLiteral(digits)) if digits == "0"
+        ),
         _ => false,
     }
 }

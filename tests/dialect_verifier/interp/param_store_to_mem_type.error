@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+`interp.store_to_mem` has type `Int`, not a reference's

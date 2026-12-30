@@ -177,7 +177,7 @@ pub(super) fn bind_struct_origins(
 /// same through the instance), as the pin unifies a call in the parameter
 /// domain argument by argument. A struct value a builtin `__init__` folds
 /// to is matched by the construction it folded from, as the pin infers
-/// through the call and not through the fields. Two canonical operator
+/// through the call and not through the fields. Two canonical operation
 /// nodes unify the same way, node by node (`w * 2` against `n * 2` solves
 /// `w = n`); the solver never inverts an operation, so `w * 2` against `4`
 /// solves nothing. First solution wins; any other pair of expressions
@@ -188,12 +188,7 @@ fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &
         _ => key,
     };
     let (pattern, actual) = (construction(pattern), construction(actual));
-    let (Some((op, args)), Some((applied, actuals))) =
-        (pattern.operator(ctx), actual.operator(ctx))
-    else {
-        return;
-    };
-    if !op.is_elaborated() {
+    if pattern.operation(ctx).is_some() {
         let mut solved = Vec::new();
         if unify_operator_pattern(ctx, pattern, actual, &mut solved) {
             for (id, value) in solved {
@@ -202,6 +197,11 @@ fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &
         }
         return;
     }
+    let (Some((op, args)), Some((applied, actuals))) =
+        (pattern.operator(ctx), actual.operator(ctx))
+    else {
+        return;
+    };
     let function = |key: ParamKey| key.application(ctx).map(|(function, _)| function);
     if op != applied || args.len() != actuals.len() || function(pattern) != function(actual) {
         return;
@@ -263,9 +263,10 @@ fn check_custom_receiver(
     })
 }
 
-/// Unify a canonical operator pattern with an actual node by node: the same
-/// operator and arity, a binder operand binding its actual (consistently,
-/// when it occurs twice), a nested operator unifying recursively, and every
+/// Unify a canonical operation pattern with an actual node by node: the same
+/// operation, given type, and arity, a binder operand binding its actual
+/// (consistently, when it occurs twice), a nested operation unifying
+/// recursively, and every
 /// other operand equal to its actual. A mismatch anywhere fails the whole
 /// pattern, which then binds nothing.
 fn unify_operator_pattern(
@@ -282,16 +283,18 @@ fn unify_operator_pattern(
         solved.push((id, actual));
         return true;
     }
-    match (pattern.operator(ctx), actual.operator(ctx)) {
-        (Some((op, operands)), Some((actual_op, actuals)))
-            if !op.is_elaborated() && !actual_op.is_elaborated() =>
-        {
-            op == actual_op
+    match (pattern.operation(ctx), actual.operation(ctx)) {
+        (Some(operation), Some(found)) => {
+            let (operands, actuals) = (operation.operands(ctx), found.operands(ctx));
+            let same_given_type = match (pattern.given_type(ctx), actual.given_type(ctx)) {
+                (Some(given), Some(found)) => order::same_type(ctx, given, found),
+                _ => true,
+            };
+            operation.place() == found.place()
+                && same_given_type
                 && operands.len() == actuals.len()
-                && operands
-                    .iter()
-                    .zip(actuals)
-                    .all(|(operand, actual)| unify_operator_pattern(ctx, *operand, *actual, solved))
+                && (operands.iter().zip(actuals))
+                    .all(|(operand, actual)| unify_operator_pattern(ctx, *operand, actual, solved))
         }
         _ => order::same(ctx, pattern, actual),
     }

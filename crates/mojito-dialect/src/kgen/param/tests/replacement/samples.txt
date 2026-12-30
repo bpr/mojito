@@ -78,6 +78,24 @@ L(n, 0)
   closed: L(1, 0) : L
   open: L(j, 0) : L
 ?
+raw.__mlir_index__()
+Int(mlir_value=i)._mlir_value
+__mlir_type.`!kgen.simd<4, index>` pop.simd.splat raw
+__mlir_type.`!kgen.scalar<f32>` pop.cast raw
+s
+s pop.string_concat s
+dt._as_ui8()
+DType._from_ui8(byte)
+x
+__mlir_type.`!kgen.simd<4, index>` pop.int_literal_convert l
+__mlir_type.`!kgen.scalar<f32>` pop.float_literal_convert x
+reduce_and(mask)
+reduce_or(mask)
+Int pop.variadic_to_array vs
+  closed: #pop.array<1, 2> : !pop.array<2, Int>
+n
+  closed: 1 : _
+  open: j : ref[ImmStaticOrigin] Int
 ?unknown0
 ?
 -3

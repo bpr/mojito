@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3802**.
+Next free ID: **R3805**.
 
 ## Ordered Work
 
@@ -1447,33 +1447,69 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   `ParameterAttr`, as upstream's are, since R3587 (2026-12-29). A reference to a
   parameter and an unknown value have their classes, and so do the expressions
   over a parameter list since R3786 (2026-12-29), and an operator, an
-  application, and an identity since R3787 (2026-12-29). Every other kind is
-  still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
+  application, and an identity since R3787 (2026-12-29), and 15 operations
+  upstream has a class for since R3788 (2026-12-29). Every other kind is still a
+  variant of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3788 An operator upstream gives a class of its own is an opcode**
+- [ ] **R3802 An operator over literals, a negation, or a difference is an opcode,
+  where upstream has a class for each**
 
-  Slice W7.22d of `docs/pliron-backend-pivot-plan.md`. `ParamOp` holds them
-  beside the opcodes upstream's `POC` enum has.
-  - Probe: the `pop` ones are the string size and concatenation, the casts, a
-    dtype to and from `ui8`, the literal conversions, the operators and
-    comparisons of both literal kinds, the float-literal tests, the SIMD
-    reductions, and `variadic_to_array`.
-  - Probe: the `kgen` ones are `CastToBuiltinAttr`, `CastFromBuiltinAttr`, and
-    `SIMDSplatAttr`.
-  - Probe: `SimdSplat`, `Cast`, the literal conversions, and `VariadicToArray`
-    list their result type as an operand. The class's type says it.
-  - Probe: `string_address` is typed as the library's `Pointer` struct, where
-    upstream's is a `!kgen.pointer`.
-  - Probe: `Neg`, `Sub`, `Pow`, `BoolAnd`, `BoolOr`, `StoreToMem`, and the
-    `SimdCmp` ones are in neither list. `POC` has none of them.
-  - Probe: `FloorDiv` and `BoolXor` are `POC`'s `floor_div_s` and `xor`, and
-    `StringConcat` is its `str_concat`. Check each opcode's name against `POC`.
-  - Done when `ParamOp` holds only `POC`'s opcodes, each class has a verifier
-    with refused cases, and no program's output changes.
-  - Depends on R3787 (W7.22c).
-  - Model: Opus, Planned.
+  Slice W7.22l of `docs/pliron-backend-pivot-plan.md`. `Add` over two
+  `!pop.int_literal`s and `Add` over two storages are one opcode, and only the
+  second is `POC`'s `add`.
+  - The classes are `IntLiteralBinAttr`, `IntLiteralCmpAttr`,
+    `FloatLiteralBinAttr`, `FloatLiteralCmpAttr`, `IntToFloatLiteralAttr`, and
+    `FloatToIntLiteralAttr`, with a kind for each operation, and `SIMDNegAttr` and
+    `SIMDSubAttr`. They go in `pop::attrs`, over `OperationAttr`.
+  - Probe: `is_pop_literal_operation` and `pop_literal` (`kgen/param/operator.rs`)
+    choose by the operand's type, `Polynomial` (`polynomial.rs`) computes over the
+    partial kinds, and `operator::rebuild` must keep both classes as atoms.
+  - Probe: `created` and `lane_operator` (`struct_value.rs`), `fold_neg`
+    (`scalar.rs`), the literal arms of `checker/constraints.rs`, and
+    `mojito-emit/src/comptime_thunks.rs` read the opcodes.
+  - Upstream writes `x - y` over signed lanes as `add(x, mul(y, -1))`, which
+    `difference` does, and keeps `pop.simd_sub` for the other dtypes.
+  - The comparisons stay typed `Bool`, where upstream's are `i1` (R3079).
+  - Done when no `ParamOperatorAttr` has a literal-typed operand, `Neg` and `Sub`
+    are gone, each class has a verifier with refused cases, and no program's
+    output changes.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3803 An exclusive-or or a lane comparison over parameters has an opcode of
+  its own, where upstream has `xor`, `eq`, `lt`, and `le`**
+
+  Slice W7.22m of `docs/pliron-backend-pivot-plan.md`. `BoolXor`, `SimdCmpEq`,
+  `SimdCmpNe`, `SimdCmpLt`, and `SimdCmpLe` are none of `POC`'s opcodes. Upstream's
+  `!=` over lanes is `xor(eq(x, y), true)`.
+  - Probe: `arithmetic` sends a Boolean `BitXor` to `boolean::xor`, which builds a
+    `BoolXor`. Build `BitXor` there.
+  - Probe: `bool_xor` with `True` shows as `not`, at another precedence than `^`,
+    and `!=` shows as `v.ne(w)`. The display must decide both from the operands, so
+    that no diagnostic changes.
+  - Probe: `eq`, `lt`, and `le` give a mask over lanes and a `Bool` over scalars
+    (R3079). `reduced_comparison` and `truth_tested_order` (`comparison.rs`) must
+    tell them apart by type.
+  - `floordiv` is spelled `floor_div_s`, as `POC`'s is.
+  - Done when the five opcodes are gone, `floordiv` is renamed, and no program's
+    output changes.
+  - Depends on R3802 (the operators over literals leave the opcodes first).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3804 A power over parameters is an operator, where upstream applies
+  `__pow__`**
+
+  Slice W7.22n of `docs/pliron-backend-pivot-plan.md`. `SIMD.__pow__` is not
+  `@always_inline("builtin")`, so upstream holds an `apply` of the method.
+  - `//` and `%` over `Int`s have the same cause (`ParamOp::is_unfolded_call`).
+    Their opcodes are in `POC`, so they may stay.
+  - The expression needs the callee's checked symbol where it is built, which
+    `operator::infix` does not have.
+  - Done when `ParamOp::Pow` and `is_unfolded_call` are gone.
+  - Depends on R3803.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3789 A type, struct, or reflection expression is one variant of
   `PayloadNode`**
@@ -1492,7 +1528,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
     count first.
   - Done when the variants are gone, each class has a verifier with refused
     cases, and no program's output changes.
-  - Depends on R3788 (W7.22d).
+  - Depends on R3803 (W7.22m).
   - Model: Opus, Planned.
 
 - [ ] **R3790 An origin is one payload, where upstream has a `lit` class for
@@ -9252,8 +9288,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     compile-time value of type 'Span[Int, ComptimeOrigin]' to a runtime
     value"), and `comptime n = len(s)` prints `3`. Mojito prints `3` for
     both: the run-time read is this entry's crossing.
-  - A `ref` parameter's compile-time argument (`ParamOp::StoreToMem`,
-    `memory::store_to_mem`) is typed `OriginPayload::StaticRoot` too, and so is
+  - A `ref` parameter's compile-time argument (`StoreToMemAttr`)
+    is typed `OriginPayload::StaticRoot` too, and so is
     the origin binder it binds (`f[Span(l)]()` over a `List[Int]` binder):
     move it with `comptime_memory`.
   - A compile-time position's borrow of a compile-time binding
@@ -12061,6 +12097,12 @@ Track: `divergences`.
     (`checker/constraints.rs`), and `Specializer::decide_comptime_value`
     read them. Those readers must take the selection, or keep a
     proposition connective apart from the value operator.
+  - `ParamOp::BoolAnd` and `BoolOr` are none of `POC`'s opcodes. Once the source
+    operators are selections, a proposition's connective is `and` or `or` through
+    `boolean::lattice`, as upstream's `foldBoolConjunction` builds it (`proposition.rs`,
+    `lit/origin.rs`, `checker/constraints.rs`). Merging them first would make
+    `b & c` and `b and c` one node, which the pin rejects
+    (`assets/type_error/bool_param_bitand_is_not_and.mojo`).
   - Probe: `Tag[b or c]` as `Tag[c or b]`, `(b and c) and d` as `b and (c
     and d)`, and `b and True` as `b` are accepted, where the pin rejects
     each.
@@ -12071,6 +12113,8 @@ Track: `divergences`.
     that aborts for the `dt` then fails the instance (found while landing
     R3558, 2026-12-27).
   - Found while landing R1955 (2026-11-09).
+  - Done when `Tag[b and c]` is no `Tag[c and b]`, and `ParamOp` holds neither
+    `BoolAnd` nor `BoolOr`.
   - Depends on R2069.
   - Model: Opus, Not Planned.
 
@@ -18080,7 +18124,7 @@ residue found inside a task moves to the task that owns its fix.
   bundled one does not.
   - Upstream's `reduce` is `#kgen.param_list.reduce`. Port it as a
     parameter-expression operator, as `#pop.variadic_to_array` is
-    (`ParamOp::VariadicToArray`).
+    (`VariadicToArrayAttr`).
   - `contains` also reads `downcast`/`rebind` over `Equatable`.
   - Found while planning R493 (2026-10-13).
   - Depends on R808 (generator parameters), R800 (`__getitem_param__`),
@@ -18259,7 +18303,8 @@ residue found inside a task moves to the task that owns its fix.
   The checker types `pop.string.address` as `static_string_address_ty()`,
   where upstream's op gives an `si8` address that `StringLiteral.ptr`
   bitcasts to `Byte`.
-  - Retype it to `PointerType` of `Int8`.
+  - Retype it to `PointerType` of `Int8`, and the parameter opcode
+    `string_address` with it, which is typed as the library's `Pointer` struct.
   - Respell `StringLiteral.ptr` and `StaticString(_kgen)` as upstream's
     `Pointer[_, ImmStaticOrigin](_mlir_value=…).unsafe_bitcast[Byte]()`
     (the notes in `stdlib/std/builtin/string_literal.mojo` and

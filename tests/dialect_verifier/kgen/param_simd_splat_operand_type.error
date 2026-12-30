@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the operand of `kgen.simd_splat` has type `__mlir_type.`!kgen.string``, not a `!kgen.simd`'s

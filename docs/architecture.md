@@ -2424,7 +2424,11 @@ pack upstream has no class for). An operator is a `ParamOperatorAttr`,
 upstream's `#kgen.param.expr`, over an opcode (`ParamOp`), its operands, and its
 type. A compile-time application is its opcode `apply`, whose first operand is
 the callee's symbol, typed as the function applied. The equality of two types or
-values is a `ParamIdenticalAttr`. Every other kind is a `PayloadNode` in
+values is a `ParamIdenticalAttr`. A cast to or from an MLIR builtin type, a
+splat, a stored compile-time value (`interp::StoreToMemAttr`), and the `pop`
+attributes of a string, a dtype, a literal, a reduction, and an array
+(`pop::attrs`) have a class each, as upstream does. One given its type apart from
+its operands, such as a cast, holds it as its own type. Every other kind is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
@@ -3000,7 +3004,7 @@ scalar constructed from a literal (`UInt(7)`, `Int(7)`, `Float64(2.5)`) binds
 `SIMD`'s declared `@implicit __init__(value: IntLiteral)` or `__init__(value:
 FloatLiteral)`, whose body reads the bracketed attribute
 `#pop.int_literal_convert<v> : T` or `#pop<float_literal_convert<v>> : T`
-(`ParamOp::IntLiteralConvert`, `ParamOp::FloatLiteralConvert`) over the
+(`IntLiteralConvertAttr`, `FloatLiteralConvertAttr`) over the
 literal's auto-parameterized value, so each instance folds the exact value into
 its lanes once, as upstream's does. Every other argument, and the nullary
 `UInt()`, binds the other declared `__init__` overloads (the `Intable`,
@@ -6284,7 +6288,7 @@ register's pointer. It has two producers. The bundled `global_constant`'s
 body spells the op over its `value` parameter, which a template holds as
 the `Const::Param` it denotes and the elaborator closes; the bundled
 `ParameterList.get_span` calls it over the list's `#pop.variadic_to_array`
-(`ParamOp::VariadicToArray`), a `!pop.array` of the elements. And
+(`VariadicToArrayAttr`), a `!pop.array` of the elements. And
 `stack-reuse` makes one of an allocation that only ever holds a large
 array constant. Each backend lays the image out once per program (a
 never-freed VM allocation, a private constant global natively), and

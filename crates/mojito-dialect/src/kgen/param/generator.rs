@@ -380,8 +380,10 @@ pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
 /// Whether `key` resolves nothing more at an instance: no parameter, index,
 /// or hole occurs in it, nor in a type it holds.
 pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
+    let closed = |ty: TypeHandle| !is_elaborated_parametric(ctx, ty);
     match key.node(ctx) {
-        Some(PayloadNode::TypeShape(ty)) => !is_elaborated_parametric(ctx, *ty),
+        Some(PayloadNode::TypeShape(ty)) => closed(*ty),
+        None if key.given_type(ctx).is_some_and(|ty| !closed(ty)) => false,
         _ => match key.operands(ctx).as_slice() {
             [] => is_closed(ctx, key),
             parts => parts.iter().all(|part| names_no_parameter(ctx, *part)),

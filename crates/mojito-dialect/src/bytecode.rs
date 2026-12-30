@@ -648,7 +648,7 @@ macro_rules! expressions {
         pub fn write_expression(
             attribute: &dyn pliron::attribute::Attribute,
             writer: &mut $crate::bytecode::Writer<'_>,
-        ) -> Result<bool, String> {
+        ) -> std::result::Result<bool, String> {
             $(if let Some(attribute) = attribute.downcast_ref::<$name>() {
                 writer.code($code);
                 $($crate::bytecode::Bytecode::write(&attribute.$field, writer)?;)*
@@ -662,7 +662,7 @@ macro_rules! expressions {
         pub fn read_expression(
             code: u8,
             reader: &mut $crate::bytecode::Reader<'_>,
-        ) -> Result<Option<$crate::kgen::param::ParamKey>, String> {
+        ) -> std::result::Result<Option<$crate::kgen::param::ParamKey>, String> {
             Ok(Some(match code {
                 $($code => {
                     let attribute = $name {
@@ -696,49 +696,49 @@ bytecode! {
 }
 
 impl Bytecode for PayloadDtype {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer.derived(&self.0)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         reader.derived().map(Self)
     }
 }
 
 impl Bytecode for TypeHandle {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer.section.type_index(writer.ctx, *self)?.write(writer)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let child = reader.child()?;
         reader.table.type_at(reader.ctx, child)
     }
 }
 
 impl<T: AttributeEntry> Bytecode for Uniqued<T> {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer
             .section
             .attribute_index(writer.ctx, *self)?
             .write(writer)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let child = reader.child()?;
         reader.table.attribute_at(reader.ctx, child)
     }
 }
 
 impl Bytecode for ParamKey {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer
             .section
             .expression_index(writer.ctx, *self)?
             .write(writer)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let child = reader.child()?;
         reader.table.expression_at(reader.ctx, child)
     }
@@ -746,7 +746,7 @@ impl Bytecode for ParamKey {
 
 impl Bytecode for u64 {
     /// LEB128, as MLIR's variable-width integers are.
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         let mut rest = *self;
         while rest > 0x7f {
             writer.code((rest & 0x7f) as u8 | 0x80);
@@ -756,7 +756,7 @@ impl Bytecode for u64 {
         Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let mut value = 0;
         for shift in (0..Self::BITS).step_by(7) {
             let byte = reader.code()?;
@@ -774,45 +774,45 @@ impl Bytecode for u64 {
 }
 
 impl Bytecode for u32 {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         u64::from(*self).write(writer)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         narrowed(u64::read(reader)?)
     }
 }
 
 impl Bytecode for i64 {
     /// The sign in the lowest bit, as MLIR's signed integers are.
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         ((*self << 1) ^ (*self >> 63)).cast_unsigned().write(writer)
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let value = u64::read(reader)?;
         Ok((value >> 1).cast_signed() ^ -((value & 1).cast_signed()))
     }
 }
 
 impl Bytecode for i128 {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer.bytes.extend_from_slice(&self.to_le_bytes());
         Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         reader.take().map(Self::from_le_bytes)
     }
 }
 
 impl Bytecode for bool {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         writer.code(u8::from(*self));
         Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         match reader.code()? {
             0 => Ok(false),
             1 => Ok(true),
@@ -822,13 +822,13 @@ impl Bytecode for bool {
 }
 
 impl Bytecode for String {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         (self.len() as u64).write(writer)?;
         writer.bytes.extend_from_slice(self.as_bytes());
         Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let length = narrowed(u64::read(reader)?)?;
         let (text, rest) = reader
             .bytes
@@ -840,24 +840,24 @@ impl Bytecode for String {
 }
 
 impl<T: Bytecode> Bytecode for Vec<T> {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         (self.len() as u64).write(writer)?;
         self.iter().try_for_each(|item| item.write(writer))
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         let count = u64::read(reader)?;
         (0..count).map(|_| T::read(reader)).collect()
     }
 }
 
 impl<T: Bytecode> Bytecode for Option<T> {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+    fn write(&self, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
         self.is_some().write(writer)?;
         self.iter().try_for_each(|item| item.write(writer))
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+    fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, String> {
         bool::read(reader)?.then(|| T::read(reader)).transpose()
     }
 }
@@ -893,14 +893,14 @@ struct Table {
 }
 
 impl Table {
-    fn type_at(&self, ctx: &Context, index: u32) -> Result<TypeHandle, String> {
+    fn type_at(&self, ctx: &Context, index: u32) -> std::result::Result<TypeHandle, String> {
         match self.node(ctx, index, |reader| read_type(reader).map(Node::Type))? {
             Node::Type(ty) => Ok(*ty),
             Node::Expression(_) | Node::Attribute(_) => Err(format!("entry {index} is no type")),
         }
     }
 
-    fn expression_at(&self, ctx: &Context, index: u32) -> Result<ParamKey, String> {
+    fn expression_at(&self, ctx: &Context, index: u32) -> std::result::Result<ParamKey, String> {
         match self.node(ctx, index, |reader| {
             read_expression(reader).map(Node::Expression)
         })? {
@@ -915,7 +915,7 @@ impl Table {
         &self,
         ctx: &Context,
         index: u32,
-    ) -> Result<Uniqued<T>, String> {
+    ) -> std::result::Result<Uniqued<T>, String> {
         let another = || "it is no attribute of the class asked for".to_string();
         let node = self.node(ctx, index, |reader| {
             if (reader.code()?, reader.code()?) != (dialect_position(T::DIALECT)?, T::CODE) {
@@ -936,8 +936,8 @@ impl Table {
         &self,
         ctx: &Context,
         index: u32,
-        read: impl FnOnce(&mut Reader<'_>) -> Result<Node, String>,
-    ) -> Result<&Node, String> {
+        read: impl FnOnce(&mut Reader<'_>) -> std::result::Result<Node, String>,
+    ) -> std::result::Result<&Node, String> {
         let position = index as usize;
         let (Some(cell), Some(entry)) =
             (self.nodes.get(position), self.section.entries.get(position))
@@ -965,14 +965,14 @@ enum Node {
 /// `BytecodeDialectInterface`.
 struct DialectInterface {
     name: &'static str,
-    write_type: fn(&dyn Type, &mut Writer<'_>) -> Result<bool, String>,
-    read_type: fn(u8, &mut Reader<'_>) -> Result<Option<TypeHandle>, String>,
-    write_expression: fn(&dyn Attribute, &mut Writer<'_>) -> Result<bool, String>,
-    read_expression: fn(u8, &mut Reader<'_>) -> Result<Option<ParamKey>, String>,
+    write_type: fn(&dyn Type, &mut Writer<'_>) -> std::result::Result<bool, String>,
+    read_type: fn(u8, &mut Reader<'_>) -> std::result::Result<Option<TypeHandle>, String>,
+    write_expression: fn(&dyn Attribute, &mut Writer<'_>) -> std::result::Result<bool, String>,
+    read_expression: fn(u8, &mut Reader<'_>) -> std::result::Result<Option<ParamKey>, String>,
 }
 
 /// Each dialect's interface, an entry naming its dialect by position.
-const INTERFACES: [DialectInterface; 5] = [
+const INTERFACES: [DialectInterface; 6] = [
     DialectInterface {
         name: "builtin",
         write_type: write_builtin_type,
@@ -998,8 +998,8 @@ const INTERFACES: [DialectInterface; 5] = [
         name: crate::POP,
         write_type: crate::pop::bytecode::write_type,
         read_type: crate::pop::bytecode::read_type,
-        write_expression: |_, _| Ok(false),
-        read_expression: |_, _| Ok(None),
+        write_expression: crate::pop::bytecode::write_expression,
+        read_expression: crate::pop::bytecode::read_expression,
     },
     DialectInterface {
         name: crate::MOJITO,
@@ -1008,10 +1008,17 @@ const INTERFACES: [DialectInterface; 5] = [
         write_expression: crate::mojito::bytecode::write_expression,
         read_expression: crate::mojito::bytecode::read_expression,
     },
+    DialectInterface {
+        name: crate::INTERP,
+        write_type: |_, _| Ok(false),
+        read_type: |_, _| Ok(None),
+        write_expression: crate::interp::write_expression,
+        read_expression: crate::interp::read_expression,
+    },
 ];
 
 /// The position in [`INTERFACES`] of the dialect `name`.
-fn dialect_position(name: &str) -> Result<u8, String> {
+fn dialect_position(name: &str) -> std::result::Result<u8, String> {
     INTERFACES
         .iter()
         .zip(0..)
@@ -1020,7 +1027,7 @@ fn dialect_position(name: &str) -> Result<u8, String> {
 }
 
 /// Write the entry of `ty`.
-fn write_type(ty: TypeHandle, writer: &mut Writer<'_>) -> Result<(), String> {
+fn write_type(ty: TypeHandle, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
     let ty = ty.deref(writer.ctx);
     let id = ty.get_type_id();
     let position = dialect_position(id.dialect.as_ref())?;
@@ -1033,7 +1040,7 @@ fn write_type(ty: TypeHandle, writer: &mut Writer<'_>) -> Result<(), String> {
 }
 
 /// Write the entry of the expression `key`.
-fn write_expression(key: ParamKey, writer: &mut Writer<'_>) -> Result<(), String> {
+fn write_expression(key: ParamKey, writer: &mut Writer<'_>) -> std::result::Result<(), String> {
     let attribute = key.attribute(writer.ctx);
     let id = attribute.get_attr_id();
     let position = dialect_position(id.dialect.as_ref())?;
@@ -1047,7 +1054,7 @@ fn write_expression(key: ParamKey, writer: &mut Writer<'_>) -> Result<(), String
 
 /// Read the entry of an expression, which is built as it was written, folded
 /// or not.
-fn read_expression(reader: &mut Reader<'_>) -> Result<ParamKey, String> {
+fn read_expression(reader: &mut Reader<'_>) -> std::result::Result<ParamKey, String> {
     let (position, code) = (reader.code()?, reader.code()?);
     let interface = INTERFACES
         .get(usize::from(position))
@@ -1057,7 +1064,7 @@ fn read_expression(reader: &mut Reader<'_>) -> Result<ParamKey, String> {
 }
 
 /// Read the entry of a type.
-fn read_type(reader: &mut Reader<'_>) -> Result<TypeHandle, String> {
+fn read_type(reader: &mut Reader<'_>) -> std::result::Result<TypeHandle, String> {
     let (position, code) = (reader.code()?, reader.code()?);
     let interface = INTERFACES
         .get(usize::from(position))
@@ -1067,7 +1074,7 @@ fn read_type(reader: &mut Reader<'_>) -> Result<TypeHandle, String> {
 }
 
 /// Write a type of Pliron's own `builtin` dialect.
-fn write_builtin_type(ty: &dyn Type, writer: &mut Writer<'_>) -> Result<bool, String> {
+fn write_builtin_type(ty: &dyn Type, writer: &mut Writer<'_>) -> std::result::Result<bool, String> {
     if let Some(ty) = ty.downcast_ref::<IntegerType>() {
         writer.code(0);
         ty.width().write(writer)?;
@@ -1088,7 +1095,10 @@ fn write_builtin_type(ty: &dyn Type, writer: &mut Writer<'_>) -> Result<bool, St
 }
 
 /// Read a type of Pliron's own `builtin` dialect.
-fn read_builtin_type(code: u8, reader: &mut Reader<'_>) -> Result<Option<TypeHandle>, String> {
+fn read_builtin_type(
+    code: u8,
+    reader: &mut Reader<'_>,
+) -> std::result::Result<Option<TypeHandle>, String> {
     Ok(Some(match code {
         0 => {
             let width = u32::read(reader)?;
@@ -1115,8 +1125,8 @@ fn read_whole<T>(
     table: &Table,
     bytes: &[u8],
     index: u32,
-    read: impl FnOnce(&mut Reader<'_>) -> Result<T, String>,
-) -> Result<T, String> {
+    read: impl FnOnce(&mut Reader<'_>) -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
     let mut reader = Reader {
         ctx,
         table,
@@ -1132,7 +1142,7 @@ fn read_whole<T>(
 }
 
 /// `value` as a narrower number.
-fn narrowed<T: TryFrom<u64>>(value: u64) -> Result<T, String> {
+fn narrowed<T: TryFrom<u64>>(value: u64) -> std::result::Result<T, String> {
     T::try_from(value).map_err(|_| "a number is too large for its field".to_string())
 }
 

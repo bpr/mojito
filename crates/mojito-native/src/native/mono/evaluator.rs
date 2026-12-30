@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
 use mojito_dialect::kgen::param::list::type_list;
-use mojito_dialect::kgen::param::operator::{self, closed_value};
+use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
@@ -752,20 +752,21 @@ fn constant(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Result<Payload
 }
 
 /// Why the closed parameter `key` is no constant: the operand that is none,
-/// or the operator that has no value over its operands.
+/// or the operation that has no value over its operands.
 fn not_constant(ctx: &Context, key: ParamKey) -> ParamError {
     let named = || ParamError::NotConstant(source(ctx, key).to_string());
-    let Some((op, operands)) = key.operator(ctx).filter(|(op, _)| !op.is_elaborated()) else {
+    let Some(operation) = key.operation(ctx) else {
         return named();
     };
+    let operands = operation.operands(ctx);
     let mut closed = Vec::with_capacity(operands.len());
     for operand in operands {
-        match closed_value(ctx, *operand) {
+        match closed_value(ctx, operand) {
             Some(value) => closed.push(value),
-            None => return not_constant(ctx, *operand),
+            None => return not_constant(ctx, operand),
         }
     }
-    operator::get_typed(ctx, op, &closed, key.ty(ctx))
+    (operation.fold_over(ctx, &closed, key.ty(ctx)))
         .err()
         .unwrap_or_else(named)
 }
