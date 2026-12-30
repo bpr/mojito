@@ -621,8 +621,11 @@ impl Checker<'_> {
             .method_site
             .replace((module.cloned(), trait_name.to_string()));
         self.push_param_scope(&declared);
-        self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
+        // The signature numbers the requirement's origins from its own list,
+        // so the trait's `_Self` comes after them.
+        self.enclosing_type_params
+            .splice(0..0, m.type_params.iter().cloned());
+        self.enclosing_params = self.joined_params(&declared, &self.enclosing_params);
         let checked = self
             .check_parameter_defaults(&m.params, &types, &declared)
             .map(|solves| {

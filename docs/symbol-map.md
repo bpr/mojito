@@ -3493,7 +3493,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   shape, an erased one or an argument view without its `mut=` slots included;
   `DeclaredParams::{instance_params, instance_view}` are the binders an
   elaborated instance holds by position, every one but an
-  origin; `DeclaredParams::view` is an instance's arguments for its argument
+  origin; `DeclaredParams::applied_view` the binders a compile-time
+  application's arguments bind, a lifted function's origins among them, each
+  the value `DeclaredParam::applied` spells; `DeclaredParams::view` is an instance's arguments for its argument
   binders, which the checker reads through `StructInfo::view_arguments` and the
   passes and the elaborator through `StructReads::view_arguments`. The
   checker's comparisons leave a `mut=` value both origins bind to them

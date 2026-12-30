@@ -72,3 +72,26 @@ def nested[n: Int](k: Int) -> Int:
 def library() raises:
     with open("/dev/null", "r") as f:
         print(f.seek(0))
+
+
+def width[T: AnyType]() -> Int:
+    return 7
+
+
+# A lifted default declares the origin its expression names, with the
+# mutability and the raw origin it is made of.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$default$viewed$k"
+# CHECK-SAME: [Value<"viewed", 0>, Origin<"viewed", 1, 1, true, Absent>, Origin<"viewed", 2, 2, false, Some(1)>]
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "viewed"
+def viewed[
+    o: Origin
+](x: Span[Int, o], k: Int = width[Span[Int, o]]() + 1) -> Int:
+    return k
+
+
+# The application of one binds each to the caller's, at the mutability the
+# caller has.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "viewing"
+# CHECK: kgen.param_constant {{.*}}FuncSymbol<"$default$viewed$k" []>)>, mojito.param <{{.*}}Constant(Bool(false))>, mojito.param <lit.origin <Known(false)> | Origin({{.*}})>, mojito.param <lit.struct <"Origin" [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>), {{.*}} | Origin({{.*}})>]> :
+def viewing(a: List[Int]):
+    print(viewed(Span(a)))

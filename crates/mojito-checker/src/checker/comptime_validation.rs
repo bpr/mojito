@@ -4061,42 +4061,35 @@ impl Checker<'_> {
     ) -> Option<ParamKey> {
         // The function is over the binders the expression reads, so that it
         // is one function under a `comptime for` and outside it.
-        let mut binders = self.binders_in_scope();
-        if let Some(mut read) = self.binders_read(expr, names) {
-            // A binder the result's type names (an origin's `mut=` binder
-            // its `Origin` value carries) is one the function is over.
-            read.extend(
-                binders
-                    .iter()
-                    .filter_map(|binder| self.declared_binder(*binder))
-                    .filter(|candidate| ty.names_binder(self.ctx, candidate)),
-            );
+        let scope = self.origin_scope();
+        let declared = scope.params(self.ctx);
+        let mut binders = self.binders_in_scope(&declared);
+        if let Some(mut read) = self.binders_read(expr, names, &declared) {
+            // A binder the result's type names (an origin its `Span` is over)
+            // is one the function is over.
+            read.extend(declared.named_in(self.ctx, &PayloadTyArg::Ty(ty.0)));
             // A binder typed over another (a loop's iterator over `T`)
-            // brings that one too.
+            // brings that one too, and an origin the raw one it is made of.
             loop {
-                let typed_over: Vec<_> = binders
-                    .iter()
-                    .filter_map(|binder| self.declared_binder(*binder))
-                    .filter(|candidate| {
-                        !read.contains(candidate)
-                            && binders.iter().any(|kept| {
-                                let over = AstType(kept.ty(self.ctx));
-                                self.declared_binder(*kept)
-                                    .is_some_and(|kept| read.contains(&kept))
-                                    && over.names_binder(self.ctx, candidate)
-                            })
-                    })
-                    .collect();
-                if typed_over.is_empty() {
+                let known = read.len();
+                for (binder, value) in &binders {
+                    if read.contains(binder) {
+                        let over = PayloadTyArg::Ty(value.ty(self.ctx));
+                        read.extend(declared.named_in(self.ctx, &over));
+                        read.extend(
+                            (declared.declaring(binder))
+                                .and_then(|origin| declared.raw_origin_of(origin))
+                                .map(DeclaredParam::param_id),
+                        );
+                    }
+                }
+                if read.len() == known {
                     break;
                 }
-                read.extend(typed_over);
             }
-            binders.retain(|binder| {
-                self.declared_binder(*binder)
-                    .is_some_and(|binder| read.contains(&binder))
-            });
+            binders.retain(|(binder, _)| read.contains(binder));
         }
+        let binders: Vec<ParamKey> = binders.into_iter().map(|(_, value)| value).collect();
         let bindings: Vec<_> = names
             .iter()
             .cloned()
@@ -4169,7 +4162,8 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         names: &[String],
-    ) -> Option<HashSet<mojito_dialect::kgen::param::binder::ParamId>> {
+        declared: &DeclaredParams<'_>,
+    ) -> Option<HashSet<ParamId>> {
         struct Types(bool);
         impl mojito_ast::visit::Visitor for Types {
             fn visit_annotation(&mut self, _annotation: &Expr) {
@@ -4193,15 +4187,15 @@ impl Checker<'_> {
         let mut read = HashSet::new();
         for name in names.iter().chain(&aliases) {
             if name == "Self" {
-                // `Self` holds every binder of its struct, an origin's
-                // `mut=` binder among them.
+                // `Self` holds every binder of its struct, its origins and
+                // their `mut=` binders among them.
                 let own = self.self_params.generator(self.ctx);
                 let own = DeclaredParams::new(self.ctx, &own);
                 read.extend(own.params().iter().map(DeclaredParam::param_id));
                 if let Some(declared) = self.self_struct_params() {
                     let declared = declared.generator(self.ctx);
                     let declared = DeclaredParams::new(self.ctx, &declared);
-                    read.extend(declared.mutability_params().map(DeclaredParam::param_id));
+                    read.extend(declared.params().iter().map(DeclaredParam::param_id));
                 }
                 continue;
             }
@@ -4224,6 +4218,10 @@ impl Checker<'_> {
                     // subject) is the binder it reads.
                     let mut typed = false;
                     param::visit(self.ctx, denoted, &mut |part| {
+                        if part.origin(self.ctx).is_some() {
+                            read.extend(declared.named_in(self.ctx, &PayloadTyArg::Val(part)));
+                            return;
+                        }
                         let embedded = match part.node(self.ctx) {
                             None if let Some(binder) = part.decl_ref(self.ctx) => {
                                 read.insert(binder.param_id());
@@ -5275,7 +5273,10 @@ impl Checker<'_> {
         let sequence = apply(
             self.ctx,
             &self.lifted_function_name(&key.0),
-            self.binders_in_scope(),
+            (self.binders_in_scope(&self.origin_scope().params(self.ctx)))
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect(),
             ParamListType::get(self.ctx, value_type(self.ctx, element.0)).into(),
         );
         self.lifted_displays.borrow_mut().insert(key, sequence);
@@ -5291,12 +5292,28 @@ impl Checker<'_> {
         Some((target, self.display_named(target)?.clone()))
     }
 
-    /// Every binder in scope as the reference a parameter expression names
-    /// it by, outermost declaration first: the enclosing struct's
-    /// parameters, then each open declaration's type parameters, value
-    /// packs' list binders, and non-callable value parameters, a `comptime
-    /// for` index among them, but no origin and no `mut=` binder of one.
-    fn binders_in_scope(&self) -> Vec<ParamKey> {
+    /// The parameters of the declarations a body is checked in, whole: the
+    /// enclosing struct's, then each enclosing declaration's. An origin is
+    /// among them alone, since no other scope tells its number.
+    fn origin_scope(&self) -> ParamList {
+        let mut scope = (self.self_struct_params())
+            .map_or_else(|| ParamList::new(self.ctx), |params| params.list(self.ctx));
+        let enclosing = self.enclosing_params.list(self.ctx);
+        let held = scope.clone();
+        let held = held.params(self.ctx);
+        let further = enclosing.filtered(self.ctx, |param| {
+            held.declaring(&param.param_id()).is_none()
+        });
+        scope.extend(further.generator());
+        scope
+    }
+
+    /// Every binder in scope beside the value a parameter expression names it
+    /// by: the enclosing struct's parameters, then each open declaration's type
+    /// parameters, value packs' list binders, and non-callable value
+    /// parameters, a `comptime for` index among them, then the origins of
+    /// `scope` ([`Self::origin_scope`]).
+    fn binders_in_scope(&self, scope: &DeclaredParams<'_>) -> Vec<(ParamId, ParamKey)> {
         // `Self`'s binders: its argument binders and each origin's `mut=`
         // binder, which `Self` holds too.
         let own = self.self_params.generator(self.ctx);
@@ -5349,7 +5366,7 @@ impl Checker<'_> {
             binders.extend(lists);
             // A lifted function is applied to its declaration's value
             // binders, an origin's `mut=` binder among them, which the
-            // instance binds; an origin binder has no value to pass.
+            // instance binds; an origin is passed as its attribute below.
             let mut values: Vec<ParamKey> = scopes
                 .values
                 .get(level)
@@ -5361,12 +5378,13 @@ impl Checker<'_> {
             values.sort_by(|left, right| compare(self.ctx, *left, *right));
             binders.extend(values);
         }
+        let origins = (scope.params().iter()).filter(|param| param.is_origin());
         let mut seen = HashSet::new();
-        binders.retain(|binder| {
-            self.declared_binder(*binder)
-                .is_some_and(|binder| seen.insert(binder))
-        });
-        binders
+        (binders.into_iter())
+            .filter_map(|binder| Some((self.declared_binder(binder)?, binder)))
+            .chain(origins.map(|param| (param.param_id(), param.applied(self.ctx))))
+            .filter(|(binder, _)| seen.insert(binder.clone()))
+            .collect()
     }
 
     /// The local binding of an evaluated display `expr` names: the binding

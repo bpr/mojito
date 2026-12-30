@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 17.0
+# Mojito Artifact Format, Version 18.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <17, 0>]
+  [mojito_artifact_version: mojito.artifact_version <18, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -65,9 +65,12 @@ class's name (`kgen.type<T> : TYPE`, `lit.struct<[fields], call> : TYPE`,
 member as a kind of `mojito.param` with no trait, and a `kgen.call_param`'s callee
 as `kgen.get_witness<T, "Trait", "requirement" : TYPE>` over a bare type, where 16
 writes both as `kgen.get_witness<x, "Trait", "member"> : TYPE` over a parameter,
-and major 16 wrote a struct type's or a call's origin argument with its kind alone
+major 16 wrote a struct type's or a call's origin argument with its kind alone
 (`Origin<o, Origin>`, `Origin<o, Set>`), where 17 writes its type
-(`Origin<o : lit.origin <m>>`, `Origin<o : lit.origin_set >`).
+(`Origin<o : lit.origin <m>>`, `Origin<o : lit.origin_set >`), and major 17 declared
+no origin on a function lifted from a compile-time expression (`$comptime$f$c0`,
+`$default$f$x`), where 18 declares each one the expression names and binds it in the
+function's application (`mojito.param <TYPE | Origin(o)>`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

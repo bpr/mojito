@@ -32,7 +32,6 @@ use mojito_common::owner::OwnerId;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::{self, ParamKey};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
@@ -748,10 +747,7 @@ impl Collector<'_> {
             .and_then(|application| application.application(ctx))
             .into_iter()
             .flat_map(|(_, args)| args)
-            .filter_map(|arg| declaration_read(ctx, *arg))
-            .filter_map(|id| {
-                (declared.params().iter()).find(|param| param.is_among(std::slice::from_ref(&id)))
-            });
+            .filter_map(|arg| (declared.params().iter()).find(|param| param.is_applied(ctx, *arg)));
         for param in named {
             lifted.declare(Parameter::of(param));
         }
@@ -1130,11 +1126,6 @@ fn binder_uses(
 /// The identity of the type parameter `ty` is.
 fn type_binder(ctx: &Context, ty: AstType) -> Option<ParamId> {
     Some(ty.type_binder(ctx)?.reference().ok()?.id)
-}
-
-/// The identity of the parameter `key` reads and nothing else.
-fn declaration_read(ctx: &Context, key: ParamKey) -> Option<ParamId> {
-    Some(read_binder(ctx, key)?.reference().ok()?.id)
 }
 
 /// The storage struct nested in a closure's declaration that a closure's

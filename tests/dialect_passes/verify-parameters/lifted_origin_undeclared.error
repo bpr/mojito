@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <608, 623, Absent>>["lifted_origin.mojo": line: 22, column: 38], fused<mojito.span <608, 623, Absent>>["lifted_origin.mojo": line: 22, column: 38]]] Compilation error: invalid input program.
+`$default$sized$k`: `kgen.call`: invalid use of parameter with no declaration `origin#7`

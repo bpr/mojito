@@ -897,7 +897,11 @@ impl BoundOrigins<'_> {
                         },
                         PayloadTyArg::Val(key) if bind => {
                             let root = root.filter(|_| index == 0);
-                            PayloadTyArg::Val(self.0.bound_mut(ctx, *key, root).unwrap_or(*key))
+                            PayloadTyArg::Val(match self.0.bound_mut(ctx, *key, root) {
+                                Some(bound) => bound,
+                                None if read_binder(ctx, *key).is_some() => *key,
+                                None => walk.param(*key)?,
+                            })
                         }
                         other => other.clone(),
                     })
@@ -921,6 +925,22 @@ impl BoundOrigins<'_> {
 }
 
 impl ParameterReplacer for BoundOrigins<'_> {
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(self.0.bound_mut(walk.context(), key, None))
+    }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(Some(self.0.bind_origin(walk.context(), origin, None)))
+    }
+
     fn try_replace_type(
         &self,
         walk: &mut Replacing<'_, Self>,

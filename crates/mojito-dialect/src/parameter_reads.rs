@@ -859,12 +859,14 @@ impl<'d, 'a> Census<'d, 'a> {
 
     /// Which of the binders the lifted body `name` declares its removals keep,
     /// by position, when `name` is an owner's and they are at hand: an
-    /// application of it passes its binders' arguments in declaration order,
-    /// and one for a removed binder is no read, as upstream's
-    /// `RemoveUnusedParams` rewrote the application without it.
+    /// application of it passes `args`, its binders' arguments, in declaration
+    /// order ([`DeclaredParams::applied_view`]), and one for a removed binder is
+    /// no read, as upstream's `RemoveUnusedParams` rewrote the application
+    /// without it.
     fn lifted_kept_positions(
         &self,
         name: &str,
+        args: &[ParamKey],
     ) -> std::result::Result<Option<Vec<bool>>, ParamError> {
         let Some(removed) = lifted_from(name)
             .filter(|lifted| self.is_owned(lifted))
@@ -872,9 +874,11 @@ impl<'d, 'a> Census<'d, 'a> {
         else {
             return Ok(None);
         };
+        let ctx = self.structs.context();
         Ok(self.lifted_generator(name)?.map(|generator| {
-            DeclaredParams::new(self.structs.context(), &generator)
-                .arguments_params()
+            (DeclaredParams::new(ctx, &generator).applied_view(ctx, args))
+                .params()
+                .iter()
                 .map(|param| !param.is_among(removed))
                 .collect()
         }))
@@ -1051,7 +1055,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             }
             None if let Some((function, args)) = key.application(ctx) => {
                 self.census.refer(function)?;
-                let kept = self.census.lifted_kept_positions(function)?;
+                let kept = self.census.lifted_kept_positions(function, args)?;
                 for (position, arg) in args.iter().enumerate() {
                     let read = kept
                         .as_ref()

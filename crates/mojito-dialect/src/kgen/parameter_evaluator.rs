@@ -303,6 +303,18 @@ pub fn parameter_references(
     Ok(references.0.into_inner())
 }
 
+/// The number of each origin parameter the type or expression `part` names that
+/// no signature within it declares ([`parameter_references`]).
+///
+/// # Errors
+///
+/// A type of no kind the replacer lists.
+pub fn origin_references(ctx: &Context, part: &PayloadTyArg) -> Result<Vec<u32>, ParamError> {
+    let references = OriginReferences::default();
+    Replacing::new(ctx, &references).ty_arg(part)?;
+    Ok(references.0.into_inner())
+}
+
 /// `key` inside `by` more parameter scopes: each signature index free in it
 /// names a scope that many further out.
 pub fn raised(ctx: &Context, key: ParamKey, by: u32) -> Result<ParamKey, ParamError> {
@@ -421,6 +433,30 @@ impl ParameterReplacer for References {
         binder: &PayloadBinder,
     ) -> Replaced<ParamKey> {
         self.note(walk, binder);
+        Ok(None)
+    }
+
+    fn binds(&self, _binder: &ScopedBinder) -> bool {
+        true
+    }
+}
+
+/// A replacer that replaces nothing and keeps each origin parameter it is asked
+/// of.
+#[derive(Default)]
+struct OriginReferences(RefCell<Vec<u32>>);
+
+impl ParameterReplacer for OriginReferences {
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        if let OriginPayload::Binder(id) | OriginPayload::OriginOf(id) = origin.get(walk.context())
+            && !walk.hides_origin(*id)
+        {
+            self.0.borrow_mut().push(*id);
+        }
         Ok(None)
     }
 

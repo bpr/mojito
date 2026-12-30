@@ -10,7 +10,6 @@
 //! before any body ([`ComptimeThunks::declared`]).
 
 use mojito_checked::ast_type::{AstType, TableParam};
-use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::operator::{self, infix};
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
@@ -671,9 +670,8 @@ fn arguments_declared(
 ) -> Result<ParamList, ParamKey> {
     let mut declared = ParamList::new(ctx);
     for argument in args {
-        let read = read_binder(ctx, *argument).ok_or(*argument)?;
         let own = (lists.iter())
-            .map(|list| list.filtered(ctx, |param| param.is(read)))
+            .map(|list| list.filtered(ctx, |param| param.is_applied(ctx, *argument)))
             .find(|own| !own.is_empty())
             .ok_or(*argument)?;
         declared.extend(own.generator());

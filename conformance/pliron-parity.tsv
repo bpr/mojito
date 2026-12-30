@@ -548,6 +548,7 @@ assets/ok/error_heap_message_drop.mojo	main	exe-differential	sanitized
 assets/ok/error_library_struct.mojo	main	exe-differential	sanitized
 assets/ok/error_read_in_place.mojo	main	exe-differential	sanitized
 assets/ok/evaluated_default_argument.mojo	main	exe-differential	sanitized
+assets/ok/evaluated_default_reads_pack.mojo	main	exe-differential	sanitized
 assets/ok/exceptions.mojo	main	exe-differential	sanitized
 assets/ok/existential_parameters_deduce_apart.mojo	main	exe-differential	sanitized
 assets/ok/explicit_destroy_consumed_field_droppable.mojo	main	exe-differential	sanitized
@@ -774,6 +775,7 @@ assets/ok/library_snake_case_members.mojo	main	exe-differential	sanitized
 assets/ok/lifecycle_deprecated_spellings.mojo	main	exe-differential	sanitized
 assets/ok/lifecycle_member_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/lifted_body_owner_instances.mojo	main	exe-differential	sanitized
+assets/ok/lifted_expression_names_origin.mojo	main	exe-differential	sanitized
 assets/ok/lifted_unread_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/line_continuation.mojo	main	exe-differential	sanitized
 assets/ok/list_and_struct.mojo	main	exe-differential	sanitized

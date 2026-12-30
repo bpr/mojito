@@ -38,7 +38,7 @@ use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{
     same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
 };
-use crate::kgen::param::value::{PayloadLane, PayloadValue};
+use crate::kgen::param::value::{PayloadLane, PayloadValue, origin_value};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -1131,8 +1131,8 @@ impl ParameterReplacer for ErasedOrigins {
     }
 
     /// A type, a list of them, and a function's application hold theirs erased,
-    /// and any other constant is of its erased type. Any other expression keeps
-    /// its own.
+    /// an origin the application binds among them, and any other constant is of
+    /// its erased type. Any other expression keeps its own.
     fn try_replace_param(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -1142,6 +1142,10 @@ impl ParameterReplacer for ErasedOrigins {
         match key.value(ctx) {
             Some(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
             Some(_) => replace_type(ctx, key, walk).map(Some),
+            None if key.origin(ctx).is_some() => {
+                let unbound = Uniqued::new(ctx, OriginPayload::Unbound);
+                Ok(Some(origin_value(ctx, unbound, walk.ty(key.ty(ctx))?)))
+            }
             None if key.isa::<TypeParamAttr>(ctx) || key.is_elaborated(ctx) => Ok(None),
             None => Ok(Some(key)),
         }

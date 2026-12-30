@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3821**.
+Next free ID: **R3823**.
 
 ## Ordered Work
 
@@ -16042,21 +16042,20 @@ follow-ups the landed producer stages filed come last.
     `Copyable.copy` default first).
   - Model: Opus, Not Planned.
 
-- [ ] **R3816 A function lifted from a compile-time expression declares no origin
-  its expression names**
+- [ ] **R3821 An application of a function by its own name leaves its origins out**
 
-  The check lifts a compile-time expression, and an evaluated default, into a
-  function of its own, which declares the types and values the expression names
-  but not its origins, where upstream's names are the enclosing declaration's.
-  - `verify-parameters` looks up no origin such a function names
-    (`Scope::lifted` in `transforms/verify_parameters.rs`), and does every
-    other function's.
-  - Probe: `range(len(coefficients))` over a `Span[Int, o]` (`_horner_evaluate`
-    and `VariadicPack._write_to` in the library).
-  - Lever: `EnclosingBinders::with` drops the origins, as do the lists
-    `Checker::named_application` and `arguments_declared` build.
-  - Done when `Scope::lifted` is gone.
-  - Found while landing R3068 (2026-12-30).
+  `Buf[g[o, 3]()]` over `def g[o: Origin, n: Int]() -> Int` applies `g` to `3` and
+  to the `mut=` of `o`, but not to `o`, where upstream's application binds the
+  whole list.
+  - A function the compiler lifts from an expression is applied to its whole list,
+    so `DeclaredParams::applied_view` reads two forms.
+  - Probe: a nested body's reference leaves its own out too
+    (`DeclaredParams::instance_params`).
+  - Lever: bind the origin as `DeclaredParam::applied` spells it. The instance's
+    key keeps it erased (`ErasedOrigins`).
+  - Done when `applied_view` is gone, and `lifted_kept_positions` and the
+    elaborator's `demand_application` read the list as declared.
+  - Found while landing R3816 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -19167,6 +19166,23 @@ lines. The rest needs semantic extraction, not line moves.
   - Delete the flag end to end, with the package format bump that removing a
     required field needs.
   - Found while landing R685 (2026-10-13).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3822 A display bound to a struct's `Span` parameter does not solve the
+  origin in the parameter's type**
+
+  `Win[[4, 5]].size()` over `struct Win[c: Span[Int, _]]` stops with "failed to
+  infer parameter 'mut' of parent struct 'Win'". The pin runs it.
+  - A function's parameter solves it (`size[[1, 2, 3]]()` in
+    `assets/ok/span_parameter_from_list_display.mojo`).
+  - Probe: `Win[c=[1, 2, 3]]()` with the origin declared
+    (`[mut: Bool, //, o: Origin[mut=mut], c: Span[Int, o]]`), and a method of it
+    whose default reads `len(Self.c)`.
+  - Lever: a function's bracket solves the origins of a converted argument, and the
+    two sites that report the parent struct's do not
+    (`checker/origins/construct.rs`, `checker/method_calls/statics.rs`).
+  - Found while landing R3816 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

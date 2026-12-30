@@ -31,11 +31,9 @@
 //! An origin parameter is named by its number, and a positional collector's
 //! origin by the collector ([`OriginParamId::pack_binder`]), which the storage
 //! of a closure that captures the collector and the clone that no longer takes
-//! it name with no collector of their own (R3817). A function lifted from a
-//! compile-time expression declares neither (R3816), so an origin it names is
-//! not looked up. Neither is an inflated function's declaration
-//! ([`is_inflated_function_name`]) looked at, which names binders nothing
-//! declares. A `kgen.extern_generator` holds no region, so
+//! it name with no collector of their own (R3817). An inflated function's
+//! declaration ([`is_inflated_function_name`]) names binders nothing declares,
+//! so it is not looked at. A `kgen.extern_generator` holds no region, so
 //! upstream's walk of each `DeclInterface`'s regions passes it by too.
 //!
 //! The pass changes nothing. Upstream's `simplifyParameters`, which
@@ -57,8 +55,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_symbol::symbol::{
-    is_closure_storage_name, is_inflated_function_name, lifted_owner, removed_argument_generator,
-    struct_template,
+    is_closure_storage_name, is_inflated_function_name, removed_argument_generator, struct_template,
 };
 
 use crate::attr_type_walker::{HeldPart, held_parts};
@@ -207,9 +204,6 @@ struct Scope {
     params: HashMap<ParamId, TypeHandle>,
     /// The number a signature names each origin parameter by.
     origins: HashSet<u32>,
-    /// Whether the function is lifted from a compile-time expression, which
-    /// declares no origin its expression names (R3816).
-    lifted: bool,
 }
 
 impl Scope {
@@ -238,10 +232,7 @@ impl Scope {
 /// its regions', each declaration's it is nested in, and those of the
 /// struct whose method the outermost one is.
 fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Scope> {
-    let mut scope = Scope {
-        lifted: lifted_owner(name).is_some(),
-        ..Scope::default()
-    };
+    let mut scope = Scope::default();
     let mut link = types.module().callee(ctx, name)?;
     while let Some(callee) = link {
         for declared in [callee.signature, callee.region_binders] {
@@ -1037,7 +1028,6 @@ impl<'a> ParameterCollector<'a> {
                 let named = |slot: &Slot| slot.origin == Some(*id);
                 let collector = self.collectors > 0 && OriginParamId(*id).is_pack_binder();
                 if collector
-                    || self.scope.lifted
                     || self.scope.origins.contains(id)
                     || self.signatures.iter().flatten().any(named)
                 {
@@ -1238,7 +1228,10 @@ impl<'a> ParameterCollector<'a> {
                     spelled(ctx, ty)
                 ));
             }
-            Some(PayloadNode::Origin(origin)) => self.origin(*origin)?,
+            Some(PayloadNode::Origin(origin)) => {
+                self.ty(ty)?;
+                self.origin(*origin)?;
+            }
             _ if let Some(ty) = as_type(ctx, value) => self.ty(ty)?,
             None if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) => {
                 self.struct_value(held)?;

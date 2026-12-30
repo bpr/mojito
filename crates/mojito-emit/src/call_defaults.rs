@@ -28,7 +28,7 @@ use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::generator::signature_of;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal};
+use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal, origin_value};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
@@ -452,11 +452,10 @@ fn omitted_argument(
             if thunk.results.raises {
                 return Err(format!("the default of '{name}' raises"));
             }
+            let declared = ParamList::held(ctx, thunk.signature);
+            let declared = declared.params(ctx);
             let closed = if arguments.is_empty() {
-                let declared = ParamList::held(ctx, thunk.signature);
-                declared
-                    .params(ctx)
-                    .instance_params()
+                (declared.params().iter())
                     .map(|param| {
                         bindings
                             .bound
@@ -477,9 +476,15 @@ fn omitted_argument(
                     .map(|argument| bindings.close_argument(ctx, argument))
                     .collect::<Result<Vec<_>, _>>()?
             };
-            OmittedDefault::Applied(default_application(ctx, function, &closed, ty).map_err(
-                |error| format!("the default of '{name}' applies to no argument: {error}"),
-            )?)
+            OmittedDefault::Applied(default_application(
+                ctx,
+                (function, &declared),
+                &closed,
+                ty,
+            )
+            .map_err(|error| {
+                format!("the default of '{name}' applies to no argument: {error}")
+            })?)
         }
         ArgDefaultPayload::Construct {
             target,
@@ -525,25 +530,26 @@ fn omitted_argument(
 }
 
 /// The compile-time application of the lifted default function `thunk` to
-/// `arguments`, the closed arguments of its binders, typed at the
+/// `arguments`, the closed arguments of its binders `params`, typed at the
 /// parameter type `ty`: the value the elaborator evaluates once per
 /// instance and each call materializes, as upstream's call binding writes
 /// the default's parameter expression into the call.
 fn default_application(
     ctx: &Context,
-    thunk: &str,
+    (thunk, params): (&str, &DeclaredParams<'_>),
     arguments: &[PayloadTyArg],
     ty: TypeHandle,
 ) -> Result<ParamKey, String> {
-    let applied = arguments
-        .iter()
-        .map(|argument| match argument {
+    let application = params.application(ctx, thunk, arguments);
+    let applied = (params.params().iter().zip(arguments))
+        .map(|(param, argument)| match argument {
             PayloadTyArg::Ty(ty) => Ok(type_shape(ctx, *ty, TypeType::get(ctx).into())),
             PayloadTyArg::Val(key) if !holds_place(ctx, *key) => Ok(*key),
             PayloadTyArg::Val(_) => Err("an argument that is no value".to_string()),
-            PayloadTyArg::Origin { .. } => {
-                Err("an origin binder, which no application binds".to_string())
-            }
+            PayloadTyArg::Origin { origin, .. } => application
+                .rebound_type(ctx, param.value_type(ctx))
+                .map(|ty| origin_value(ctx, *origin, ty))
+                .ok_or_else(|| format!("no type for the origin `{}`", param.pog.name)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(apply(ctx, thunk, applied, ty))
@@ -572,9 +578,7 @@ fn around_bindings(
     {
         let params = DeclaredParams::new(ctx, &params);
         bound.extend(
-            params
-                .arguments_params()
-                .zip(params.view(&instance.args).iter())
+            (params.aligned(&instance.args).into_iter())
                 .map(|(param, argument)| BoundParam::new(ctx, param, argument.clone())),
         );
     }
@@ -631,8 +635,7 @@ fn scope_bindings(
     }
     Ok((lists.iter())
         .flat_map(|list| {
-            DeclaredParams::new(ctx, list)
-                .arguments_params()
+            (DeclaredParams::new(ctx, list).params().iter())
                 .map(|param| BoundParam::new(ctx, param, param.own_argument(ctx)))
                 .collect::<Vec<_>>()
         })

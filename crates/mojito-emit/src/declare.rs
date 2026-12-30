@@ -548,11 +548,12 @@ impl ParameterDefault {
         default_constant(ctx, site.checked, node)
             .map(Self::Constant)
             .or_else(|| {
+                let ty = site.ty?;
                 Some(Self::Evaluated(Box::new(LiftedThunk {
                     name: mojito_symbol::symbol::lifted_default_name(site.owner, site.parameter),
                     node,
-                    binders: site.binders.read_by(ctx, site.checked.tables(), node),
-                    ty: site.ty?,
+                    binders: (site.binders).read_by(ctx, site.checked.tables(), (node, ty)),
+                    ty,
                 })))
             })
     }
@@ -1623,9 +1624,7 @@ fn member_defaults(
                         || ParamList::new(ctx),
                         |thunk| ParamList::held(ctx, thunk.param_list),
                     );
-                    let arguments = binders
-                        .params(ctx)
-                        .instance_params()
+                    let arguments = (binders.params(ctx).params().iter())
                         .map(|binder| {
                             if (trait_self.as_ref()).is_some_and(|own| binder.has_id(&own.id)) {
                                 return Ok(wrapper_self.clone());

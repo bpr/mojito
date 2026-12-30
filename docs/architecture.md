@@ -1735,11 +1735,15 @@ application too, of a function the check names for the expression
 `NodeFacts::lifted_application`, which the seal makes the outermost
 `CheckedOp::ParamConstant` over the expression, its `lifted` operand, as
 upstream's `kgen.param.constant` of a `#pop.apply`): the function is applied to
-the binders the expression reads (`binders_read`), or to every binder in scope
-but an origin when those are not known (`binders_in_scope`), an origin's `mut=`
-binder among them as an ordinary `Bool` binder the instance binds (`c:
-Span[Scalar[dtype], o]` reads its sibling `m`), which the emitter's scope of a
-declaration's binders (`value_and_type_binders`) declares too; two occurrences
+the binders the expression reads and those their types name (`binders_read`), or
+to every binder in scope when those are not known (`binders_in_scope`). An origin
+is one of them, an argument of the type its parameter's value has
+(`DeclaredParam::applied`), beside its `mut=` binder, an ordinary `Bool` one (`c:
+Span[Scalar[dtype], o]` reads its sibling `m`), and the raw origin it is made of.
+The function declares each (`EnclosingBinders::declarations`), so an instance of
+its owner binds them, and the function's own instance erases them. An
+application of a function by its own name leaves its origins out
+(`DeclaredParams::applied_view`, R3821); two occurrences
 of one expression over the same bindings share it, as the pin identifies them
 by structure, and arithmetic over applications stays arithmetic. What a body
 lifts is found once, before any op of it is built
@@ -6236,8 +6240,7 @@ after each `inline-parametric`, and after the last pass. Every build runs it on
 an artifact it reads. An origin parameter is looked up by its number, and
 an origin argument of a struct type is held to the `!lit.origin<m>` its
 parameter has at the arguments beside it. Upstream's `simplifyParameters` is not
-ported (R3530), and the pass does not look at an origin a function lifted from a
-compile-time expression names (R3816) or at an inflated function's declaration
+ported (R3530), and the pass does not look at an inflated function's declaration
 (R3531).
 
 `dialect::transforms::check_lifetimes::check_and_elaborate` is upstream's `CheckLifetimes` over the `kgen.generator` ops the emitter built. It
@@ -11239,7 +11242,7 @@ default attribute, as upstream's requirement function type does, and the call
 materializes it. The check types each bodiless requirement's defaults at its
 trait (`Checker::check_requirement_defaults`), against its parameter types in
 its trait's scope, `Self` the trait's `_Self` as a trait member reads it, and
-its own binders in scope, so a conversion (`None` into `Optional[Int]`) is
+its own binders in scope, numbered as its signature numbers them, so a conversion (`None` into `Optional[Int]`) is
 recorded at the trait. A trait method declaring a parameter default is a
 lowering unit (`LoweringUnit::TraitMember`) whether or not it has a body, and
 the emitter lowers a bodiless one's defaults (`emit_defaults`) into

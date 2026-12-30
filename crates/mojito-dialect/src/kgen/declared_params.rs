@@ -20,10 +20,10 @@ use mojito_ast::lang_items::LangItem;
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic};
+use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
-    ParameterEvaluator, parameter_references, spread_list, type_pack_type,
+    ParameterEvaluator, origin_references, parameter_references, spread_list, type_pack_type,
 };
 use super::parameter_replacer::is_pack_value;
 use super::pog::{
@@ -395,6 +395,26 @@ impl<'g> DeclaredParams<'g> {
         Self(self.instance_params().copied().collect())
     }
 
+    /// The list of the parameters the leading `arguments` of an application of
+    /// a function that declares this one bind.
+    ///
+    /// It is the whole list when they hold an origin at the position of each
+    /// origin parameter, as upstream's application does and as one of a
+    /// function lifted from a compile-time expression does here. An
+    /// application of any other function leaves its origins out
+    /// ([`Self::instance_view`]).
+    #[must_use]
+    pub fn applied_view(&self, ctx: &Context, arguments: &[ParamKey]) -> Self {
+        let bound = self.0.len() <= arguments.len()
+            && (self.0.iter().zip(arguments))
+                .all(|(param, argument)| !param.is_origin() || argument.origin(ctx).is_some());
+        if bound {
+            self.clone()
+        } else {
+            self.instance_view()
+        }
+    }
+
     /// How many leading parameters of `member`, a method's list, restate this
     /// struct's: an `__init__` declares its struct's list before its own. All
     /// of them or none.
@@ -564,6 +584,30 @@ impl<'g> DeclaredParams<'g> {
             } if named == raw => Some(*origin),
             _ => None,
         })
+    }
+
+    /// The raw binder the declared type of the origin parameter `origin` names as
+    /// its `_mlir_origin` ([`Self::raw_origin_source`]).
+    pub fn raw_origin_of(&self, origin: &DeclaredParam<'_>) -> Option<&DeclaredParam<'g>> {
+        match origin.decl {
+            DeclExtra::Origin {
+                mlir_origin: OptionalNumber::Some(raw),
+                ..
+            } => self.origin(*raw),
+            _ => None,
+        }
+    }
+
+    /// The parameters the type or expression `part` names, whoever declares them,
+    /// but for an origin, which is named by its number in the list.
+    pub fn named_in(&self, ctx: &Context, part: &PayloadTyArg) -> Vec<ParamId> {
+        let origins = origin_references(ctx, part).unwrap_or_default();
+        let binders = parameter_references(ctx, part).unwrap_or_default();
+        (origins.into_iter())
+            .filter_map(|origin| self.origin(origin))
+            .map(DeclaredParam::param_id)
+            .chain(binders.iter().map(PayloadBinder::param_id))
+            .collect()
     }
 
     /// The arguments an application's `arguments` give the type and value
@@ -1000,6 +1044,29 @@ impl DeclaredParam<'_> {
             name: self.pog.name.trim_start_matches('*').to_string(),
         };
         ParamDeclRefAttr::get(ctx, binder, self.input)
+    }
+
+    /// The value the parameter is in an application's arguments: an origin as
+    /// its attribute, of the type its value has ([`Self::value_type`]), and any
+    /// other as its own read.
+    pub fn applied(&self, ctx: &Context) -> ParamKey {
+        self.origin_number().map_or_else(
+            || self.read(ctx),
+            |origin| {
+                let origin = binder_origin(ctx, OriginParamId(origin));
+                origin_value(ctx, origin, self.value_type(ctx))
+            },
+        )
+    }
+
+    /// Whether `argument`, one of an application, is the parameter itself
+    /// ([`Self::applied`]).
+    pub fn is_applied(&self, ctx: &Context, argument: ParamKey) -> bool {
+        match argument.origin(ctx).map(|origin| origin.get(ctx)) {
+            Some(OriginPayload::Binder(id)) => self.origin_number() == Some(*id),
+            Some(_) => false,
+            None => read_binder(ctx, argument).is_some_and(|binder| self.is(binder)),
+        }
     }
 
     /// The argument that leaves the parameter for a later phase to bind: its own

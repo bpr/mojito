@@ -1062,9 +1062,9 @@ impl<'a> Specializer<'a> {
     /// demanding its instance: the instance's reference closure, which the
     /// elaborator builds, is verified as the fragment the VM runs, and the
     /// frozen result is cached by the instance's name. The leading
-    /// arguments bind the function's compile-time parameters but its
-    /// origins, in declared order ([`DeclaredParams::instance_view`]),
-    /// an origin's `mut=` binder among them. The
+    /// arguments bind the function's compile-time parameters in declared
+    /// order, a lifted function's origins among them
+    /// ([`DeclaredParams::applied_view`]), which the instance erases. The
     /// arguments past the function's compile-time parameters are the values
     /// of its runtime ones (`h(n)`, a `def` the check applied by name), which
     /// the call passes and the cache keys beside the name. A binder the
@@ -1120,7 +1120,7 @@ impl<'a> Specializer<'a> {
         // instance still carries them (`StringSpan[ImmStaticOrigin]`): it
         // is the owner when the application leads with that instance past
         // the method's own arity.
-        let view = declared.instance_view();
+        let view = declared.applied_view(ctx, args);
         let owner = mojito_symbol::symbol::split_method_symbol(function)
             .filter(|_| scope.is_none())
             .filter(|(name, _)| {
@@ -1138,11 +1138,11 @@ impl<'a> Specializer<'a> {
             (Some(owner), Some((instance, args))) => (Some((owner, *instance)), args),
             _ => (None, args),
         };
-        // The application binds every binder but an origin, an origin's
-        // `mut=` binder among them, as upstream's binds the whole list. A
-        // generic struct's `__init__` restates its struct's parameters
-        // first, which the instance binds and names, as a construction's
-        // receiver does: no argument carries them.
+        // The application binds every binder, as upstream's does, but for the
+        // origins of a function that is no lifted one. A generic struct's
+        // `__init__` restates its struct's parameters first, which the
+        // instance binds and names, as a construction's receiver does: no
+        // argument carries them.
         let restated = instance
             .as_ref()
             .map_or(0, |(owner, _)| owner.instance_view().restated_by(&view));

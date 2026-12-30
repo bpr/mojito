@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A function lifted from a compile-time expression, or from an evaluated default,
+  declares each origin parameter the expression names, and its application binds each
+  (R3816), as upstream's names are the enclosing declaration's. `verify-parameters`
+  now looks up those origins too, and the type of an origin's value. Programs the pin
+  runs and Mojito refused now run:
+  - a default that names an origin, a method's over a struct with one
+    (`by: Int = width[Self]()`), or a trait requirement's;
+  - a default that reads a type pack or a value pack (`k: Int = len(Ts)`);
+  - a call whose result type applies a function to a type over the callee's origin
+    (`-> Buf[width[Span[Int, o]]()]`).
+  The artifact format is 18.0 and the package format 398, so an older artifact must
+  be written again.
+
 - An origin argument of a struct type or a call holds its `!lit.origin<m>` or
   `!lit.origin.set` type (R3068), as upstream's does, where it held its kind alone.
   `verify-parameters` checks that type against the parameter's, and that each origin

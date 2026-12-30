@@ -187,6 +187,14 @@ impl ParamKey {
         self.node(ctx)?.as_constant()
     }
 
+    /// The origin an origin's value is; `None` for any other expression.
+    pub fn origin(self, ctx: &Context) -> Option<OriginKey> {
+        match self.node(ctx)? {
+            PayloadNode::Origin(origin) => Some(*origin),
+            PayloadNode::Constant(_) => None,
+        }
+    }
+
     /// The type of the expression's value.
     pub fn ty(self, ctx: &Context) -> TypeHandle {
         self.expression(ctx).get_type(ctx)
