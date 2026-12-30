@@ -51,7 +51,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     for query in queries {
         keys.extend(boolean::not(ctx, query));
         keys.extend(operator::infix(ctx, InfixOp::Add, query, three));
-        keys.extend(operator::infix(ctx, InfixOp::FloorDiv, query, three));
+        keys.extend(operator::get(ctx, ParamOp::FloorDiv, &[query, three]));
         keys.extend(operator::get(
             ctx,
             ParamOp::Cond,
@@ -69,17 +69,16 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
         keys.push(type_value::reflect(ctx, query, PayloadReflect::FieldCount));
         keys.push(struct_value::apply(ctx, "f", vec![query], int_type));
     }
-    // Calls a replacement leaves unfolded, one of them with no value, and one
-    // that only a type holds.
+    // A division closed, one with no value, and one that only a type holds.
     let n = read(ctx, &binder("g", 66, "n"), int_type);
     for (left, right) in [(int(ctx, 4), 2), (int(ctx, 4), 0), (n, 2)] {
-        for op in [ParamOp::FloorDiv, ParamOp::Mod, ParamOp::Pow] {
+        for op in [ParamOp::FloorDiv, ParamOp::Mod] {
             let rebuild = |op, operands: &[_]| operator::rebuild(ctx, op, operands, int_type);
-            let call = rebuild(op, &[left, int(ctx, right)]).expect("a call");
-            keys.extend(rebuild(ParamOp::Mul, &[int(ctx, 0), call]));
-            keys.extend(rebuild(ParamOp::Add, &[three, call]));
-            keys.push(shape(holding(call)));
-            keys.push(call);
+            let quotient = rebuild(op, &[left, int(ctx, right)]).expect("a quotient");
+            keys.extend(rebuild(ParamOp::Mul, &[int(ctx, 0), quotient]));
+            keys.extend(rebuild(ParamOp::Add, &[three, quotient]));
+            keys.push(shape(holding(quotient)));
+            keys.push(quotient);
         }
     }
     let list = PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]);

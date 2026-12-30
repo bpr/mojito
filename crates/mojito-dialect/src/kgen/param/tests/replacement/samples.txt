@@ -10,7 +10,7 @@ n + 1
   closed: 2 : Int
   open: j + 1 : Int
 n // k
-  closed: 1 // 3 : Int
+  closed: 0 : Int
   open: j // $0.0 : Int
 n == k
   closed: False : Bool

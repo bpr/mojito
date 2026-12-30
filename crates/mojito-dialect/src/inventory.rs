@@ -850,6 +850,11 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         malformed_tests: &["tests/dialect_verifier/index/divs_of_no_index"],
     },
     DialectOp {
+        name: "index.floordivs",
+        entry: "R3804",
+        malformed_tests: &["tests/dialect_verifier/index/floordivs_of_no_index"],
+    },
+    DialectOp {
         name: "index.and",
         entry: "R3056",
         malformed_tests: &["tests/dialect_verifier/index/and_of_no_index"],

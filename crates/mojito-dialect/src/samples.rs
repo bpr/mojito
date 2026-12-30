@@ -19,6 +19,7 @@ use crate::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgu
 use crate::kgen::param::attrs::{CastToBuiltinAttr, ParamDeclRefAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
 use crate::kgen::param::{
     ParamKey, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
@@ -115,9 +116,14 @@ pub fn int(ctx: &Context, value: i64) -> ParamKey {
     held(ctx, PayloadValue::Int(value))
 }
 
-/// `left op right`, which folds.
+/// `left op right`, which folds. A `//` is the opcode, which source spells over
+/// an `index`.
 pub fn infix(ctx: &Context, op: InfixOp, left: ParamKey, right: ParamKey) -> ParamKey {
-    operator::infix(ctx, op, left, right).expect("the operator folds")
+    match op {
+        InfixOp::FloorDiv => operator::get(ctx, ParamOp::FloorDiv, &[left, right]),
+        _ => operator::infix(ctx, op, left, right),
+    }
+    .expect("the operator folds")
 }
 
 /// The struct `name` applied to `args`.

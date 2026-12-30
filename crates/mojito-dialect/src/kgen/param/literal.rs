@@ -69,26 +69,36 @@ impl FloatLiteralConvertAttr {
 }
 
 impl SIMDSplatAttr {
-    /// The one-lane `arg` in every lane of the `!kgen.simd` type `ty`: the
-    /// constant once both are closed, and otherwise the node.
+    /// The one-lane `arg` in every lane of the `!kgen.simd` type `ty`: `arg`
+    /// itself where `ty` is its type, the constant once both are closed, and
+    /// otherwise the node.
     ///
     /// # Errors
     ///
     /// Lanes `arg` has no value in.
     pub fn get(ctx: &Context, arg: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
+        require_lanes(ctx, ty)?;
+        if arg.ty(ctx) == ty {
+            return Ok(arg);
+        }
         let lanes = every_lane(ctx, "simd_splat", (arg, ty), cast_lanes)?;
         Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { arg, ty })))
     }
 }
 
 impl CastAttr {
-    /// The one-lane `arg` converted to the `!kgen.simd` type `ty`: the constant
-    /// once both are closed, and otherwise the node.
+    /// The one-lane `arg` converted to the `!kgen.simd` type `ty`: `arg` itself
+    /// where `ty` is its type, the constant once both are closed, and otherwise
+    /// the node.
     ///
     /// # Errors
     ///
     /// Lanes `arg` has no value in.
     pub fn get(ctx: &Context, arg: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
+        require_lanes(ctx, ty)?;
+        if arg.ty(ctx) == ty {
+            return Ok(arg);
+        }
         let lanes = every_lane(ctx, "cast", (arg, ty), cast_lanes)?;
         Ok(lanes.unwrap_or_else(|| ParamKey::new(ctx, Self { arg, ty })))
     }

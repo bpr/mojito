@@ -1160,6 +1160,7 @@ assets/ok/param_expr_alias.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_arithmetic.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_array.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_canonical.mojo	main	exe-differential	sanitized
+assets/ok/param_expr_dunder_calls.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_fold_routes.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_literal_argument.mojo	main	exe-differential	sanitized
 assets/ok/param_expr_normal_form.mojo	main	exe-differential	sanitized
@@ -1566,6 +1567,7 @@ assets/ok/simd_lane_binders_inferred.mojo	main	exe-differential	sanitized
 assets/ok/simd_lane_dynamic.mojo	main	exe-differential	sanitized
 assets/ok/simd_lane_dynamic_widths.mojo	main	exe-differential	sanitized
 assets/ok/simd_lane_write.mojo	main	exe-differential	sanitized
+assets/ok/simd_length_floordiv.mojo	main	exe-differential	sanitized
 assets/ok/simd_length_int_parameter.mojo	main	exe-differential	sanitized
 assets/ok/simd_length_parameter_default.mojo	main	exe-differential	sanitized
 assets/ok/simd_length_self_param_int_slot.mojo	main	exe-differential	sanitized

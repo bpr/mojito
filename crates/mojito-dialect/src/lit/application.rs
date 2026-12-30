@@ -229,8 +229,7 @@ pub fn address_space_slot(
     Ok(known.map_or(PayloadAddressSpace::Expr(space), PayloadAddressSpace::Known))
 }
 
-/// The integer a closed count is, that of an operator kept unfolded
-/// (`4 // 2`) among them.
+/// The integer a closed count is.
 pub fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
     let closed = closed_value(ctx, count)?;
     integer_value(closed.value(ctx)?)?.to_i64()

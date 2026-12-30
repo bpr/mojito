@@ -81,7 +81,8 @@ use mojito_dialect::hlcf::interfaces::op_name;
 use mojito_dialect::index::PayloadIndexPred;
 use mojito_dialect::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
-    MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
+    FloorDivSOp as IndexFloorDivSOp, MulOp as IndexMulOp, ShrSOp as IndexShrSOp,
+    SubOp as IndexSubOp,
 };
 use mojito_dialect::kgen::constant::{IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::lit::pointer::RefToPointerOp;
@@ -324,6 +325,10 @@ const FORMS: &[(TypeId, Form)] = &[
     (TypeId::of::<IndexSubOp>(), Form::Binary(InfixOp::Sub)),
     (TypeId::of::<IndexMulOp>(), Form::Binary(InfixOp::Mul)),
     (TypeId::of::<IndexDivSOp>(), Form::Binary(InfixOp::Div)),
+    (
+        TypeId::of::<IndexFloorDivSOp>(),
+        Form::Binary(InfixOp::FloorDiv),
+    ),
     (TypeId::of::<IndexAndOp>(), Form::Binary(InfixOp::BitAnd)),
     (TypeId::of::<IndexShrSOp>(), Form::Binary(InfixOp::Shr)),
     (TypeId::of::<CmpOp>(), Form::Compare),

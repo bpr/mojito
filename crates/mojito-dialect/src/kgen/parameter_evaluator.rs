@@ -105,9 +105,10 @@ impl<'c> ParameterEvaluator<'c> {
     }
 
     /// The parameter `key` at the bound values where its value is needed: each
-    /// operator over constants takes its value, and so does the length of a
-    /// constant list. [`Self::rebound_param`] keeps a call (`4 // 2`), which a
-    /// type argument and a `where` clause are read with.
+    /// operator over constants takes its value, and so do the length of a
+    /// constant list and a construction whose spelling is a constant. A call
+    /// (`Int(4) // 2`) stays one, which only a context that knows its
+    /// callee answers.
     pub fn evaluated_param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
         let mut calls = ParameterEvaluator::new();
         calls.set_evaluation_context(Some(&CallEvaluation));
@@ -325,8 +326,8 @@ pub fn outside_one_signature(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle
     Replacing::new(ctx, &IndexDepthAdjuster::OUT_OF).ty(ty)
 }
 
-/// `key` rebuilt through the folding constructors, so an operator left
-/// unfolded over parameters that are now bound takes its value. A type `key`
+/// `key` rebuilt through the folding constructors, so an operator
+/// over parameters that are now bound takes its value. A type `key`
 /// holds is left as it is.
 pub fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
     Replacing::new(ctx, &Folding).param(key)

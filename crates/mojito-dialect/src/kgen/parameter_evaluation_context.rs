@@ -9,8 +9,7 @@
 //! - A [`KgenModule`] is the symbol table's context, upstream's
 //!   `SymTabEvaluationContext`: it finds a struct's declaration, which closes
 //!   an associated type.
-//! - [`CallEvaluation`] gives each operator a replacement left unfolded
-//!   (`4 // 2`) its value.
+//! - [`CallEvaluation`] gives each operation over constants its value.
 //! - [`QueryEvaluationContext`] answers the queries only a phase that knows
 //!   the program's declarations can. The elaborator answers from the
 //!   ops, and the checker from its declaration tables.
@@ -240,8 +239,8 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamKey::constant(ctx, ty, value))
 }
 
-/// `key` through its folding constructor: the value of an operation a
-/// replacement left unfolded, a construction from a value's own fields, and the
+/// `key` through its folding constructor: the value of an operation over
+/// constants, a construction from a value's own fields, and the
 /// constant a construction's spelling is answered by. An operation with no value
 /// (a division by zero) stays.
 pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {

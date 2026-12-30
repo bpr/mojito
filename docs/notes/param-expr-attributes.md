@@ -185,9 +185,10 @@ required value uses. They differ, because the pin does:
 | `def g[n: Int](w: B[n / 2])`, called `g[7](B[3]())`; `where n / 2 > 1` at `n = 5` | accepts — `pop.div` folds |
 
 So replacement rebuilds the polynomial through the canonicalizing constructors
-and rebuilds an unfolded call — `//`, `%`, or `**`, whose `SIMD` dunders are
-not `@always_inline("builtin")` — **without folding it**, even once its
-operands are constants (`ParamOp::is_unfolded_call`). Every other atom is a
+and leaves a call as it is. A `//`, `%`, or `**` over a `SIMD` value is one,
+the application of a dunder that is not `@always_inline("builtin")`
+(`operator::applies_dunder`), and stays one even over constant operands, as
+written too: `Buf[Int(3) ** 2]` is not `Buf[9]`. Every other atom is a
 builtin `pop` op (`-`, `/`, `&`, `|`, `^`, `<<`, `>>`), which the pin
 simplifies, so it folds over constant operands (`ParamContext::rebuild`). A type argument and a `where` operand replace. A default, a
 dependent index, the MIR verifier's dependent instantiation, and native

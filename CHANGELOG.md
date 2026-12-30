@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A `//`, `%`, or `**` of an `Int` parameter is a call of `SIMD`'s dunder in a type
+  (R3804), as upstream holds it, where each was an opcode of `kgen.param_expr`.
+  The opcode `pow` is gone. The artifact format is 14.0 and the package format
+  394, so an older artifact must be written again. Verdicts change to the pin's:
+  - `Buf[Int(3) ** 2]` is not `Buf[9]`: a call over constants stays one, as
+    `Buf[n ** 2]` at `n = 3` already did.
+  - `Buf[2 * w]` and `Buf[2 * Int(w)]` over a `SIMDLength` are one type, and so
+    are the `//`, `%`, and `**` of the two.
+  - `SIMDLength` declares upstream's `__floordiv__`, builtin over the new op
+    `index.floordivs`, so `SIMDLength(8) // 2` folds in a type.
+
 - An exclusive-or over `Bool` parameters is the opcode `xor` of
   `kgen.param_expr`, and a comparison of two vectors' lanes is `eq`, `lt`, or `le`
   (R3803), as upstream's are, where each had an opcode of its own (`bool_xor`,

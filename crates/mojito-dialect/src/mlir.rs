@@ -61,6 +61,7 @@ pub enum MlirOp {
     IndexSub,
     IndexMul,
     IndexDivs,
+    IndexFloorDivs,
     IndexAnd,
     IndexShrs,
     IndexCmp(CmpPredicate),
@@ -135,6 +136,7 @@ impl MlirOp {
             "index.sub" => Self::IndexSub,
             "index.mul" => Self::IndexMul,
             "index.divs" => Self::IndexDivs,
+            "index.floordivs" => Self::IndexFloorDivs,
             "index.and" => Self::IndexAnd,
             "index.shrs" => Self::IndexShrs,
             _ => return Err(MlirOpError::Unknown),
@@ -184,6 +186,7 @@ impl MlirOp {
             Self::IndexSub => "index.sub",
             Self::IndexMul => "index.mul",
             Self::IndexDivs => "index.divs",
+            Self::IndexFloorDivs => "index.floordivs",
             Self::IndexAnd => "index.and",
             Self::IndexShrs => "index.shrs",
             Self::IndexCmp(_) => "index.cmp",
@@ -203,6 +206,7 @@ impl MlirOp {
                 | Self::IndexSub
                 | Self::IndexMul
                 | Self::IndexDivs
+                | Self::IndexFloorDivs
                 | Self::IndexAnd
                 | Self::IndexShrs
                 | Self::IndexCmp(_)
@@ -312,7 +316,7 @@ impl MlirOp {
             Self::PopSub | Self::IndexSub => MlirLowering::Binary(InfixOp::Sub),
             Self::PopMul | Self::IndexMul => MlirLowering::Binary(InfixOp::Mul),
             Self::PopDiv | Self::IndexDivs => MlirLowering::Binary(InfixOp::Div),
-            Self::PopFloorDiv => MlirLowering::Binary(InfixOp::FloorDiv),
+            Self::PopFloorDiv | Self::IndexFloorDivs => MlirLowering::Binary(InfixOp::FloorDiv),
             Self::PopShl => MlirLowering::Binary(InfixOp::Shl),
             Self::PopShr | Self::IndexShrs => MlirLowering::Binary(InfixOp::Shr),
             Self::PopAnd | Self::IndexAnd => MlirLowering::Binary(InfixOp::BitAnd),
@@ -1374,6 +1378,7 @@ mod tests {
             "index.sub",
             "index.mul",
             "index.divs",
+            "index.floordivs",
             "index.and",
             "index.shrs",
         ] {

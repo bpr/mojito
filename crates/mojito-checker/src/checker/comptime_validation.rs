@@ -3796,6 +3796,24 @@ impl Checker<'_> {
         // vector is `SIMD`'s, whose builtin members fold (`v.lt(w)`) and
         // whose others the elaborator runs (`v.reduce_add()`).
         let ctx = self.ctx;
+        // A literal whose struct declares no such dunder is its default type's
+        // value (`3` in `n % 3` over `n: SIMDLength` is `Int(3)`), as
+        // `infer_operator_call` types it.
+        let materialized = instance.default_literal(ctx);
+        if instance.is_numeric_literal(ctx)
+            && self.instance_template(instance).is_none_or(|owner| {
+                self.listed_overloads(&format!("{owner}.{method}"))
+                    .is_empty()
+            })
+            && let Some(receiver) = self.applied_value(receiver, materialized)
+        {
+            let name = format!("{}.{method}", LangItem::Simd.linked());
+            return self
+                .listed_overloads(&name)
+                .into_iter()
+                .any(ApplicableFunction::takes_self)
+                .then_some((name, materialized, Some(receiver)));
+        }
         let owner = if instance.is_int_literal(ctx) {
             LangItem::IntLiteral.linked().to_string()
         } else if instance.is_float_literal(ctx) {

@@ -33,6 +33,7 @@ use crate::kgen::types::SimdType;
 use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::attrs::{SIMDNegAttr, SIMDSubAttr};
+use crate::types::isa;
 
 /// The canonical `op` over `operands`, whose types decide its own.
 ///
@@ -63,7 +64,6 @@ pub fn get(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey
             | ParamOp::Div
             | ParamOp::FloorDiv
             | ParamOp::Mod
-            | ParamOp::Pow
             | ParamOp::Shl
             | ParamOp::Shr
             | ParamOp::BitAnd
@@ -112,12 +112,26 @@ pub fn get_typed(
 ///
 /// The swapped and negated comparisons lower to the primitive set here, so no
 /// operator of [`ParamOp`] is a `!=`, a `>`, or a `>=`.
+///
+/// # Errors
+///
+/// An operand `op` does not take, and a `//`, `%`, or `**` over `SIMD` values,
+/// which is no operator but the application of the dunder
+/// ([`applies_dunder`]). Over a vector's storage or an `index`, `//` and `%`
+/// are operators.
 pub fn infix(
     ctx: &Context,
     op: InfixOp,
     left: ParamKey,
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
+    let raw = |operand: ParamKey| {
+        let ty = operand.ty(ctx);
+        storage(ctx, ty).is_some() || isa::<IndexType>(ctx, ty)
+    };
+    if applies_dunder(op) && !(raw(left) && raw(right)) {
+        return literal_dunder(ctx, op, left, right);
+    }
     let op = match op {
         InfixOp::Add => ParamOp::Add,
         InfixOp::Sub => return SIMDSubAttr::get(ctx, left, right),
@@ -125,7 +139,6 @@ pub fn infix(
         InfixOp::Div => ParamOp::Div,
         InfixOp::FloorDiv => ParamOp::FloorDiv,
         InfixOp::Mod => ParamOp::Mod,
-        InfixOp::Pow => ParamOp::Pow,
         InfixOp::Shl => ParamOp::Shl,
         InfixOp::Shr => ParamOp::Shr,
         InfixOp::BitAnd => ParamOp::BitAnd,
@@ -139,13 +152,28 @@ pub fn infix(
         InfixOp::Ge => return get(ctx, ParamOp::Le, &[right, left]),
         InfixOp::And => ParamOp::BoolAnd,
         InfixOp::Or => ParamOp::BoolOr,
-        InfixOp::MatMul | InfixOp::In | InfixOp::NotIn | InfixOp::Is | InfixOp::IsNot => {
+        InfixOp::Pow
+        | InfixOp::MatMul
+        | InfixOp::In
+        | InfixOp::NotIn
+        | InfixOp::Is
+        | InfixOp::IsNot => {
             return Err(ParamError::Unsupported(
                 "unsupported dependent parameter expression".to_string(),
             ));
         }
     };
     get(ctx, op, &[left, right])
+}
+
+/// Whether `op` over a `SIMD` value is a call the pin keeps.
+///
+/// `SIMD`'s `__floordiv__`, `__mod__`, and `__pow__` are not
+/// `@always_inline("builtin")`, so a type argument or a `where` clause holds the
+/// application of the dunder, where every other arithmetic dunder folds to its
+/// operator.
+pub const fn applies_dunder(op: InfixOp) -> bool {
+    matches!(op, InfixOp::FloorDiv | InfixOp::Mod | InfixOp::Pow)
 }
 
 /// `-operand` as source spells it: the exact negation of a numeric literal
@@ -217,10 +245,8 @@ impl SIMDSubAttr {
 /// Rebuild `op` over `operands` as the canonical constructors kept it, of the
 /// type `ty` where they do not decide it.
 ///
-/// An unfolded call ([`ParamOp::is_unfolded_call`]) stays a node even over
-/// constants, and a product by a constant zero keeps a monomial holding a
-/// partial atom. Every other operator is [`get`]. A canonical node is a
-/// fixed point.
+/// A product by a constant zero keeps a monomial holding a partial atom. Every
+/// other operator is [`get`]. A canonical node is a fixed point.
 pub fn rebuild(
     ctx: &Context,
     op: ParamOp,
@@ -230,19 +256,15 @@ pub fn rebuild(
     check_arity(op, operands)?;
     match op {
         ParamOp::Add | ParamOp::Mul => ring(ctx, op, operands, ZeroTerms::Keep),
-        _ if op.is_unfolded_call() => {
-            let (ty, operands) = same_typed(ctx, op, operands)?;
-            Ok(node(ctx, ty, op, operands))
-        }
         _ => get_typed(ctx, op, operands, ty),
     }
 }
 
 /// The constant a closed parameter is.
 ///
-/// An operation over closed parameters is folded, one [`rebuild`] kept
-/// unfolded among them. `None` for any other parameter, for one the elaborator
-/// answers, and for an operator with no value (a division by zero).
+/// An operation over closed parameters is folded. `None` for any other
+/// parameter, for one the elaborator answers, and for an operator with no value
+/// (a division by zero).
 pub fn closed_value(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     if key.value(ctx).is_some() {
         return Some(key);
@@ -270,6 +292,9 @@ pub(super) fn arithmetic(
     match (op, operands) {
         (ParamOp::Add | ParamOp::Mul, _) => ring(ctx, op, operands, ZeroTerms::Drop),
         (ParamOp::Shl, [base, amount]) => shift(ctx, *base, *amount),
+        (ParamOp::FloorDiv | ParamOp::Mod, [dividend, divisor]) => {
+            floor_division(ctx, op, *dividend, *divisor)
+        }
         (ParamOp::BitAnd | ParamOp::BitOr | ParamOp::BitXor, _) => {
             match boolean::shared_domain(ctx, operands) {
                 Some(_) if op == ParamOp::BitXor => boolean::xor(ctx, operands),
@@ -425,6 +450,27 @@ pub(super) fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> P
     constant(ctx, ty, payload)
 }
 
+/// `left op right` over two numeric literal constants, whose dunder is builtin.
+fn literal_dunder(
+    ctx: &Context,
+    op: InfixOp,
+    left: ParamKey,
+    right: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let literal = |operand: ParamKey| {
+        (operand.value(ctx)).filter(|_| is_numeric_literal(ctx, operand.ty(ctx)))
+    };
+    match (literal(left), literal(right)) {
+        (Some(left), Some(right)) => {
+            scalar::fold_infix(ctx, op, left, right).and_then(|value| constant_of(ctx, value))
+        }
+        _ => Err(ParamError::Unsupported(format!(
+            "'{}' over a 'SIMD' value is a call of its dunder",
+            op.symbol()
+        ))),
+    }
+}
+
 fn arity(op: ParamOp, operands: &[ParamKey]) -> ParamError {
     ParamError::Arity {
         operation: op.name().to_string(),
@@ -478,6 +524,33 @@ fn shift(ctx: &Context, base: ParamKey, amount: ParamKey) -> Result<ParamKey, Pa
             ring(ctx, ParamOp::Mul, &[base, factor], ZeroTerms::Drop)
         }
         _ => opaque(ctx, ParamOp::Shl, &[base, amount]),
+    }
+}
+
+/// `dividend // divisor` or `dividend % divisor`, the opcode an `index` op's
+/// body folds to: by one it is the dividend or zero, and by zero, which has no
+/// value, the node, as upstream's `simplifyFloorDiv` and `simplifyMod` have it.
+fn floor_division(
+    ctx: &Context,
+    op: ParamOp,
+    dividend: ParamKey,
+    divisor: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    let operands = [dividend, divisor];
+    let by = (divisor.value(ctx))
+        .and_then(scalar::integer_value)
+        .and_then(|by| by.to_i64());
+    match (by, int_domain(ctx, dividend.ty(ctx))) {
+        (Some(0), _) => {
+            let (ty, operands) = same_typed(ctx, op, &operands)?;
+            Ok(node(ctx, ty, op, operands))
+        }
+        (Some(1), Some(domain)) if domain != IntDomain::Literal => Ok(if op == ParamOp::Mod {
+            integer(ctx, domain, &IntLiteral::from(0_i64))
+        } else {
+            dividend
+        }),
+        _ => opaque(ctx, op, &operands),
     }
 }
 

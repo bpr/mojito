@@ -50,6 +50,7 @@ builtin.module @main
         r56_v56 = mojito.scalar_truth (r0_v0) [] []: <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>) -> (lit.struct <"Bool" []>)> !44;
         r57_v57 = mojito.scalar_truth (r1_v1) [] []: <(kgen.simd <Known(1), Known(float64)>) -> (lit.struct <"Bool" []>)> !45;
         r58_v58 = mojito.scalar_truth (r5_v5) [] []: <(lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)> !46;
+        r59_v59 = index.floordivs (r3_v3, r4_v4) [] []: <(mojito.index , mojito.index ) -> (mojito.index )> !47;
         hlcf.return r0_v0
     }
 }
@@ -102,3 +103,4 @@ outlined_attributes:
 !44 = [builtin_given_names = builtin.given_names [r56]]
 !45 = [builtin_given_names = builtin.given_names [r57]]
 !46 = [builtin_given_names = builtin.given_names [r58]]
+!47 = [builtin_given_names = builtin.given_names [r59]]

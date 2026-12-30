@@ -2449,11 +2449,11 @@ tree.
 - The normal form is no stronger than the pinned Mojo's: integer `+`, binary
   `-`, and `*` are a sum of products, a left shift by a constant is a
   multiplication, and unary `-`, `//`, `%`, and `**` are opaque atoms.
-- Replacement (type identity) re-folds the polynomial and every builtin
-  `pop` atom (`/`, `&`, a negation) and leaves an unfolded call (`//`, `%`,
-  `**`, whose dunders are not builtin) as written; evaluation (a default, a
-  dependent index, native monomorphization) folds it. The pin draws the
-  same line.
+- A `//`, `%`, or `**` over a `SIMD` value is the application of its dunder,
+  which is not builtin (`operator::applies_dunder`, R3804). Replacement (type
+  identity) re-folds every operator and leaves an application as written.
+  Evaluation (a default, a dependent index, native monomorphization) runs it.
+  The pin draws the same line.
 - A reference is owned by its declaration (`ParamId { owner, slot }`), so
   same-spelled parameters of unrelated declarations differ and a `$` clone
   shares its template's. An overloaded module-level `def` is owned by its

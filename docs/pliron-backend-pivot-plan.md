@@ -1337,7 +1337,7 @@ package's checked syntax.
 | W7.22d | R3788 (landed 2026-12-29) | An operator upstream gives a class of its own is an opcode. Landed as 15 classes over one interface that refolds an operation. The rest is W7.22l to W7.22n. What was found is below. | No opcode is one of the 15. | W7.22c |
 | W7.22l | R3802 (landed 2026-12-29) | An operator over literals, a negation, or a difference is an opcode. Landed as eight classes, each with a verifier. What was found is below. | No `ParamOperatorAttr` has a literal operand, and `Neg` and `Sub` are gone. | W7.22d |
 | W7.22m | R3803 (landed 2026-12-29) | An exclusive-or or a lane comparison has an opcode of its own. Landed as `xor`, `eq`, `lt`, and `le`. What was found is below. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
-| W7.22n | R3804 | `**` over parameters is an operator, where upstream applies `__pow__`. | `Pow` is gone. | W7.22m |
+| W7.22n | R3804 (landed 2026-12-29) | `**` over parameters is an operator, where upstream applies `__pow__`. Landed as the application, for `//` and `%` over an `Int` too. What was found is below. | `Pow` and `is_unfolded_call` are gone. | W7.22m |
 | W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22m |
 | W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
@@ -3078,6 +3078,21 @@ package's checked syntax.
     `ownership_ok`, and `ownership_error` prints what it did. Eight of them caught
     the lost spelling, which no suite pinned.
   - The artifact is version 13.0 and the package format is 393.
+- What R3804 (W7.22n) found, on 2026-12-29:
+  - The checker already applied the dunder to open operands. An opcode came from
+    three places alone: a converted `SIMDLength` operand, closed operands, and
+    the emitter's thunks. The first two now apply the dunder, and the third
+    already had a route for a call.
+  - The pin keeps the call over closed operands as written, so `Buf[Int(3) ** 2]`
+    is not `Buf[9]`. Mojito folded it.
+  - `floor_div_s` and `mod` stay, over an `index` or a storage, where a builtin
+    body holds them. `SIMDLength.__floordiv__` is one, over `index.floordivs`,
+    and the bundled struct had left it out.
+  - Upstream's `foldCast` and `foldSIMDSplat` give back an operand that is of the
+    result's type. Without them `Int(w)` in an operator was not the lane count
+    `w` converts to, so `Buf[2 * w]` was not `Buf[2 * Int(w)]`.
+  - `check` and `run` over 3,850 fixtures print what they did.
+  - The artifact is version 14.0 and the package format is 394.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

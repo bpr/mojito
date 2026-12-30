@@ -13,6 +13,19 @@ def tens[w: SIMDLength]() -> Int:
     return Int(w) * 10
 
 
+struct Count[n: Int](Copyable, Movable):
+    def __init__(out self):
+        pass
+
+
+def count[w: SIMDLength]() -> Count[Int(w)]:
+    return Count[Int(w)]()
+
+
+def twice[w: SIMDLength](x: Count[Int(w)], y: Count[2 * w]) -> Count[2 * Int(w)]:
+    return y.copy()
+
+
 def lanes[w: SIMDLength](x: SIMD[DType.int32, w]) -> Int:
     return Int(w)
 
@@ -41,6 +54,8 @@ def main():
     var t: Tag[SIMDLength(1) + SIMDLength(2)] = Tag[SIMDLength(3)]()
     _ = t^
     show[4]()
+    comptime two = SIMDLength(2)
+    print(count[3]().n, twice[two](Count[2](), Count[4]()).n)
     over[2]()
     var v = SIMD[DType.int8, 4](1)
     comptime L = v.length

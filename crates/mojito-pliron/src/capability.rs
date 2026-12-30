@@ -396,6 +396,11 @@ pub const OP_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         CapabilityStatus::Supported,
         "the signless `i64` op behind a zero-divisor trap",
     ),
+    (
+        "index.floordivs",
+        CapabilityStatus::Supported,
+        "the signless `i64` floor division behind a zero-divisor trap",
+    ),
     ("index.and", CapabilityStatus::Supported, INDEX),
     ("index.shrs", CapabilityStatus::Supported, INDEX),
     ("index.cmp", CapabilityStatus::Supported, INDEX),

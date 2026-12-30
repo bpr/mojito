@@ -245,7 +245,7 @@ fn text(text: &str) -> PayloadValue {
     PayloadValue::KgenString(text.to_string())
 }
 
-/// A binder, a sum, a call kept unfolded, and constants, of `Int`.
+/// A binder, a sum, a quotient with no value, and constants, of `Int`.
 fn ints(ctx: &Context) -> Vec<ParamKey> {
     let n = param(ctx, 0, "n", named_types::int(ctx));
     vec![
@@ -300,13 +300,12 @@ fn types_value(ctx: &Context) -> PayloadValue {
     ])
 }
 
-const RING: [ParamOp; 11] = [
+const RING: [ParamOp; 10] = [
     ParamOp::Add,
     ParamOp::Mul,
     ParamOp::Div,
     ParamOp::FloorDiv,
     ParamOp::Mod,
-    ParamOp::Pow,
     ParamOp::Shl,
     ParamOp::Shr,
     ParamOp::BitAnd,
@@ -360,7 +359,7 @@ fn integer_operators() {
         int(ctx, 1),
         int(ctx, 63),
     ];
-    let ends = [ParamOp::Add, ParamOp::Mul, ParamOp::Shl, ParamOp::Pow];
+    let ends = [ParamOp::Add, ParamOp::Mul, ParamOp::Shl];
     table.operators("at the ends of an Int", &ends, &wide);
     table.pairs(DIFFERENCE, &wide);
     table.assert(&expect_file!["folds/integer_operators.txt"]);

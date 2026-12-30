@@ -1451,23 +1451,11 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   upstream has a class for since R3788 (2026-12-29), and the operators over
   literals, a negation, and a difference since R3802 (2026-12-29). An
   exclusive-or and a lane comparison have upstream's opcodes since R3803
-  (2026-12-29). Every other kind is still a variant of `PayloadNode` in one class,
-  `ParamNodeAttr`.
+  (2026-12-29), and a `//`, `%`, or `**` of an `Int` is the application of its
+  dunder since R3804 (2026-12-29). Every other kind is still a variant of
+  `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3804 A power over parameters is an operator, where upstream applies
-  `__pow__`**
-
-  Slice W7.22n of `docs/pliron-backend-pivot-plan.md`. `SIMD.__pow__` is not
-  `@always_inline("builtin")`, so upstream holds an `apply` of the method.
-  - `//` and `%` over `Int`s have the same cause (`ParamOp::is_unfolded_call`).
-    Their opcodes are in `POC`, so they may stay.
-  - The expression needs the callee's checked symbol where it is built, which
-    `operator::infix` does not have.
-  - Done when `ParamOp::Pow` and `is_unfolded_call` are gone.
-  - Depends on R3803.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3789 A type, struct, or reflection expression is one variant of
   `PayloadNode`**
@@ -8828,29 +8816,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     binds its leaves to the element's compile-time pieces.
   - Probe: `conformance/probes/comptime_for_destructuring_target.mojo`.
   - Found while landing R1138 (2026-10-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1956 A `SIMDLength` binder read as `Int(n)` in a result type is
-  never bound by the elaborator**
-
-  `def g[n: SIMDLength]() -> Tag[Int(n)]` called as `g[2]()` fails
-  elaboration ("unsupported monomorphizing `g` return: unresolved value
-  parameter `n`"), where the pin runs it.
-  - The binder read as `Int(n)` in an argument type alone runs
-    (`g[2](Tag[2]())` over `x: Tag[Int(n)]`), as does an `Int` binder in
-    a result (`-> Tag[n + 1]`).
-  - With both (`def g[n: SIMDLength](x: Tag[Int(n)]) -> Tag[Int(n)]`),
-    `g[2](Tag[2]())` fails as "unsupported monomorphizing `g`: unresolved
-    value parameter `n`", and so does `g[m](…)` over `comptime m =
-    SIMDLength(2)`.
-  - The image is `types::simd_length_image`, `Int(mlir_value=)` of the
-    binder's `_mlir_value`, so the result's substitution misses the
-    explicit binding: find where mono closes a signature's result type.
-  - Probes: the three shapes above, with `Tag[n: Int]` a field-less
-    struct.
-  - Found while landing R1835 (2026-11-06), whose plan recorded the
-    argument-and-result shape failing before it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -19,9 +19,6 @@ pub enum ParamOp {
     Div = 4,
     FloorDiv = 5,
     Mod = 6,
-    /// The deferred power of an unresolved base or exponent. It is never
-    /// expanded: the pin does not equate `n ** 2` with `n * n`.
-    Pow = 7,
     Shl = 8,
     Shr = 9,
     BitAnd = 10,
@@ -95,7 +92,6 @@ impl ParamOp {
             Self::Div => "div",
             Self::FloorDiv => "floor_div_s",
             Self::Mod => "mod",
-            Self::Pow => "pow",
             Self::Shl => "shl",
             Self::Shr => "shr",
             Self::BitAnd => "and",
@@ -141,7 +137,6 @@ impl ParamOp {
             Self::Div => "/",
             Self::FloorDiv => "//",
             Self::Mod => "%",
-            Self::Pow => "**",
             Self::Shl => "<<",
             Self::Shr => ">>",
             Self::BitAnd => "&",
@@ -180,22 +175,12 @@ impl ParamOp {
             Self::Div
                 | Self::FloorDiv
                 | Self::Mod
-                | Self::Pow
                 | Self::Shl
                 | Self::Shr
                 | Self::BitAnd
                 | Self::BitOr
                 | Self::BitXor
         )
-    }
-
-    /// Whether the pin keeps this operator's application unfolded over
-    /// constants: its `SIMD` dunder (`__floordiv__`, `__mod__`, `__pow__`)
-    /// is not `@always_inline("builtin")`, so a type argument or a `where`
-    /// clause holds the call. Every other atom is a builtin `pop` op, which
-    /// the pin simplifies.
-    pub const fn is_unfolded_call(self) -> bool {
-        matches!(self, Self::FloorDiv | Self::Mod | Self::Pow)
     }
 
     /// Whether this is a lane-wise arithmetic `pop` op (`pop.add`,
@@ -238,18 +223,17 @@ impl ParamOp {
     pub const fn is_partial(self) -> bool {
         matches!(
             self,
-            Self::Div | Self::FloorDiv | Self::Mod | Self::Pow | Self::Shl | Self::Shr
+            Self::Div | Self::FloorDiv | Self::Mod | Self::Shl | Self::Shr
         )
     }
 
     /// Every operator.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 27] = [
         Self::Add,
         Self::Mul,
         Self::Div,
         Self::FloorDiv,
         Self::Mod,
-        Self::Pow,
         Self::Shl,
         Self::Shr,
         Self::BitAnd,
@@ -300,7 +284,6 @@ impl ParamOp {
             Self::Div => InfixOp::Div,
             Self::FloorDiv => InfixOp::FloorDiv,
             Self::Mod => InfixOp::Mod,
-            Self::Pow => InfixOp::Pow,
             Self::Shl => InfixOp::Shl,
             Self::Shr => InfixOp::Shr,
             Self::BitAnd => InfixOp::BitAnd,
@@ -336,6 +319,8 @@ pub enum OperationPlace {
     SimdNeg = 2,
     /// The place of a difference of any class.
     SimdSub = 3,
+    /// The place of a power of integer literals.
+    IntLiteralPow = 7,
     CastToBuiltin = 20,
     CastFromBuiltin = 21,
     StringConcat = 23,

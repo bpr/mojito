@@ -1159,6 +1159,7 @@ assets/ok/param_expr_alias.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_arithmetic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_array.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_canonical.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/param_expr_dunder_calls.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_fold_routes.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_literal_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/param_expr_normal_form.mojo	-	ineligible	no-scalar-entry-shape
@@ -1565,6 +1566,7 @@ assets/ok/simd_lane_binders_inferred.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_lane_dynamic.mojo	compute	differential	ret=Int
 assets/ok/simd_lane_dynamic_widths.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_lane_write.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/simd_length_floordiv.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_length_int_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_length_parameter_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/simd_length_self_param_int_slot.mojo	-	ineligible	no-scalar-entry-shape

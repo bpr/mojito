@@ -71,7 +71,8 @@ use mojito_symbol::symbol_ref::SymbolRef;
 use crate::header::GeneratorHeader;
 use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
-    MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
+    FloorDivSOp as IndexFloorDivSOp, MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp,
+    SubOp as IndexSubOp,
 };
 use crate::kgen::constant::Constant;
 use crate::kgen::decl::import_declaration;
@@ -1027,6 +1028,7 @@ fn import_index_binary(
         InfixOp::Sub => IndexSubOp::new(ctx, lhs, rhs, result).get_operation(),
         InfixOp::Mul => IndexMulOp::new(ctx, lhs, rhs, result).get_operation(),
         InfixOp::Div => IndexDivSOp::new(ctx, lhs, rhs, result).get_operation(),
+        InfixOp::FloorDiv => IndexFloorDivSOp::new(ctx, lhs, rhs, result).get_operation(),
         InfixOp::BitAnd => IndexAndOp::new(ctx, lhs, rhs, result).get_operation(),
         InfixOp::Shr => IndexShrSOp::new(ctx, lhs, rhs, result).get_operation(),
         other => {

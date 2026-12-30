@@ -424,7 +424,6 @@ impl Verify for ParamOperatorAttr {
             | ParamOp::Div
             | ParamOp::FloorDiv
             | ParamOp::Mod
-            | ParamOp::Pow
             | ParamOp::Shl
             | ParamOp::Shr
             | ParamOp::BitAnd

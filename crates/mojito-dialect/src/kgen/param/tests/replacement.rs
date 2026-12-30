@@ -635,9 +635,9 @@ fn a_forwarded_pack_is_the_spread_of_the_pack_it_is_bound_to() {
     assert_eq!(bound.rebound_type(ctx, open), Ok(spread));
 }
 
-/// A vector's width is known once its lane count is closed, a quotient the
-/// operator keeps unfolded among them, and an expression within an origin is
-/// replaced wherever a type holds the origin.
+/// A vector's width is known once its lane count is closed, a quotient among
+/// them, and an expression within an origin is replaced wherever a type holds
+/// the origin.
 #[test]
 fn a_types_slots_and_origins_are_replaced() {
     let ctx = &registered_context();

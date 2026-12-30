@@ -2681,11 +2681,13 @@ impl Checker<'_> {
         let struct_operand =
             |built: ParamKey| self.struct_valued(built) || self.open_literal(built);
         // A `SIMD` or `Bool` operand applies its dunder too, as the pin
-        // spells `v < w` as `v.__lt__(w)` and `b & c` as `b.__and__(c)`. Closed operands fold through the shared folder,
-        // the value the dunder's application evaluates to; a converted
-        // `SIMDLength` operand is its image, which no spelled receiver is.
-        let simd_dunder = !converted
-            && (self.constant(left_built).is_none() || self.constant(right_built).is_none());
+        // spells `v < w` as `v.__lt__(w)` and `b & c` as `b.__and__(c)`. Closed
+        // operands of a builtin dunder fold through the shared folder, the
+        // value its body folds to; the call of any other stays, closed or not
+        // (`Buf[Int(3) ** 2]` is no `Buf[9]`).
+        let simd_dunder = operator::applies_dunder(op)
+            || self.constant(left_built).is_none()
+            || self.constant(right_built).is_none();
         let dunder_operand = |built: ParamKey| {
             struct_operand(built)
                 || (simd_dunder && (self.simd_valued(built) || self.bool_valued(built)))
@@ -2719,11 +2721,8 @@ impl Checker<'_> {
             // so a builtin body over it (`__eq__`'s `~(self != rhs)`)
             // folds after it does.
             // The dunder applies to the operands built above, a converted
-            // `SIMDLength` operand built again as itself.
-            let mut built = vec![(left, left_built)];
-            if !converted {
-                built.push((right, right_built));
-            }
+            // `SIMDLength` operand its image.
+            let built = [(left, left_built), (right, right_built)];
             if !struct_operand(left_built) && !struct_operand(right_built) {
                 let bools = self.bool_valued(left_built) && self.bool_valued(right_built);
                 let applied = self.with_built_operands(&built, || {
@@ -2742,25 +2741,21 @@ impl Checker<'_> {
                     _ => self.fold_infix(op, left_built, right_built),
                 };
             }
-            let applied = self.with_built_operands(&built, || {
-                self.struct_operator_value(expr, op.symbol(), &candidates, bound.is_some())
-            });
             // A `SIMDLength` before a vector or a literal, under an operator
             // `SIMDLength` declares no dunder for, converts to the right
-            // operand's type, whose reflected dunder takes it (`n // 2` is
-            // `Int(2).__rfloordiv__(Int(n))`).
-            if applied.is_err() && self.is_simd_length_value(left_built) && numeric(right_built) {
-                let left_built = list::lane_count(self.ctx, left_built).map_err(param_error)?;
-                return self.fold_infix(op, left_built, right_built);
-            }
-            return applied;
+            // operand's type, whose reflected dunder takes it (`n % 2` is
+            // `Int(2).__rmod__(Int(n))`).
+            return self.with_built_operands(&built, || {
+                self.struct_operator_value(expr, op.symbol(), &candidates, bound.is_some())
+            });
         }
         self.fold_infix(op, left_built, right_built)
     }
 
     /// The parameter expression of `left op right` over built non-struct
     /// operands: closed ones fold through the shared folder, and a residual
-    /// one builds the canonical expression.
+    /// one builds the canonical expression, which a `//`, `%`, or `**` no call
+    /// applies has none of ([`operator::applies_dunder`]).
     fn fold_infix(
         &self,
         op: InfixOp,
@@ -6784,7 +6779,7 @@ impl Checker<'_> {
             PayloadOperand::Values(lists) => self.constraint_value(lists.first()?, environment),
             // Replacement binds the application's values and re-folds; what
             // stays symbolic is returned residual. As for a type argument, an
-            // opaque atom stays unfolded: the pin finds no evidence for
+            // call stays one: the pin finds no evidence for
             // `n // -2 == -4` even at `n = 7`
             // (`assets/type_error/param_expr_where_unfolded_atom.mojo`).
             PayloadOperand::Expr(expression) => {
@@ -6793,7 +6788,7 @@ impl Checker<'_> {
                     .ok()?;
                 // A builtin call the clause recorded before its callee's
                 // body folded folds now, as upstream folds it where built;
-                // an operator atom inside any other operand stays unfolded.
+                // a call inside any other operand stays one.
                 if let Some((function, args)) = replaced.application(ctx)
                     && let Some(answer) = self.builtin_application_value(function, args)
                 {

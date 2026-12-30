@@ -1,11 +1,11 @@
 //! MLIR's `index` dialect ops, which upstream's library spells over the
 //! builtin `index` type through `__mlir_op`.
 //!
-//! They are `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.and`,
-//! and `index.shrs`, each over operands and a result of `index`
-//! (`SameOperandsAndResultType`), and `index.cmp`, a compare under its
-//! `#index.cmp_predicate` into an `i1`. Each is `Pure` but `index.divs`, which
-//! may trap on a zero divisor ([`MemoryEffectsInterface`]).
+//! They are `index.add`, `index.sub`, `index.mul`, `index.divs`,
+//! `index.floordivs`, `index.and`, and `index.shrs`, each over operands and a
+//! result of `index` (`SameOperandsAndResultType`), and `index.cmp`, a compare
+//! under its `#index.cmp_predicate` into an `i1`. Each is `Pure` but the two
+//! divisions, which may trap on a zero divisor ([`MemoryEffectsInterface`]).
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
@@ -170,6 +170,11 @@ index_op!(
     DivSOp, "index.divs", effects: Effects::MAY_TRAP
 );
 index_op!(
+    /// `index.floordivs`: the signed quotient, rounded toward negative
+    /// infinity.
+    FloorDivSOp, "index.floordivs", effects: Effects::MAY_TRAP
+);
+index_op!(
     /// `index.and`: the bitwise and.
     AndOp, "index.and", effects: Effects::PURE
 );
@@ -220,7 +225,16 @@ impl CmpOp {
     }
 }
 
-operator_folds!(AddOp, SubOp, MulOp, DivSOp, AndOp, ShrSOp, CmpOp);
+operator_folds!(
+    AddOp,
+    SubOp,
+    MulOp,
+    DivSOp,
+    FloorDivSOp,
+    AndOp,
+    ShrSOp,
+    CmpOp
+);
 
 #[op_interface_impl]
 impl MemoryEffectsInterface for CmpOp {

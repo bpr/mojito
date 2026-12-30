@@ -22,7 +22,8 @@ use mojito_ast::ast::{InfixOp, PrefixOp};
 use crate::hlcf::ops::{IfOp, MatchOp};
 use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
-    MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
+    FloorDivSOp as IndexFloorDivSOp, MulOp as IndexMulOp, ShrSOp as IndexShrSOp,
+    SubOp as IndexSubOp,
 };
 use crate::kgen::call::RaiseEdgeInterface;
 use crate::kgen::memory::{GepIndex, gep_index};
@@ -163,6 +164,7 @@ pub fn scalar_form(ctx: &Context, op: Ptr<Operation>) -> Option<ScalarForm> {
         IndexSubOp => ScalarForm::Binary(InfixOp::Sub),
         IndexMulOp => ScalarForm::Binary(InfixOp::Mul),
         IndexDivSOp => ScalarForm::Binary(InfixOp::Div),
+        IndexFloorDivSOp => ScalarForm::Binary(InfixOp::FloorDiv),
         IndexAndOp => ScalarForm::Binary(InfixOp::BitAnd),
         IndexShrSOp => ScalarForm::Binary(InfixOp::Shr),
         OperatorCallOp => ScalarForm::Operator,

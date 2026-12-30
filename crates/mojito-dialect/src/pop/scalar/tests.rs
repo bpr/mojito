@@ -11,7 +11,9 @@ use crate::effects::tests::case_declares;
 #[test]
 fn each_op_declares_its_effects() {
     case_declares("pop/scalar", |op| match op {
-        "pop.div" | "pop.floordiv" | "pop.rem" | "index.divs" => (Effects::MAY_TRAP, true),
+        "pop.div" | "pop.floordiv" | "pop.rem" | "index.divs" | "index.floordivs" => {
+            (Effects::MAY_TRAP, true)
+        }
         "mojito.operator_call" => (Effects::ANY, false),
         "mojito.scalar_truth" => (Effects::ANY, true),
         _ => (Effects::PURE, true),

@@ -107,6 +107,7 @@ op	index.add	supported	the signless `i64` op
 op	index.sub	supported	the signless `i64` op
 op	index.mul	supported	the signless `i64` op
 op	index.divs	supported	the signless `i64` op behind a zero-divisor trap
+op	index.floordivs	supported	the signless `i64` floor division behind a zero-divisor trap
 op	index.and	supported	the signless `i64` op
 op	index.shrs	supported	the signless `i64` op
 op	index.cmp	supported	the signless `i64` op

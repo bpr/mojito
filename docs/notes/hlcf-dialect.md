@@ -1003,7 +1003,9 @@ it an interface over a class per kind
      `int_to_float_literal`, `float_to_int_literal`, `simd_neg`, and `simd_sub`.
      An exclusive-or over `Bool`s is the opcode `xor`, and a comparison of two
      storages' lanes `eq`, `lt`, or `le`, its `!=` the `xor` of an `eq` with
-     `true` (R3803).
+     `true` (R3803). A `//`, `%`, or `**` over a `SIMD` value is the `apply` of
+     its dunder (R3804), so `floor_div_s` and `mod` are over an `index` or a
+     storage alone.
    - Every other kind is a `PayloadNode` variant in one class,
      `mojito.param`, whose documentation names the class it stands for. R3789
      to R3795 give each its own.
@@ -2038,7 +2040,7 @@ are identifiers.
 | `pop.string_size`, `pop.string_address`, `pop.dtype_to_ui8`, `pop.dtype_from_ui8`, `pop.pointer_to_index`, `pop.offset` | `POP_StringSizeOp`, … | `pop` of its name | — |
 | `pop.cast_to_builtin`, `pop.cast_from_builtin` | `POP_CastToBuiltinOp`, `POP_CastFromBuiltinOp` | `builtin.cast` | — |
 | `pop.select` | `POP_SelectOp` | `select` | — |
-| `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.and`, `index.shrs` | MLIR's `index` ops | `binary` over `index` | — |
+| `index.add`, `index.sub`, `index.mul`, `index.divs`, `index.floordivs`, `index.and`, `index.shrs` | MLIR's `index` ops | `binary` over `index` | — |
 | `index.cmp` | `index::CmpOp` | `binary` compares over `index`; `pop ult`, `ule`, `ugt`, `uge` | `pred`, an `#index.cmp_predicate` |
 | `mojito.not` | none: upstream calls `Bool.__invert__`, a `pop.simd.xor` with `true` | `unary not` | — |
 | `mojito.operator_call` | none: upstream calls the operator's witness (R3140) | a resolved `binary` | `mojito_operator_call`: the operator, the resolved symbol, and the refined bound |

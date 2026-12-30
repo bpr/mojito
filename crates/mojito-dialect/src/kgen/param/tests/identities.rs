@@ -5,7 +5,7 @@ use super::super::value::{PayloadLane, Wide, typed_constant};
 use super::super::{boolean, comparison, list, memory, operator, struct_value};
 use super::*;
 use crate::interp::StoreToMemAttr;
-use crate::kgen::param::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr};
+use crate::kgen::param::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr, SIMDSplatAttr};
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::MAX_MONOMIALS;
@@ -18,7 +18,7 @@ use crate::lit::origin::static_at;
 use crate::lit::types::OriginMutSlot;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
-use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr, SIMDNegAttr, SIMDSubAttr};
+use crate::pop::attrs::{CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, SIMDNegAttr, SIMDSubAttr};
 use crate::samples::{list_type, storage, traits};
 use crate::types::{PayloadAddressSpace, PayloadDtype};
 
@@ -81,7 +81,7 @@ fn vectors(ctx: &Context, width: i64) -> [(ParamKey, ParamKey); 2] {
 /// rejects stay distinct.
 #[test]
 fn a_sum_has_one_form() {
-    use InfixOp::{Add, FloorDiv, Mul, Pow, Shl, Sub};
+    use InfixOp::{Add, FloorDiv, Mul, Shl, Sub};
 
     let ctx = &registered_context();
     let [n, m] = [(0, "n"), (1, "m")].map(|(slot, name)| int_param(ctx, slot, name));
@@ -106,17 +106,65 @@ fn a_sum_has_one_form() {
     );
     assert_eq!(op(Shl, n, lit(1)), op(Mul, lit(2), n));
 
-    // Negation, `//`, and `**` are atoms of the sum.
+    // Negation and `//` are atoms of the sum, and a quotient by one is its
+    // dividend.
     let negated = negated_by(ctx, n);
     assert_ne!(op(Add, negated, n), lit(0));
     assert_ne!(op(Sub, lit(0), n), negated);
     assert_ne!(negated, op(Mul, lit(-1), n));
     assert_ne!(negated_by(ctx, negated), n);
-    assert_ne!(op(FloorDiv, n, lit(1)), n);
-    assert_ne!(op(Pow, n, lit(2)), op(Mul, n, n));
+    assert_eq!(op(FloorDiv, n, lit(1)), n);
+    assert_ne!(op(Mul, op(FloorDiv, n, lit(2)), lit(2)), n);
 
     let other = read(ctx, &binder("g", 0, "n"), named_types::int(ctx));
     assert_ne!(op(Add, n, lit(1)), op(Add, other, lit(1)));
+}
+
+/// A `//`, `%`, or `**` of a `SIMD` value is the application of its dunder, which
+/// a caller that knows the dunder's symbol builds. Over an `index`, `//` is an
+/// operator, and over two literals each folds.
+#[test]
+fn a_dunder_that_is_no_builtin_is_no_operator() {
+    let ctx = &registered_context();
+    let n = int_param(ctx, 0, "n");
+    let index = read(ctx, &binder("f", 1, "i"), IndexType::get(ctx).into());
+    let literal = |value: i64| held(ctx, PayloadValue::IntLiteral(value.to_string()));
+    for (op, folded) in [
+        (InfixOp::FloorDiv, 3),
+        (InfixOp::Mod, 1),
+        (InfixOp::Pow, 49),
+    ] {
+        for left in [n, int(ctx, 7), literal(7)] {
+            let refused = operator::infix(ctx, op, left, int(ctx, 2));
+            assert!(matches!(refused, Err(ParamError::Unsupported(_))));
+        }
+        let value = operator::infix(ctx, op, literal(7), literal(2));
+        assert_eq!(value, Ok(literal(folded)));
+    }
+    let two = held(ctx, PayloadValue::Index(2));
+    let halved = operator::infix(ctx, InfixOp::FloorDiv, index, two).expect("an operator");
+    assert_eq!(
+        halved.operator(ctx),
+        Some((ParamOp::FloorDiv, &[index, two][..]))
+    );
+    assert!(operator::infix(ctx, InfixOp::Pow, index, two).is_err());
+}
+
+/// A cast or a splat to its operand's own type is that operand, as upstream's
+/// `foldCast` and `foldSIMDSplat` have it, so the `Int` that
+/// `SIMD.__init__(SIMDLength)`'s body creates is the lane count's.
+#[test]
+fn a_conversion_to_its_operands_type_is_the_operand() {
+    let ctx = &registered_context();
+    let int_storage = storage(ctx, Dtype::Int, 1);
+    let raw = param(ctx, 0, "raw", int_storage);
+    assert_eq!(CastAttr::get(ctx, raw, int_storage), Ok(raw));
+    assert_eq!(SIMDSplatAttr::get(ctx, raw, int_storage), Ok(raw));
+    for ty in [storage(ctx, Dtype::Int, 4), storage(ctx, Dtype::Int32, 1)] {
+        assert_ne!(CastAttr::get(ctx, raw, ty), Ok(raw));
+    }
+    let four = storage(ctx, Dtype::Int, 4);
+    assert_ne!(SIMDSplatAttr::get(ctx, raw, four), Ok(raw));
 }
 
 /// The difference of two `UInt`s is no sum, as upstream keeps `pop.simd_sub`
@@ -353,21 +401,19 @@ fn lane_arithmetic_over_storages_is_the_vectors_operator() {
     }
 }
 
-/// `rebound_param` keeps an atom the pin keeps, `8 // 2` where `n // 2` takes
-/// `n = 8`, folds the sum, the quotient, and the negation around one, and
-/// `evaluated_param` folds them all.
+/// An operator over a parameter takes its value once the parameter is bound,
+/// the opcode of `//` over constants among them.
 #[test]
-fn a_replaced_atom_folds_when_it_is_evaluated() {
+fn an_operator_folds_when_its_parameter_is_bound() {
     let ctx = &registered_context();
     let n = int_param(ctx, 0, "n");
     let mut bound = ParameterEvaluator::new();
     bound.set_decl_binding("f", 0, int(ctx, 8));
     let halved = infix(ctx, InfixOp::FloorDiv, n, int(ctx, 2));
     let shifted = infix(ctx, InfixOp::Add, halved, int(ctx, 1));
-    let replaced = bound.rebound_param(ctx, shifted).expect("replaces");
-    assert!(replaced.value(ctx).is_none());
     assert_eq!(bound.evaluated_param(ctx, shifted), Ok(int(ctx, 5)));
     for (expr, value) in [
+        (shifted, 5),
         (infix(ctx, InfixOp::Add, n, int(ctx, 1)), 9),
         (infix(ctx, InfixOp::Div, n, int(ctx, 3)), 2),
         (negated_by(ctx, n), -8),

@@ -367,3 +367,28 @@ def of_trait[Tr: type_of(AnyType) = Movable]() -> Int:
 def trait_default():
     print(of_trait())
     print(of_trait[Movable]())
+
+
+struct Sized[n: Int](Copyable, Movable):
+    def __init__(out self):
+        pass
+
+
+# An operator whose dunder is no builtin is a call of the dunder, over closed
+# operands too, where a builtin one folds to an operator or its value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "powered"
+# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}FuncSymbol<"SIMD.__pow__$ov$Self" []>{{.*}}kgen.param_decl_ref <"powered", 0, "n">
+def powered[n: Int](x: Sized[n**2]) -> Int:
+    return 1
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "halved"
+# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}FuncSymbol<"SIMD.__floordiv__" []>{{.*}}Constant(Int(8))>, {{.*}}Constant(Int(2))>
+def halved(x: Sized[Int(8) // 2]) -> Int:
+    return 1
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "doubled"
+# CHECK-SAME: Sized" [Val(kgen.param_expr <mul, [
+def doubled[n: Int](x: Sized[n * 2]) -> Int:
+    return 1

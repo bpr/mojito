@@ -136,7 +136,7 @@ literal_kinds! {
         And "and" BitAnd ParamOp::BitAnd,
         Or "or" BitOr ParamOp::BitOr,
         Xor "xor" BitXor ParamOp::BitXor,
-        Pow "pow" Pow ParamOp::Pow,
+        Pow "pow" Pow OperationPlace::IntLiteralPow,
     }
     IntLiteralCmpPred {
         Eq "eq" Eq ParamOp::Eq,

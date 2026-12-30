@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1635
+# swept-count	1636
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -150,6 +150,7 @@ assets/type_error/pack_concat_into_homogeneous_collector.mojo	compile-reject	agr
 assets/type_error/pack_concat_into_owned_pack.mojo	compile-reject	agree	error: invalid call to 'take_owned': cannot concatenate an unpacked pack into an owned variadic pack
 assets/type_error/pack_concat_owned_into_read_pack.mojo	compile-reject	agree	error: invalid call to 'count': cannot unpack a variadic pack into a call that requires a different ownership. Expected 'False', got 'True'
 assets/type_error/pack_concat_wider_trait.mojo	compile-reject	agree	error: invalid call to 'total': cannot unpack a pack of 'AnyType' into a pack of 'Intable'
+assets/type_error/param_expr_closed_power.mojo	compile-reject	agree	error: cannot implicitly convert 'Buf[(Int(3) ** Int(2))]' value to 'Buf[Int(9)]': no implicit constructor found
 assets/type_error/parametric_function_callable_default.mojo	compile-reject	agree	error: cannot implicitly convert 'def h[b: Int = Int(3)](y: Int) thin -> Int' value to 'def(Int) thin -> Int' in default parameter
 assets/type_error/parametric_function_callable_parameter.mojo	compile-reject	agree	error: invalid call to 'apply': 'apply' parameter 'f' has 'def(Int) thin -> Int' type, but value has type 'def h[b: Int = Int(3)](y: Int) thin -> Int'
 assets/type_error/parametric_function_empty_bracket_value.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
