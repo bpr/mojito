@@ -101,23 +101,23 @@ Op: n + 1
 Op: n // k
 Identical: n == k
 Conforms: conforms_to(T, Copyable)
+Conforms: conforms_to(Ts.values, Copyable)
 Trivial: IsTriviallyCopyable[T]
 TypeShape: Buf[n + 1]
-Select: type_sequence[Int, Bool][n]
-ListGet: Ts[n]
+ParamListGet: type_sequence[Int, Bool][n]
+ParamListGet: Ts[n]
 Reflect: reflect[T].field_count()
 Reflect: reflect[T].field_index["x"]()
 Reflect: reflect[T].name[qualified_builtins=True]()
-PackQuery: TypeList[Ts.values]().length
-PackQuery: conforms_to(Ts.values, Copyable)
-PackQuery: TypeList[Ts.values]().all[IsTriviallyMovable]()
-PackQuery: TypeList[Ts.values]().contains[T]()
-PackQuery: _get_type_index[T, *Ts]()
+ParamListSize: TypeList[Ts.values]().length
+ParamListSatisfies: TypeList[Ts.values]().all[IsTriviallyMovable]()
+ParamListContains: TypeList[Ts.values]().contains[T]()
+ParamListIndexOf: _get_type_index[T, *Ts]()
 Apply: f(n, n + 1)
 Hole: ?unknown0
 Field: s.v
-ListTabulate: param_list.tabulate(n, [idx] $0.0)
-ListConcat: param_list.concat(vs, vs)
+ParamListTabulate: param_list.tabulate(n, [idx] $0.0)
+ParamListConcat: param_list.concat(vs, vs)
 TypeMember: T.K[n]
 BindParams: G[n, _]
 StructValue: L(n, 0)
@@ -143,6 +143,6 @@ Origin: ImmStaticOrigin.unsafe_mut_cast[m]()
 Origin: _
 Origin: *[0,2]
 Origin: *[1,0]
-ListLiteral: (n, 1)
+ParamList: (n, 1)
 Unsolved: ?
 Unsolved: ?

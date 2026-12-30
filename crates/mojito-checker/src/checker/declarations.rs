@@ -9,6 +9,7 @@ use mojito_ast::ast::DeclaredParam as SpelledParam;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{holds_place, is_open, is_spread};
+use mojito_dialect::kgen::param::attrs::ParamListConcatAttr;
 use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::holds_value;
@@ -6832,7 +6833,7 @@ impl Checker<'_> {
             if !run.is_empty() {
                 segments.push(list::type_list(self.ctx, &run));
             }
-            let list = list::concat(self.ctx, &segments)
+            let list = ParamListConcatAttr::get(self.ctx, &segments)
                 .map_err(|error| TypeError::Unsupported(error.to_string()))?;
             let spread = ParamTypeBody::Expr(list);
             concatenated.insert(id, AstType(ParamType::get(self.ctx, spread).into()));
@@ -7579,9 +7580,7 @@ impl Checker<'_> {
                     );
                     continue;
                 }
-                let list = PayloadTyArg::value_list(self.ctx, &values).ok_or_else(|| {
-                    TypeError::InvariantViolation("a pack lists an origin".to_string())
-                })?;
+                let list = PayloadTyArg::value_list(self.ctx, &values).map_err(param_error)?;
                 bind_pack(
                     self.ctx,
                     (params, declared),

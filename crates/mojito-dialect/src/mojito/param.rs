@@ -1,35 +1,47 @@
 //! The parameter expressions no upstream attribute class holds.
 //!
 //! [`ParamNodeAttr`] is every kind of expression that has no class of its own
-//! yet, one [`PayloadNode`] variant each. [`HoleAttr`] is a gap: upstream's
-//! `#kgen.unknown` carries no identity.
+//! yet, one [`PayloadNode`] variant each. The others are gaps:
+//!
+//! - [`HoleAttr`] is `#kgen.unknown` with an identity, which upstream's has
+//!   none of.
+//! - [`ParamListSatisfiesAttr`], [`ParamListContainsAttr`], and
+//!   [`ParamListIndexOfAttr`] ask something of a list of types that upstream's
+//!   library computes over it: `TypeList.any`, `all`, and `contains` reduce the
+//!   list, and `_get_type_index` is a function.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
     pliron_attr,
 };
+use pliron::input_err_noloc;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use crate::display::{PrinterContext, print_node};
+use mojito_ast::lang_items::LangItem;
+
+use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
 use crate::kgen::attr_interfaces::{
     ContextuallyEvaluatedAttrInterface, ParameterAttr, SubElementReplacer, replace_type,
 };
+use crate::kgen::param::domain::{is_type, lists_types, spelled};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::order::{self, Term, number};
+use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_value::{self, type_shape};
 use crate::kgen::param::value::{PayloadValue, constant, type_of};
 use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackQuery, PayloadSlot, generator,
-    list, operator, proposition, struct_value,
+    ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackPredicate, PayloadSlot,
+    generator, operator, proposition, struct_value,
 };
 use crate::kgen::parameter_evaluation_context::ParameterEvaluationContext;
 use crate::kgen::parameter_replacer::Replaced;
+use crate::named_types;
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
 #[pliron_attr(name = "mojito.param", format = "$0", verifier = "succ")]
@@ -73,13 +85,11 @@ impl ParameterAttr for ParamNodeAttr {
 
     fn is_closed(&self, ctx: &Context) -> bool {
         let node = self.node(ctx);
-        !matches!(
-            node,
-            PayloadNode::TypeShape(_) | PayloadNode::PackQuery { .. }
-        ) && node
-            .operands()
-            .iter()
-            .all(|part| generator::is_closed(ctx, *part))
+        !matches!(node, PayloadNode::TypeShape(_))
+            && node
+                .operands()
+                .iter()
+                .all(|part| generator::is_closed(ctx, *part))
     }
 
     fn replace_sub_elements(
@@ -218,6 +228,311 @@ impl ParameterAttr for HoleAttr {
     }
 }
 
+/// `mojito.param_list_satisfies`: whether every type of a list, or any, satisfies a
+/// predicate, a `Bool`.
+#[pliron_attr(
+    name = "mojito.param_list_satisfies",
+    format = "`<` $param_list `, ` $predicate `, ` $all `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamListSatisfiesAttr {
+    pub param_list: ParamKey,
+    pub predicate: PayloadPackPredicate,
+    /// Whether every type must, and not one alone.
+    pub all: bool,
+}
+
+impl ParamListSatisfiesAttr {
+    /// Whether `all` the types of `param_list`, or any, satisfy `predicate`.
+    pub fn get(
+        ctx: &Context,
+        param_list: ParamKey,
+        predicate: PayloadPackPredicate,
+        all: bool,
+    ) -> ParamKey {
+        ParamKey::new(
+            ctx,
+            Self {
+                param_list,
+                predicate,
+                all,
+            },
+        )
+    }
+}
+
+impl Verify for ParamListSatisfiesAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        verify_lists_types(ctx, self.param_list)
+    }
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamListSatisfiesAttr {
+    fn get_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+}
+
+#[attr_interface_impl]
+impl ParameterAttr for ParamListSatisfiesAttr {
+    fn key(&self, ctx: &Context) -> ParamKey {
+        ParamKey::new(ctx, self.clone())
+    }
+
+    /// The type is the class's own.
+    fn retyped(&self, ctx: &Context, _: TypeHandle) -> ParamKey {
+        self.key(ctx)
+    }
+
+    fn operands(&self, _: &Context) -> Vec<ParamKey> {
+        vec![self.param_list]
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        generator::is_closed(ctx, self.param_list)
+    }
+
+    fn replace_sub_elements(
+        &self,
+        ctx: &Context,
+        _: ParamKey,
+        walk: &mut dyn SubElementReplacer,
+    ) -> Result<ParamKey, ParamError> {
+        let param_list = walk.param(self.param_list)?;
+        Ok(Self::get(ctx, param_list, self.predicate.clone(), self.all))
+    }
+
+    fn rank(&self, _: &Context) -> u8 {
+        11
+    }
+
+    fn terms(&self, _: &Context) -> Vec<Term> {
+        vec![
+            param(self.param_list),
+            form(2, [predicate(&self.predicate), number(self.all)]),
+        ]
+    }
+
+    fn print_display_value(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        _: ParamKey,
+        _: u8,
+    ) -> fmt::Result {
+        let name = LangItem::TypeList.name();
+        write!(f, "{name}[{}]()", PackList(printer, self.param_list))?;
+        write_reduction(f, &self.predicate, self.all)
+    }
+}
+
+/// `mojito.param_list_contains`: whether a list of types holds the type
+/// `element`, a `Bool`.
+#[pliron_attr(
+    name = "mojito.param_list_contains",
+    format = "`<` $param_list `, ` $element `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamListContainsAttr {
+    pub param_list: ParamKey,
+    pub element: ParamKey,
+}
+
+impl ParamListContainsAttr {
+    /// Whether the type `element` is among those of `param_list`.
+    pub fn get(ctx: &Context, param_list: ParamKey, element: ParamKey) -> ParamKey {
+        ParamKey::new(
+            ctx,
+            Self {
+                param_list,
+                element,
+            },
+        )
+    }
+}
+
+impl Verify for ParamListContainsAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        verify_lists_types(ctx, self.param_list)?;
+        let ty = self.element.ty(ctx);
+        if is_type(ctx, ty) {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "an element of type `{}` is looked for in a list of types",
+            spelled(ctx, ty)
+        )
+    }
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamListContainsAttr {
+    fn get_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::bool(ctx)
+    }
+}
+
+#[attr_interface_impl]
+impl ParameterAttr for ParamListContainsAttr {
+    fn key(&self, ctx: &Context) -> ParamKey {
+        ParamKey::new(ctx, self.clone())
+    }
+
+    /// The type is the class's own.
+    fn retyped(&self, ctx: &Context, _: TypeHandle) -> ParamKey {
+        self.key(ctx)
+    }
+
+    fn operands(&self, _: &Context) -> Vec<ParamKey> {
+        vec![self.param_list, self.element]
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        generator::is_closed(ctx, self.param_list) && generator::is_closed(ctx, self.element)
+    }
+
+    fn replace_sub_elements(
+        &self,
+        ctx: &Context,
+        _: ParamKey,
+        walk: &mut dyn SubElementReplacer,
+    ) -> Result<ParamKey, ParamError> {
+        let param_list = walk.param(self.param_list)?;
+        let element = walk.param(self.element)?;
+        Ok(Self::get(ctx, param_list, element))
+    }
+
+    fn rank(&self, _: &Context) -> u8 {
+        11
+    }
+
+    fn terms(&self, _: &Context) -> Vec<Term> {
+        vec![param(self.param_list), form(3, [param(self.element)])]
+    }
+
+    fn print_display_value(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        _: ParamKey,
+        _: u8,
+    ) -> fmt::Result {
+        let name = LangItem::TypeList.name();
+        let (list, element) = (
+            PackList(printer, self.param_list),
+            printer.source(self.element),
+        );
+        write!(f, "{name}[{list}]().contains[{element}]()")
+    }
+}
+
+/// `mojito.param_list_index_of`: the position of the type `element` in a list
+/// of types, an `Int`.
+#[pliron_attr(
+    name = "mojito.param_list_index_of",
+    format = "`<` $param_list `, ` $element `>`"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ParamListIndexOfAttr {
+    pub param_list: ParamKey,
+    pub element: ParamKey,
+}
+
+impl ParamListIndexOfAttr {
+    /// The position of the type `element` among those of `param_list`.
+    pub fn get(ctx: &Context, param_list: ParamKey, element: ParamKey) -> ParamKey {
+        ParamKey::new(
+            ctx,
+            Self {
+                param_list,
+                element,
+            },
+        )
+    }
+}
+
+impl Verify for ParamListIndexOfAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        verify_lists_types(ctx, self.param_list)?;
+        let ty = self.element.ty(ctx);
+        if is_type(ctx, ty) {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "an element of type `{}` is looked for in a list of types",
+            spelled(ctx, ty)
+        )
+    }
+}
+
+#[attr_interface_impl]
+impl TypedAttrInterface for ParamListIndexOfAttr {
+    fn get_type(&self, ctx: &Context) -> TypeHandle {
+        named_types::int(ctx)
+    }
+}
+
+#[attr_interface_impl]
+impl ParameterAttr for ParamListIndexOfAttr {
+    fn key(&self, ctx: &Context) -> ParamKey {
+        ParamKey::new(ctx, self.clone())
+    }
+
+    /// The type is the class's own.
+    fn retyped(&self, ctx: &Context, _: TypeHandle) -> ParamKey {
+        self.key(ctx)
+    }
+
+    fn operands(&self, _: &Context) -> Vec<ParamKey> {
+        vec![self.param_list, self.element]
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        generator::is_closed(ctx, self.param_list) && generator::is_closed(ctx, self.element)
+    }
+
+    fn replace_sub_elements(
+        &self,
+        ctx: &Context,
+        _: ParamKey,
+        walk: &mut dyn SubElementReplacer,
+    ) -> Result<ParamKey, ParamError> {
+        let param_list = walk.param(self.param_list)?;
+        let element = walk.param(self.element)?;
+        Ok(Self::get(ctx, param_list, element))
+    }
+
+    fn rank(&self, _: &Context) -> u8 {
+        11
+    }
+
+    fn terms(&self, _: &Context) -> Vec<Term> {
+        vec![param(self.param_list), form(4, [param(self.element)])]
+    }
+
+    fn print_display_value(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        printer: PrinterContext<'_>,
+        _: ParamKey,
+        _: u8,
+    ) -> fmt::Result {
+        write!(f, "_get_type_index[{}, ", printer.source(self.element))?;
+        match self.param_list.decl_ref(printer.ctx) {
+            Some(binder) => write!(f, "*{}", binder.name)?,
+            None => write_pack_elements(f, printer, self.param_list)?,
+        }
+        f.write_str("]()")
+    }
+}
+
 /// Which slot a hole stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
@@ -228,6 +543,18 @@ pub enum PayloadHole {
 
 /// The token of the next [`HoleAttr`].
 static NEXT_HOLE: AtomicU64 = AtomicU64::new(0);
+
+/// Refuse a query of a parameter `list` whose elements are no types.
+fn verify_lists_types(ctx: &Context, list: ParamKey) -> pliron::result::Result<()> {
+    let ty = list.ty(ctx);
+    if lists_types(ctx, ty) {
+        return Ok(());
+    }
+    input_err_noloc!(
+        "a query of a list of types is asked of type `{}`",
+        spelled(ctx, ty)
+    )
+}
 
 /// `node` of the type `ty`, which `key` is, over its replaced parts.
 fn replace_node(
@@ -263,7 +590,10 @@ fn replace_node(
         PayloadNode::Conforms {
             subject,
             trait_name,
-        } => proposition::conforms(ctx, walk.param(*subject)?, trait_name)?,
+        } => {
+            let subject = walk.param(*subject)?;
+            proposition::conforms(ctx, subject, trait_name, walk.evaluation_context())?
+        }
         PayloadNode::Trivial { lifecycle, subject } => {
             proposition::trivial(ctx, *lifecycle, walk.param(*subject)?)?
         }
@@ -273,30 +603,6 @@ fn replace_node(
                 key
             } else {
                 type_shape(ctx, replaced, kind)
-            }
-        }
-        PayloadNode::Select { elements, index } => {
-            let replaced = each(elements, |element| walk.ty(*element))?;
-            let (at, kind) = (walk.param(*index)?, walk.declared(ty)?);
-            if replaced == *elements && at == *index && kind == ty {
-                key
-            } else {
-                list::select(ctx, &replaced, at, kind)?
-            }
-        }
-        PayloadNode::ListGet { list, index } => {
-            let replaced = (walk.param(*list)?, walk.param(*index)?);
-            let declared = walk.declared(ty)?;
-            if replaced == (*list, *index) && declared == ty {
-                key
-            } else {
-                list::list_get(
-                    ctx,
-                    replaced.0,
-                    replaced.1,
-                    Some(declared),
-                    walk.evaluation_context(),
-                )?
             }
         }
         PayloadNode::Field { base, name } => {
@@ -319,54 +625,9 @@ fn replace_node(
             let (subject, declared) = (walk.param(*subject)?, walk.declared(ty)?);
             type_value::type_member(ctx, subject, name, args, declared)
         }
-        PayloadNode::PackQuery { pack, query } => {
-            let replaced = walk.param(*pack)?;
-            let asked = match query {
-                PayloadPackQuery::Contains(element) => {
-                    PayloadPackQuery::Contains(walk.param(*element)?)
-                }
-                PayloadPackQuery::IndexOf(element) => {
-                    PayloadPackQuery::IndexOf(walk.param(*element)?)
-                }
-                PayloadPackQuery::Length
-                | PayloadPackQuery::Conforms(_)
-                | PayloadPackQuery::Predicate { .. } => query.clone(),
-            };
-            if replaced == *pack && asked == *query {
-                key
-            } else if asked == PayloadPackQuery::Length {
-                list::length(ctx, replaced)?
-            } else {
-                list::pack_query(ctx, replaced, asked, walk.evaluation_context())
-            }
-        }
         PayloadNode::Apply { function, args } => {
             let args = each(args, |arg| walk.param(*arg))?;
             struct_value::apply(ctx, function, args, walk.declared(ty)?)
-        }
-        PayloadNode::ListTabulate { count, element } => {
-            let replaced = (walk.param(*count)?, walk.scoped_param(*element)?);
-            if replaced == (*count, *element) {
-                key
-            } else {
-                list::tabulate(ctx, replaced.0, replaced.1, walk.evaluation_context())?
-            }
-        }
-        PayloadNode::ListConcat { lists } => {
-            let replaced = each(lists, |list| walk.param(*list))?;
-            if replaced == *lists {
-                key
-            } else {
-                list::concat(ctx, &replaced)?
-            }
-        }
-        PayloadNode::ListLiteral { elements } => {
-            let replaced = each(elements, |element| walk.param(*element))?;
-            if replaced == *elements {
-                key
-            } else {
-                list::value_list(ctx, replaced)?
-            }
         }
         PayloadNode::BindParams { generator, args } => {
             let replaced = walk.param(*generator)?;

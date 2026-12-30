@@ -8,9 +8,14 @@
 use pliron::context::Context;
 
 use super::boolean::{bool_constant, domain_type};
-use super::domain::{BoolDomain, is_type, spelled};
+use super::domain::{BoolDomain, is_list, is_type, lists_types, spelled};
 use super::error::ParamError;
-use super::{ParamKey, PayloadNode, TrivialLifecycle, order};
+use super::list::known_types;
+use super::param_op::ParamOp;
+use super::type_value::type_shape;
+use super::{ParamKey, PayloadNode, TrivialLifecycle, operator, order};
+use crate::kgen::parameter_evaluation_context::Evaluation;
+use crate::kgen::types::TypeType;
 use crate::mojito::param::ParamNodeAttr;
 
 /// Whether `left` and `right` are one parameter value, a `Bool`. Two
@@ -29,19 +34,41 @@ pub fn identical(ctx: &Context, left: ParamKey, right: ParamKey) -> ParamKey {
     proposition(ctx, PayloadNode::Identical(left, right))
 }
 
-/// `conforms_to(subject, trait_name)` over a type, a `Bool` the elaborator
-/// answers.
+/// `conforms_to(subject, trait_name)` over a type or a list of types, a `Bool`
+/// the elaborator answers.
+///
+/// A list whose types are known in `context` is the `and` of one test per
+/// type, `True` for none.
+///
+/// # Errors
+///
+/// A subject that is neither.
 pub fn conforms(
     ctx: &Context,
     subject: ParamKey,
     trait_name: &str,
+    context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
-    require_type(ctx, "conforms_to", subject)?;
-    let node = PayloadNode::Conforms {
-        subject,
-        trait_name: trait_name.to_string(),
+    let test = |subject: ParamKey| {
+        let node = PayloadNode::Conforms {
+            subject,
+            trait_name: trait_name.to_string(),
+        };
+        proposition(ctx, node)
     };
-    Ok(proposition(ctx, node))
+    let ty = subject.ty(ctx);
+    let known = is_list(ctx, ty).then(|| known_types(ctx, subject, context));
+    let Some(types) = known.flatten() else {
+        if !lists_types(ctx, ty) {
+            require_type(ctx, "conforms_to", subject)?;
+        }
+        return Ok(test(subject));
+    };
+    let kind = TypeType::get(ctx).into();
+    (types.iter())
+        .map(|ty| Ok(test(type_shape(ctx, *ty, kind))))
+        .reduce(|left, right| operator::get(ctx, ParamOp::BoolAnd, &[left?, right?]))
+        .unwrap_or_else(|| Ok(bool_constant(ctx, BoolDomain::Bool, true)))
 }
 
 /// `IsTrivially{Movable,Copyable,Deinitable}[subject]` over a type, a `Bool`

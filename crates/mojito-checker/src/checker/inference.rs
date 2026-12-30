@@ -8,13 +8,13 @@ use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::GepIndex;
-use mojito_dialect::kgen::param::PayloadPackQuery;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
 use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::mojito::param::ParamListIndexOfAttr;
 use mojito_dialect::source_expr;
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -1626,8 +1626,7 @@ impl Checker<'_> {
         };
         match pack {
             Some(pack) => {
-                let query = PayloadPackQuery::IndexOf(self.shape(selected));
-                let index = list::pack_query(self.ctx, pack, query, None);
+                let index = ParamListIndexOfAttr::get(self.ctx, pack, self.shape(selected));
                 Some(GepIndex::Expr(index))
             }
             None => alternatives

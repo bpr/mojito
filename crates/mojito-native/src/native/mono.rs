@@ -15,7 +15,6 @@ use equiv::*;
 use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::list::LIST_LENGTH_FUNCTION;
 use mojito_dialect::kgen::param::target::{CURRENT_TARGET_FUNCTION, LayoutQuery};
 use mojito_symbol::symbol_ref::SymbolRef;
 use std::borrow::Cow;

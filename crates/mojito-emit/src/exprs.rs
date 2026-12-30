@@ -33,6 +33,7 @@
 //! implicit operation, and every other expression, is refused by its op.
 
 use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::types::{StringType, StructType as LiteralStructType};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -718,8 +719,9 @@ impl<'a> Emitter<'a> {
                 let constant = Const::Value(value.clone());
                 self.constant_at(ctx, &location, typed, &constant)
             }
-            Some(PayloadNode::ListGet { .. } | PayloadNode::Apply { .. })
-                if holds_value(ctx, ty) =>
+            node if (matches!(node, Some(PayloadNode::Apply { .. }))
+                || dtype.isa::<ParamListGetAttr>(ctx))
+                && holds_value(ctx, ty) =>
             {
                 self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))
             }

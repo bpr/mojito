@@ -4,7 +4,10 @@
 
 use pliron::uniqued_any::Uniqued;
 
-use super::param::{HoleAttr, ParamNodeAttr, PayloadHole};
+use super::param::{
+    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
+    PayloadHole,
+};
 use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
     OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
@@ -27,6 +30,9 @@ types! {
 expressions! {
     0x80 ParamNodeAttr { 0 },
     0x81 HoleAttr { kind, token, ty },
+    0x82 ParamListSatisfiesAttr { param_list, predicate, all },
+    0x83 ParamListContainsAttr { param_list, element },
+    0x84 ParamListIndexOfAttr { param_list, element },
 }
 
 bytecode! {

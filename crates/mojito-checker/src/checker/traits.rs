@@ -20,14 +20,15 @@ use mojito_dialect::declaration::{
     TraitDeclaration, TraitRequirement, Witness, WitnessTable,
 };
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
+use mojito_dialect::kgen::param::attrs::ParamListTabulateAttr;
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
-use mojito_dialect::kgen::param::domain::spellable_type;
+use mojito_dialect::kgen::param::domain::{is_list, spellable_type};
 use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_type, same_signature, signature_of,
 };
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
 use mojito_dialect::kgen::param::value::{is_symbolic, type_of};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, PayloadPackQuery, order};
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
@@ -2986,9 +2987,9 @@ impl Checker<'_> {
         // A spread of a tabulated list (`variadic_ptr_map` of a pack)
         // conforms as its every element does.
         if let Some(list) = ty.list_spread(ctx)
-            && let Some(PayloadNode::ListTabulate { element, .. }) = list.node(ctx)
+            && let Some(tabulation) = list.dyn_cast::<ParamListTabulateAttr>(ctx)
         {
-            return self.conformance(AstType(resolve(ctx, *element)), tr);
+            return self.conformance(AstType(resolve(ctx, tabulation.element)), tr);
         }
         // A conditional type (`Int if n > 0 else Float64`) whose
         // condition is still open conforms as both its arms agree.
@@ -3043,6 +3044,9 @@ impl Checker<'_> {
             Some(PayloadNode::TypeShape(ty)) => {
                 Some(AstType(*ty).type_binder(self.ctx)?.param_id())
             }
+            _ if is_list(self.ctx, subject.ty(self.ctx)) => {
+                Some(PayloadTyArg::Val(subject).as_binder(self.ctx)?.param_id())
+            }
             _ => None,
         };
         match known.node(self.ctx) {
@@ -3053,13 +3057,6 @@ impl Checker<'_> {
             Some(PayloadNode::Trivial { lifecycle, subject }) => Some((
                 binder(*subject)?,
                 mojito_dialect::conformance::trivial_predicate_spelling(*lifecycle).to_string(),
-            )),
-            Some(PayloadNode::PackQuery {
-                pack,
-                query: PayloadPackQuery::Conforms(trait_name),
-            }) => Some((
-                PayloadTyArg::Val(*pack).as_binder(self.ctx)?.param_id(),
-                trait_name.clone(),
             )),
             _ => None,
         }

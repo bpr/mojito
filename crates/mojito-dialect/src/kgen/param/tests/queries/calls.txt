@@ -48,8 +48,6 @@ S[4 ** 0] = S[1] : Type
 0 * (n // 2) = 0 : Int
 0 * (n % 2) = 0 : Int
 0 * n ** 2 = 0 : Int
-n + param_list.length((1, 2)) = n + 2 : Int
-param_list.length((1, 2)) = 2 : Int
 # evaluated
 0 * (4 // 2) = 0 : Int
 4 // 2 + 3 = 5 : Int
@@ -78,5 +76,3 @@ S[4 ** 0] = S[1] : Type
 0 * (n // 2) = 0 : Int
 0 * (n % 2) = 0 : Int
 0 * n ** 2 = 0 : Int
-n + param_list.length((1, 2)) = n + 2 : Int
-param_list.length((1, 2)) = 2 : Int

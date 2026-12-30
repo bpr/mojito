@@ -160,7 +160,7 @@ fn a_value_bound_in_a_tabulation_is_raised() {
     let ctx = &registered_context();
     let n = param(ctx, "f", 0, "n", named_types::int(ctx));
     let sum = |outer| infix(ctx, InfixOp::Add, outer, index_ref(ctx, 0, 0));
-    let tabulated = |element| list::tabulate(ctx, n, element, None).expect("a list");
+    let tabulated = |element| ParamListTabulateAttr::get(ctx, n, element, None).expect("a list");
     let nested = tabulated(sum(index_ref(ctx, 1, 0)));
     for (value, raised) in [
         (int(ctx, 2), int(ctx, 2)),
@@ -439,7 +439,7 @@ fn only_a_taken_arm_is_replaced() {
     let n = param(ctx, "g", 66, "n", named_types::int(ctx));
     let b = param(ctx, "g", 67, "b", named_types::bool(ctx));
     let flags = PayloadValue::Tuple([true, false].map(PayloadValue::Bool).to_vec());
-    let element = list::list_get(ctx, held(ctx, flags), n, None, None).expect("an element");
+    let element = ParamListGetAttr::get(ctx, held(ctx, flags), n, None, None).expect("an element");
     let within = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
     let past = infix(ctx, InfixOp::Ge, n, int(ctx, 2));
     let cond = |operands: [ParamKey; 3]| {

@@ -394,13 +394,10 @@ fn a_list_operation_is_undone() {
     let target = type_value::type_shape(ctx, list_type(ctx, any), TypeType::get(ctx).into());
     let rebound = get(ctx, ParamOp::Rebind, &[target, pointers]);
     let i = int_param(ctx, 1, "i");
-    let element = list::list_get(ctx, rebound, i, None, None).expect("an element");
-    assert!(!matches!(
-        element.node(ctx),
-        Some(PayloadNode::ListGet { .. })
-    ));
+    let element = ParamListGetAttr::get(ctx, rebound, i, None, None).expect("an element");
+    assert!(!element.isa::<ParamListGetAttr>(ctx));
     assert_eq!(
-        list::list_get(ctx, pointers, i, Some(any), None),
+        ParamListGetAttr::get(ctx, pointers, i, Some(any), None),
         Ok(element)
     );
 }

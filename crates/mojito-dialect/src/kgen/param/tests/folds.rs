@@ -13,9 +13,13 @@ use pliron::r#type::TypeHandle;
 
 use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
 use super::super::{
-    ParamKey, PayloadField, PayloadPackPredicate, PayloadPackQuery, PayloadReflect,
-    PayloadTypeName, TrivialLifecycle, boolean, comparison, domain, generator, list, memory,
-    operator, proposition, scalar, struct_value, target, type_value, value,
+    ParamKey, PayloadField, PayloadPackPredicate, PayloadReflect, PayloadTypeName,
+    TrivialLifecycle, boolean, comparison, domain, generator, list, memory, operator, proposition,
+    scalar, struct_value, target, type_value, value,
+};
+use super::{
+    ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr, ParamListIndexOfAttr,
+    ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr,
 };
 use crate::display::source;
 use crate::kgen::param::attrs::ParamIndexRefAttr;
@@ -809,7 +813,7 @@ fn propositions_and_queries() {
         table.section(&source(ctx, *subject).to_string());
         table.line(
             "conforms",
-            &proposition::conforms(ctx, *subject, "Copyable"),
+            &proposition::conforms(ctx, *subject, "Copyable", None),
         );
         for lifecycle in [
             TrivialLifecycle::Movable,
@@ -897,10 +901,11 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
     let n = param(ctx, 0, "n", int_type);
     let index = tabulate_index(ctx);
     let twice = infix(ctx, InfixOp::Mul, index, int(ctx, 2));
-    let element = list::list_get(ctx, types, index, None, None).expect("an element");
+    let element = ParamListGetAttr::get(ctx, types, index, None, None).expect("an element");
     let boxed = vec![PayloadTyArg::Ty(type_value::resolve(ctx, element))];
     let boxes = shape(ctx, applied(ctx, "Box", boxed));
-    let tabulate = |count, element| list::tabulate(ctx, count, element, None).expect("a list");
+    let tabulate =
+        |count, element| ParamListTabulateAttr::get(ctx, count, element, None).expect("a list");
     let known = tuple([10, 20, 30].map(PayloadValue::Int).to_vec());
     vec![
         types,
@@ -918,7 +923,7 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
         tabulate(n, twice),
         tabulate(int(ctx, 3), twice),
         tabulate(n, boxes),
-        list::concat(ctx, &[known, ints]).expect("joins"),
+        ParamListConcatAttr::get(ctx, &[known, ints]).expect("joins"),
         list::type_list(ctx, &shapes(ctx)),
         list::value_list(ctx, vec![n, int(ctx, 1)]).expect("a list"),
     ]
@@ -962,11 +967,11 @@ fn elements_and_selections() {
         table.section(&shown(ctx, &Ok(list)));
         for index in indices {
             let what = format!("[{}]", source(ctx, index));
-            table.line(&what, &list::list_get(ctx, list, index, None, None));
+            table.line(&what, &ParamListGetAttr::get(ctx, list, index, None, None));
         }
         for kind in kinds(ctx) {
             let what = format!("[0] at {}", source(ctx, kind));
-            let element = list::list_get(ctx, list, int(ctx, 0), Some(kind), None);
+            let element = ParamListGetAttr::get(ctx, list, int(ctx, 0), Some(kind), None);
             table.line(&what, &element);
         }
     }
@@ -981,7 +986,6 @@ fn list_operations() {
     let lists = lists(ctx);
     for held in &lists {
         table.section(&shown(ctx, &Ok(*held)));
-        table.line("length", &list::length(ctx, *held));
         table.line("reversed", &list::reverse(ctx, *held));
         let space = crate::types::PayloadAddressSpace::GENERIC;
         let pointers = list::pointer_map(ctx, *held, space);
@@ -1004,43 +1008,41 @@ fn list_operations() {
             let what = format!("at {}", source(ctx, ty));
             table.line(&what, &Ok(list::list_at(ctx, *held, ty)));
         }
-        for query in [
-            PayloadPackQuery::Length,
-            PayloadPackQuery::Conforms("Copyable".to_string()),
-            PayloadPackQuery::Predicate {
-                predicate: PayloadPackPredicate::Trivial(TrivialLifecycle::Movable),
-                all: true,
-            },
-            PayloadPackQuery::Contains(element),
-            PayloadPackQuery::IndexOf(element),
-        ] {
-            let what = match &query {
-                PayloadPackQuery::Contains(_) => "contains Int".to_string(),
-                PayloadPackQuery::IndexOf(_) => "index of Int".to_string(),
-                query => format!("{query:?}"),
-            };
-            table.line(&what, &Ok(list::pack_query(ctx, *held, query, None)));
-        }
+        table.line("Length", &ParamListSizeAttr::get(ctx, *held));
+        let conforms = proposition::conforms(ctx, *held, "Copyable", None);
+        table.line("Conforms(\"Copyable\")", &conforms);
+        let movable = PayloadPackPredicate::Trivial(TrivialLifecycle::Movable);
+        table.line(
+            "Predicate { predicate: Trivial(Movable), all: true }",
+            &Ok(ParamListSatisfiesAttr::get(ctx, *held, movable, true)),
+        );
+        let contains = ParamListContainsAttr::get(ctx, *held, element);
+        table.line("contains Int", &Ok(contains));
+        let index = ParamListIndexOfAttr::get(ctx, *held, element);
+        table.line("index of Int", &Ok(index));
     }
     table.section("tabulated");
     let index = tabulate_index(ctx);
     for list in &lists {
-        let Ok(element) = list::list_get(ctx, *list, index, None, None) else {
+        let Ok(element) = ParamListGetAttr::get(ctx, *list, index, None, None) else {
             continue;
         };
         let what = format!("each element of {}", source(ctx, *list));
-        let count = list::length(ctx, *list).expect("a list has a length");
-        table.line(&what, &list::tabulate(ctx, count, element, None));
+        let count = ParamListSizeAttr::get(ctx, *list).expect("a list has a length");
+        table.line(
+            &what,
+            &ParamListTabulateAttr::get(ctx, count, element, None),
+        );
     }
     for count in [int(ctx, -1), held(ctx, PayloadValue::Bool(true))] {
         let what = format!("{} times", source(ctx, count));
-        table.line(&what, &list::tabulate(ctx, count, index, None));
+        table.line(&what, &ParamListTabulateAttr::get(ctx, count, index, None));
     }
     table.section("joined");
     for left in &lists {
         for right in &lists {
             let what = format!("{} + {}", source(ctx, *left), source(ctx, *right));
-            table.line(&what, &list::concat(ctx, &[*left, *right]));
+            table.line(&what, &ParamListConcatAttr::get(ctx, &[*left, *right]));
         }
     }
     table.section("of values");
@@ -1110,7 +1112,7 @@ fn struct_values_and_generators() {
     ] {
         let value = held(ctx, value);
         let what = format!("length of {}", source(ctx, value));
-        table.line(&what, &list::length(ctx, value));
+        table.line(&what, &ParamListSizeAttr::get(ctx, value));
     }
     table.assert(&expect_file!["folds/struct_values_and_generators.txt"]);
 }

@@ -61,7 +61,7 @@ kgen.struct <(!Int)> // Tuple[Int]
 lit.struct <"VariadicPack" [Val(mojito.param <!Bool | Constant(Bool(true))>), Ty(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)]> // VariadicPack[true, *Ts]
 lit.struct <"VariadicPack" [Val(mojito.param <!Bool | Constant(Bool(false))>)]> // VariadicPack[false]
 kgen.param <Expr(kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >)> // Ts
-kgen.param <Expr(mojito.param <kgen.type  | ListGet<kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 1, "n"> : !Int>>)> // Ts[n]
+kgen.param <Expr(kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 1, "n"> : !Int> : kgen.type )> // Ts[n]
 kgen.param <Expr(mojito.param <kgen.type  | Op<cond [kgen.param_decl_ref <"f", 5, "b"> : !Bool, mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Float64))>]>>)> // Int if b else Float64
 kgen.param_list <!Int> // KGENParamList[Int]
 lit.meta <lit.trait <"Copyable">> // AnyTrait[Copyable]

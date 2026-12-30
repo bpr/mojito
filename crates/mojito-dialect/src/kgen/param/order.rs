@@ -20,8 +20,8 @@ use super::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
 };
 use super::{
-    ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadReflect,
-    PayloadSlot, PayloadTypeName,
+    ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadReflect, PayloadSlot,
+    PayloadTypeName,
 };
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
@@ -157,19 +157,13 @@ pub const fn node_rank(node: &PayloadNode) -> u8 {
         PayloadNode::Conforms { .. } => 5,
         PayloadNode::Trivial { .. } => 6,
         PayloadNode::TypeShape(_) => 7,
-        PayloadNode::Select { .. } => 8,
-        PayloadNode::ListGet { .. } => 9,
         PayloadNode::Reflect { .. } => 10,
-        PayloadNode::PackQuery { .. } => 11,
         PayloadNode::Apply { .. } => 12,
         PayloadNode::Field { .. } => 14,
-        PayloadNode::ListTabulate { .. } => 15,
-        PayloadNode::ListConcat { .. } => 16,
         PayloadNode::TypeMember { .. } => 17,
         PayloadNode::BindParams { .. } => 18,
         PayloadNode::StructValue { .. } => 19,
         PayloadNode::Origin(_) => 20,
-        PayloadNode::ListLiteral { .. } => 21,
     }
 }
 
@@ -191,10 +185,6 @@ pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
         }
         PayloadNode::TypeShape(shape) => vec![ty(*shape)],
         PayloadNode::Origin(origin) => vec![origin_term(ctx, *origin)],
-        PayloadNode::Select { elements, index } => {
-            vec![types(elements), param(*index)]
-        }
-        PayloadNode::ListGet { list, index } => vec![param(*list), param(*index)],
         PayloadNode::Field { base, name } => vec![text(name), param(*base)],
         PayloadNode::Reflect { subject, query } => {
             vec![param(*subject), reflect_term(query)]
@@ -203,19 +193,11 @@ pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
             subject,
             name,
             args,
-        } => vec![param(*subject), text(name), keys(args)],
-        PayloadNode::PackQuery { pack, query } => {
-            vec![param(*pack), pack_term(query)]
-        }
+        } => vec![param(*subject), text(name), params(args)],
         PayloadNode::Apply { function, args } => vec![
             text(function),
             Term::Parts(args.iter().map(|key| param(*key)).collect()),
         ],
-        PayloadNode::ListTabulate { count, element } => {
-            vec![param(*count), param(*element)]
-        }
-        PayloadNode::ListConcat { lists } => vec![keys(lists)],
-        PayloadNode::ListLiteral { elements } => vec![keys(elements)],
         PayloadNode::BindParams { generator, args } => vec![
             param(*generator),
             list(args, |slot| {
@@ -339,6 +321,29 @@ fn compare_terms(order: &KeyOrder<'_>, left: &Term, right: &Term) -> Ordering {
     }
 }
 
+/// `key`, opened only when it differs from its counterpart.
+pub const fn param(key: ParamKey) -> Term {
+    Term::Node(Node::Param(key))
+}
+
+/// `keys`, as one list.
+pub fn params(keys: &[ParamKey]) -> Term {
+    list(keys, |key| param(*key))
+}
+
+/// The form numbered `tag` over `parts`.
+pub fn form<const COUNT: usize>(tag: u8, parts: [Term; COUNT]) -> Term {
+    Term::Parts(std::iter::once(number(tag)).chain(parts).collect())
+}
+
+/// What a reduction over a list of types asks of each.
+pub fn predicate(predicate: &PayloadPackPredicate) -> Term {
+    match predicate {
+        PayloadPackPredicate::Trivial(lifecycle) => form(0, [number(*lifecycle as u8)]),
+        PayloadPackPredicate::Alias(name) => form(1, [text(name)]),
+    }
+}
+
 /// `value` as the order reads a form's number, flag, or tag.
 pub fn number(value: impl Into<i128>) -> Term {
     Term::Number(value.into())
@@ -357,11 +362,6 @@ fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> 
 /// An optional part, an absent one first.
 fn optional(value: Option<Term>) -> Term {
     Term::List(value.into_iter().collect())
-}
-
-/// The form numbered `tag` over `parts`.
-fn form<const COUNT: usize>(tag: u8, parts: [Term; COUNT]) -> Term {
-    Term::Parts(std::iter::once(number(tag)).chain(parts).collect())
 }
 
 /// A type of the Pliron type `name` over `parts`.
@@ -383,20 +383,12 @@ fn same_term(ctx: &Context, left: &Term, right: &Term) -> bool {
     compare_terms(&KeyOrder::new(ctx), left, right).is_eq()
 }
 
-const fn param(key: ParamKey) -> Term {
-    Term::Node(Node::Param(key))
-}
-
 const fn ty(handle: TypeHandle) -> Term {
     Term::Node(Node::Type(handle))
 }
 
 fn parts<const COUNT: usize>(parts: [Term; COUNT]) -> Term {
     Term::Parts(parts.into())
-}
-
-fn keys(keys: &[ParamKey]) -> Term {
-    list(keys, |key| param(*key))
 }
 
 fn types(handles: &[TypeHandle]) -> Term {
@@ -433,25 +425,6 @@ fn reflect_term(query: &PayloadReflect) -> Term {
         }
         PayloadReflect::TypeName(PayloadTypeName::Base) => form(7, []),
         PayloadReflect::TypeName(PayloadTypeName::Unqualified) => form(8, []),
-    }
-}
-
-fn pack_term(query: &PayloadPackQuery) -> Term {
-    match query {
-        PayloadPackQuery::Length => form(0, []),
-        PayloadPackQuery::Conforms(name) => form(1, [text(name)]),
-        PayloadPackQuery::Predicate { predicate, all } => {
-            form(2, [predicate_term(predicate), number(*all)])
-        }
-        PayloadPackQuery::Contains(element) => form(3, [param(*element)]),
-        PayloadPackQuery::IndexOf(element) => form(4, [param(*element)]),
-    }
-}
-
-fn predicate_term(predicate: &PayloadPackPredicate) -> Term {
-    match predicate {
-        PayloadPackPredicate::Trivial(lifecycle) => form(0, [number(*lifecycle as u8)]),
-        PayloadPackPredicate::Alias(name) => form(1, [text(name)]),
     }
 }
 
@@ -1035,7 +1008,7 @@ fn constraint_term(ctx: &Context, constraint: ConstraintKey) -> Term {
             all,
         } => form(
             2,
-            [operand(subject), predicate_term(predicate), number(*all)],
+            [operand(subject), self::predicate(predicate), number(*all)],
         ),
         ConstraintPayload::PackContains {
             operand: subject,

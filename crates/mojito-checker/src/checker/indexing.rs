@@ -5,8 +5,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::attrs::ParamListSizeAttr;
 use mojito_dialect::kgen::param::domain::spellable_type;
-use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
@@ -1477,7 +1477,7 @@ impl Checker<'_> {
             && self.type_pack_named(object).is_none()
             && let Some(list) = self.type_list_operand(object)?
         {
-            let value = list::length(self.ctx, list).map_err(param_error)?;
+            let value = ParamListSizeAttr::get(self.ctx, list).map_err(param_error)?;
             self.record_param_read(span, value, None);
             return Ok(AstType::int(self.ctx));
         }

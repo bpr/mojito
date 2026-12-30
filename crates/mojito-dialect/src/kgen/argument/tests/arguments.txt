@@ -36,9 +36,9 @@ T: symbolic, bound
   type T
   value Int
   value T
-(n, Int): list, symbolic, bound
+(n, 1): list, symbolic, bound
   value n
-  value Int
+  value 1
 ?: symbolic, bound
 Int:
 T:

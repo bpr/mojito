@@ -355,14 +355,13 @@ impl NodeNames {
     /// [`Self::expression`], with the types its nodes hold.
     fn expression_and_types(&mut self, ctx: &Context, key: ParamKey) {
         self.expression(ctx, key);
-        visit(ctx, key, &mut |key| match key.node(ctx) {
-            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
+        visit(ctx, key, &mut |key| {
+            if let Some(
+                PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
+            ) = key.node(ctx)
+            {
                 self.types.push(AstType(*ty));
             }
-            Some(PayloadNode::Select { elements, .. }) => {
-                self.types.extend(elements.iter().copied().map(AstType));
-            }
-            _ => {}
         });
     }
 }

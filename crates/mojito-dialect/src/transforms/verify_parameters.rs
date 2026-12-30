@@ -61,7 +61,7 @@ use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_sprea
 use crate::kgen::module::Callee;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
-use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
+use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListTabulateAttr, UnknownAttr};
 use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
 use crate::kgen::param::domain::{
     holds_value, is_list_of, is_trait_metatype, is_type, is_type_list, is_unresolved_struct,
@@ -1017,13 +1017,13 @@ impl<'a> ParameterCollector<'a> {
             .map_err(|error| format!("`{}`: {error}", spelled_param(ctx, value)))?;
         let ty = value.ty(ctx);
         match value.node(ctx) {
-            Some(PayloadNode::ListTabulate { count, element }) => {
-                self.expression(*count)?;
+            None if let Some(held) = value.dyn_cast::<ParamListTabulateAttr>(ctx) => {
+                self.expression(held.count)?;
                 let index = Slot {
                     id: None,
                     ty: Some(named_types::int(ctx)),
                 };
-                return self.signature(vec![index], |uses| uses.expression(*element));
+                return self.signature(vec![index], |uses| uses.expression(held.element));
             }
             None if let Some(binder) = value.decl_ref(ctx) => self.reference(binder, Some(ty))?,
             None if let Some(read) = value.dyn_cast::<ParamIndexRefAttr>(ctx) => {
@@ -1053,9 +1053,6 @@ impl<'a> ParameterCollector<'a> {
             Some(PayloadNode::Op { .. }) => canonical_operator(ctx, value)?,
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 self.ty(*ty)?;
-            }
-            Some(PayloadNode::Select { elements, .. }) => {
-                elements.iter().try_for_each(|ty| self.ty(*ty))?;
             }
             _ => {}
         }

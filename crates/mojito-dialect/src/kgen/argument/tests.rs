@@ -98,7 +98,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         read(ctx, "vs", list_type(ctx, int)),
         type_shape(ctx, parameter(ctx), any),
         type_list(ctx, &[int, parameter(ctx)]),
-        value_list(ctx, vec![n, type_expr(ctx, int)]).expect("a list"),
+        value_list(ctx, vec![n, constant(ctx, int, PayloadValue::Int(1))]).expect("a list"),
         UnknownAttr::get(ctx, bool),
     ];
     let closed = closed.map(|value| {
@@ -152,7 +152,7 @@ fn an_argument_answers_what_it_is() {
             writeln!(text, "  value {}", source(ctx, value)).expect("writes");
         }
         let list = PayloadTyArg::value_list(ctx, &values);
-        let again = list.and_then(|list| list.value_list_elements(ctx));
+        let again = list.ok().and_then(|list| list.value_list_elements(ctx));
         assert_eq!(again, Some(values));
     }
     expect_file!["tests/arguments.txt"].assert_eq(&text);

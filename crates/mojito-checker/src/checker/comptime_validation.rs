@@ -14,7 +14,7 @@ use mojito_dialect::conformance::Conformance;
 use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
-use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
+use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListGetAttr, ParamListSizeAttr};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
@@ -30,8 +30,7 @@ use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
 use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, typed_constant};
 use mojito_dialect::kgen::param::{
-    self, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator,
-    proposition,
+    self, PayloadBinder, PayloadField, PayloadNode, PayloadSlot, list, operator, proposition,
 };
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -71,14 +70,14 @@ impl BoundDisplay {
         index: ParamKey,
     ) -> Option<Result<ParamKey, TypeError>> {
         self.positional.then(|| {
-            list::list_get(ctx, self.sequence, index, None, None)
+            ParamListGetAttr::get(ctx, self.sequence, index, None, None)
                 .map_err(super::annotations::param_error)
         })
     }
 
     /// The parameter expression of the binding's length (`len(L)`).
     pub(in crate::checker) fn length(&self, ctx: &Context) -> Result<ParamKey, TypeError> {
-        list::length(ctx, self.sequence).map_err(super::annotations::param_error)
+        ParamListSizeAttr::get(ctx, self.sequence).map_err(super::annotations::param_error)
     }
 }
 
@@ -1790,7 +1789,7 @@ impl Checker<'_> {
                         refuted = true;
                         continue;
                     };
-                    let conforms = proposition::conforms(self.ctx, subject, trait_name)
+                    let conforms = proposition::conforms(self.ctx, subject, trait_name, None)
                         .map_err(param_error)?;
                     let holds = self.stated(ConstraintPayload::Eq(
                         PayloadOperand::Expr(conforms),
@@ -2038,7 +2037,7 @@ impl Checker<'_> {
                 };
                 for trait_name in &trait_names {
                     proved.push(
-                        proposition::conforms(self.ctx, subject, trait_name)
+                        proposition::conforms(self.ctx, subject, trait_name, None)
                             .map_err(param_error)?,
                     );
                 }
@@ -4211,15 +4210,15 @@ impl Checker<'_> {
                                 read.insert(binder.param_id());
                                 return;
                             }
+                            None if let Some((types, _)) = list::selection(self.ctx, part) => types,
                             Some(
                                 PayloadNode::TypeShape(ty)
                                 | PayloadNode::Constant(PayloadValue::Type(ty)),
-                            ) => std::slice::from_ref(ty),
-                            Some(PayloadNode::Select { elements, .. }) => elements,
+                            ) => vec![*ty],
                             _ => return,
                         };
                         for embedded in embedded {
-                            typed |= !self.read_type_binder(AstType(*embedded), &mut read);
+                            typed |= !self.read_type_binder(AstType(embedded), &mut read);
                         }
                     });
                     if typed {
@@ -6010,17 +6009,13 @@ impl Checker<'_> {
             .find_map(|param| Some(self.param_read(params.list_of(self.ctx, param)?)))
     }
 
-    /// Record a query of a pack that is still a parameter, read as a runtime
+    /// Record the length of a pack that is still a parameter, read as a runtime
     /// value at `span`: the constant the emitter carries and the elaborator
     /// folds.
-    pub(super) fn record_pack_query_value(
-        &self,
-        span: SourceSpan,
-        pack: ParamKey,
-        query: PayloadPackQuery,
-    ) {
-        if reads_binder(self.ctx, pack) {
-            let value = list::pack_query(self.ctx, pack, query, None);
+    pub(super) fn record_pack_length(&self, span: SourceSpan, pack: ParamKey) {
+        if reads_binder(self.ctx, pack)
+            && let Ok(value) = ParamListSizeAttr::get(self.ctx, pack)
+        {
             self.record_param_read(span, value, None);
         }
     }
@@ -6530,10 +6525,7 @@ impl Checker<'_> {
         let read = ty.expression(self.ctx)?;
         let reflected =
             |node: ParamKey| matches!(node.node(self.ctx), Some(PayloadNode::Reflect { .. }));
-        let list = match read.node(self.ctx) {
-            Some(PayloadNode::ListGet { list, .. }) => Some(*list),
-            _ => None,
-        };
+        let list = ty.pack_element(self.ctx).map(|(list, _)| list);
         let pack = list.and_then(|list| read_binder(self.ctx, list));
         let member_traits = list
             .and_then(|list| self.member_list_traits(list))

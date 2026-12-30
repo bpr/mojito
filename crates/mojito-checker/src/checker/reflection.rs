@@ -13,8 +13,9 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ReflectedFieldStep;
+use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::list::{known_types, list_get, select};
+use mojito_dialect::kgen::param::list::{known_types, select};
 use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{as_type, reflect, reflection_value};
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic};
@@ -758,7 +759,7 @@ impl Checker<'_> {
             let any_type = TraitType::get(self.ctx, vec!["AnyType".to_string()]);
             select(self.ctx, &types, index, any_type.into())
         } else {
-            list_get(self.ctx, list, index, None, None)
+            ParamListGetAttr::get(self.ctx, list, index, None, None)
         };
         element
             .map_err(param_error)
@@ -773,7 +774,7 @@ impl Checker<'_> {
         index: ParamKey,
     ) -> Result<ParamKey, TypeError> {
         let string = StringType::get(self.ctx).into();
-        let name = list_get(self.ctx, list, index, None, None)
+        let name = ParamListGetAttr::get(self.ctx, list, index, None, None)
             .and_then(|element| struct_field(self.ctx, element, LITERAL_VALUE_MEMBER, string))
             .map_err(param_error)?;
         self.static_string_of(name)

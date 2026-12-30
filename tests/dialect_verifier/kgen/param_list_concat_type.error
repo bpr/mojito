@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a concatenation of lists of type `ParamList[Int]` has type `ParamList[Bool]`

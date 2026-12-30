@@ -29,13 +29,13 @@ use super::param::conversion::constant_as;
 use super::param::struct_value::struct_value;
 use super::param::type_value::type_shape;
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
-use super::param::{ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator};
+use super::param::{ParamKey, PayloadNode, PayloadReflect, list, operator};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::kgen::param::domain::BoolDomain;
-use crate::kgen::param::list::LIST_LENGTH_FUNCTION;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::types::StructType;
+use crate::mojito::param::{ParamListContainsAttr, ParamListSatisfiesAttr};
 use crate::types::dyn_cast;
 
 /// The context an evaluator asks, if it has one.
@@ -113,24 +113,12 @@ impl ParameterEvaluationContext for KgenModule {
 }
 
 /// The context of a value that is needed: each operator over constants is its
-/// value, and so is the length of a constant list.
+/// value.
 pub struct CallEvaluation;
 
 impl ParameterEvaluationContext for CallEvaluation {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-        match key.node(ctx) {
-            Some(PayloadNode::Apply { function, args }) if function == LIST_LENGTH_FUNCTION => {
-                let known = |list: &ParamKey| {
-                    let value = list.value(ctx);
-                    value.is_some_and(|value| value.iteration_elements().is_some())
-                };
-                match args.as_slice() {
-                    [list] if known(list) => list::length(ctx, *list).map(Some),
-                    _ => Ok(None),
-                }
-            }
-            _ => refolded(ctx, key),
-        }
+        refolded(ctx, key)
     }
 }
 
@@ -171,27 +159,23 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
             |value: Option<PayloadValue>| value.map(|value| constant_of(ctx, value)).transpose();
         // The constant `value` where the node is read, of the node's type.
         let typed = |value: &PayloadValue| constant_as(ctx, value, key.ty(ctx));
+        let holds = || {
+            let holds = self.proposition.and_then(|answer| answer(key))?;
+            Some(bool_constant(ctx, BoolDomain::Bool, holds))
+        };
         match key.node(ctx) {
+            None if key.isa::<ParamListSatisfiesAttr>(ctx)
+                || key.isa::<ParamListContainsAttr>(ctx) =>
+            {
+                Ok(holds())
+            }
             Some(PayloadNode::Reflect { subject, query }) => {
                 let Some(answer) = self.reflection else {
                     return Ok(None);
                 };
                 Ok(answer(*subject, query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
             }
-            Some(
-                PayloadNode::Conforms { .. }
-                | PayloadNode::Trivial { .. }
-                | PayloadNode::PackQuery {
-                    query:
-                        PayloadPackQuery::Conforms(_)
-                        | PayloadPackQuery::Predicate { .. }
-                        | PayloadPackQuery::Contains(_),
-                    ..
-                },
-            ) => Ok(self
-                .proposition
-                .and_then(|answer| answer(key))
-                .map(|holds| bool_constant(ctx, BoolDomain::Bool, holds))),
+            Some(PayloadNode::Conforms { .. } | PayloadNode::Trivial { .. }) => Ok(holds()),
             Some(PayloadNode::TypeMember {
                 subject,
                 name,

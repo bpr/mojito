@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::kgen::param::list::LIST_LENGTH_FUNCTION;
 use crate::kgen::parameter_evaluation_context::{
     CallEvaluation, Evaluation, QueryEvaluationContext,
 };
@@ -43,11 +42,10 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
                     PayloadNode::Reflect { .. }
                         | PayloadNode::Conforms { .. }
                         | PayloadNode::Trivial { .. }
-                        | PayloadNode::PackQuery { .. }
                         | PayloadNode::TypeMember { .. }
                         | PayloadNode::Apply { .. }
                 )
-            )
+            ) || asks_of_list(ctx, *key)
         })
         .collect();
     for query in queries {
@@ -85,7 +83,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     }
     let list = PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]);
     let list = held(ctx, list);
-    let length = struct_value::apply(ctx, LIST_LENGTH_FUNCTION, vec![list], int_type);
+    let length = ParamListSizeAttr::get(ctx, list).expect("a length");
     keys.push(infix(ctx, InfixOp::Add, length, n));
     keys.push(length);
     keys
@@ -263,4 +261,12 @@ fn calls_are_evaluated() {
         ParameterEvaluator::new().evaluated_param(ctx, key)
     });
     expect_file!["queries/calls.txt"].assert_eq(&text);
+}
+
+/// Whether `key` asks something of a parameter list other than an element.
+fn asks_of_list(ctx: &Context, key: ParamKey) -> bool {
+    key.isa::<ParamListSizeAttr>(ctx)
+        || key.isa::<ParamListSatisfiesAttr>(ctx)
+        || key.isa::<ParamListContainsAttr>(ctx)
+        || key.isa::<ParamListIndexOfAttr>(ctx)
 }

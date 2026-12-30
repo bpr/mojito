@@ -310,15 +310,15 @@
 [0] at Movable = 10 : Int
 [0] at Int = 10 : Int
 
-# param_list.tabulate(6, [idx] type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0]) : ParamList[Type]
+# (Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]) : ParamList[Type]
 [-1] = error: parameter list index -1 is out of range for 6 element(s)
 [0] = Int : Type
 [1] = Bool : Type
 [13] = error: parameter list index 13 is out of range for 6 element(s)
-[1u] = error: parameter expression 'parameter value' expects Int, found 1u
-[1] = error: parameter expression 'parameter value' expects Int, found 1
+[1u] = Bool : Type
 [1] = Bool : Type
-[True] = error: parameter expression 'parameter value' expects Int, found true
+[1] = Bool : Type
+[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
 [SIMDLength(1)] = Bool : Type
 [n] = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][n] : Type
 [$0.0] = type_sequence[Int, Bool, def(Int) thin -> Int, Copyable, T, Buf[T]][$0.0] : Type

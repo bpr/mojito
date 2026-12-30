@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a tabulation of elements of type `Int` has type `ParamList[Bool]`

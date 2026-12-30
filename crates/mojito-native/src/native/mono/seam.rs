@@ -32,10 +32,10 @@ use mojito_dialect::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
 use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::value::spelled_value;
-use mojito_dialect::kgen::param::{PayloadNode, PayloadPackQuery};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::library_names::{
@@ -43,6 +43,7 @@ use mojito_dialect::library_names::{
 };
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
 use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::param::ParamListIndexOfAttr;
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
@@ -1476,13 +1477,10 @@ fn variant_position(
     index: ParamKey,
     bindings: &Bindings,
 ) -> Result<Option<usize>, MonoError> {
-    let Some(PayloadNode::PackQuery {
-        pack,
-        query: PayloadPackQuery::IndexOf(element),
-    }) = index.node(ctx)
-    else {
+    let Some(asked) = index.dyn_cast::<ParamListIndexOfAttr>(ctx) else {
         return Ok(evaluator::position(ctx, index, bindings));
     };
+    let (pack, element) = (asked.param_list, asked.element);
     // The pack is its binder, bound to the instance's runtime pack, or the
     // list of types a substitution above bound it to.
     let alternatives = match pack.node(ctx) {
@@ -1490,7 +1488,7 @@ fn variant_position(
             .reference()
             .ok()
             .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?)),
-        Some(PayloadNode::Constant(_)) => known_types(ctx, *pack, None),
+        Some(PayloadNode::Constant(_)) => known_types(ctx, pack, None),
         _ => None,
     };
     let (

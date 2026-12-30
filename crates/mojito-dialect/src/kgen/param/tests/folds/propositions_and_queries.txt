@@ -214,7 +214,7 @@ member = "a".K["a"] : Int
 denotes "a"
 
 # Ts
-conforms = error: parameter expression 'conforms_to' expects a type, found ParamList[Type]
+conforms = conforms_to(Ts.values, Copyable) : Bool
 Movable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
 Copyable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
 Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
@@ -299,7 +299,7 @@ member = (1, 2).K[(1, 2)] : Int
 denotes (1, 2)
 
 # (Int, Bool)
-conforms = error: parameter expression 'conforms_to' expects a type, found ComptimeTuple[Type, Type]
+conforms = conforms_to(Bool, Copyable) and conforms_to(Int, Copyable) : Bool
 Movable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
 Copyable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
 Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]

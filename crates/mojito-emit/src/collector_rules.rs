@@ -17,6 +17,7 @@
 //! [`mojito_dialect::variadic_list`]'s.
 //! [`crate::collectors`] and [`crate::keyword_collectors`] build the ops.
 
+use mojito_dialect::kgen::param::attrs::ParamListConcatAttr;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -27,10 +28,10 @@ use mojito_common::slot::VarId;
 use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{self as kgen, ParamType, ParamTypeBody};
@@ -235,9 +236,7 @@ impl Concatenation {
                 }
                 _ => None,
             })?;
-        let Some(PayloadNode::ListConcat { lists }) = spread.node(ctx) else {
-            return None;
-        };
+        let lists = spread.dyn_cast::<ParamListConcatAttr>(ctx)?.lists(ctx)?;
         let operands: Vec<(usize, bool)> = unpacked.iter().copied().enumerate().collect();
         let runs: Vec<&[(usize, bool)]> = operands
             .chunk_by(|(_, left), (_, right)| !left && !right)
@@ -409,9 +408,9 @@ fn leaves_unbound(
 #[cfg(test)]
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
-    use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
+    use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListConcatAttr};
     use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-    use mojito_dialect::kgen::param::list::{concat, type_list};
+    use mojito_dialect::kgen::param::list::type_list;
     use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
     use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
     use mojito_dialect::lit::types::TraitType;
@@ -483,7 +482,7 @@ mod tests {
             callable_bound: None,
             trait_param: None,
         };
-        let list = concat(ctx, lists).expect("the lists concatenate");
+        let list = ParamListConcatAttr::get(ctx, lists).expect("the lists concatenate");
         let list = ParamType::get(ctx, ParamTypeBody::Expr(list)).into();
         let bindings = DefaultBindings {
             bound: vec![BoundParam {

@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An expression over a parameter list is an attribute class of its own (R3786),
+  as upstream's are: a list, its size, an element of it, a tabulation, and a
+  concatenation, spelled `kgen.param_list`, `kgen.param_list_size`,
+  `kgen.param_list_get`, `kgen.param_list_tabulate`, and
+  `kgen.param_list_concat`. Upstream has no attribute for three questions about
+  a pack's types, so they are `mojito.param_list_satisfies`,
+  `mojito.param_list_contains`, and `mojito.param_list_index_of` (R3797). Each
+  class refuses operands of the wrong type. An open list of types is written as
+  its elements, `(Int, T)`, in a diagnostic. The artifact format is 9.0 and the
+  package format 389, so an older artifact must be written again. No program's
+  output changes.
+
 - A parameter expression is an attribute class behind the interface
   `ParameterAttr` (R3587), as upstream has a class for each kind, where one
   attribute held an enum of 23. A reference to a declared parameter, a reference

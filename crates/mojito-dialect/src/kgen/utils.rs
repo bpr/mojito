@@ -405,10 +405,8 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
 
 /// [`mentions`] of the types within the parameter `key`.
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
-    let any = |types: &[TypeHandle]| types.iter().any(|ty| mentions(ctx, *ty, holds));
     let held = match key.node(ctx) {
-        Some(PayloadNode::TypeShape(ty)) => any(&[*ty]),
-        Some(PayloadNode::Select { elements, .. }) => any(elements),
+        Some(PayloadNode::TypeShape(ty)) => mentions(ctx, *ty, holds),
         Some(PayloadNode::Constant(value)) => value_mentions(ctx, value, holds),
         _ => false,
     };

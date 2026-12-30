@@ -18,11 +18,11 @@ use mojito_dialect::conformance::{
     Conformance, StructTraitRule, TrivialLifecycle, leaf_conforms, modeled_declares, refines,
     struct_trait_rule, trivial_predicate_spelling,
 };
-use mojito_dialect::kgen::param::domain::{declared_struct, vector};
+use mojito_dialect::kgen::param::domain::{declared_struct, is_list, vector};
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::{same, same_value};
 use mojito_dialect::kgen::param::scalar;
-use mojito_dialect::kgen::param::{PayloadNode, PayloadPackPredicate, PayloadPackQuery};
+use mojito_dialect::kgen::param::{PayloadNode, PayloadPackPredicate};
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
 };
@@ -30,6 +30,7 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
+use mojito_dialect::mojito::param::{ParamListContainsAttr, ParamListSatisfiesAttr};
 use std::borrow::Cow;
 
 /// The verdict of a member's availability clauses under an instance's
@@ -146,33 +147,32 @@ impl Specializer<'_> {
             PayloadTyArg::Ty(ty) => Some(ty),
             _ => None,
         };
+        let types = |list| {
+            let list = self.closed(ctx, list, bindings, visiting)?;
+            listed_types(ctx, &list)
+        };
+        if let Some(asked) = key.dyn_cast::<ParamListSatisfiesAttr>(ctx) {
+            let types = types(asked.param_list)?;
+            return self.pack_predicate(ctx, &asked.predicate, &types, asked.all, visiting);
+        }
+        if let Some(asked) = key.dyn_cast::<ParamListContainsAttr>(ctx) {
+            let types = types(asked.param_list)?;
+            return Some(contains(ctx, &types, subject(asked.element)?));
+        }
         match key.node(ctx) {
             Some(PayloadNode::Conforms {
                 subject: ty,
                 trait_name,
-            }) => self.type_conforms(ctx, subject(*ty)?, trait_name, visiting),
+            }) => {
+                if is_list(ctx, ty.ty(ctx)) {
+                    return self.each_conforms(ctx, &types(*ty)?, trait_name, visiting);
+                }
+                self.type_conforms(ctx, subject(*ty)?, trait_name, visiting)
+            }
             Some(PayloadNode::Trivial {
                 lifecycle,
                 subject: ty,
             }) => self.trivially(ctx, *lifecycle, subject(*ty)?, visiting),
-            Some(PayloadNode::PackQuery { pack, query }) => {
-                let types = || {
-                    let list = self.closed(ctx, *pack, bindings, visiting)?;
-                    listed_types(ctx, &list)
-                };
-                match query {
-                    PayloadPackQuery::Conforms(trait_name) => {
-                        self.each_conforms(ctx, &types()?, trait_name, visiting)
-                    }
-                    PayloadPackQuery::Predicate { predicate, all } => {
-                        self.pack_predicate(ctx, predicate, &types()?, *all, visiting)
-                    }
-                    PayloadPackQuery::Contains(element) => {
-                        Some(contains(ctx, &types()?, subject(*element)?))
-                    }
-                    PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => None,
-                }
-            }
             _ => None,
         }
     }

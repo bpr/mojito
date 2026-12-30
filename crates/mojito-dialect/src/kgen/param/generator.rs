@@ -382,8 +382,10 @@ pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
 pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
     match key.node(ctx) {
         Some(PayloadNode::TypeShape(ty)) => !is_elaborated_parametric(ctx, *ty),
-        Some(node) => (node.operands().iter()).all(|part| names_no_parameter(ctx, *part)),
-        None => is_closed(ctx, key),
+        _ => match key.operands(ctx).as_slice() {
+            [] => is_closed(ctx, key),
+            parts => parts.iter().all(|part| names_no_parameter(ctx, *part)),
+        },
     }
 }
 

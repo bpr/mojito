@@ -4,8 +4,8 @@
 use crate::checker::*;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::declared_params::holds_place;
-use mojito_dialect::kgen::param::list::type_list;
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::list::{select, selection, type_list};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -460,8 +460,15 @@ impl ParameterReplacer for AbstractSelf {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        let selects = matches!(key.node(walk.context()), Some(PayloadNode::Select { .. }));
-        Ok((!selects).then_some(key))
+        let ctx = walk.context();
+        let Some((types, index)) = selection(ctx, key) else {
+            return Ok(Some(key));
+        };
+        let types = types
+            .into_iter()
+            .map(|ty| walk.ty(ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        select(ctx, &types, index, key.ty(ctx)).map(Some)
     }
 
     fn try_replace_type(

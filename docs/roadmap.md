@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3797**.
+Next free ID: **R3801**.
 
 ## Ordered Work
 
@@ -1445,24 +1445,11 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
 
 - A parameter expression is an attribute class behind the interface
   `ParameterAttr`, as upstream's are, since R3587 (2026-12-29). A reference to a
-  parameter and an unknown value have their classes. Every other kind is still a
+  parameter and an unknown value have their classes, and so do the expressions
+  over a parameter list since R3786 (2026-12-29). Every other kind is still a
   variant of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3786 A list or pack expression is one variant of `PayloadNode`**
-
-  Slice W7.22b of `docs/pliron-backend-pivot-plan.md`. Upstream has a class for
-  each (`KGENAttrs.td`).
-  - `Select` and `ListGet` are `ParamListGetAttr`, `ListTabulate`
-    `ParamListTabulateAttr`, `ListConcat` `ParamListConcatAttr`, and
-    `ListLiteral` `ParamListAttr`.
-  - `PackQuery` for a length is `ParamListSizeAttr`. The other four queries have
-    no class upstream. Make each a `mojito` class and file it as a divergence.
-  - Done when the variants are gone, each class has a verifier with refused
-    cases, and no program's output changes.
-  - Depends on R3587 (W7.22).
-  - Model: Opus, Planned.
 
 - [ ] **R3787 An operator is a variant of `PayloadNode`, where upstream has
   `ParamOperatorAttr`**
@@ -1497,7 +1484,8 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   Slice W7.22e of `docs/pliron-backend-pivot-plan.md`.
   - `TypeShape` is `TypeParamAttr`, `StructValue` `#lit.struct`, `Field`
     `#lit.struct.extract`, `TypeMember` `GetWitnessAttr`, `BindParams`
-    `BindParamsAttr`, and `Conforms` `TypeConformsToTraitAttr`.
+    `BindParamsAttr`, and `Conforms` `TypeConformsToTraitAttr`, whose subject
+    is a type or a list of types.
   - `Reflect` is a class per query, such as `StructFieldNamesAttr`.
   - `kgen.get_witness` already names an op's attribute. Merge the two, as
     upstream has one.
@@ -1573,6 +1561,8 @@ has an attribute class for each. The track takes the kinds a family at a time.
 
   Slice W7.22j of `docs/pliron-backend-pivot-plan.md`.
   - Probe: `Struct`, `Tuple`, `List`, `PopArray`, and `Variant`.
+  - Probe: a `Tuple` that is a constant parameter list is `ParamListAttr`, which
+    holds a list only when an element of it is no constant (R3786).
   - Done when the variants are gone and no program's output changes.
   - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
   - Model: Opus, Planned.
@@ -7576,8 +7566,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     rebind[_MLIR.KGENParamListType[__mlir_type.`!kgen.type`]](
     Self.Ts.values), `>: `, _MLIR.KGENParamListType[...]]` fails ("expects
     a list of `!kgen.pointer` types, found Ts"); the pin compiles it.
-  - Lever: a residual application node (as `LIST_LENGTH_FUNCTION` is for a
-    length) that `replace`/the elaborator fold through
+  - Lever: a residual node (as `ParamListSizeAttr` is for a length) that
+    `replace`/the elaborator fold through
     `list_pointer_remove` once the list closes, reporting the error there
     for a bound non-pointer element.
   - Found while landing R1922 (2026-11-14).
@@ -8627,8 +8617,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `def f[*Vs: AnyType](x: B[Vs.contains[Int]()]) -> Int` over
   `struct B[b: Bool]` fails with "not a compile-time Int constant: not an
   associated comptime expression", where the pin prints the result.
-  - The builder reads the proposition as a `PayloadNode::PackQuery` (R1901),
-    but `ParameterEvaluator::rebound_param` closes only `PackQuery::Length`
+  - The builder reads the proposition as a `ParamListContainsAttr` (R1901),
+    but `ParameterEvaluator::rebound_param` closes only a `ParamListSizeAttr`
     against a bound pack, so the call reports "expected
     B[TypeList[Vs.values]().contains[Int]()], found B[true]".
   - `all_conforms_to[Tr]()`, `all[P]()`, and `any[P]()` are the same
@@ -9099,7 +9089,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Upstream's `slice`, `splat`, `map`, `filter_idx`, and `reduce` have no
     spelling in Mojito at all.
   - The lever: the checker builds the query over the computed list as its
-    `PayloadNode::PackQuery` operand, which the elaborator already decides
+    operand of the query's class (`ParamListSatisfiesAttr`,
+    `ParamListContainsAttr`), which the elaborator already decides
     (`proposition_constraint`'s `Expr` operand).
   - Depends on R1951, whose pack operand this generalizes to a computed
     list.
@@ -9768,6 +9759,57 @@ Track: `divergences`.
   - Done when `HoleAttr` is gone.
   - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3797 A question about the types of a pack is an attribute upstream does
+  not have**
+
+  `TypeList`'s `all`, `any`, and `contains`, and the `_get_type_index` of
+  `Variant`, are the classes `ParamListSatisfiesAttr`, `ParamListContainsAttr`,
+  and `ParamListIndexOfAttr` (`crates/mojito-dialect/src/mojito/param.rs`).
+  Upstream's library computes each.
+  - `any`, `all`, and `contains` fold a predicate over the list with
+    `ParamListReduceAttr` (`stdlib/std/builtin/variadics.mojo`).
+  - The index is a function run at compile time
+    (`stdlib/std/utils/variant.mojo`).
+  - Done when the three classes are gone.
+  - Depends on R1182 (the members are declared in the bundled library).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3798 The size, the count, and the index of a parameter list are `Int`,
+  where upstream's are `index`**
+
+  `ParamListSizeAttr` is typed `Int`, and `ParamListGetAttr` and
+  `ParamListTabulateAttr` take an `Int`
+  (`crates/mojito-dialect/src/kgen/param/attrs.rs`). Upstream types all three
+  `index` (`KGENAttrs.td`), and the library converts.
+  - Done when each is `index` and the bundled library's `length` converts it.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3799 A tabulated list holds its element, where upstream's holds a
+  generator**
+
+  `ParamListTabulateAttr` holds an expression that names the position by a
+  `ParamIndexRefAttr`, and is itself the scope of that reference. Upstream holds
+  a generator of one parameter, which it applies to each position.
+  - Done when the attribute holds a generator and no reader treats a tabulation
+    as a scope of its own (`transforms/verify_parameters.rs`,
+    `kgen/parameter_replacer.rs`).
+  - Depends on R3795 (a generator is an attribute class).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3800 A parameter pack of `String` stays open in its instance**
+
+  `def show[*vs: String]()` called as `show["b", "a"]()` stops with
+  "`TypeList[vs.values.values]().length` stays open in the instance", and a
+  `comptime for` over the pack with "is not decided by the instance". The pin
+  runs both.
+  - The instance is named for `ParameterList()`, so the pack's list is not bound.
+  - A pack of `Int` or of `StaticString` runs.
+  - Probe: the elements given as parameters of the caller fail alike.
+  - Found while landing R3786 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3741 Two spellings of a function type that declares a parameter pack
   are one type, where the pin may tell them apart**
@@ -12517,7 +12559,7 @@ Track: `divergences`.
   - Probe: `S[ParameterList.Of[10, 20]()[1]]` is `S[20]` at the pin. Mojito
     spells the member `of` (R3661).
   - Probe: `S[ParameterList.Of[10, 10]()[n]]` is `S[10]` at the pin, whose
-    fold gives the element when all are equal. `kgen::param::list::list_get`
+    fold gives the element when all are equal. Mojito's `ParamListGetAttr::get`
     does so for a list of types alone, so change
     both.
   - Done when the pin and Mojito agree on the two.
@@ -14229,7 +14271,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `ParameterList.__getitem_param__`**
 
   `comptime e = vs[1]`, `Box[vs[0]]`, and `materialize[vs[i]]()` are
-  compiled by the checker straight to a `ListGet` over the pack, where
+  compiled by the checker straight to a `ParamListGetAttr` over the pack, where
   upstream reads them through `ParameterList.__getitem_param__`.
   - The checker site is the `Index` arm of `compile_dependent_ct_expr`
     (`checker/constraints.rs`), which also serves display lists and module
@@ -16156,9 +16198,9 @@ follow-ups the landed producer stages filed come last.
   (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: `comptime xs = [1, 2]` is a list of two distinct
     `IntLiteral` types, where upstream's value is a `List[Int]`.
-  - Probe: `list::value_list` types a list literal whose elements
-    differ in type as a `MetaTupleType`, a heterogeneous parameter list
-    upstream's `!kgen.param_list<T>` cannot type.
+  - Probe: `ParamListConcatAttr::get` joins a constant list, typed by a
+    `MetaTupleType`, with a typed one, and two lists of types bound by
+    different traits. Upstream asks that the joined lists have one type.
   - Probe: a `MetaTupleType` element may be `Type`, where `Tuple[*Ts]`
     holds values only.
   - Probe: `mojito.comptime_list`, a compile-time list's shape while it

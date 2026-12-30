@@ -213,29 +213,29 @@ IsTriviallyCopyable[().values]
   canonical: 3 >= ().values
 3 >= ().values
   canonical: 3 >= ().values
-conforms_to(param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values, Copyable)
-  canonical: conforms_to(param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values, Copyable)
+conforms_to((Int, T).values, Copyable)
+  canonical: conforms_to((Int, T).values, Copyable)
   bound: conforms_to(Int, Copyable) and conforms_to(T, Copyable)
-TypeList[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values.values]().all[IsTriviallyMovable]()
-  canonical: TypeList[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values.values]().all[IsTriviallyMovable]()
-TypeList[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values.values]().contains[Int]()
-  canonical: TypeList[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values.values]().contains[Int]()
-IsTriviallyCopyable[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values]
-  canonical: IsTriviallyCopyable[param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values]
-param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values == 3
-  canonical: 3 == param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-3 == param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-  canonical: 3 == param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values != 3
-  canonical: 3 != param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values < 3
-  canonical: 3 > param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-3 > param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-  canonical: 3 > param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values <= 3
-  canonical: 3 >= param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-3 >= param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
-  canonical: 3 >= param_list.tabulate(2, [idx] type_sequence[Int, T][$0.0]).values
+TypeList[(Int, T).values.values]().all[IsTriviallyMovable]()
+  canonical: TypeList[(Int, T).values.values]().all[IsTriviallyMovable]()
+TypeList[(Int, T).values.values]().contains[Int]()
+  canonical: TypeList[(Int, T).values.values]().contains[Int]()
+IsTriviallyCopyable[(Int, T).values]
+  canonical: IsTriviallyCopyable[(Int, T).values]
+(Int, T).values == 3
+  canonical: 3 == (Int, T).values
+3 == (Int, T).values
+  canonical: 3 == (Int, T).values
+(Int, T).values != 3
+  canonical: 3 != (Int, T).values
+(Int, T).values < 3
+  canonical: 3 > (Int, T).values
+3 > (Int, T).values
+  canonical: 3 > (Int, T).values
+(Int, T).values <= 3
+  canonical: 3 >= (Int, T).values
+3 >= (Int, T).values
+  canonical: 3 >= (Int, T).values
 conforms_to(n, Copyable) and TypeList[n.values]().all[IsTriviallyMovable]() and TypeList[n.values]().contains[Int]()
   canonical: conforms_to(n, Copyable) and TypeList[n.values]().all[IsTriviallyMovable]() and TypeList[n.values]().contains[Int]()
   bound: conforms_to((Int, Bool), Copyable) and TypeList[(Int, Bool).values]().all[IsTriviallyMovable]() and TypeList[(Int, Bool).values]().contains[Int]()

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+element 1 of a parameter list has type `Bool`, not `Int`

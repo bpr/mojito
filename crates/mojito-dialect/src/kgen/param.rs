@@ -307,7 +307,7 @@ pub enum PayloadNode {
     /// `#kgen.param.identical`.
     #[format("`<` $0 `, ` $1 `>`")]
     Identical(ParamKey, ParamKey),
-    /// `#kgen.type_conforms_to_trait`.
+    /// `#kgen.type_conforms_to_trait`, over a type or an open list of types.
     #[format("`<` $subject `, ` $trait_name `>`")]
     Conforms {
         subject: ParamKey,
@@ -324,16 +324,6 @@ pub enum PayloadNode {
     /// A `lit` origin attribute ([`crate::lit::origin`]), typed by the
     /// node's meta-type.
     Origin(OriginKey),
-    /// No single upstream attribute: upstream reads an element of a
-    /// constant type list with `#kgen.param_list.get`.
-    #[format("`<[` vec($elements, CharSpace(`,`)) `], ` $index `>`")]
-    Select {
-        elements: Vec<TypeHandle>,
-        index: ParamKey,
-    },
-    /// `#kgen.param_list.get`.
-    #[format("`<` $list `, ` $index `>`")]
-    ListGet { list: ParamKey, index: ParamKey },
     /// `#kgen.struct.extract`, by name where upstream extracts by index.
     #[format("`<` $base `, ` $name `>`")]
     Field { base: ParamKey, name: String },
@@ -351,29 +341,12 @@ pub enum PayloadNode {
         name: String,
         args: Vec<ParamKey>,
     },
-    /// `#kgen.param_list.size` for a length; no single upstream attribute
-    /// for the other queries, which upstream's library computes over the
-    /// list.
-    #[format("`<` $pack `, ` $query `>`")]
-    PackQuery {
-        pack: ParamKey,
-        query: PayloadPackQuery,
-    },
     /// `#kgen.param.expr<apply, …>`: a compile-time application.
     #[format("`<` $function ` [` vec($args, CharSpace(`,`)) `]>`")]
     Apply {
         function: String,
         args: Vec<ParamKey>,
     },
-    /// `#kgen.param_list.tabulate`.
-    #[format("`<` $count `, ` $element `>`")]
-    ListTabulate { count: ParamKey, element: ParamKey },
-    /// `#kgen.param_list.concat`.
-    #[format("`[` vec($lists, CharSpace(`,`)) `]`")]
-    ListConcat { lists: Vec<ParamKey> },
-    /// `#kgen.param_list`.
-    #[format("`[` vec($elements, CharSpace(`,`)) `]`")]
-    ListLiteral { elements: Vec<ParamKey> },
     /// `#kgen.bind_params`.
     #[format("`<` $generator ` [` vec($args, CharSpace(`,`)) `]>`")]
     BindParams {
@@ -411,16 +384,6 @@ impl PayloadNode {
             Self::TypeMember { subject, args, .. } => {
                 std::iter::once(subject).chain(args).copied().collect()
             }
-            Self::Select { index, .. } => vec![*index],
-            Self::ListGet { list, index } => vec![*list, *index],
-            Self::ListTabulate { count, element } => vec![*count, *element],
-            Self::ListConcat { lists } => lists.clone(),
-            Self::ListLiteral { elements } => elements.clone(),
-            Self::PackQuery {
-                pack,
-                query: PayloadPackQuery::Contains(element) | PayloadPackQuery::IndexOf(element),
-            } => vec![*pack, *element],
-            Self::PackQuery { pack, .. } => vec![*pack],
             Self::Apply { args, .. } => args.clone(),
             Self::BindParams { generator, args } => std::iter::once(*generator)
                 .chain(args.iter().filter_map(|slot| match slot {
@@ -501,21 +464,6 @@ pub enum PayloadTypeName {
     /// `_unqualified_type_name[T]()`: the name with its parameters, each
     /// struct unqualified by its module.
     Unqualified,
-}
-
-/// What a query asks of a type pack.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadPackQuery {
-    Length,
-    Conforms(String),
-    #[format("`<` $predicate `, ` $all `>`")]
-    Predicate {
-        predicate: PayloadPackPredicate,
-        all: bool,
-    },
-    Contains(ParamKey),
-    IndexOf(ParamKey),
 }
 
 /// What an `any` or `all` over a type pack asks of each element: a trivial

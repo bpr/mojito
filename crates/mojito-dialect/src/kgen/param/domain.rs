@@ -330,6 +330,25 @@ pub fn is_type_list(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_type(ctx, list.0))
 }
 
+/// Whether `ty` is a parameter list's: a list of one element type, or the
+/// tuple of its elements' types a constant list has.
+pub fn is_list(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<ParamListType>(ctx, ty) || isa::<MetaTupleType>(ctx, ty) || isa::<MetaListType>(ctx, ty)
+}
+
+/// Whether every element of a list of the type `ty` is a type.
+pub fn lists_types(ctx: &Context, ty: TypeHandle) -> bool {
+    is_type_list(ctx, ty)
+        || dyn_cast::<MetaTupleType>(ctx, ty)
+            .is_some_and(|list| list.0.iter().all(|member| is_type(ctx, *member)))
+}
+
+/// Whether a list of the type `ty` stands among lists of the type `declared`:
+/// a constant one by its elements, and a list of types bound by another trait.
+pub fn is_list_among(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
+    is_list_of(ctx, ty, declared) || (is_type_list(ctx, declared) && lists_types(ctx, ty))
+}
+
 /// Whether `ty`, an aggregate's, binds to the parameter list type
 /// `declared`: each member has the list's element type, a frozen struct by
 /// its template's name.

@@ -1700,7 +1700,7 @@ definition (`DisplayBinding`, `ComptimeThunks::display`), and lifts the display
 under that name where it is declared (`mojito_emit::comptime_thunks`), and
 every header over the name carries that one application. A type or a parameter
 argument reads the sequence: an element by position is `param_list.get` over it
-and the length is the builtin application `param_list.length`
+and the length is `param_list.size`
 (`Checker::display_read`), alone or under integer arithmetic, so
 `SIMD[DType.int32, L[0]]`, `g[len(L)]()`, a `range` bound, and a local
 `comptime` value bound to one (`comptime e = L[1]`, then `g[e]()`) are
@@ -1945,9 +1945,9 @@ so no type-pack `def` is cloned); the checker types a heterogeneous collector
 field `RefPackType`), owned for a `var *args: *Ts` (`is_owned=True`), whose
 call moves each argument into a slot the pack takes over and whose `__deinit__`
 destroys the elements last to first, each `args[i]` the dependent `Ts[i]`
-(`PayloadNode::ListGet`; the nominal pack's `__getitem_param__`), and the pack's
+(`ParamListGetAttr`; the nominal pack's `__getitem_param__`), and the pack's
 length — `args.__len__()`, `Ts.length`, `len(Ts)`, as the pin reads them at
-compile time — a `PackQuery::Length` the loop header carries as its bound. A
+compile time — a `ParamListSizeAttr` the loop header carries as its bound. A
 `VariadicPack`'s `__len__()` is that query wherever it is spelled, as the pin
 resolves the register-passable receiver's call in a parameter context to its
 static overload (`Checker::collector_pack`); the general rule for any
@@ -2111,7 +2111,7 @@ method's own `*Ts`, or any method of a variadic struct — is validated like any
 other, whether or not it holds a `comptime` construct. The element at a
 compile-time index (`args[i]`, `self.storage[i]`, `Self.Ts[i]`, a constant
 index included) has the dependent type `param_list.get(Ts, i)`
-(`PayloadNode::ListGet` behind a `ParamType`; a `comptime for`
+(`ParamListGetAttr` behind a `ParamType`; a `comptime for`
 variable is the index's binder). That type is the element's identity: it
 substitutes when `Tuple.__getitem_param__[index]` is applied at `i`, renames
 when one struct's pack is forwarded as another's (`Tuple[*Self.Ts]`), and
@@ -2122,7 +2122,7 @@ every trait a conjunctive `conforms_to(Ts.values, Trait)` or
 `Ts.all_conforms_to[Trait]()` of the enclosing declarations guarantees, and
 nothing else — a struct-header conditional conformance, a disjunction, and a
 `comptime if` guard license nothing, as at the pin. An element of a bound's
-raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`, a `ListGet` over a
+raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`, a `ParamListGetAttr` over a
 `PayloadNode::TypeMember`) is viewed the same way, its bounds the trait the
 member's declared list holds (`_MLIR.KGENParamListType[Copyable]`); at a call,
 `Checker::resolve_assoc_ty` answers the substituted member read on the
@@ -2134,7 +2134,7 @@ dependent element, which spells no bound. A type selected from a list whose
 `Trait` is closed (`TypeList[Trait=AnyType, L]()[i]`, `TypeList.of[...]`,
 `#kgen.param_list.get<…> : +AnyType`, an `enum` payload projection) is a
 value of that trait, as upstream types the attribute `+Self.Trait`: its node's
-meta-type is a `TraitType` (`list::select`, `list::list_get`), kept
+meta-type is a `TraitType` (`list::select`, `ParamListGetAttr::get`), kept
 through the constant-index and homogeneous folds and through substitution.
 The view reads that trait as its bounds, and an explicit type argument so
 typed is judged by the trait alone (`Checker::check_trait_typed_argument`),
@@ -2259,7 +2259,7 @@ by element (`library_names::binds_pack_elementwise`,
 `__getitem_param__[k]`, and `Tuple`'s consuming members move elements out
 through pointers and end the storage with `lit.ownership_mark_destroyed`.
 `Variant`'s storage operations select upstream's `_get_type_index[T, *Ts]()`
-(`PackQuery::IndexOf`): the checker records it as a `kgen::memory::GepIndex` in
+(`ParamListIndexOfAttr`): the checker records it as a `kgen::memory::GepIndex` in
 the operation's adjustment, HIR and the emitter carry it (`kgen.variant_create`
 through `mojito.variant_take`, `Proj::Variant`), and `native::mono` closes it
 per instance (`close_variant_index`), failing the instance at a `T` the pack
@@ -2277,7 +2277,7 @@ a parameter is a `PayloadNode::Reflect` node: `field_count()`,
 `field_index[name]()`, and `len(field_names())` are compile-time `Int`s,
 `is_struct()` a `Bool`, `field_names()[i]` a string literal, and a field type —
 `types[i]`, `r.field_at[i].T`, `r.field["x"].T` — the dependent element
-`ListGet` of a `field_types()` list, viewed through the same bounded
+`ParamListGetAttr` over a `field_types()` list, viewed through the same bounded
 type parameter a pack element is (`opaque_element`, keyed by the element's
 spelling). A field type has no declared bound: `T`'s own bound says nothing
 about a field, so a trait use of it is rejected until proved, and a `comptime
@@ -2417,7 +2417,10 @@ canonical node: an attribute class that is a
 by its uniqued handle `ParamKey` and built only by the canonicalizing
 constructors of `kgen::param`. A reference to a parameter (`ParamDeclRefAttr`,
 `ParamIndexRefAttr`) and an unknown value (`UnknownAttr`, `HoleAttr`) have
-classes of their own, and every other kind is a `PayloadNode` in
+classes of their own, and so do the expressions over a parameter list
+(`ParamListAttr`, `ParamListSizeAttr`, `ParamListGetAttr`,
+`ParamListTabulateAttr`, `ParamListConcatAttr`, and the three questions of a
+pack upstream has no class for). Every other kind is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
@@ -2518,8 +2521,9 @@ tree.
   `DeclaredParam::deferred`) carries the `ParamRef` of the binder whose slot it
   fills, taken from the declaration at each site the checker builds one, so the
   Tuple closedness check (`ClosingBinders`) counts it as bound only by that
-  binder. A pack query (`PayloadNode::PackQuery`) takes its pack as an operand,
-  as upstream's `pop.variadic.size` and `TypeList` queries do: the pack binder's
+  binder. A question about a pack (`ParamListSizeAttr` and the `mojito.param_list_*`
+  classes) takes its pack as an operand, as upstream's `#kgen.param_list.size`
+  and `TypeList` queries do: the pack binder's
   `DeclRef` in a template, the list a substitution bound it to after one
   (`ParameterEvaluator::rebound_param` substitutes it like any operand). So
   `ClosingBinders` is keyed by binder identity alone, and `inline-parametric`
@@ -5357,7 +5361,7 @@ A conformance test is one proposition, `ConstraintPayload::Conforms`, as
 upstream's `#kgen.type_conforms_to_trait` takes a type or a type list: its
 operand says which by its form, a `PayloadOperand::Values` wrapping a
 pack's element list (`conforms_to(Ts.values, Trait)`) and any other operand
-a type. `kgen::constraint::conforms` and `list::pack_query` build it
+a type. `kgen::constraint::conforms` and `kgen::param::proposition::conforms` build it
 as `TypeConformsToTraitAttr::get` does, a list of known elements becoming the
 `and` of one test per element (`True` for none), so a substitution that
 binds a pack to its elements splits the test.
@@ -5578,7 +5582,7 @@ hidden slot. The two transforms are declared with upstream's signatures: a
 named `out` result typed by a spread of a list computed from the element packs,
 `Tuple[*Self.Ts.reverse()]` and `Tuple[*TypeList._concat[Self.Ts.values,
 OtherTs.values]()]`, which the checker carries as
-`PayloadNode::ListTabulate`/`ListConcat` and the elaborator closes per instance.
+`ParamListTabulateAttr`/`ParamListConcatAttr` and the elaborator closes per instance.
 Each consuming member moves its elements out with
 `Pointer(to=self[i]).unsafe_take_pointee()` inside a `comptime for` the
 template keeps and then ends the storage with `lit.ownership_mark_destroyed`,

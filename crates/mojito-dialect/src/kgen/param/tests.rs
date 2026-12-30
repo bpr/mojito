@@ -16,14 +16,19 @@ use mojito_ast::lang_items::LangItem;
 
 use super::error::ParamError;
 use super::*;
-use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
+use crate::kgen::param::attrs::{
+    ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
+    ParamListTabulateAttr, UnknownAttr,
+};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
 use crate::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, TypeType};
 use crate::kgen::utils;
 use crate::lit::origin::OriginPayload;
 use crate::lit::types::OriginType;
-use crate::mojito::param::{HoleAttr, PayloadHole};
+use crate::mojito::param::{
+    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
+};
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{
@@ -40,6 +45,14 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<ParamIndexRefAttr>(ctx) => "IndexRef",
             () if key.isa::<UnknownAttr>(ctx) => "Unsolved",
             () if key.isa::<HoleAttr>(ctx) => "Hole",
+            () if key.isa::<ParamListAttr>(ctx) => "ParamList",
+            () if key.isa::<ParamListSizeAttr>(ctx) => "ParamListSize",
+            () if key.isa::<ParamListGetAttr>(ctx) => "ParamListGet",
+            () if key.isa::<ParamListTabulateAttr>(ctx) => "ParamListTabulate",
+            () if key.isa::<ParamListConcatAttr>(ctx) => "ParamListConcat",
+            () if key.isa::<ParamListSatisfiesAttr>(ctx) => "ParamListSatisfies",
+            () if key.isa::<ParamListContainsAttr>(ctx) => "ParamListContains",
+            () if key.isa::<ParamListIndexOfAttr>(ctx) => "ParamListIndexOf",
             () => panic!("no sample names the class of {key:?}"),
         };
     };
@@ -51,22 +64,16 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
         PayloadNode::Trivial { .. } => "Trivial",
         PayloadNode::TypeShape(_) => "TypeShape",
         PayloadNode::Origin(_) => "Origin",
-        PayloadNode::Select { .. } => "Select",
-        PayloadNode::ListGet { .. } => "ListGet",
         PayloadNode::Field { .. } => "Field",
         PayloadNode::Reflect { .. } => "Reflect",
         PayloadNode::TypeMember { .. } => "TypeMember",
-        PayloadNode::PackQuery { .. } => "PackQuery",
         PayloadNode::Apply { .. } => "Apply",
-        PayloadNode::ListTabulate { .. } => "ListTabulate",
-        PayloadNode::ListConcat { .. } => "ListConcat",
-        PayloadNode::ListLiteral { .. } => "ListLiteral",
         PayloadNode::BindParams { .. } => "BindParams",
         PayloadNode::StructValue { .. } => "StructValue",
     }
 }
 
-const NODES: usize = 23;
+const NODES: usize = 25;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {

@@ -11,7 +11,7 @@ use pliron::r#type::TypeHandle;
 use super::param::boolean::read_binder;
 use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list};
 use super::param::value::{PayloadValue, constant, type_of};
-use super::param::{ParamKey, PayloadBinder, PayloadNode, list, type_value};
+use super::param::{ParamKey, PayloadBinder, list, type_value};
 use super::types::{DeferredType, FuncType, GeneratorType, ParamListType, TargetType, TypeType};
 use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
@@ -81,22 +81,26 @@ impl PayloadTyArg {
     /// A value pack's list of the arguments its elements bound
     /// ([`list::value_list`]).
     ///
-    /// `None` when an element is an origin, or a placeholder beside an
-    /// expression, which no list attribute holds.
-    pub fn value_list(ctx: &Context, elements: &[Self]) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// An element that is an origin, or a placeholder beside an expression,
+    /// which no list attribute holds, and elements that differ in type.
+    pub fn value_list(ctx: &Context, elements: &[Self]) -> Result<Self, ParamError> {
+        let unlisted = |element: &str| ParamError::Unsupported(format!("a pack lists {element}"));
         let keys = elements
             .iter()
             .map(|element| match element {
-                Self::Ty(ty) => Some(type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())),
-                Self::Val(key) => Some(*key),
-                Self::Origin { .. } => None,
+                Self::Ty(ty) => Ok(type_value::type_shape(ctx, *ty, TypeType::get(ctx).into())),
+                Self::Val(key) => Ok(*key),
+                Self::Origin { .. } => Err(unlisted("an origin")),
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         let closed = keys.iter().all(|key| key.value(ctx).is_some());
         if !closed && keys.iter().any(|key| holds_place(ctx, *key)) {
-            return None;
+            return Err(unlisted("a value nothing is known of"));
         }
-        list::value_list(ctx, keys).ok().map(Self::Val)
+        list::value_list(ctx, keys).map(Self::Val)
     }
 
     /// The argument of an `Origin` parameter, `origin`.
@@ -222,10 +226,7 @@ impl PayloadTyArg {
         self.query(
             ctx,
             |value| matches!(value, PayloadValue::Tuple(_)),
-            |key| {
-                isa::<ParamListType>(ctx, key.ty(ctx))
-                    || matches!(key.node(ctx), Some(PayloadNode::ListLiteral { .. }))
-            },
+            |key| isa::<ParamListType>(ctx, key.ty(ctx)),
         )
     }
 

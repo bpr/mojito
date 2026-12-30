@@ -23,8 +23,8 @@ use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
-    BoolDomain, IntDomain, LiteralKind, bool_domain, dtype_value, int_domain, is_simd_length,
-    is_string, is_type, known, length_value, literal_slot, storage, vector,
+    BoolDomain, IntDomain, LiteralKind, bool_domain, dtype_value, int_domain, is_list,
+    is_simd_length, is_string, is_type, known, length_value, literal_slot, storage, vector,
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{known_types, lane_count};
@@ -32,9 +32,7 @@ use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
-use crate::kgen::param::{
-    ParamKey, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadSlot, order,
-};
+use crate::kgen::param::{ParamKey, PayloadNode, PayloadPackPredicate, PayloadSlot, order};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PayloadOperand,
@@ -146,6 +144,16 @@ pub(crate) fn print_node(
         PayloadNode::Conforms {
             subject,
             trait_name,
+        } if is_list(ctx, subject.ty(ctx)) => {
+            write!(
+                f,
+                "conforms_to({}, {trait_name})",
+                PackList(printer, *subject)
+            )
+        }
+        PayloadNode::Conforms {
+            subject,
+            trait_name,
         } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
         PayloadNode::Trivial { lifecycle, subject } => {
             let predicate = trivial_predicate_spelling(*lifecycle);
@@ -153,11 +161,6 @@ pub(crate) fn print_node(
         }
         PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
         PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
-        PayloadNode::Select { elements, index } => {
-            write_applied(f, printer, "type_sequence", elements)?;
-            write!(f, "[{}]", show(index))
-        }
-        PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
         PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
         PayloadNode::Reflect { subject, query } => {
             write!(f, "reflect[{}].{}", show(subject), query)
@@ -170,7 +173,6 @@ pub(crate) fn print_node(
             write!(f, "{}.{name}", show(subject))?;
             write_brackets(f, args.iter().map(show))
         }
-        PayloadNode::PackQuery { pack, query } => write_pack_query(f, printer, *pack, query),
         PayloadNode::Apply { function, args } => write_application(f, printer, function, args),
         // A scalar created from a storage atom shows as the `__init__` that
         // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
@@ -192,21 +194,6 @@ pub(crate) fn print_node(
             let ty = printer.source(ParameterType(key.ty(ctx)));
             write!(f, "{ty}(mlir_value={})", show(&read))
         }
-        PayloadNode::ListTabulate { count, element } => {
-            let (count, element) = (show(count), show(element));
-            write!(f, "param_list.tabulate({count}, [idx] {element})")
-        }
-        PayloadNode::ListConcat { lists } => {
-            f.write_str("param_list.concat(")?;
-            write_parameters(f, printer, lists)?;
-            f.write_str(")")
-        }
-        // A list shows as the tuple of its elements, as a constant one does.
-        PayloadNode::ListLiteral { elements } => {
-            f.write_str("(")?;
-            write_parameters(f, printer, elements)?;
-            f.write_str(")")
-        }
         PayloadNode::BindParams { generator, args } => {
             write!(f, "{}[", show(generator))?;
             for (position, slot) in args.iter().enumerate() {
@@ -220,6 +207,69 @@ pub(crate) fn print_node(
             }
             f.write_str("]")
         }
+    }
+}
+
+/// A pack query's pack as upstream spells its list: a binder's `Ts.values`,
+/// or a bound list's elements.
+pub(crate) struct PackList<'c>(pub PrinterContext<'c>, pub ParamKey);
+
+impl Display for PackList<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.1.decl_ref(self.0.ctx) {
+            Some(binder) => write!(f, "{}.values", binder.name),
+            None => write_pack_elements(f, self.0, self.1),
+        }
+    }
+}
+
+pub(crate) fn write_parameters(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    keys: &[ParamKey],
+) -> fmt::Result {
+    write_list(f, keys.iter().map(|key| printer.source(*key)))
+}
+
+/// `name[…]` over `types`, its brackets there for none.
+pub(crate) fn write_applied(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    name: &str,
+    types: &[TypeHandle],
+) -> fmt::Result {
+    write!(f, "{name}[")?;
+    write_types(f, printer, types)?;
+    f.write_str("]")
+}
+
+/// `.any[P]()` or `.all[P]()`.
+pub(crate) fn write_reduction(
+    f: &mut Formatter<'_>,
+    predicate: &PayloadPackPredicate,
+    all: bool,
+) -> fmt::Result {
+    let reduction = if all { "all" } else { "any" };
+    match predicate {
+        PayloadPackPredicate::Trivial(lifecycle) => {
+            let predicate = trivial_predicate_spelling(*lifecycle);
+            write!(f, ".{reduction}[{predicate}]()")
+        }
+        PayloadPackPredicate::Alias(name) => write!(f, ".{reduction}[{name}]()"),
+    }
+}
+
+/// A list operand's elements, or the operand itself when it is no constant
+/// list.
+pub(crate) fn write_pack_elements(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    pack: ParamKey,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    match pack.value(ctx).and_then(PayloadValue::iteration_elements) {
+        Some(elements) => write_list(f, elements.into_iter().map(|value| printer.source(value))),
+        None => write!(f, "{}", printer.source(pack)),
     }
 }
 
@@ -452,10 +502,7 @@ pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
     match argument {
         PayloadTyArg::Val(key) => match key.value(ctx) {
             Some(value) => matches!(value, PayloadValue::Tuple(_)),
-            None => {
-                isa::<kgen::ParamListType>(ctx, key.ty(ctx))
-                    || matches!(key.node(ctx), Some(PayloadNode::ListLiteral { .. }))
-            }
+            None => isa::<kgen::ParamListType>(ctx, key.ty(ctx)),
         },
         PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
         PayloadTyArg::Origin { .. } => false,
@@ -980,19 +1027,6 @@ impl Display for Member {
     }
 }
 
-/// A pack query's pack as upstream spells its list: a binder's `Ts.values`,
-/// or a bound list's elements.
-struct PackList<'c>(PrinterContext<'c>, ParamKey);
-
-impl Display for PackList<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.1.decl_ref(self.0.ctx) {
-            Some(binder) => write!(f, "{}.values", binder.name),
-            None => write_pack_elements(f, self.0, self.1),
-        }
-    }
-}
-
 fn write_separated(
     f: &mut Formatter<'_>,
     separator: &str,
@@ -1019,14 +1053,6 @@ fn write_types(
     write_list(f, types.iter().map(|ty| printer.source(*ty)))
 }
 
-fn write_parameters(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    keys: &[ParamKey],
-) -> fmt::Result {
-    write_list(f, keys.iter().map(|key| printer.source(*key)))
-}
-
 /// `items` in brackets, or nothing for none.
 fn write_brackets(
     f: &mut Formatter<'_>,
@@ -1038,18 +1064,6 @@ fn write_brackets(
     }
     f.write_str("[")?;
     write_list(f, items)?;
-    f.write_str("]")
-}
-
-/// `name[…]` over `types`, its brackets there for none.
-fn write_applied(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    name: &str,
-    types: &[TypeHandle],
-) -> fmt::Result {
-    write!(f, "{name}[")?;
-    write_types(f, printer, types)?;
     f.write_str("]")
 }
 
@@ -1448,22 +1462,6 @@ fn write_projection(
     }
 }
 
-/// `.any[P]()` or `.all[P]()`.
-fn write_reduction(
-    f: &mut Formatter<'_>,
-    predicate: &PayloadPackPredicate,
-    all: bool,
-) -> fmt::Result {
-    let reduction = if all { "all" } else { "any" };
-    match predicate {
-        PayloadPackPredicate::Trivial(lifecycle) => {
-            let predicate = trivial_predicate_spelling(*lifecycle);
-            write!(f, ".{reduction}[{predicate}]()")
-        }
-        PayloadPackPredicate::Alias(name) => write!(f, ".{reduction}[{name}]()"),
-    }
-}
-
 /// The parameter `key` where an operator of precedence `parent` holds it.
 fn write_parameter(
     f: &mut Formatter<'_>,
@@ -1689,54 +1687,6 @@ fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
         .all(is_cast)
         .then(|| int_of_index(ctx, key).ok())
         .flatten()
-}
-
-fn write_pack_query(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    pack: ParamKey,
-    query: &PayloadPackQuery,
-) -> fmt::Result {
-    let ctx = printer.ctx;
-    let name = LangItem::TypeList.name();
-    let list = PackList(printer, pack);
-    match query {
-        PayloadPackQuery::Length => write!(f, "{name}[{list}]().length"),
-        PayloadPackQuery::Conforms(trait_name) => write!(f, "conforms_to({list}, {trait_name})"),
-        PayloadPackQuery::Predicate { predicate, all } => {
-            write!(f, "{name}[{list}]()")?;
-            write_reduction(f, predicate, *all)
-        }
-        PayloadPackQuery::Contains(element) => {
-            write!(
-                f,
-                "{name}[{list}]().contains[{}]()",
-                printer.source(*element)
-            )
-        }
-        PayloadPackQuery::IndexOf(element) => {
-            write!(f, "_get_type_index[{}, ", printer.source(*element))?;
-            match pack.decl_ref(ctx) {
-                Some(binder) => write!(f, "*{}", binder.name)?,
-                None => write_pack_elements(f, printer, pack)?,
-            }
-            f.write_str("]()")
-        }
-    }
-}
-
-/// A list operand's elements, or the operand itself when it is no constant
-/// list.
-fn write_pack_elements(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    pack: ParamKey,
-) -> fmt::Result {
-    let ctx = printer.ctx;
-    match pack.value(ctx).and_then(PayloadValue::iteration_elements) {
-        Some(elements) => write_list(f, elements.into_iter().map(|value| printer.source(value))),
-        None => write!(f, "{}", printer.source(pack)),
-    }
 }
 
 /// A compile-time application, a type argument in brackets and a value in

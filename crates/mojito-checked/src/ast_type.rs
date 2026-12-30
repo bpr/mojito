@@ -9,6 +9,8 @@
 //! A query that reads a declaration, whether a type is `Copyable` among them,
 //! is the checker's, which holds the declaration tables.
 
+use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
+use mojito_dialect::kgen::param::list::listed;
 use std::cell::Ref;
 
 use mojito_ast::ast::Dtype;
@@ -1166,10 +1168,9 @@ impl AstType {
     /// parameter.
     #[must_use]
     pub fn pack_element(self, ctx: &Context) -> Option<(ParamKey, ParamKey)> {
-        match self.expression(ctx)?.node(ctx) {
-            Some(PayloadNode::ListGet { list, index }) => Some((*list, *index)),
-            _ => None,
-        }
+        let read = self.expression(ctx)?.dyn_cast::<ParamListGetAttr>(ctx)?;
+        let parameter = listed(ctx, read.param_list).is_none();
+        parameter.then_some((read.param_list, read.index))
     }
 
     /// The type parameter the type is, a pack's spread among them.

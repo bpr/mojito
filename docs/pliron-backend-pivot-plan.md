@@ -1332,7 +1332,7 @@ package's checked syntax.
 | W7.20e | R3784 (landed 2026-12-29) | The seam, the second type section, and each `import_*` stay for their last callers. Landed with all three deleted, and with the names of a specialization that no phase wrote. What was found is below. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 (landed 2026-12-29) | `mojito-types` defines a second type lattice with no reader. Landed with the crate deleted, and with the tables of ops, intrinsics, and C callees in the dialects. What was found is below. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
 | W7.22 | R3587 (landed 2026-12-29) | Every parameter expression is one attribute class, where upstream has a class for each kind. Landed with the interface `ParameterAttr`, a handle over any class of it, and the classes of the leaves. The rest is W7.22b to W7.22k. What was found is below. | An op's slot takes any `ParameterAttr`, and no leaf is a variant of `PayloadNode`. | W7.21 |
-| W7.22b | R3786 | A list or pack expression is a variant of `PayloadNode`. | The six variants are gone. | W7.22 |
+| W7.22b | R3786 (landed 2026-12-29) | A list or pack expression is a variant of `PayloadNode`. Landed as five `kgen` classes and three `mojito` ones. What was found is below. | The six variants are gone. | W7.22 |
 | W7.22c | R3787 | An operator is a variant, where upstream has `ParamOperatorAttr`. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
 | W7.22d | R3788 | An operator upstream gives a class of its own is an opcode. | `ParamOp` holds only `POC`'s opcodes. | W7.22c |
 | W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22d |
@@ -2986,6 +2986,22 @@ package's checked syntax.
   - `run` over 230 fixtures prints what it did, and `emit-mir` over 38 prints
     what it did once the old text is respelled. A debug build takes about 5%
     longer to check, elaborate, and run a program, and its memory does not move.
+- What R3786 (W7.22b) found, on 2026-12-29:
+  - A `Select` was an element read of a list written out. It is a
+    `ParamListGetAttr` over that list, and an open list of types is a
+    `ParamListAttr`, where it was a tabulation of a `Select`.
+  - A length had two nodes, a query and an application of a builtin function. It
+    is `ParamListSizeAttr` alone.
+  - `conforms_to` over a list is the proposition over a type with a list for its
+    subject, as upstream's `TypeConformsToTraitAttr` takes one, so three
+    questions are gaps and not four (R3797).
+  - A constant list stays a `Tuple` constant, typed by its elements' types, until
+    R3794. A verifier that asks for a list accepts both forms.
+  - Upstream types a size, a count, and an index `index` (R3798) and holds a
+    generator in a tabulation (R3799).
+  - The artifact is version 9.0 and the package format is 389.
+  - `run` over 633 fixtures prints what it did, and `emit-mir` over five that
+    build every kind of list prints what it did once the old text is respelled.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

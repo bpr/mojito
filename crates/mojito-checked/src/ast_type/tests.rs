@@ -11,7 +11,8 @@ use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
 use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::func::{FuncSignature, PayloadConvention, RegularArgument};
-use mojito_dialect::kgen::param::list::{list_get, type_list};
+use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
+use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
@@ -803,7 +804,7 @@ fn a_signature_is_the_same_over_another_declarations_parameters() {
         pack.pog.variadic = VariadicKind::PackVararg;
         let list = pack.declared().read(ctx);
         let index = held(ctx, PayloadValue::Int(index));
-        let element = list_get(ctx, list, index, None, None).expect("an element");
+        let element = ParamListGetAttr::get(ctx, list, index, None, None).expect("an element");
         (
             declaring(ctx, [pack]),
             takes(AstType::denoted(ctx, element)),

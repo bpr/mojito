@@ -33,11 +33,12 @@ use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
 };
 use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::attrs::ParamListTabulateAttr;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::list::{known_types, type_list};
+use crate::kgen::param::list::{known_types, listed, selection, type_list};
 use crate::kgen::param::value::{PayloadValue, constant_of};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
@@ -52,6 +53,7 @@ use crate::lit::origin::{
     static_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
+use crate::mojito::param::ParamListIndexOfAttr;
 use crate::mojito::slot::peeled;
 use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::named_types;
@@ -580,17 +582,18 @@ impl Replacement for Instantiation<'_> {
     /// elaborator's pack logic, so one left open keeps the call.
     fn variant_index(&self, ctx: &Context, index: ParamKey) -> Result<ParamKey, ParamError> {
         let index = self.param(ctx, index)?;
-        match index.node(ctx) {
-            Some(PayloadNode::PackQuery { pack, .. })
-                if read_binder(ctx, *pack).is_none_or(|pack| self.binds_type(pack)) =>
-            {
-                Err(ParamError::Unsupported(format!(
-                    "an index into the bound pack of `{}`",
-                    spelled_param(ctx, index)
-                )))
-            }
-            _ => Ok(index),
+        let open = index
+            .dyn_cast::<ParamListIndexOfAttr>(ctx)
+            .is_some_and(|position| {
+                read_binder(ctx, position.param_list).is_none_or(|pack| self.binds_type(pack))
+            });
+        if open {
+            return Err(ParamError::Unsupported(format!(
+                "an index into the bound pack of `{}`",
+                spelled_param(ctx, index)
+            )));
         }
+        Ok(index)
     }
 
     /// A constructed type binder renames to the binder it is bound to; at
@@ -757,18 +760,15 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
     }
 }
 
-/// Whether `key` is a constant, a type, or an open list of types, whose types
-/// are read as a type argument's are.
+/// Whether `key` is a constant, a type, an open list of types, or a selection
+/// among listed ones, whose types are read as a type argument's are.
 fn holds_types(ctx: &Context, key: ParamKey) -> bool {
     matches!(
         key.node(ctx),
-        Some(
-            PayloadNode::Constant(_)
-                | PayloadNode::TypeShape(_)
-                | PayloadNode::ListTabulate { .. }
-                | PayloadNode::Select { .. }
-        )
-    )
+        Some(PayloadNode::Constant(_) | PayloadNode::TypeShape(_))
+    ) || key.isa::<ParamListTabulateAttr>(ctx)
+        || listed(ctx, key).is_some()
+        || selection(ctx, key).is_some()
 }
 
 /// The binder the type `ty` is, if it is one.

@@ -14,15 +14,18 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::conformance::Conformance;
 use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
-use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
+use mojito_dialect::kgen::param::attrs::{
+    ParamDeclRefAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr, UnknownAttr,
+};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, connective, domain_type, truth};
 use mojito_dialect::kgen::param::comparison::{simd_cmp, simd_reduce};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
-    BoolDomain, holds_value, is_type, is_type_list, same_kind, spellable_type, spelled, value_type,
+    BoolDomain, holds_value, is_list, is_type, is_type_list, same_kind, spellable_type, spelled,
+    value_type,
 };
 use mojito_dialect::kgen::param::generator::{self, bind_params, generator_constant};
-use mojito_dialect::kgen::param::list::{self, list_get};
+use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
@@ -35,8 +38,8 @@ use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery, PayloadReflect,
-    PayloadSlot, operator, proposition, scalar,
+    PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadReflect, PayloadSlot,
+    operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -48,7 +51,9 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
 };
 use mojito_dialect::lit::types::{OriginType, StructType, TraitType};
-use mojito_dialect::mojito::param::{HoleAttr, PayloadHole};
+use mojito_dialect::mojito::param::{
+    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
+};
 use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -2363,7 +2368,7 @@ impl Checker<'_> {
             // An element of a value pack (`vs[0]`): `param_list.get` over the
             // list binder its visible `ParameterList` binder names.
             ExprKind::Index { object, index } if let Some(pack) = self.value_pack_named(object) => {
-                list_get(ctx, pack, build(index)?, None, None).map_err(param_error)
+                ParamListGetAttr::get(ctx, pack, build(index)?, None, None).map_err(param_error)
             }
             // An element of a reflected list (`NAMES[1]` over `comptime
             // NAMES = reflect[P].field_names()`): `param_list.get` over the
@@ -2388,7 +2393,7 @@ impl Checker<'_> {
                 if let Ok(list) = build(object)
                     && isa::<ParamListType>(ctx, list.ty(ctx)) =>
             {
-                list_get(ctx, list, build(index)?, None, None).map_err(param_error)
+                ParamListGetAttr::get(ctx, list, build(index)?, None, None).map_err(param_error)
             }
             // A member application through a type (`TypeList.of[Trait=
             // AnyType, Int]`, `ParameterList.of[...]`).
@@ -3877,20 +3882,13 @@ impl Checker<'_> {
                 trait_name,
             } => {
                 let list = lists.first().ok_or_else(unsupported)?;
-                let query = PayloadPackQuery::Conforms(trait_name.clone());
-                list::pack_query(ctx, pack(list)?, query, None)
+                proposition::conforms(ctx, pack(list)?, trait_name, None).map_err(param_error)?
             }
             ConstraintPayload::PackPredicate {
                 operand,
                 predicate,
                 all,
-            } => {
-                let query = PayloadPackQuery::Predicate {
-                    predicate: predicate.clone(),
-                    all: *all,
-                };
-                list::pack_query(ctx, pack(operand)?, query, None)
-            }
+            } => ParamListSatisfiesAttr::get(ctx, pack(operand)?, predicate.clone(), *all),
             ConstraintPayload::PackContains { operand, element } => {
                 let element = match element {
                     PayloadOperand::Type(ty) => *ty,
@@ -3899,8 +3897,7 @@ impl Checker<'_> {
                     }
                     _ => return Err(unsupported()),
                 };
-                let query = PayloadPackQuery::Contains(type_key(ctx, element));
-                list::pack_query(ctx, pack(operand)?, query, None)
+                ParamListContainsAttr::get(ctx, pack(operand)?, type_key(ctx, element))
             }
             _ => return Err(unsupported()),
         })
@@ -3939,7 +3936,8 @@ impl Checker<'_> {
                         }
                         _ => index,
                     };
-                    list_get(self.ctx, list, index, Some(element), None).map_err(param_error)
+                    ParamListGetAttr::get(self.ctx, list, index, Some(element), None)
+                        .map_err(param_error)
                 }))
             }
             // A value pack's `length` is its `ParameterList`'s declared member,
@@ -3981,7 +3979,7 @@ impl Checker<'_> {
 
     /// The length of a `TypeList` value.
     fn type_list_length(&self, receiver: TypeListReceiver) -> Result<ParamKey, TypeError> {
-        list::length(self.ctx, self.receiver_list(receiver)?).map_err(param_error)
+        ParamListSizeAttr::get(self.ctx, self.receiver_list(receiver)?).map_err(param_error)
     }
 
     /// Whether `expr` is spelled as something that may denote a type: a
@@ -4047,7 +4045,7 @@ impl Checker<'_> {
         }
         trait_names
             .iter()
-            .map(|trait_name| proposition::conforms(self.ctx, subject, trait_name))
+            .map(|trait_name| proposition::conforms(self.ctx, subject, trait_name, None))
             .collect::<Result<Vec<_>, _>>()
             .and_then(|tests| connective(self.ctx, ParamOp::BoolAnd, &tests))
             .map_err(param_error)
@@ -4122,7 +4120,7 @@ impl Checker<'_> {
         match (shape.as_str(), operands.as_slice()) {
             ("#kgen.param_list.size<:{}{}>:index", [list_type, list]) => {
                 let list = self.bracket_raw_list(list_type, list, recording)?;
-                list::length(ctx, list)
+                ParamListSizeAttr::get(ctx, list)
                     .and_then(|length| operator::get(ctx, ParamOp::CastToBuiltin, &[length]))
                     .map_err(param_error)
             }
@@ -4167,7 +4165,7 @@ impl Checker<'_> {
                     });
                 }
                 int_of_index(ctx, index)
-                    .and_then(|index| list_get(ctx, list, index, selected, None))
+                    .and_then(|index| ParamListGetAttr::get(ctx, list, index, selected, None))
                     .map_err(param_error)
             }
             ("#kgen.param.expr<data_to_str,{},{}>:!kgen.string", [string, rest]) => {
@@ -5042,12 +5040,7 @@ impl Checker<'_> {
     /// asks one ([`Self::pack_length_binder`]).
     pub(super) fn pack_length_query(&self, expr: &Expr) -> Option<ParamKey> {
         let pack = self.pack_length_operand(expr)?;
-        Some(list::pack_query(
-            self.ctx,
-            pack,
-            PayloadPackQuery::Length,
-            None,
-        ))
+        ParamListSizeAttr::get(self.ctx, pack).ok()
     }
 
     /// The binder of the pack whose length `expr` asks
@@ -5729,7 +5722,7 @@ impl Checker<'_> {
                     }
                     _ => plain,
                 };
-                derived(list::concat(self.ctx, &lists), element)
+                derived(ParamListConcatAttr::get(self.ctx, &lists), element)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {
                 Ok(is_enclosing_pack(field).then(|| pack(self.self_binder(field))))
@@ -6078,9 +6071,9 @@ impl Checker<'_> {
                 TypeListReceiver::Concrete(types) => {
                     PayloadOperand::Value(PayloadValue::Int(types.len() as i64))
                 }
-                TypeListReceiver::Derived(list) => {
-                    PayloadOperand::Expr(list::length(self.ctx, list).map_err(param_error)?)
-                }
+                TypeListReceiver::Derived(list) => PayloadOperand::Expr(
+                    ParamListSizeAttr::get(self.ctx, list).map_err(param_error)?,
+                ),
             });
         }
         // `args.__len__()` of a collector spreading a pack that is still a
@@ -6247,17 +6240,12 @@ impl Checker<'_> {
                 operand,
                 trait_name,
             } if let Some(binder) = operand.binder() => {
-                facts.extend(if binder.name.starts_with('*') {
-                    let query = PayloadPackQuery::Conforms(trait_name.clone());
-                    Some(list::pack_query(
-                        ctx,
-                        self.type_pack_key(binder),
-                        query,
-                        None,
-                    ))
+                let subject = if binder.name.starts_with('*') {
+                    self.type_pack_key(binder)
                 } else {
-                    proposition::conforms(ctx, shape(binder), trait_name).ok()
-                });
+                    shape(binder)
+                };
+                facts.extend(proposition::conforms(ctx, subject, trait_name, None));
             }
             ConstraintPayload::Trivial {
                 lifecycle,
@@ -6602,7 +6590,7 @@ impl Checker<'_> {
                     let ty = AstType(ty);
                     match self.conformance(ty, trait_name) {
                         Conformance::Unknown => match self.conformance_subject(ty) {
-                            Some(subject) => proposition::conforms(ctx, subject, trait_name),
+                            Some(subject) => proposition::conforms(ctx, subject, trait_name, None),
                             None => decided(false),
                         },
                         answer => decided(answer.is_proven()),
@@ -7190,6 +7178,19 @@ impl Checker<'_> {
                 .map(AstType)
                 .filter(|ty| is_closed(*ty))
         };
+        let closed_types = |list: ParamKey| {
+            list::known_types(ctx, list, None)
+                .filter(|types| types.iter().all(|ty| is_closed(AstType(*ty))))
+        };
+        if let Some(asked) = key.dyn_cast::<ParamListSatisfiesAttr>(ctx) {
+            let types = closed_types(asked.param_list)?;
+            return Some(self.pack_predicate_holds(&asked.predicate, asked.all, &types));
+        }
+        if let Some(asked) = key.dyn_cast::<ParamListContainsAttr>(ctx) {
+            let types = closed_types(asked.param_list)?;
+            let needle = closed(asked.element)?;
+            return Some(types.iter().any(|ty| same_type(ctx, *ty, needle.0)));
+        }
         match key.node(ctx) {
             Some(PayloadNode::Trivial { lifecycle, subject }) => {
                 closed(*subject).map(|ty| self.is_trivially(*lifecycle, ty))
@@ -7197,25 +7198,14 @@ impl Checker<'_> {
             Some(PayloadNode::Conforms {
                 subject,
                 trait_name,
-            }) => match self.conformance(closed(*subject)?, trait_name) {
-                Conformance::Unknown => None,
-                answer => Some(answer.is_proven()),
-            },
-            Some(PayloadNode::PackQuery { pack, query }) => {
-                let types = list::known_types(ctx, *pack, None)
-                    .filter(|types| types.iter().all(|ty| is_closed(AstType(*ty))))?;
-                match query {
-                    PayloadPackQuery::Conforms(trait_name) => Some(
-                        types
-                            .iter()
-                            .all(|ty| self.conforms_to(AstType(*ty), trait_name)),
-                    ),
-                    PayloadPackQuery::Predicate { predicate, all } => {
-                        Some(self.pack_predicate_holds(predicate, *all, &types))
-                    }
-                    PayloadPackQuery::Contains(element) => closed(*element)
-                        .map(|needle| types.iter().any(|ty| same_type(ctx, *ty, needle.0))),
-                    PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => None,
+            }) => {
+                if is_list(ctx, subject.ty(ctx)) {
+                    let conforms = |ty: &TypeHandle| self.conforms_to(AstType(*ty), trait_name);
+                    return Some(closed_types(*subject)?.iter().all(conforms));
+                }
+                match self.conformance(closed(*subject)?, trait_name) {
+                    Conformance::Unknown => None,
+                    answer => Some(answer.is_proven()),
                 }
             }
             _ => None,
@@ -7537,13 +7527,19 @@ impl Checker<'_> {
             held => held.is_some(),
         };
         let closed = |ty: &TypeHandle| !AstType(*ty).mentions(ctx, &opens);
+        let asks_of_list = |part: ParamKey| {
+            part.isa::<ParamListSizeAttr>(ctx)
+                || part.isa::<ParamListSatisfiesAttr>(ctx)
+                || part.isa::<ParamListContainsAttr>(ctx)
+                || part.isa::<ParamListIndexOfAttr>(ctx)
+        };
         !reads(ctx, *body, &|part| match part.node(ctx) {
-            None => part.decl_ref(ctx).is_none_or(|binder| !owned(binder)),
-            Some(PayloadNode::PackQuery { .. }) => true,
+            None if let Some(binder) = part.decl_ref(ctx) => !owned(binder),
+            None => part.operands(ctx).is_empty() || asks_of_list(part),
+            Some(PayloadNode::Conforms { subject, .. }) => is_list(ctx, subject.ty(ctx)),
             Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 !closed(ty)
             }
-            Some(PayloadNode::Select { elements, .. }) => !elements.iter().all(closed),
             Some(_) => false,
         })
     }

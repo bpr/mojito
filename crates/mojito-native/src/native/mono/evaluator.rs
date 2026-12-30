@@ -20,7 +20,7 @@ use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
-use mojito_dialect::kgen::param::list::{length, type_list};
+use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator::{self, closed_value};
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
@@ -535,25 +535,13 @@ impl InstanceContext<'_> {
             .map(Some)
     }
 
-    /// The value of `function` applied to `args`. A list's length is a fold
-    /// of the attribute, never a function.
+    /// The value of `function` applied to `args`.
     fn application(
         &self,
         ctx: &Context,
         function: &str,
         args: &[ParamKey],
     ) -> Replaced<PayloadValue> {
-        if function == LIST_LENGTH_FUNCTION {
-            let [list] = args else {
-                return Ok(None);
-            };
-            let value = list.value(ctx);
-            if value.is_none_or(|value| value.iteration_elements().is_none()) {
-                return Ok(None);
-            }
-            let length = length(ctx, *list)?;
-            return Ok(length.value(ctx).cloned());
-        }
         let layout = self.bindings.layout.as_deref();
         if function == CURRENT_TARGET_FUNCTION {
             return Ok(layout.map(|oracle| {

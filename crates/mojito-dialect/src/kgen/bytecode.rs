@@ -4,13 +4,16 @@
 use super::decl::FunctionForm;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::ops::Signature;
-use super::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr, UnknownAttr};
+use super::param::attrs::{
+    ParamDeclRefAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
+    ParamListSizeAttr, ParamListTabulateAttr, UnknownAttr,
+};
 use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
 };
 use super::param::{
-    PayloadBinder, PayloadField, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery,
-    PayloadReflect, PayloadSlot, PayloadTypeName,
+    PayloadBinder, PayloadField, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadReflect,
+    PayloadSlot, PayloadTypeName,
 };
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
@@ -55,6 +58,11 @@ expressions! {
     0x80 ParamDeclRefAttr { binder, ty },
     0x84 ParamIndexRefAttr { depth, index, ty },
     0x85 UnknownAttr { ty },
+    0x86 ParamListAttr { values, ty },
+    0x87 ParamListSizeAttr { param_list },
+    0x88 ParamListGetAttr { param_list, index, ty },
+    0x89 ParamListTabulateAttr { count, element, ty },
+    0x8a ParamListConcatAttr { param_lists, ty },
 }
 
 bytecode! {
@@ -134,18 +142,12 @@ bytecode! {
         4 Trivial { lifecycle, subject },
         5 TypeShape(ty),
         6 Origin(origin),
-        7 Select { elements, index },
-        8 ListGet { list, index },
-        9 Field { base, name },
-        10 Reflect { subject, query },
-        11 TypeMember { subject, name, args },
-        12 PackQuery { pack, query },
-        13 Apply { function, args },
-        14 ListTabulate { count, element },
-        15 ListConcat { lists },
-        16 ListLiteral { elements },
-        17 BindParams { generator, args },
-        18 StructValue { fields, spelling },
+        7 Field { base, name },
+        8 Reflect { subject, query },
+        9 TypeMember { subject, name, args },
+        10 Apply { function, args },
+        11 BindParams { generator, args },
+        12 StructValue { fields, spelling },
     }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadReflect {
@@ -158,13 +160,6 @@ bytecode! {
         6 TypeName(form),
     }
     enum PayloadTypeName { 0 Name { qualified_builtins }, 1 Base, 2 Unqualified }
-    enum PayloadPackQuery {
-        0 Length,
-        1 Conforms(name),
-        2 Predicate { predicate, all },
-        3 Contains(element),
-        4 IndexOf(element),
-    }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
