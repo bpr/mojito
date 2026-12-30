@@ -20,13 +20,13 @@ struct Mem:
 # The origin is the argument's, a parameter of the function, where the clause
 # names a `ref` argument.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "lent"
-# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(1) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"lent", 0, "$m_is_mut">{{.*}})>, Known(0)>)>, <[Ref], <false, true>,
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(<"lent", 1, "$m_is_origin">) : lit.origin <Expr({{.*}}kgen.param_decl_ref <"lent", 0, "$m_is_mut">{{.*}})>, Known(0)>)>, <[Ref], <false, true>,
 def lent(ref m: Mem) -> ref[m] Mem:
     return m
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "bound"
-# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(1) : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>,
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Binder(<"bound", 1, "o">) : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>,
 def bound[o: MutOrigin](ref[o] m: Mem) -> ref[o] Mem:
     return m
 
@@ -40,7 +40,7 @@ def field(n: Int, mut m: Mem) -> ref[m.x] Int:
 
 # A union is mutable where each of its members is.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "either"
-# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Union[Binder(1), Binder(3)] : lit.origin <Expr(kgen.param_expr <bool_and, [{{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}]> : lit.struct <"Bool" []>)>, Known(0)>)>, <[Ref, Ref, Unspelled], <false, true>,
+# CHECK-SAME: -> (lit.ref <lit.struct <"Mem" []>, Union[Binder(<"either", 1, "$a_is_origin">), Binder(<"either", 3, "$b_is_origin">)] : lit.origin <Expr(kgen.param_expr <bool_and, [{{.*}}kgen.param_decl_ref <"either", 0, "$a_is_mut">{{.*}}kgen.param_decl_ref <"either", 2, "$b_is_mut">{{.*}}]> : lit.struct <"Bool" []>)>, Known(0)>)>, <[Ref, Ref, Unspelled], <false, true>,
 def either(ref a: Mem, ref b: Mem, first: Bool) -> ref[a, b] Mem:
     return a if first else b
 

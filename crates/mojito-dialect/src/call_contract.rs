@@ -30,6 +30,7 @@ use mojito_symbol::symbol::{
 
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::order::same_origin;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{
@@ -762,7 +763,7 @@ pub fn contract_permits_origin(ctx: &Context, contract: &RefType, returned: &Ref
         }
     }
     let origin = contract.origin.origin;
-    binds(ctx, origin) || returned.origin.origin == origin
+    binds(ctx, origin) || same_origin(ctx, returned.origin.origin, origin)
 }
 
 /// The function an inflated function type `ty` calls, through any references

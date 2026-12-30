@@ -222,7 +222,7 @@ pub fn types_compatible(ctx: &Context, found: TypeHandle, expected: TypeHandle) 
     ) {
         return same_space(ctx, &found.address_space, &expected.address_space)
             && (mutability_weakens(ctx, found.origin.ty, expected.origin.ty)
-                || found.origin.origin == expected.origin.origin)
+                || same_origin(ctx, found.origin.origin, expected.origin.origin))
             && types_compatible(ctx, found.referent, expected.referent);
     }
     // So do the elements' origins, element by element.
@@ -1550,7 +1550,7 @@ mod tests {
     use crate::kgen::param::value::PayloadValue;
     use crate::lit::origin::{OriginKey, static_at};
     use crate::named_types;
-    use crate::samples::{applied, binder, held, origin, origin_argument, read};
+    use crate::samples::{applied, binder, held, origin_argument, own_origin, read};
 
     fn nests(argument: impl Fn(&Context) -> PayloadTyArg) -> bool {
         let ctx = &Context::new();
@@ -1601,7 +1601,7 @@ mod tests {
     fn an_origin_over_the_callers_binders_is_no_placeholder() {
         assert!(!nests(|ctx| {
             let mutability = read(ctx, &binder("f", 0, "m"), named_types::bool(ctx));
-            PayloadTyArg::Ty(span(ctx, PayloadTyArg::Val(mutability), origin(ctx, 2)))
+            PayloadTyArg::Ty(span(ctx, PayloadTyArg::Val(mutability), own_origin(ctx, 2)))
         }));
         assert!(!nests(|ctx| list(ctx, immutable(ctx, immortal(ctx)))));
     }
@@ -1620,7 +1620,7 @@ mod tests {
     fn an_applications_arguments_erase_their_origins() {
         let ctx = &Context::new();
         let left = call(ctx, "len", immortal(ctx));
-        let right = call(ctx, "len", origin(ctx, 2));
+        let right = call(ctx, "len", own_origin(ctx, 2));
         assert_ne!(left, right);
         assert_eq!(
             erase_param_origins(ctx, left),
@@ -1641,7 +1641,7 @@ mod tests {
             (held, erased)
         };
         let (call, callee) = holding("scope", immortal(ctx));
-        let (other, _) = holding("scope", origin(ctx, 2));
+        let (other, _) = holding("scope", own_origin(ctx, 2));
         let (unlike, _) = holding("other", immortal(ctx));
         assert!(!same_type(ctx, call, callee));
         assert!(types_compatible(ctx, call, callee));

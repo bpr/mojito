@@ -11,9 +11,7 @@ use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
 use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
-use mojito_dialect::lit::origin::{
-    OriginParamId, PayloadSeg, TypedOrigin, binder_origin, root_and_path, substitute_implicit,
-};
+use mojito_dialect::lit::origin::{PayloadSeg, TypedOrigin, root_and_path, substitute_implicit};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -277,47 +275,6 @@ pub(super) fn method_satisfies_requirement(
     Ok(got_shape.is_same(ctx, &required_shape))
 }
 
-/// `requirement`, a trait method's signature, with each of its own origin
-/// binders numbered past `offset` parameters, as a conformer's own method
-/// numbers its own past its struct's: at the conformer, `Self`'s origin
-/// binders then never alias the requirement's.
-pub(super) fn own_origins_past(ctx: &Context, requirement: &MethodSig, offset: usize) -> MethodSig {
-    let shifted =
-        |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
-    let origins: HashMap<OriginParamId, OriginKey> =
-        super::origins::declared_origin_binders(ctx, &requirement.declared)
-            .map(|origin| (origin, binder_origin(ctx, shifted(origin))))
-            .collect();
-    if offset == 0 || origins.is_empty() {
-        return requirement.clone();
-    }
-    let mut renamed = ParameterEvaluator::new();
-    for (id, origin) in &origins {
-        renamed.set_origin_binding(id.0, *origin);
-    }
-    let mut shifted_sig = requirement
-        .clone()
-        .with_types(ctx, |ty| {
-            renamed.rebound_type(ctx, ty.0).map_or(ty, AstType)
-        })
-        .with_references(ctx, |reference| {
-            let origin =
-                super::origins::substitute_origin_params(ctx, reference.origin.origin, &|id| {
-                    origins.get(&id).copied()
-                });
-            super::origins::at_origin(reference, origin)
-        });
-    let mut declared = shifted_sig.declared.list(ctx);
-    declared.number_origins_past(offset);
-    shifted_sig.declared = TableParams::of(ctx, declared);
-    for view in &mut shifted_sig.view_return {
-        let origin = &mut view.origin.origin;
-        *origin =
-            super::origins::substitute_origin_params(ctx, *origin, &|id| origins.get(&id).copied());
-    }
-    shifted_sig
-}
-
 /// Whether `a` and `b` return one `ref` type up to their own binders, each
 /// named by its place in its method's list ([`canonical_references`]).
 ///
@@ -461,9 +418,9 @@ pub(super) fn method_contract(
 }
 
 /// The base of the slots a method's own origin binders and their `mut=`
-/// binders take in its canonical shape: above every declared,
-/// reference-mutability, and pack binder id.
-const CANONICAL_ORIGIN_BASE: u32 = 1 << 24;
+/// binders take in its canonical shape: above every slot an argument binder
+/// takes ([`positional_binder`]).
+const CANONICAL_METADATA_BASE: u64 = 1 << 24;
 
 /// Whether the types of two methods, each over its method's own parameters,
 /// are one signature's: a witness spelled `def push[X: Hasher]` satisfies a
@@ -486,22 +443,20 @@ fn same_signature(
 /// (`V[m, Int, o]` for `v: V[Int, o]` over `m: Bool, //, o:
 /// Origin[mut=m]`), as [`canonical_references`] names them in a `ref`
 /// type. Neither is an argument binder, so [`same_signature`] leaves both
-/// where a type names them; each declaration's own
-/// binder ids name its owner, and a method numbers its own origin ids past
-/// every origin its owner declares.
+/// where a type names them.
 fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> MethodSig {
     let mut canonical = ParameterEvaluator::new();
     let mut renames = false;
-    for (id, slot) in own_origin_slots(ctx, method) {
-        canonical.set_origin_binding(id.0, binder_origin(ctx, slot));
-        renames = true;
-    }
     let params = method.declared.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
     for (slot, param) in params.params().iter().enumerate() {
-        if param.is_mutability {
+        if param.is_origin() {
+            let origin = Uniqued::new(ctx, OriginPayload::Binder(canonical_metadata(slot)));
+            canonical.set_origin_binding(&param.param_id(), origin);
+            renames = true;
+        } else if param.is_mutability {
             let read =
-                ParamDeclRefAttr::get(ctx, canonical_mutability(slot), param.read(ctx).ty(ctx));
+                ParamDeclRefAttr::get(ctx, canonical_metadata(slot), param.read(ctx).ty(ctx));
             let (owner, own) = param.id();
             canonical.set_decl_binding(owner, own, read);
             renames = true;
@@ -513,17 +468,6 @@ fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> MethodSig {
     method.clone().with_types(ctx, |ty| {
         canonical.rebound_type(ctx, ty.0).map_or(ty, AstType)
     })
-}
-
-/// Each of `method`'s own origin binders with the canonical id its place
-/// among them gives it, above [`CANONICAL_ORIGIN_BASE`].
-fn own_origin_slots(
-    ctx: &Context,
-    method: &MethodSig,
-) -> impl Iterator<Item = (OriginParamId, OriginParamId)> {
-    super::origins::declared_origin_binders(ctx, &method.declared)
-        .zip(0u32..)
-        .map(|(id, index)| (id, OriginParamId(CANONICAL_ORIGIN_BASE + index)))
 }
 
 /// Each argument binder of `params`, a method's own, as a reference to its
@@ -549,11 +493,12 @@ fn positional_binder(slot: u64) -> PayloadBinder {
     }
 }
 
-/// The binder a method's own `mut=` binder at `slot` of its list is named by.
-fn canonical_mutability(slot: usize) -> PayloadBinder {
+/// The binder a method's own origin binder, or an origin's `mut=` binder, at
+/// `slot` of its list is named by.
+fn canonical_metadata(slot: usize) -> PayloadBinder {
     PayloadBinder {
         owner: mojito_dialect::kgen::param::binder::CONTRACT_BINDER_OWNER.to_string(),
-        slot: u64::from(CANONICAL_ORIGIN_BASE) + slot as u64,
+        slot: CANONICAL_METADATA_BASE + slot as u64,
         name: format!("${slot}"),
     }
 }
@@ -651,31 +596,36 @@ fn canonical_view_return(ctx: &Context, method: &MethodSig) -> Vec<ViewReturnOri
 }
 
 /// A method's own binders named by position: each origin binder by its place
-/// among the declared origin binders, each value binder an address space
-/// reads by [`canonical_binder_refs`]. A method's own origin ids are numbered
-/// past its owner's, so a requirement and a parametric struct's witness spell
-/// one binder differently.
+/// in the method's list, each value binder an address space reads by
+/// [`canonical_binder_refs`].
 struct OwnBinders<'m> {
     method: &'m MethodSig,
-    origins: HashMap<OriginParamId, OriginParamId>,
+    origins: HashMap<ParamId, OriginKey>,
     values: SolvedValues,
 }
 
 impl<'m> OwnBinders<'m> {
     fn of(ctx: &Context, method: &'m MethodSig) -> Self {
         let params = method.declared.generator(ctx);
+        let params = DeclaredParams::new(ctx, &params);
+        let origins = (params.params().iter().enumerate())
+            .filter(|(_, param)| param.is_origin())
+            .map(|(slot, param)| {
+                let named = OriginPayload::Binder(canonical_metadata(slot));
+                (param.param_id(), Uniqued::new(ctx, named))
+            });
         Self {
             method,
-            origins: own_origin_slots(ctx, method).collect(),
-            values: canonical_binder_refs(ctx, &DeclaredParams::new(ctx, &params)),
+            origins: origins.collect(),
+            values: canonical_binder_refs(ctx, &params),
         }
     }
 
     fn key(&self, ctx: &Context, origin: OriginKey) -> OriginKey {
-        let renumbered = super::origins::substitute_origin_params(ctx, origin, &|id| {
-            (self.origins.get(&id)).map(|id| Uniqued::new(ctx, OriginPayload::Binder(id.0)))
+        let named = super::origins::substitute_origin_params(ctx, origin, &|id| {
+            self.origins.get(&id.id).copied()
         });
-        super::origins::bind_origin_operands(ctx, renumbered, &self.values)
+        super::origins::bind_origin_operands(ctx, named, &self.values)
     }
 
     fn mutability(&self, ctx: &Context, mutability: &OriginMutSlot) -> OriginMutSlot {
@@ -687,7 +637,7 @@ impl<'m> OwnBinders<'m> {
         let Some(slot) = own else {
             return mutability.clone();
         };
-        let read = mutability_read(ctx, &canonical_mutability(slot));
+        let read = mutability_read(ctx, &canonical_metadata(slot));
         OriginMutSlot::Expr(read)
     }
 

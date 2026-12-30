@@ -25,6 +25,7 @@ use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
 
 use crate::destructor_rules::may_alias_owned_storage;
+use crate::kgen::param::binder::ParamId;
 use crate::lit::origin::{OriginKey, OriginPayload, loan_origin};
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
@@ -276,7 +277,7 @@ pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
         match origin.get(ctx) {
             OriginPayload::Local(root) => out.push(NamedStorage::Root(*root)),
             OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-                out.push(NamedStorage::Param(*id));
+                out.push(NamedStorage::Param(id.param_id()));
             }
             OriginPayload::SelfRef => out.push(NamedStorage::SelfParam),
             OriginPayload::Union(members) => {
@@ -305,12 +306,12 @@ pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
 }
 
 /// One storage identity an origin designates ([`named_storage`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NamedStorage {
     /// A local value, by its binding owner.
     Root(u32),
-    /// An origin binder, by its number.
-    Param(u32),
+    /// An origin parameter.
+    Param(ParamId),
     SelfParam,
 }
 

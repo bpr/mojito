@@ -25,12 +25,12 @@ use super::param::list::{known_types, type_list};
 use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
-    ParameterEvaluator, origin_references, parameter_references, spread_list, type_pack_type,
+    ParameterEvaluator, parameter_references, spread_list, type_pack_type,
 };
 use super::parameter_replacer::is_pack_value;
 use super::pog::{
-    BodyConstraint, ConstraintKey, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber,
-    OptionalType, PassingKind, PogDefault, PogMetadata, VariadicKind,
+    BodyConstraint, ConstraintKey, ConstraintOwner, DeclExtra, OptionalType, PassingKind,
+    PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
@@ -38,9 +38,7 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::library_names::binds_pack_elementwise;
-use crate::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, binder_origin, static_mutability,
-};
+use crate::lit::origin::{OriginKey, OriginPayload, binder_origin, static_mutability};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -98,23 +96,16 @@ impl<'g> DeclaredParams<'g> {
         (self.0.iter()).find(|param| param.pog.name.trim_start_matches('*') == name)
     }
 
-    /// The origin parameter a signature names by the number `origin`.
-    pub fn origin(&self, origin: u32) -> Option<&DeclaredParam<'g>> {
-        (self.0.iter()).find(|param| {
-            matches!(param.decl, DeclExtra::Origin { origin: number, .. } if *number == origin)
-        })
-    }
-
     /// The origin the positional collector `name` types its elements' references
     /// by, which the callable declares as an implicit parameter
     /// ([`collector_origin_name`]); [`OriginPayload::Unbound`] in a list that
     /// declares none.
     pub fn collector_origin(&self, ctx: &Context, name: &str) -> OriginKey {
         self.named(&collector_origin_name(name))
-            .and_then(DeclaredParam::origin_number)
+            .and_then(DeclaredParam::origin_reference)
             .map_or_else(
                 || Uniqued::new(ctx, OriginPayload::Unbound),
-                |number| binder_origin(ctx, OriginParamId(number)),
+                |origin| binder_origin(ctx, &origin),
             )
     }
 
@@ -122,9 +113,7 @@ impl<'g> DeclaredParams<'g> {
     /// ([`Self::collector_origin`]) or the raw binder that origin's type reads.
     pub fn is_collectors_origin(&self, param: &DeclaredParam<'_>) -> bool {
         param.is_collector_origin()
-            || (self.raw_origin_source(param))
-                .and_then(|source| self.origin(source))
-                .is_some_and(DeclaredParam::is_collector_origin)
+            || (self.raw_origin_source(param)).is_some_and(DeclaredParam::is_collector_origin)
     }
 
     /// The implicit list (`vs.values`, `Ts.values`) of the pack whose visible
@@ -249,10 +238,6 @@ impl<'g> DeclaredParams<'g> {
 
     /// The bindings an application to `arguments` makes of the list's own
     /// origins alone.
-    ///
-    /// A type of the declaration is replaced by them before its other parameters
-    /// are bound. An origin inside another argument is not the declaration's, and
-    /// may have the number of one of its own.
     pub fn origin_bindings<'c>(&self, arguments: &[PayloadTyArg]) -> ParameterEvaluator<'c> {
         let mut evaluator = ParameterEvaluator::new();
         self.bind_origins(arguments, &mut evaluator);
@@ -261,8 +246,8 @@ impl<'g> DeclaredParams<'g> {
 
     /// Make the bindings of [`Self::origin_bindings`] in `evaluator`.
     pub fn bind_origins(&self, arguments: &[PayloadTyArg], evaluator: &mut ParameterEvaluator<'_>) {
-        for (id, origin) in self.origins(arguments) {
-            evaluator.set_origin_binding(id, origin);
+        for (param, origin) in self.origins(arguments) {
+            evaluator.set_origin_binding(&param, origin);
         }
     }
 
@@ -347,12 +332,9 @@ impl<'g> DeclaredParams<'g> {
             return;
         }
         for (index, param) in self.0.iter().enumerate() {
-            let Some(number) = self.raw_origin_source(param) else {
-                continue;
-            };
-            let source = self.0.iter().position(|candidate| {
-                matches!(candidate.decl, DeclExtra::Origin { origin, .. } if *origin == number)
-            });
+            let source = self
+                .raw_origin_source(param)
+                .and_then(|source| self.0.iter().position(|param| param.id() == source.id()));
             if let Some(origin) = source
                 .map(|source| &arguments[source])
                 .filter(|argument| is_origin(argument))
@@ -498,10 +480,10 @@ impl<'g> DeclaredParams<'g> {
         self.mutability_params().find(|param| param.is(binder))
     }
 
-    /// The number of each origin parameter, a set of origins included, in
+    /// The reference to each origin parameter, a set of origins included, in
     /// declared order.
-    pub fn origin_numbers(&self) -> impl Iterator<Item = u32> {
-        self.0.iter().filter_map(DeclaredParam::origin_number)
+    pub fn origin_references(&self) -> impl Iterator<Item = ParamRef> {
+        self.0.iter().filter_map(DeclaredParam::origin_reference)
     }
 
     /// The first parameter a bare reference to the declaration leaves unbound.
@@ -574,69 +556,38 @@ impl<'g> DeclaredParams<'g> {
     }
 
     /// Whether `arguments` are the parameters themselves, upstream's `Self`:
-    /// each type and value parameter its own, and each origin's its number, a
-    /// raw `_mlir_origin` binder's that of the sibling naming it.
+    /// each type and value parameter its own, and each origin's its own
+    /// reference, a raw `_mlir_origin` binder's that of the sibling naming it.
     pub fn are_own(&self, ctx: &Context, arguments: &[PayloadTyArg]) -> bool {
         arguments.len() == self.0.len()
             && self.0.iter().zip(arguments).all(|(param, argument)| {
-                let DeclExtra::Origin { origin, .. } = param.decl else {
+                if !param.is_origin() {
                     return param.is_own(ctx, argument);
-                };
-                let held = self.raw_origin_source(param).unwrap_or(*origin);
+                }
+                let held = self.raw_origin_source(param).unwrap_or(param);
                 matches!(argument, PayloadTyArg::Origin { origin, .. }
-                    if *origin.get(ctx) == OriginPayload::Binder(held))
+                    if held.is_origin_read(ctx, *origin))
             })
     }
 
-    /// The number of the origin parameter whose declared type names the raw
-    /// binder `raw` as its `_mlir_origin`. `None` when no sibling names it, or
+    /// The origin parameter whose declared type names the raw binder `raw` as
+    /// its `_mlir_origin`. `None` when no sibling names it, or
     /// `raw` is no raw origin binder.
-    pub fn raw_origin_source(&self, raw: &DeclaredParam<'_>) -> Option<u32> {
-        let DeclExtra::Origin {
-            origin: raw,
-            lit: true,
-            ..
-        } = raw.decl
-        else {
-            return None;
-        };
-        self.0.iter().find_map(|param| match param.decl {
-            DeclExtra::Origin {
-                origin,
-                mlir_origin: OptionalNumber::Some(named),
-                ..
-            } if named == raw => Some(*origin),
-            _ => None,
-        })
+    pub fn raw_origin_source(&self, raw: &DeclaredParam<'_>) -> Option<&DeclaredParam<'g>> {
+        (self.0.iter())
+            .filter(|_| raw.is_raw_origin())
+            .find(|param| param.raw_origin_binder().is_some_and(|named| raw.is(named)))
     }
 
     /// The raw binder the declared type of the origin parameter `origin` names as
     /// its `_mlir_origin` ([`Self::raw_origin_source`]).
     pub fn raw_origin_of(&self, origin: &DeclaredParam<'_>) -> Option<&DeclaredParam<'g>> {
-        match origin.decl {
-            DeclExtra::Origin {
-                mlir_origin: OptionalNumber::Some(raw),
-                ..
-            } => self.origin(*raw),
-            _ => None,
-        }
-    }
-
-    /// The parameters the type or expression `part` names, whoever declares them,
-    /// but for an origin, which is named by its number in the list.
-    pub fn named_in(&self, ctx: &Context, part: &PayloadTyArg) -> Vec<ParamId> {
-        let origins = origin_references(ctx, part).unwrap_or_default();
-        let binders = parameter_references(ctx, part).unwrap_or_default();
-        (origins.into_iter())
-            .filter_map(|origin| self.origin(origin))
-            .map(DeclaredParam::param_id)
-            .chain(binders.iter().map(PayloadBinder::param_id))
-            .collect()
+        let raw = origin.raw_origin_binder()?;
+        self.0.iter().find(|param| param.is(raw))
     }
 
     /// `named`, with each parameter the declaration of one of them names: those
-    /// the type of its value does, an origin by its number, and the raw origin
-    /// an origin is made of.
+    /// the type of its value does, and the raw origin an origin is made of.
     pub fn with_named(&self, ctx: &Context, mut named: HashSet<ParamId>) -> HashSet<ParamId> {
         let declaration = |param: &DeclaredParam<'_>| {
             let ty = if param.is_origin() {
@@ -644,7 +595,7 @@ impl<'g> DeclaredParams<'g> {
             } else {
                 param.element_type(ctx)
             };
-            ty.map_or_default(|ty| self.named_in(ctx, &PayloadTyArg::Ty(ty)))
+            ty.map_or_default(|ty| named_in(ctx, &PayloadTyArg::Ty(ty)))
                 .into_iter()
                 .chain((self.raw_origin_of(param)).map(DeclaredParam::param_id))
         };
@@ -681,18 +632,15 @@ impl<'g> DeclaredParams<'g> {
         }
     }
 
-    /// Each origin parameter's number beside the origin `arguments` binds it
-    /// to, wherever the origins sit among them.
+    /// Each origin parameter beside the origin `arguments` binds it to, wherever
+    /// the origins sit among them.
     pub(crate) fn origins<'a>(
         &'a self,
         arguments: &'a [PayloadTyArg],
-    ) -> impl Iterator<Item = (u32, OriginKey)> + 'a {
-        self.0
-            .iter()
-            .filter_map(|param| match param.decl {
-                DeclExtra::Origin { origin, .. } => Some(*origin),
-                _ => None,
-            })
+    ) -> impl Iterator<Item = (ParamId, OriginKey)> + 'a {
+        (self.0.iter())
+            .filter(|param| param.is_origin())
+            .map(DeclaredParam::param_id)
             .zip(arguments.iter().filter_map(|argument| match argument {
                 PayloadTyArg::Origin { origin, .. } => Some(*origin),
                 _ => None,
@@ -779,19 +727,15 @@ impl DeclaredParam<'_> {
             DeclExtra::Value { .. } => value_type(ctx, self.input),
             DeclExtra::Type { trait_param, .. } if self.is_variadic() => {
                 let bounds = dyn_cast::<TraitType>(ctx, self.input);
-                let trait_param = match trait_param {
-                    OptionalBinder::Some(binder) => Some(binder),
-                    OptionalBinder::Absent => None,
-                };
                 let bounds = bounds.as_ref().map_or(&[][..], |bounds| &bounds.0);
-                type_pack_type(ctx, bounds, trait_param)
+                type_pack_type(ctx, bounds, trait_param.as_ref())
             }
             DeclExtra::Type { .. } => TypeType::get(ctx).into(),
             DeclExtra::Origin { lit: true, .. } => self.input,
-            DeclExtra::Origin { origin, .. } => {
+            DeclExtra::Origin { .. } => {
                 dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
                     let mutability = ty.0.argument(ctx);
-                    let own = self.origin_argument(binder_origin(ctx, OriginParamId(*origin)));
+                    let own = self.origin_argument(binder_origin(ctx, &self.reference()));
                     let name = LangItem::Origin.linked().to_string();
                     StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
                 })
@@ -840,11 +784,11 @@ impl DeclaredParam<'_> {
     /// and its mutability the one `origin` alone decides, else still the
     /// `mut=` parameter's. `None` for any other parameter.
     pub fn origin_argument_type(&self, ctx: &Context, origin: OriginKey) -> Option<TypeHandle> {
-        let DeclExtra::Origin { origin: number, .. } = self.decl else {
+        if !self.is_origin() {
             return None;
-        };
+        }
         let mut evaluator = ParameterEvaluator::new();
-        evaluator.set_origin_binding(*number, origin);
+        evaluator.set_origin_binding(&self.param_id(), origin);
         if let Some(mutable) = static_mutability(ctx, origin)
             && let Some(binder) = self.mutability_binder(ctx)
         {
@@ -1012,8 +956,9 @@ impl DeclaredParam<'_> {
     }
 
     /// The argument that is the parameter itself ([`Self::is_own`]): a type
-    /// parameter as the type it stands for, an origin as its number, a pack's
-    /// visible parameter as its value, and any other value as its own read.
+    /// parameter as the type it stands for, an origin as its own reference, a
+    /// pack's visible parameter as its value, and any other value as its own
+    /// read.
     pub fn own_argument(&self, ctx: &Context) -> PayloadTyArg {
         match self.decl {
             DeclExtra::Type {
@@ -1034,16 +979,11 @@ impl DeclaredParam<'_> {
                         OptionalType::Some(bound) => Some(*bound),
                         OptionalType::Absent => None,
                     },
-                    trait_param: match trait_param {
-                        OptionalBinder::Some(binder) => Some(binder.clone()),
-                        OptionalBinder::Absent => None,
-                    },
+                    trait_param: trait_param.as_ref().cloned(),
                 };
                 PayloadTyArg::Ty(ParamType::get(ctx, own).into())
             }
-            DeclExtra::Origin { origin, .. } => {
-                self.origin_argument(Uniqued::new(ctx, OriginPayload::Binder(*origin)))
-            }
+            DeclExtra::Origin { .. } => self.origin_argument(binder_origin(ctx, &self.reference())),
             DeclExtra::Value { .. } => {
                 (self.pack_argument(ctx)).unwrap_or_else(|| PayloadTyArg::Val(self.own_read(ctx)))
             }
@@ -1063,11 +1003,22 @@ impl DeclaredParam<'_> {
         ParamDeclRefAttr::get(ctx, binder, self.value_type(ctx))
     }
 
-    /// The number a signature names the origin parameter by. `None` for any
-    /// other parameter.
-    pub const fn origin_number(&self) -> Option<u32> {
+    /// The reference an origin names the origin parameter by
+    /// ([`Self::reference`]). `None` for any other parameter.
+    pub fn origin_reference(&self) -> Option<ParamRef> {
+        self.is_origin().then(|| self.reference())
+    }
+
+    /// Whether `origin` is the origin parameter itself.
+    pub fn is_origin_read(&self, ctx: &Context, origin: OriginKey) -> bool {
+        self.is_origin()
+            && matches!(origin.get(ctx), OriginPayload::Binder(binder) if self.is(binder))
+    }
+
+    /// The raw binder the origin parameter's type names as its `_mlir_origin`.
+    pub const fn raw_origin_binder(&self) -> Option<&PayloadBinder> {
         match self.decl {
-            DeclExtra::Origin { origin, .. } => Some(*origin),
+            DeclExtra::Origin { mlir_origin, .. } => mlir_origin.as_ref(),
             _ => None,
         }
     }
@@ -1107,21 +1058,17 @@ impl DeclaredParam<'_> {
     /// its attribute, of the type its value has ([`Self::value_type`]), and any
     /// other as its own read.
     pub fn applied(&self, ctx: &Context) -> ParamKey {
-        self.origin_number().map_or_else(
+        self.origin_reference().map_or_else(
             || self.read(ctx),
-            |origin| {
-                let origin = binder_origin(ctx, OriginParamId(origin));
-                origin_value(ctx, origin, self.value_type(ctx))
-            },
+            |origin| origin_value(ctx, binder_origin(ctx, &origin), self.value_type(ctx)),
         )
     }
 
     /// Whether `argument`, one of an application, is the parameter itself
     /// ([`Self::applied`]).
     pub fn is_applied(&self, ctx: &Context, argument: ParamKey) -> bool {
-        match argument.origin(ctx).map(|origin| origin.get(ctx)) {
-            Some(OriginPayload::Binder(id)) => self.origin_number() == Some(*id),
-            Some(_) => false,
+        match argument.origin(ctx) {
+            Some(origin) => self.is_origin_read(ctx, origin),
             None => read_binder(ctx, argument).is_some_and(|binder| self.is(binder)),
         }
     }
@@ -1255,6 +1202,13 @@ impl CompileTimeParam for DeclaredParam<'_> {
     fn variadic(&self) -> bool {
         self.is_variadic() && !self.is_origin()
     }
+}
+
+/// The parameters the type or expression `part` names, whoever declares them.
+pub fn named_in(ctx: &Context, part: &PayloadTyArg) -> Vec<ParamId> {
+    (parameter_references(ctx, part).unwrap_or_default().iter())
+        .map(PayloadBinder::param_id)
+        .collect()
 }
 
 /// Whether `argument` is exactly the read of the parameter `owner` declares at

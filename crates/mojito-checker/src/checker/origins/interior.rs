@@ -211,11 +211,12 @@ impl Checker<'_> {
         for (field, ty) in &info.fields {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
-                let slot = slot.slot;
+                let slot = &slot.slot;
                 let carries = super::field_carries_origin_param(self.ctx, *ty, slot)
-                    || info.field_origin_arguments.get(field).is_some_and(|pairs| {
-                        pairs.iter().any(|(_, enclosing)| *enclosing == slot.0)
-                    });
+                    || info
+                        .field_origin_arguments
+                        .get(field)
+                        .is_some_and(|pairs| pairs.iter().any(|(_, enclosing)| enclosing == slot));
                 if carries {
                     let origins = result.entry(field.clone()).or_default();
                     append_origins(self.ctx, origins, [uncast(self.ctx, *origin)]);
@@ -231,7 +232,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn holder_slot_is_immutable_cast(
         &self,
         holder: &Expr,
-        id: OriginParamId,
+        id: &ParamRef,
     ) -> bool {
         let Ok(ty) = self.infer(holder) else {
             return false;
@@ -247,9 +248,9 @@ impl Checker<'_> {
             .get(applied.symbol.as_str())
             .and_then(|info| {
                 let params = info.params.generator(self.ctx);
-                (DeclaredParams::new(self.ctx, &params).origin_numbers())
+                (DeclaredParams::new(self.ctx, &params).origin_references())
                     .zip(origins)
-                    .find(|(binder, _)| *binder == id.0)
+                    .find(|(binder, _)| binder == id)
             })
             .and_then(|(_, origin)| cast_parts(self.ctx, origin))
             .is_some_and(|(_, mutability)| mutability == OriginMutSlot::Known(false))

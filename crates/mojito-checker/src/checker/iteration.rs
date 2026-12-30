@@ -1145,7 +1145,7 @@ fn instantiate_iterator_reference(
     declared: &RefType,
     referent: AstType,
     (params, arguments): (&TableParams, &[PayloadTyArg]),
-    receiver_tail: &HashMap<OriginParamId, OriginKey>,
+    receiver_tail: &HashMap<ParamRef, OriginKey>,
     mutable_receiver: bool,
     rooted_mutability: &dyn Fn(OriginKey) -> Option<OriginMutSlot>,
 ) -> RefType {
@@ -1185,7 +1185,7 @@ fn instantiate_iterator_reference(
 fn iterator_result_origin(
     ctx: &Context,
     declared: OriginKey,
-    receiver_tail: &HashMap<OriginParamId, OriginKey>,
+    receiver_tail: &HashMap<ParamRef, OriginKey>,
 ) -> OriginKey {
     use crate::checker::origins::{instantiate_bound_origin, project_origin};
 

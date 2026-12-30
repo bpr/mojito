@@ -32,8 +32,8 @@ use crate::named_types;
 use crate::pop;
 use crate::registered_context;
 use crate::samples::{
-    applied, binder, held, infix, int, origin, origin_argument, origin_param, pack, plain, read,
-    structure, traits, type_param, type_read, visible_pack,
+    applied, binder, held, infix, int, origin, origin_argument, origin_param, own_origin, pack,
+    plain, read, structure, traits, type_param, type_read, visible_pack,
 };
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 
@@ -208,7 +208,7 @@ fn a_type_is_translated_as_its_one_register_field() {
         let slot = OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(&mutability));
         let parameters = [
             Parameter::of_value(&mutability, named_types::bool(ctx)),
-            origin_param(ctx, &binder("View", 1, "o"), 0, slot),
+            origin_param(ctx, &binder("View", 1, "o"), slot),
         ];
         let view = structure(ctx, "View", parameters, &[("length", int), ("start", int)]);
         let one = |name| {
@@ -301,8 +301,8 @@ fn a_field_is_read_at_the_struct_s_arguments() {
 /// mutability the application gives.
 #[test]
 fn an_origin_and_its_mutability_are_the_application_s() {
-    let data = |ctx: &Context, element, number, slot| {
-        let origin = TypedOrigin::new(ctx, origin(ctx, number), slot);
+    let data = |ctx: &Context, element, origin, slot| {
+        let origin = TypedOrigin::new(ctx, origin, slot);
         let held = RefType::get(ctx, element, origin, PayloadAddressSpace::GENERIC);
         pointer_over(ctx, &held.deref(ctx)).expect("a pointer")
     };
@@ -313,9 +313,14 @@ fn an_origin_and_its_mutability_are_the_application_s() {
         let parameters = [
             Parameter::of_value(&mutability, named_types::bool(ctx)),
             type_param(ctx, &t, &[]),
-            origin_param(ctx, &binder("Span", 2, "origin"), 4, slot()),
+            origin_param(ctx, &binder("Span", 2, "origin"), slot()),
         ];
-        let field = data(ctx, type_read(ctx, &t, &[]), 4, slot());
+        let field = data(
+            ctx,
+            type_read(ctx, &t, &[]),
+            origin(ctx, &binder("Span", 2, "origin")),
+            slot(),
+        );
         let span = structure(ctx, "Span", parameters, &[("data", field)]);
         (vec![span], Vec::new())
     });
@@ -324,9 +329,9 @@ fn an_origin_and_its_mutability_are_the_application_s() {
     let arguments = vec![
         PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
         PayloadTyArg::Ty(int),
-        origin_argument(ctx, origin(ctx, 9)),
+        origin_argument(ctx, own_origin(ctx, 9)),
     ];
-    let expected = data(ctx, int, 9, OriginMutSlot::Known(true));
+    let expected = data(ctx, int, own_origin(ctx, 9), OriginMutSlot::Known(true));
     assert_eq!(
         asked.fields(applied(ctx, "Span", arguments)),
         Some(vec![expected])

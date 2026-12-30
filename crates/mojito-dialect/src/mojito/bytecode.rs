@@ -40,7 +40,7 @@ expressions! {
 bytecode! {
     enum PayloadHole { 0 Unknown, 1 Unbound }
     enum OptionalName { 0 Absent, 1 Some(name) }
-    enum PayloadAssociatedParameter { 0 Type(binder), 1 Value(binder), 2 Origin(id) }
+    enum PayloadAssociatedParameter { 0 Type(binder), 1 Value(binder), 2 Origin(binder) }
 }
 
 bytecode! {

@@ -24,6 +24,7 @@ use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, holds_place};
 use mojito_dialect::kgen::module::{Callee, KgenModule};
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::binder::ParamId;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::generator::signature_of;
 use mojito_dialect::kgen::param::struct_value::apply;
@@ -59,8 +60,6 @@ pub struct DefaultBindings {
 pub struct BoundParam {
     pub owner: String,
     pub slot: u64,
-    /// The number a type names it by, when it is an origin.
-    pub origin: Option<u32>,
     pub argument: PayloadTyArg,
     /// Whether `argument` is the parameter itself.
     pub own: bool,
@@ -73,7 +72,6 @@ impl BoundParam {
         Self {
             owner: owner.to_string(),
             slot,
-            origin: param.origin_number(),
             own: param.is_own(ctx, &argument),
             argument,
         }
@@ -90,38 +88,19 @@ impl DefaultBindings {
     /// ([`Self::close_type`]), a requirement's abstract `Self` the receiver's
     /// type.
     pub fn close_parameter_type(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-        let Some(receiver) = self.self_type else {
-            return self.close_type(ctx, ty);
-        };
-        // An origin the receiver's type holds is the caller's, and may have
-        // the number of one of the callee's.
-        let mut origins = ParameterEvaluator::new();
-        self.bind_origins(&mut origins);
-        let ty = origins.rebound_type(ctx, ty).ok()?;
-        self.close(
-            ctx,
-            &self.values(ctx),
-            replace_abstract_self(ctx, ty, receiver),
-        )
+        let ty = (self.self_type).map_or(ty, |receiver| replace_abstract_self(ctx, ty, receiver));
+        self.close_type(ctx, ty)
     }
 
     /// `ty` under the call's bound arguments; `None` when it still names a
-    /// binder they bind to anything but itself.
+    /// type or value binder they bind to anything but itself. An origin the
+    /// arguments hold is the caller's, a recursive call's own among them.
     pub fn close_type(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-        self.close(ctx, &self.evaluator(ctx), ty)
-    }
-
-    /// [`Self::close_type`] by `evaluator`.
-    fn close(
-        &self,
-        ctx: &Context,
-        evaluator: &ParameterEvaluator<'_>,
-        ty: TypeHandle,
-    ) -> Option<TypeHandle> {
-        let closed = evaluator.rebound_type(ctx, ty).ok()?;
+        let closed = self.evaluator(ctx).rebound_type(ctx, ty).ok()?;
         let named = parameter_references(ctx, &PayloadTyArg::Ty(closed)).ok()?;
         (!self.bound.iter().any(|bound| {
             !bound.own
+                && !matches!(bound.argument, PayloadTyArg::Origin { .. })
                 && named
                     .iter()
                     .any(|binder| bound.is((&binder.owner, binder.slot)))
@@ -143,23 +122,6 @@ impl DefaultBindings {
 
     /// The call's bindings as an evaluator's: each parameter to its argument.
     fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
-        let mut evaluator = self.values(ctx);
-        self.bind_origins(&mut evaluator);
-        evaluator
-    }
-
-    /// Bind each origin parameter to its argument in `evaluator`.
-    fn bind_origins(&self, evaluator: &mut ParameterEvaluator<'_>) {
-        for bound in &self.bound {
-            if let (Some(id), PayloadTyArg::Origin { origin, .. }) = (bound.origin, &bound.argument)
-            {
-                evaluator.set_origin_binding(id, *origin);
-            }
-        }
-    }
-
-    /// The call's bindings of the types and the values alone.
-    fn values(&self, ctx: &Context) -> ParameterEvaluator<'static> {
         let mut evaluator = ParameterEvaluator::new();
         for bound in &self.bound {
             let id = (bound.owner.as_str(), bound.slot);
@@ -168,7 +130,10 @@ impl DefaultBindings {
                 PayloadTyArg::Val(key) if !holds_place(ctx, *key) => {
                     evaluator.set_decl_binding(id.0, id.1, *key);
                 }
-                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => {}
+                PayloadTyArg::Origin { origin, .. } => {
+                    evaluator.set_origin_binding(&ParamId::new(id.0, id.1 as usize), *origin);
+                }
+                PayloadTyArg::Val(_) => {}
             }
         }
         evaluator

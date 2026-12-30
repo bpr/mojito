@@ -53,9 +53,9 @@ def relay[*Ts: Movable & Deinitable](var *values: *Ts) -> Int:
 # for an owned collector.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "relay_borrowed"
 # CHECK-SAME: <"$_mlir_origin_$args.origin", Inferred, NotVararg, Absent>, <"$args.origin", Inferred, NotVararg, Absent>, <"Ts.values", Inferred, PackVararg, Absent>
-# CHECK-SAME: [Origin<"relay_borrowed", 0, 0, true, Absent>, Origin<"relay_borrowed", 1, 1, false, Some(0)>, Type<"relay_borrowed", 2, Absent, Absent>
+# CHECK-SAME: [Origin<"relay_borrowed", 0, true, Absent>, Origin<"relay_borrowed", 1, false, Some(<"relay_borrowed", 0, "$_mlir_origin_$args.origin">)>, Type<"relay_borrowed", 2, Absent, Absent>
 # A forwarded pack gives its callee's parameters the caller's own.
-# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"show", [Origin<Binder(1) : lit.origin <Known(false)>>, Origin<Binder(1) : lit.origin <Known(false)>>, Ty(
+# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"show", [Origin<Binder(<"relay_borrowed", 1, "$args.origin">) : lit.origin <Known(false)>>, Origin<Binder(<"relay_borrowed", 1, "$args.origin">) : lit.origin <Known(false)>>, Ty(
 def relay_borrowed[*Ts: Writable](*args: *Ts):
     show(*args)
 
@@ -63,8 +63,8 @@ def relay_borrowed[*Ts: Writable](*args: *Ts):
 # So is a homogeneous collector's, and the storage of a closure that captures
 # the collector declares the origin its field names.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "captured"
-# CHECK-SAME: [Origin<"captured", 0, 0, true, Absent>, Origin<"captured", 1, 1, false, Some(0)>]
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"captured$first$__storage.__init__", [Origin<Binder(1) : lit.origin <Known(false)>>, Origin<Binder(1) : lit.origin <Known(false)>>, Origin<Local(
+# CHECK-SAME: [Origin<"captured", 0, true, Absent>, Origin<"captured", 1, false, Some(<"captured", 0, "$_mlir_origin_$xs.origin">)>]
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"captured$first$__storage.__init__", [Origin<Binder(<"captured", 1, "$xs.origin">) : lit.origin <Known(false)>>, Origin<Binder(<"captured", 1, "$xs.origin">) : lit.origin <Known(false)>>, Origin<Local(
 def captured(*xs: Int) -> Int:
     def first() {imm} -> Int:
         return xs[0]

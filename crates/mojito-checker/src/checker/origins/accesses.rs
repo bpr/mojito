@@ -14,9 +14,9 @@ use super::*;
 use mojito_ast::ast::{AccessEntry, AccessKind, AccessesClause, Decorator, UncheckedAccess};
 use mojito_dialect::kgen::param::order::same_origin;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OwnerId, PayloadIndex, PayloadSeg, binder_origin,
-    is_specialized_within, may_overlap, mut_cast, owner_origin, root_and_path, static_mutability,
-    step, stepped, uncast, without_subtree,
+    OriginKey, OwnerId, PayloadIndex, PayloadSeg, binder_origin, is_specialized_within,
+    may_overlap, mut_cast, owner_origin, root_and_path, static_mutability, step, stepped, uncast,
+    without_subtree,
 };
 use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess, OriginAccessSet};
 use mojito_dialect::lit::types::{RefPackType, RefType};
@@ -167,14 +167,11 @@ impl Checker<'_> {
             if !qualified && let Some(argument) = signature.argument(name) {
                 return Ok(argument.path());
             }
-            if let Some(id) = origin_named(self.ctx, signature.declared, name) {
-                if !qualified
-                    && !name.starts_with("__")
-                    && (id.0 as usize) < signature.struct_params
-                {
+            if let Some((position, binder)) = origin_named(self.ctx, signature.declared, name) {
+                if !qualified && !name.starts_with("__") && position < signature.struct_params {
                     return Err(unqualified_struct_binder(name));
                 }
-                return Ok(AccessPath::origin(binder_origin(self.ctx, id)));
+                return Ok(AccessPath::origin(binder_origin(self.ctx, &binder)));
             }
             if let Some((origin, _)) = OriginDecls::value(self, expr) {
                 return Ok(AccessPath::origin(origin));
@@ -368,7 +365,7 @@ impl Checker<'_> {
 pub(in crate::checker) fn bind_access_contract(
     ctx: &Context,
     contract: &AccessContract,
-    bound: &dyn Fn(OriginParamId) -> Option<OriginKey>,
+    bound: &dyn Fn(ParamRef) -> Option<OriginKey>,
 ) -> AccessContract {
     let sets = (contract.sets.iter())
         .map(|set| OriginAccessSet {
@@ -547,7 +544,7 @@ impl AccessSignature<'_> {
             OriginPayload::Implicit { depth: 0, .. } => Some(OriginMutSlot::Known(true)),
             OriginPayload::Binder(id) => {
                 let declared = self.declared.generator(ctx);
-                (DeclaredParams::new(ctx, &declared).origin(*id))
+                (DeclaredParams::new(ctx, &declared).declaring(&id.param_id()))
                     .and_then(|param| param.declared_mutability(ctx))
             }
             _ => static_mutability(ctx, root).map(OriginMutSlot::Known),

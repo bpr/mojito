@@ -28,8 +28,8 @@
 //!   the census runs again on the removals recorded there
 //!   ([`identify_unused_arguments`], [`ReducedBody::unread_parameters`]).
 //!
-//! An origin parameter is named by its number, a positional collector's as any
-//! other. An inflated function's declaration ([`is_inflated_function_name`])
+//! An origin parameter is named as any other, a positional collector's too. An
+//! inflated function's declaration ([`is_inflated_function_name`])
 //! names binders nothing declares, so it is not looked at. A
 //! `kgen.extern_generator` holds no region, so upstream's walk of each
 //! `DeclInterface`'s regions passes it by too.
@@ -55,7 +55,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use mojito_symbol::symbol::{is_inflated_function_name, struct_template};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
-use crate::display::source;
 use crate::export::{body_removals, param_id};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
@@ -80,7 +79,7 @@ use crate::kgen::param::{
 };
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
-    ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalNumber, OptionalType,
+    ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType,
     PayloadOperand, PogDefault,
 };
 use crate::kgen::types::{
@@ -195,8 +194,6 @@ type Held = std::result::Result<(), String>;
 #[derive(Clone, Default)]
 struct Scope {
     params: HashMap<ParamId, TypeHandle>,
-    /// The number a signature names each origin parameter by.
-    origins: HashSet<u32>,
 }
 
 impl Scope {
@@ -204,7 +201,6 @@ impl Scope {
     fn declare(&mut self, ctx: &Context, generator: &GeneratorType) {
         for param in DeclaredParams::new(ctx, generator).params() {
             self.params.insert(param.param_id(), param.value_type(ctx));
-            self.origins.extend(param.origin_number());
         }
     }
 
@@ -387,19 +383,20 @@ fn origin_argument(
 /// Upstream's `Origin[_mlir_origin=r]` requires `r` to be a
 /// `_LitOriginTypeOfMut` parameter.
 fn misnamed_raw_origin(generator: &GeneratorType) -> Option<String> {
-    let declares_raw = |raw: &u32| {
-        generator.decls.iter().any(
-            |decl| matches!(decl, DeclExtra::Origin { origin, lit: true, .. } if origin == raw),
-        )
+    let declares_raw = |raw: &PayloadBinder| {
+        (generator.decls.iter()).any(|decl| {
+            matches!(decl, DeclExtra::Origin { owner, slot, lit: true, .. }
+                if (owner, slot) == (&raw.owner, &raw.slot))
+        })
     };
     let mut declared = generator.decls.iter().zip(&generator.params.pogs);
     declared.find_map(|(decl, pog)| match decl {
         DeclExtra::Origin {
-            mlir_origin: OptionalNumber::Some(raw),
+            mlir_origin: OptionalBinder::Some(raw),
             ..
         } if !declares_raw(raw) => Some(format!(
-            "origin parameter `{}` names raw origin #{raw}, which its list does not declare raw",
-            pog.name
+            "origin parameter `{}` names raw origin `{}`, which its list does not declare raw",
+            pog.name, raw.name
         )),
         _ => None,
     })
@@ -667,8 +664,6 @@ struct Slot {
     id: Option<ParamId>,
     /// The type it is declared with, when its declaration records one.
     ty: Option<TypeHandle>,
-    /// The number a use names it by, when it is an origin's.
-    origin: Option<u32>,
 }
 
 impl Slot {
@@ -677,26 +672,18 @@ impl Slot {
         Self {
             id: Some(param.param_id()),
             ty: Some(param.value_type(ctx)),
-            origin: param.origin_number(),
         }
     }
 
     /// A parameterized associated type's parameter, whose record holds its
-    /// binder and no type, and no binder either for an origin.
+    /// binder and no type.
     fn of_member(parameter: &PayloadAssociatedParameter) -> Self {
-        let id = match parameter {
-            PayloadAssociatedParameter::Type(binder)
-            | PayloadAssociatedParameter::Value(binder) => Some(binder_id(binder)),
-            PayloadAssociatedParameter::Origin(_) => None,
-        };
-        let origin = match parameter {
-            PayloadAssociatedParameter::Origin(origin) => Some(*origin),
-            _ => None,
-        };
+        let (PayloadAssociatedParameter::Type(binder)
+        | PayloadAssociatedParameter::Value(binder)
+        | PayloadAssociatedParameter::Origin(binder)) = parameter;
         Self {
-            id,
+            id: Some(binder_id(binder)),
             ty: None,
-            origin,
         }
     }
 }
@@ -982,15 +969,8 @@ impl<'a> ParameterCollector<'a> {
     fn origin(&mut self, origin: OriginKey) -> Held {
         let ctx = self.ctx;
         match origin.get(ctx) {
-            OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-                let named = |slot: &Slot| slot.origin == Some(*id);
-                if self.scope.origins.contains(id) || self.signatures.iter().flatten().any(named) {
-                    return Ok(());
-                }
-                Err(format!(
-                    "invalid use of parameter with no declaration `{}`",
-                    source(ctx, origin)
-                ))
+            OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) => {
+                self.reference(binder, None)
             }
             OriginPayload::Union(members) => {
                 members.iter().try_for_each(|member| self.origin(*member))
@@ -1153,7 +1133,6 @@ impl<'a> ParameterCollector<'a> {
                 let index = Slot {
                     id: None,
                     ty: Some(named_types::int(ctx)),
-                    origin: None,
                 };
                 return self.signature(vec![index], |uses| uses.expression(held.element));
             }

@@ -2132,6 +2132,7 @@ impl Checker<'_> {
         let solved = Solutions {
             types: bound.subst.clone(),
             values: SolvedValues::of_application(self.ctx, own, &bound.arguments),
+            origins: Vec::new(),
         };
         let constructed = solved.resolved_type(self.ctx, refined).ok()?;
         constructed

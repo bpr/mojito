@@ -916,7 +916,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(sname) else {
             return Ok(());
         };
-        let origin_bound = |id: OriginParamId| {
+        let origin_bound = |id: ParamRef| {
             bracket
                 .explicit
                 .origins()

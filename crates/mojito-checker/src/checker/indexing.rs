@@ -1287,10 +1287,10 @@ impl Checker<'_> {
                 let ExprKind::Member { object, .. } = &pointer.kind else {
                     return None;
                 };
-                if self.holder_slot_is_immutable_cast(object, id) {
+                if self.holder_slot_is_immutable_cast(object, &id) {
                     return Some(false);
                 }
-                let binder = binder_origin(self.ctx, id);
+                let binder = binder_origin(self.ctx, &id);
                 let resolved = self.resolve_receiver_origin_arguments(binder, object);
                 if (self.origin_place(object).ok())
                     .and_then(|place| place_owner(self.ctx, place))

@@ -114,6 +114,20 @@ impl Checker<'_> {
             .ok_or_else(|| ParamError::NotConstant(self.printer().source(argument).to_string()))
     }
 
+    /// The origin parameter `binder` names, declared by the innermost list in
+    /// scope that has it: a function type's own, over the declarations around
+    /// it.
+    pub(super) fn origin_parameter_in_scope(&self, binder: &ParamId) -> Option<Parameter> {
+        self.scoped_origin_parameter(&|param| param.has_id(binder))
+    }
+
+    /// The origin parameter `name` in scope: the function type's being lowered,
+    /// else a sibling classified so far of the list being classified, else the
+    /// enclosing declarations' own.
+    pub(super) fn origin_parameter_named(&self, name: &str) -> Option<Parameter> {
+        self.scoped_origin_parameter(&|param| param.pog.name == name)
+    }
+
     /// The mutability the `Bool` parameter `binder` decides.
     pub(super) fn binder_mutability(&self, binder: &ParamRef) -> OriginMutSlot {
         OriginMutSlot::of_binder(self.ctx, &PayloadBinder::from_ref(binder))
@@ -168,6 +182,26 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// The origin parameter `accepts` admits that the innermost list in scope
+    /// declares.
+    fn scoped_origin_parameter(
+        &self,
+        accepts: &dyn Fn(&DeclaredParam<'_>) -> bool,
+    ) -> Option<Parameter> {
+        let find = |params: &DeclaredParams<'_>| {
+            (params.params().iter())
+                .find(|param| param.is_origin() && accepts(param))
+                .map(Parameter::of)
+        };
+        let declared = |params: &TableParams| {
+            find(&DeclaredParams::new(self.ctx, &params.generator(self.ctx)))
+        };
+        (self.callable_params.borrow().iter().rev())
+            .find_map(declared)
+            .or_else(|| find(&self.classifying_params.borrow().params(self.ctx)))
+            .or_else(|| declared(&self.enclosing_params))
+    }
+
     /// The list of the pack `name` of the struct whose members are being
     /// checked, as [`Self::pack_scope`] holds it.
     pub(super) fn self_pack(&self, name: &str) -> Option<ParamKey> {
@@ -247,11 +281,6 @@ pub(super) fn first_unbound(
         .or_else(|| mojito_ast::ast::auto_binder_owner(name, "mut").map(|_| "mut"))
         .unwrap_or(name);
     Some((name.to_string(), declared))
-}
-
-/// The number a signature names the origin parameter `param` by.
-pub(super) fn origin_number(param: &DeclaredParam<'_>) -> Option<OriginParamId> {
-    param.origin_number().map(OriginParamId)
 }
 
 /// The name `param` is read by, a pack's without its `*`.

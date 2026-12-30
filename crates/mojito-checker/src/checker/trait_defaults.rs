@@ -27,7 +27,7 @@ use pliron::context::Context;
 use super::declarations::{BodyParam, BodyReceiver, MethodBody, receiver_is_lent};
 use super::overload_support::method_lowered_name;
 use super::places::parameter_is_writable;
-use super::traits_support::{own_origins_past, same_resolved_shape};
+use super::traits_support::same_resolved_shape;
 use super::{Checker, MethodSig, StructDeclaration};
 use mojito_checked::ast_type::{AstType, TableParams};
 use mojito_symbol::symbol::lifecycle_method_name;
@@ -661,14 +661,7 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(name) else {
             return Ok(false);
         };
-        let want = self.requirement_at(
-            &own_origins_past(
-                self.ctx,
-                &self.default_requirement(wrapper)?,
-                info.params.len(self.ctx),
-            ),
-            self_ty,
-        );
+        let want = self.requirement_at(&self.default_requirement(wrapper)?, self_ty);
         let spelled = spelled.get(method).copied().unwrap_or_default();
         for own in info.methods.get(method).into_iter().flatten().take(spelled) {
             if self.method_satisfies_requirement_under(
@@ -871,17 +864,13 @@ impl Checker<'_> {
         m: &Method,
         (owner, symbol): (&str, &str),
     ) -> Result<MethodSig, TypeError> {
-        let method_params = self.classify_param_list_after(
-            owner,
-            &m.type_params,
-            self.enclosing_type_params.len(),
-        )?;
+        let method_params = self.classify_param_list(owner, &m.type_params)?;
         self.push_param_scope(&method_params);
         let saved_type_params = self.enclosing_type_params.clone();
         let saved_params = self.enclosing_params.clone();
         let saved_struct_count = self
             .enclosing_struct_type_params
-            .replace(saved_type_params.len());
+            .replace(saved_params.len(self.ctx));
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
         let signature = self.compiled_method_signature(trait_name, m, (owner, method_params));
@@ -958,7 +947,7 @@ impl Checker<'_> {
         self.push_param_scope(&self.argument_params(&signature.declared));
         let saved_struct_count = self
             .enclosing_struct_type_params
-            .replace(self.enclosing_type_params.len());
+            .replace(self.enclosing_params.len(self.ctx));
         let mut assumptions = Vec::new();
         for gate in &signature.availability {
             self.guaranteed_facts(*gate, &mut assumptions);

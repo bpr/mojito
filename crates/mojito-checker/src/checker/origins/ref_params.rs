@@ -20,7 +20,7 @@ impl Checker<'_> {
         name: &str,
         referent: AstType,
         mutable: bool,
-        binder: Option<(OriginParamId, OriginMutSlot)>,
+        binder: Option<(ParamRef, OriginMutSlot)>,
     ) {
         let Some(scope) = self.binding_scope(name) else {
             return;
@@ -51,7 +51,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn register_reference_clause_binder(
         &mut self,
         name: &str,
-        binder: (OriginParamId, OriginMutSlot),
+        binder: (ParamRef, OriginMutSlot),
     ) {
         if let Some(owner) = self.lookup_owner(name) {
             self.reference_parameter_binders.insert(owner, binder);
@@ -142,26 +142,24 @@ impl Checker<'_> {
     pub(in crate::checker) fn reference_parameter_clause_binder(
         &self,
         origin: Option<&[Expr]>,
-    ) -> Option<(OriginParamId, OriginMutSlot)> {
+    ) -> Option<(ParamRef, OriginMutSlot)> {
         let origins = clause_origins(self.ctx, origin, &self.enclosing_params)?;
         let [expression] = &*origins else {
             return None;
         };
         let name = origin_binder_name(expression)?;
-        let id = origin_named(self.ctx, &self.enclosing_params, name)?;
+        let (position, binder) = origin_named(self.ctx, &self.enclosing_params, name)?;
         let enclosing = self.enclosing_params.generator(self.ctx);
         let enclosing = DeclaredParams::new(self.ctx, &enclosing);
-        Some((
-            id,
-            self.declared_origin_mutability(enclosing.origin(id.0)?)?,
-        ))
+        let mutability = self.declared_origin_mutability(enclosing.params().get(position)?)?;
+        Some((binder, mutability))
     }
 
     /// The binder recorded for a `ref` parameter binding, by name.
     pub(in crate::checker) fn lookup_reference_parameter_binder(
         &self,
         name: &str,
-    ) -> Option<(OriginParamId, OriginMutSlot)> {
+    ) -> Option<(ParamRef, OriginMutSlot)> {
         let owner = self.lookup_owner(name)?;
         self.reference_parameter_binders.get(&owner).cloned()
     }
@@ -178,7 +176,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn clause_bound_place(
         &self,
         place: &Expr,
-    ) -> Option<(OriginParamId, OriginMutSlot)> {
+    ) -> Option<(ParamRef, OriginMutSlot)> {
         if let Some(binder) = crate::checker::places::place_path(place)
             .filter(|(_, path)| path.is_empty())
             .and_then(|(root, _)| self.signature_argument_binder(root))
@@ -237,7 +235,10 @@ impl Checker<'_> {
             .into_iter()
             .filter_map(|root| {
                 let (id, _) = self.reference_parameter_binders.get(&root)?;
-                Some((*id, Uniqued::new(self.ctx, OriginPayload::Local(root.0))))
+                Some((
+                    id.clone(),
+                    Uniqued::new(self.ctx, OriginPayload::Local(root.0)),
+                ))
             })
             .collect();
         super::substitute_origin_params(self.ctx, origin, &|id| places.get(&id).copied())

@@ -488,7 +488,6 @@ mod tests {
             bound: vec![BoundParam {
                 owner: "callee".to_string(),
                 slot: 0,
-                origin: None,
                 argument: PayloadTyArg::Ty(list),
                 own: false,
             }],

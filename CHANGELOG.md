@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An origin names the parameter that declares it (R3818), as upstream's
+  `#kgen.param.decl.ref<"o">` does, where it held a number that two declarations
+  could share. A substitution binds a struct's origins and its other arguments in
+  one step, and `verify-parameters` looks an origin up as any other parameter. A
+  message names an origin by its parameter (`Pointer[Int, o]`), where it printed
+  `origin#1`. Programs the pin runs and Mojito refused now run:
+  - a call through a function type that declares an origin of its own beside one
+    of the function around it;
+  - a function type over an origin parameter that takes the origin the call binds,
+    so the value may be given at a named origin or passed on.
+  The artifact format is 20.0 and the package format 400, so an older artifact must
+  be written again.
+
 - A function with a positional collector (`*args: T`, `*args: *Ts`) declares the
   origin of the collector's elements as an infer-only parameter (R3817), as
   upstream's `args.origin` is, where every function shared one number no list

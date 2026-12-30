@@ -81,7 +81,7 @@ def width[T: AnyType]() -> Int:
 # A lifted default declares the origin its expression names, with the
 # mutability and the raw origin it is made of.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$default$viewed$k"
-# CHECK-SAME: [Value<"viewed", 0>, Origin<"viewed", 1, 1, true, Absent>, Origin<"viewed", 2, 2, false, Some(1)>]
+# CHECK-SAME: [Value<"viewed", 0>, Origin<"viewed", 1, true, Absent>, Origin<"viewed", 2, false, Some(<"viewed", 1, "$_mlir_origin_o">)>]
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "viewed"
 def viewed[
     o: Origin

@@ -1,8 +1,8 @@
-# origin#0
+# o
 True lends True
 False lends False
 m lends m
-# origin#9
+# p
 True lends True
 False lends False
 m lends m
@@ -10,7 +10,7 @@ m lends m
 True lends True
 False lends False
 m lends m
-# origin_of(origin#1)
+# origin_of(q)
 True lends True
 False lends False
 m lends m
@@ -22,7 +22,7 @@ m lends m
 True lends True
 False lends False
 m lends m
-# origin#0 | origin_of(#4) | ImmStaticOrigin
+# o | origin_of(#4) | ImmStaticOrigin
 True lends nothing
 False lends nothing
 m lends nothing
@@ -46,7 +46,7 @@ m lends nothing
 True lends nothing
 False lends nothing
 m lends nothing
-# ImmOrigin(origin#0)
+# ImmOrigin(o)
 True lends False
 False lends False
 m lends False
@@ -54,7 +54,7 @@ m lends False
 True lends nothing
 False lends nothing
 m lends nothing
-# origin#0._get_owned_interior[name]._get_element[i]
+# o._get_owned_interior[name]._get_element[i]
 True lends True
 False lends False
 m lends m
@@ -62,7 +62,7 @@ m lends m
 True lends True
 False lends False
 m lends m
-# origin_of(origin#1).x
+# origin_of(q).x
 True lends nothing
 False lends nothing
 m lends nothing

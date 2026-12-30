@@ -243,13 +243,15 @@ impl FromIterator<(ParamId, ParamKey)> for SolvedValues {
     }
 }
 
-/// What a use solved the type and the value parameters of a declaration to,
-/// upstream's `InferenceState` but for the origins, which are put in first
-/// ([`super::bind_struct_origins`]).
+/// What a use solved the parameters of a declaration to, upstream's
+/// `InferenceState`.
 #[derive(Clone, Default)]
 pub(in crate::checker) struct Solutions {
     pub types: SolvedTypes,
     pub values: SolvedValues,
+    /// The origin parameters', which only a use that names an instance's or a
+    /// bracket's origins solves here ([`Checker::substitute_at`]).
+    pub origins: Vec<(ParamId, OriginKey)>,
 }
 
 impl Solutions {
@@ -262,6 +264,7 @@ impl Solutions {
         Self {
             types: SolvedTypes::of_instance(ctx, params, arguments),
             values: SolvedValues::of_instance(ctx, params, arguments),
+            origins: Vec::new(),
         }
     }
 
@@ -275,6 +278,7 @@ impl Solutions {
         Self {
             types: SolvedTypes::of_instance(ctx, params, arguments),
             values: SolvedValues::of_application(ctx, params, arguments),
+            origins: Vec::new(),
         }
     }
 
@@ -293,7 +297,7 @@ impl Solutions {
     ///
     /// A part the solution of a parameter in it does not fit.
     pub fn resolved_type(&self, ctx: &Context, ty: AstType) -> Result<AstType, ParamError> {
-        if self.types.is_empty() && self.values.is_empty() {
+        if self.types.is_empty() && self.values.is_empty() && self.origins.is_empty() {
             return Ok(ty);
         }
         self.evaluator(ctx).rebound_type(ctx, ty.0).map(AstType)
@@ -303,6 +307,9 @@ impl Solutions {
     pub fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
         let mut evaluator = self.types.evaluator(ctx);
         self.values.bind_in(ctx, &mut evaluator);
+        for (id, origin) in &self.origins {
+            evaluator.set_origin_binding(id, *origin);
+        }
         evaluator
     }
 }

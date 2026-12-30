@@ -82,7 +82,7 @@ use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::is_struct;
-use crate::kgen::parameter_evaluator::parameter_references;
+use crate::kgen::parameter_evaluator::value_parameter_references;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::utils::is_parametric;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
@@ -407,7 +407,7 @@ impl<'a> Pricing<'a> {
     }
 
     /// Add to `binders` the binders the type of each of `values` but
-    /// `built`'s names.
+    /// `built`'s names. The pin's prices count no origin parameter.
     fn named_binders(
         &self,
         values: &[Value],
@@ -416,7 +416,7 @@ impl<'a> Pricing<'a> {
     ) -> Result<()> {
         for value in values.iter().filter(|value| !built.contains_key(value)) {
             let ty = PayloadTyArg::Ty(value.get_type(self.ctx));
-            let Ok(named) = parameter_references(self.ctx, &ty) else {
+            let Ok(named) = value_parameter_references(self.ctx, &ty) else {
                 return input_err_noloc!("a value's type is one whose parameters a price reads");
             };
             binders.extend(named.into_iter().map(|binder| (binder.owner, binder.slot)));

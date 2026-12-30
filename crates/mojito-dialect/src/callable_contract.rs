@@ -166,8 +166,8 @@ fn bind(
         ))
     };
     match (param.decl, argument) {
-        (DeclExtra::Origin { origin: id, .. }, PayloadTyArg::Origin { origin, .. }) => {
-            evaluator.set_origin_binding(*id, *origin);
+        (DeclExtra::Origin { .. }, PayloadTyArg::Origin { origin, .. }) => {
+            evaluator.set_origin_binding(&param.param_id(), *origin);
             Ok(true)
         }
         (DeclExtra::Origin { .. }, _) => retains("origin", "type or value"),

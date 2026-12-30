@@ -276,7 +276,7 @@ fn storage_takes_no_more_than_it_can_track() {
     };
     let takes = |to: AstType, from: AstType| from.storage_coerces(ctx, to);
     let untracked = untracked(ctx, false);
-    let binder = binder_origin(ctx, OriginParamId(3));
+    let binder = binder_origin(ctx, &samples::binder("f", 3, "o"));
 
     let tracked = reference(one, &write);
     assert!(takes(reference(two, &read), tracked));

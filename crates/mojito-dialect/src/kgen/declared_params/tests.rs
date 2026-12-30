@@ -31,7 +31,7 @@ fn origin_list(ctx: &Context) -> Vec<Parameter> {
     vec![
         value_param(0, "m", named_types::bool(ctx)),
         type_param(ctx, &binder("S", 1, "T"), &[]),
-        origin_param(ctx, &binder("S", 2, "o"), 7, own_mutability(ctx)),
+        origin_param(ctx, &binder("S", 2, "o"), own_mutability(ctx)),
         value_param(3, "n", named_types::int(ctx)),
     ]
 }
@@ -76,7 +76,7 @@ fn a_parameter_answers_what_it_is() {
     let ctx = &registered_context();
     let raw = {
         let mutable = OriginMutSlot::Known(true);
-        let mut raw = origin_param(ctx, &binder("S", 2, "r"), 5, mutable);
+        let mut raw = origin_param(ctx, &binder("S", 2, "r"), mutable);
         if let DeclExtra::Origin { lit, .. } = &mut raw.decl {
             *lit = true;
         }
@@ -176,7 +176,11 @@ fn an_instance_binds_its_parameters() {
             .chain(arguments.iter().cloned())
             .collect();
         let evaluator = declared.instance(ctx, &arguments)?;
-        let named = vec![own.clone(), origin_argument(ctx, origin(ctx, 7)), n.clone()];
+        let named = vec![
+            own.clone(),
+            origin_argument(ctx, origin(ctx, &binder("S", 2, "o"))),
+            n.clone(),
+        ];
         let read = applied(ctx, "R", named);
         Some(evaluator.rebound_type(ctx, read).expect("replaces"))
     };
@@ -284,7 +288,7 @@ fn a_list_answers_its_views() {
             vec![
                 value_own(0, "m", named_types::bool(ctx)),
                 type_own(1, "T"),
-                PayloadTyArg::origin(ctx, origin(ctx, 7), own_mutability(ctx)),
+                PayloadTyArg::origin(ctx, origin(ctx, &binder("S", 2, "o")), own_mutability(ctx)),
                 value_own(3, "n", int_type),
             ],
             None,
@@ -459,10 +463,15 @@ fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
     let ctx = &registered_context();
     let whole = generator(ctx, origin_list(ctx));
     let alone = generator(ctx, origin_list(ctx).split_off(2));
-    let origins = [static_at(ctx, false).origin, origin(ctx, 7)];
+    let origins = [
+        static_at(ctx, false).origin,
+        origin(ctx, &binder("S", 2, "o")),
+    ];
     for generator in [&whole, &alone] {
         let declared = DeclaredParams::new(ctx, generator);
-        let origin = declared.origin(7).expect("`o` is declared");
+        let origin = declared
+            .declaring(&ParamId::new("S", 2))
+            .expect("`o` is declared");
         let binder = origin.mutability_binder(ctx).expect("`mut=m` names `m`");
         assert_eq!((binder.owner.as_str(), binder.slot), ("S", 0));
         let taken = |bound| {

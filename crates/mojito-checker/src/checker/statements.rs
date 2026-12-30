@@ -2813,8 +2813,7 @@ impl Checker<'_> {
     /// named in the body mismatch diagnostic.
     ///
     /// A function's own `Origin` binders resolve in its signature and body
-    /// exactly as a method's do (`enclosing_origin_type_param`), indexed after any
-    /// enclosing struct and method binders.
+    /// exactly as a method's do (`enclosing_origin_type_param`).
     pub(super) fn check_def(&mut self, stmt: &Stmt, lambda: bool) -> Result<(), TypeError> {
         self.in_def_context(stmt, |this| this.check_def_inner(stmt, lambda))
     }
@@ -2844,12 +2843,10 @@ impl Checker<'_> {
         } else {
             name.clone()
         };
-        let classified = self
-            .classify_param_list_after(&owner, type_params, enclosing)
-            .map_or_else(
-                |_| self.enclosing_params.clone(),
-                |own| self.joined_params(&self.enclosing_params, &own),
-            );
+        let classified = self.classify_param_list(&owner, type_params).map_or_else(
+            |_| self.enclosing_params.clone(),
+            |own| self.joined_params(&self.enclosing_params, &own),
+        );
         let enclosing_params = std::mem::replace(&mut self.enclosing_params, classified);
         let saved_self_mutable = self.self_mutable;
         if params.iter().any(|param| param.name == "self") {
@@ -3923,11 +3920,11 @@ impl Checker<'_> {
                         let writes = self
                             .sibling_storage(capture)
                             .map_or(capture.kind != CaptureKind::Imm, |sibling| sibling.writes);
-                        let origin = OriginParamId(origin_arguments.len() as u32);
+                        let position = origin_arguments.len();
                         origin_arguments.push(owner_origin(self.ctx, capture.binding));
                         Some(StorageReference {
                             mutability: OriginMutSlot::Known(writes),
-                            origin,
+                            position,
                         })
                     }
                 };
@@ -4116,8 +4113,7 @@ impl Checker<'_> {
     }
 
     /// [`Self::def_signature`] with the declaration's binders owned by
-    /// `owner`, each origin numbered past those of the bodies the
-    /// declaration is nested in ([`Self::in_def_context`]).
+    /// `owner`.
     fn def_signature_owned_by(
         &mut self,
         stmt: &Stmt,
@@ -4131,8 +4127,7 @@ impl Checker<'_> {
                 "check_def requires a function declaration".to_string(),
             ));
         };
-        let enclosing = (self.enclosing_type_params.len()).saturating_sub(type_params.len());
-        let params = self.classify_param_list_after(owner, type_params, enclosing)?;
+        let params = self.classify_param_list(owner, type_params)?;
         // Type parameters are in scope while resolving the signature (as
         // bare `T`), and value parameters as the typed references a
         // dependent parameter expression names (`Buf[n + 1]`), an origin
@@ -4612,13 +4607,15 @@ impl Checker<'_> {
                 );
             }
         }
-        let params = TableParams::of(self.ctx, storage.origin_parameters(self.ctx, &name, (0, 0)));
+        let params = storage.origin_parameters(self.ctx, &name, 0);
+        let binders: Vec<_> = params.params(self.ctx).origin_references().collect();
+        let params = TableParams::of(self.ctx, params);
         let fields = storage
             .fields
             .iter()
             .map(|field| {
                 let ty = field.reference.as_ref().map_or(field.ty, |reference| {
-                    let origin = binder_origin(self.ctx, reference.origin);
+                    let origin = binder_origin(self.ctx, &binders[reference.position]);
                     let origin = TypedOrigin::new(self.ctx, origin, reference.mutability.clone());
                     let space = PayloadAddressSpace::Known(0);
                     AstType(RefType::get(self.ctx, field.ty.0, origin, space).into())
@@ -5049,7 +5046,7 @@ impl Checker<'_> {
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
             self.ctx,
             (reference, &accessor.declared),
-            id,
+            &id,
             (vt, vt),
             &source.origin,
             &source.address_space,

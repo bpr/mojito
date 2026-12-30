@@ -241,7 +241,7 @@ impl StructInstance {
         for (param, argument) in params.iter().zip(args) {
             match (param, argument) {
                 (Parameter::Origin(id), PayloadTyArg::Origin { origin, .. }) => {
-                    origins.set_origin_binding(*id, *origin);
+                    origins.set_origin_binding(&id.param_id(), *origin);
                 }
                 (Parameter::Type(binder), PayloadTyArg::Ty(ty)) => {
                     bindings.types.insert(binder.reference().ok()?, *ty);

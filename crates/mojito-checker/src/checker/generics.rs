@@ -4,7 +4,6 @@ mod replace;
 mod unify;
 
 use super::constraints::LACKING_EVIDENCE;
-use super::param_lists::origin_number;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
@@ -15,13 +14,14 @@ use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{construction_spelling, read_binder, truth};
 use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, dtype_value, holds_value};
+use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{
-    OriginParamId, OriginPayload, OwnerId, cast_parts, is_symbolic_cast, mut_cast, place_owner,
-    pointer_parts, root_and_path, static_mutability, symbolic_cast, uncast, union,
+    OriginPayload, OwnerId, cast_parts, is_symbolic_cast, mut_cast, place_owner, pointer_parts,
+    root_and_path, static_mutability, symbolic_cast, uncast, union,
 };
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginType, TraitType};
@@ -152,9 +152,9 @@ pub(super) enum CallableValueSource<'n> {
 }
 
 /// The origin each of `origins` binds its binder to, by binder.
-pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<OriginParamId, OriginKey> {
+pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<ParamRef, OriginKey> {
     (origins.iter())
-        .map(|bound| (bound.id, bound.origin))
+        .map(|bound| (bound.id.clone(), bound.origin))
         .collect()
 }
 
@@ -166,7 +166,7 @@ pub(super) fn bracket_origin_keys(origins: &[BoundOrigin]) -> HashMap<OriginPara
 pub(super) fn bind_struct_origins(
     ctx: &Context,
     ty: AstType,
-    tails: &HashMap<OriginParamId, OriginKey>,
+    tails: &HashMap<ParamRef, OriginKey>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> AstType {
     let bindings = super::origins::OriginBindings::inferred(ctx, tails.clone(), binder_mutability);
@@ -294,30 +294,6 @@ fn unify_operator_pattern(
 
 /// Callable specialization and method-generic instantiation moved from `checker.rs`.
 impl Checker<'_> {
-    /// The origin binder `name` names in the declared list `params`,
-    /// classified by its annotation's resolved type as the check classifies
-    /// the list ([`Self::origin_binder_at`]), and the
-    /// [`OriginParamId`](OriginParamId) its position in `params` is. An
-    /// `OriginSet` binder is one too.
-    pub(super) fn origin_binder(
-        &self,
-        params: &[mojito_ast::ast::TypeParam],
-        name: &str,
-    ) -> Option<(Parameter, OriginParamId)> {
-        params
-            .iter()
-            .enumerate()
-            .filter(|(_, param)| param.name == name)
-            .find_map(|(index, _)| {
-                self.origin_binder_at(params, index).map(|decl| {
-                    (
-                        decl,
-                        OriginParamId(u32::try_from(index).unwrap_or(u32::MAX)),
-                    )
-                })
-            })
-    }
-
     /// The origin parameter `params[index]` declares, `None` for any
     /// other binder: its annotation resolves with its siblings in scope, so
     /// an `Origin[mut=m]` names its list's `m` wherever the list is read.
@@ -356,14 +332,14 @@ impl Checker<'_> {
         for (slot, sibling) in params[..index].iter().enumerate() {
             if param.type_keyword_name("_mlir_origin").as_ref() == Some(&sibling.name)
                 && let Ok(Some(sibling)) =
-                    self.origin_binder_decl(sibling, slot, &binder(slot, &sibling.name))
+                    self.origin_binder_decl(sibling, &binder(slot, &sibling.name))
             {
                 raw.declare(sibling);
             }
         }
         let outer = self.classifying_params.replace(raw);
         let declared = self
-            .origin_binder_decl(param, index, &binder(index, &param.name))
+            .origin_binder_decl(param, &binder(index, &param.name))
             .ok()
             .flatten();
         self.classifying_params.replace(outer);
@@ -513,9 +489,9 @@ impl Checker<'_> {
     /// instance leaves open by `binder_mutability` when given (see
     /// [`Self::substitute_at_instance`]), else by the bound origin alone; a
     /// pointer whose `mut` reads a binder still undecided keeps that binder.
-    /// Every parameter of the instance binds at once, each origin's `mut=`
-    /// binder among them ([`Self::bind_instance_mutabilities`]), as
-    /// upstream substitutes the whole instance into a member's type.
+    /// Every parameter of the instance binds at once, each origin and its
+    /// `mut=` binder among them, as upstream substitutes the whole instance
+    /// into a member's type.
     fn substitute_at_with(
         &self,
         ty: AstType,
@@ -523,47 +499,33 @@ impl Checker<'_> {
         targs: &[PayloadTyArg],
         binder_mutability: Option<super::origins::BinderMutability<'_>>,
     ) -> AstType {
-        let view = info.view_arguments(self.ctx, targs);
-        let expanded = expand_bound_pack(self.ctx, ty, &info.params, &view);
-        // The receiver's origin tail binds the struct's own origin binders in
-        // struct-typed positions (`other: Self`, `-> Self`, a `RefBox[Self.o]`
-        // parameter), so a member instantiated on `P[origin_of(xs)]` names that
-        // origin where its declaration names `Self.o`. It binds the declaration
-        // before the type arguments go in: a caller's origin binder inside a type
-        // argument (`Span[Span[Int, o], _]`) shares the id space of the struct's
-        // own slots, and must not be captured by them.
-        let mut tails = info.instance_substitution(self.ctx, targs);
+        let ctx = self.ctx;
+        let view = info.view_arguments(ctx, targs);
+        let mut origins = info.instance_substitution(ctx, targs);
         if let Some(binder_mutability) = binder_mutability {
-            tails.infer_mutabilities(self.ctx, binder_mutability);
+            origins.infer_mutabilities(ctx, binder_mutability);
         }
-        tails.infer_mutabilities(self.ctx, &|_, origin| self.rooted_binder_mutability(origin));
-        let bound = replace_struct_origins(self.ctx, expanded, &tails);
-        let bound = self.bind_instance_mutabilities(bound, info, targs);
-        let declared = info.params.generator(self.ctx);
-        let declared = DeclaredParams::new(self.ctx, &declared);
-        let solved = Solutions {
-            types: SolvedTypes::of_instance(self.ctx, &declared, &view),
-            values: SolvedValues::of_instance(self.ctx, &declared, targs),
+        origins.infer_mutabilities(ctx, &|_, origin| self.rooted_binder_mutability(origin));
+        let declared = info.params.generator(ctx);
+        let declared = DeclaredParams::new(ctx, &declared);
+        let mut solved = Solutions {
+            types: SolvedTypes::of_instance(ctx, &declared, &view),
+            values: SolvedValues::of_instance(ctx, &declared, targs),
+            origins: origins.solutions(ctx),
         };
-        solved.rebound_type(self.ctx, bound)
-    }
-
-    /// `ty`, a member or field type of the struct `info`, with each origin
-    /// `mut=` binder the struct declares bound as its instance `targs`
-    /// binds it ([`Self::instance_mutability_bindings`]) and each one it
-    /// leaves unsolved kept unsolved in every slot that reads it: the
-    /// value-binding companion of a receiver's
-    /// type arguments ([`SolvedTypes::of_instance`]), as upstream substitutes every
-    /// parameter of the instance at once.
-    pub(super) fn bind_instance_mutabilities(
-        &self,
-        ty: AstType,
-        info: &StructInfo,
-        targs: &[PayloadTyArg],
-    ) -> AstType {
-        let mut bindings = SolvedValues::default();
-        let open = self.instance_mutability_bindings(info, targs, &mut bindings);
-        self.defer_mutability_reads(bindings.rebound_type(self.ctx, ty), &open)
+        if let Some((pack, elements)) = bound_pack_elements(ctx, &info.params, &view) {
+            solved.values.bind(pack, type_list(ctx, &elements));
+        }
+        let mut open = self.instance_mutability_bindings(info, targs, &mut solved.values);
+        for param in declared.mutability_params() {
+            let governed = (declared.governed_origin_position(ctx, param))
+                .and_then(|position| declared.params()[position].origin_reference());
+            if let Some(mutability) = governed.and_then(|id| origins.mutabilities.get(&id)) {
+                solved.values.bind(param.param_id(), *mutability);
+                open.retain(|id| *id != param.param_id());
+            }
+        }
+        solved.rebound_type(ctx, self.defer_mutability_reads(ty, &open))
     }
 
     /// Bind into `bindings` each origin `mut=` binder the struct `info`
@@ -583,7 +545,7 @@ impl Checker<'_> {
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let whole = targs.len() == params.params().len();
-        let origins: Vec<_> = (params.origin_numbers())
+        let origins: Vec<_> = (params.origin_references())
             .zip(targs.iter().filter_map(PayloadTyArg::as_origin))
             .collect();
         let mut open = Vec::new();
@@ -599,8 +561,8 @@ impl Checker<'_> {
             let value = own.or_else(|| {
                 let governed =
                     &params.params()[params.governed_origin_position(self.ctx, param)?];
-                let governed = origin_number(governed)?;
-                let (_, origin) = origins.iter().find(|(id, _)| *id == governed.0)?;
+                let governed = governed.origin_reference()?;
+                let (_, origin) = origins.iter().find(|(id, _)| *id == governed)?;
                 self.slot_mutability(*origin, None)
             });
             match value {
@@ -638,19 +600,7 @@ impl Checker<'_> {
                 })
             }
             OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-                let id = OriginParamId(*id);
-                // A sibling of the list being classified is declared already.
-                let sibling = (self.classifying_params.borrow().params(self.ctx))
-                    .origin(id.0)
-                    .and_then(|param| self.declared_origin_mutability(param));
-                let enclosing = || {
-                    let origin =
-                        self.origin_binder_at(&self.enclosing_type_params, id.0 as usize)?;
-                    self.declared_origin_mutability(&origin.declared())
-                };
-                sibling
-                    .or_else(enclosing)
-                    .or_else(|| self.enclosing_origin_mutability(id))
+                self.enclosing_origin_mutability(&id.param_id())
             }
             _ => None,
         }
@@ -739,7 +689,7 @@ impl Checker<'_> {
                     mutabilities.push((index, param, position, argument));
                     continue;
                 }
-                let Some(id) = origin_number(param) else {
+                let Some(id) = param.origin_reference() else {
                     continue;
                 };
                 if let Some(resolved) = explicit.origin(index, position) {
@@ -871,7 +821,8 @@ impl Checker<'_> {
         origins.extend(raw_origin_bindings(&list, &origins));
         let open = (list.params().iter())
             .filter(|param| {
-                origin_number(param).is_some_and(|id| !origins.iter().any(|bound| bound.id == id))
+                (param.origin_reference())
+                    .is_some_and(|id| !origins.iter().any(|bound| bound.id == id))
             })
             .map(DeclaredParam::param_id)
             .collect();
@@ -2058,16 +2009,10 @@ impl Checker<'_> {
                 let OriginPayload::Binder(id) = origin.get(self.ctx) else {
                     return false;
                 };
-                let declared = |params: &[mojito_ast::ast::TypeParam]| {
-                    self.origin_binder_at(params, *id as usize)
-                        .and_then(|origin| self.origin_mutability_binder(&origin.declared()))
-                };
-                let own = self.callable_type_params.borrow().last().cloned();
-                read_binder(self.ctx, *read).is_some_and(|read| {
-                    own.and_then(|own| declared(&own))
-                        .or_else(|| declared(&self.enclosing_type_params))
-                        .is_some_and(|binder| *binder.name == *read.name)
-                })
+                let declared = (self.origin_parameter_in_scope(&id.param_id()))
+                    .and_then(|origin| self.origin_mutability_binder(&origin.declared()));
+                (read_binder(self.ctx, *read).zip(declared))
+                    .is_some_and(|(read, binder)| *binder.name == *read.name)
             }
         }
     }
@@ -2078,7 +2023,7 @@ impl Checker<'_> {
     fn bound_bracket_origin(
         &self,
         (name, params): (&str, &DeclaredParams<'_>),
-        (index, param, id): (usize, &DeclaredParam<'_>, OriginParamId),
+        (index, param, id): (usize, &DeclaredParam<'_>, ParamRef),
         (position, argument): (usize, &mojito_ast::ast::ParamArg),
         use_: BracketUse,
     ) -> Result<BoundOrigin, TypeError> {
@@ -2153,7 +2098,7 @@ impl Checker<'_> {
     /// ([`Self::origin_set_argument`]), which carries no mutability.
     fn bound_bracket_origin_set(
         &self,
-        (name, param, id): (&str, &DeclaredParam<'_>, OriginParamId),
+        (name, param, id): (&str, &DeclaredParam<'_>, ParamRef),
         (index, position, argument): (usize, usize, &mojito_ast::ast::ParamArg),
         use_: BracketUse,
     ) -> Result<BoundOrigin, TypeError> {
@@ -2542,14 +2487,14 @@ struct BoundCallableValue {
 fn raw_origin_bindings(params: &DeclaredParams<'_>, origins: &[BoundOrigin]) -> Vec<BoundOrigin> {
     (params.params().iter().enumerate())
         .filter_map(|(slot, param)| {
-            let id = origin_number(param)?;
+            let id = param.origin_reference()?;
             if origins.iter().any(|bound| bound.id == id) {
                 return None;
             }
             let source = params.raw_origin_source(param)?;
             origins
                 .iter()
-                .find(|bound| bound.id.0 == source)
+                .find(|bound| source.has_id(&bound.id.id))
                 .map(|bound| BoundOrigin {
                     slot,
                     id,

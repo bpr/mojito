@@ -34,6 +34,7 @@ use crate::kgen::declared_params::{
 };
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::attrs::ParamListTabulateAttr;
+use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
@@ -122,9 +123,8 @@ impl Arguments<'_> {
             .collect()
     }
 
-    /// The origin each origin parameter of `declared`, the callee's, takes, by
-    /// the number the body's types name it by.
-    pub fn origins(&self, declared: &DeclaredParams<'_>) -> Vec<(u32, OriginKey)> {
+    /// The origin each origin parameter of `declared`, the callee's, takes.
+    pub fn origins(&self, declared: &DeclaredParams<'_>) -> Vec<(ParamId, OriginKey)> {
         if self.is_whole(declared) {
             declared.origins(self.compile_time).collect()
         } else {
@@ -398,7 +398,7 @@ impl<'d> Instantiation<'d> {
             instantiation.bind(ctx, param, argument);
         }
         for (id, origin) in arguments.origins(&declared) {
-            instantiation.evaluator.set_origin_binding(id, origin);
+            instantiation.evaluator.set_origin_binding(&id, origin);
         }
         Some(instantiation)
     }
@@ -505,7 +505,7 @@ impl<'d> Instantiation<'d> {
         let view = declared.view(arguments);
         let bound = owner_arguments(ctx, &params, &view)?;
         for (id, origin) in declared.origins(arguments) {
-            self.evaluator.set_origin_binding(id, origin);
+            self.evaluator.set_origin_binding(&id, origin);
         }
         // Each origin `mut=` binder takes the instance's argument, else
         // the mutability the instance's governed origin decides alone;
@@ -546,9 +546,7 @@ impl<'d> Instantiation<'d> {
 
     /// Whether `binder` is one of the callee's type binders.
     fn binds_type(&self, binder: &PayloadBinder) -> bool {
-        self.types
-            .iter()
-            .any(|(bound, _)| same_binder(bound, binder))
+        self.types.iter().any(|(bound, _)| bound.is_same(binder))
     }
 }
 
@@ -614,7 +612,7 @@ impl Replacement for Instantiation<'_> {
     fn binder(&self, _: &Context, binder: &PayloadBinder) -> Option<PayloadBinder> {
         self.types
             .iter()
-            .find(|(bound, _)| same_binder(bound, binder))
+            .find(|(bound, _)| bound.is_same(binder))
             .and_then(|(_, renamed)| renamed.clone())
     }
 
@@ -718,7 +716,7 @@ impl DeferredMutabilities<'_> {
                 self.0
                     .open_mutabilities
                     .iter()
-                    .any(|open| same_binder(open, named))
+                    .any(|open| open.is_same(named))
             }))
     }
 }
@@ -811,11 +809,6 @@ fn settled_cast(ctx: &Context, origin: OriginKey) -> Option<(OriginKey, ParamKey
     ))
 }
 
-/// Whether two references name one parameter, whatever spells it.
-fn same_binder(left: &PayloadBinder, right: &PayloadBinder) -> bool {
-    (left.slot, &left.owner) == (right.slot, &right.owner)
-}
-
 /// `arguments`, an application's of a struct whose type and value parameters
 /// are `params`, one per parameter: a struct keyed on its lone pack and
 /// applied element by element (`Tuple[Int, String]`) binds the pack to the
@@ -862,14 +855,12 @@ fn governed_origin(
     arguments: &[PayloadTyArg],
 ) -> Option<OriginKey> {
     let governed = declared.params().iter().find_map(|param| {
-        let DeclExtra::Origin { origin, .. } = param.decl else {
-            return None;
-        };
+        let id = param.is_origin().then(|| param.param_id())?;
         let OriginMutSlot::Expr(read) = dyn_cast::<OriginType>(ctx, param.input)?.0 else {
             return None;
         };
         let governs = read_binder(ctx, read).is_some_and(|binder| mutability.is(binder));
-        (governs && declared.raw_origin_source(param).is_none()).then_some(*origin)
+        (governs && declared.raw_origin_source(param).is_none()).then_some(id)
     })?;
     declared
         .origins(arguments)

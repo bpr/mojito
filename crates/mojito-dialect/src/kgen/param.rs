@@ -319,6 +319,11 @@ impl PayloadBinder {
         self.owner.starts_with(UNBOUND_BINDER_PREFIX)
     }
 
+    /// Whether `other` names the same parameter, whatever spells it.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (self.slot, &self.owner) == (other.slot, &other.owner)
+    }
+
     /// The declaration that owns the binder, and its slot there.
     pub fn param_id(&self) -> ParamId {
         ParamId::new(&self.owner, self.slot as usize)
@@ -333,6 +338,15 @@ impl PayloadBinder {
             id: ParamId::new(&self.owner, slot),
             name: self.name.as_str().into(),
         })
+    }
+}
+
+impl From<&PayloadBinder> for ParamRef {
+    fn from(binder: &PayloadBinder) -> Self {
+        Self {
+            id: binder.param_id(),
+            name: binder.name.as_str().into(),
+        }
     }
 }
 

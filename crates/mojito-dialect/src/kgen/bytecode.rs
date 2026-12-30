@@ -148,7 +148,7 @@ bytecode! {
     enum DeclExtra {
         0 Type { owner, slot, trait_param, callable_bound },
         1 Value { owner, slot },
-        2 Origin { owner, slot, origin, lit, mlir_origin },
+        2 Origin { owner, slot, lit, mlir_origin },
     }
     enum OptionalBinder { 0 Absent, 1 Some(binder) }
     enum OptionalType { 0 Absent, 1 Some(ty) }

@@ -39,10 +39,10 @@ expressions! {
 bytecode! {
     enum OriginMutSlot { 0 Known(mutable), 1 Expr(mutable) }
     enum OriginPayload {
-        0 Binder(id),
+        0 Binder(binder),
         1 SelfRef,
         2 Local(id),
-        3 OriginOf(id),
+        3 OriginOf(binder),
         4 StaticRoot,
         5 Field { base, name },
         6 Element { base, index },

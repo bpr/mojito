@@ -6,6 +6,7 @@
 //! of its own ([`mangling`](crate::mangling)). A type or an attribute outside
 //! the vocabulary shows as Pliron prints it.
 
+use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
 
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -13,7 +14,9 @@ use pliron::context::Context;
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
-use mojito_ast::ast::{Dtype, InfixOp, PrefixOp, ref_binder_display};
+use mojito_ast::ast::{
+    Dtype, InfixOp, PrefixOp, collector_origin_display, ref_binder_display, ref_binder_owner,
+};
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol_ref::member_owner;
 
@@ -39,7 +42,9 @@ use crate::kgen::param::struct_value::{
 };
 use crate::kgen::param::type_attrs::TypeConformsToTraitAttr;
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
-use crate::kgen::param::{ParamKey, PayloadNode, PayloadPackPredicate, PayloadSlot, order};
+use crate::kgen::param::{
+    ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, order,
+};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PayloadOperand,
@@ -467,30 +472,6 @@ pub trait PrinterDeclarations {
     fn place_name(&self, _owner: u32) -> Option<String> {
         None
     }
-
-    /// What the origin binder `binder` shows as.
-    fn origin_binder(&self, _binder: u32) -> Option<OriginBinderName> {
-        None
-    }
-}
-
-/// What an origin binder in scope shows as.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OriginBinderName {
-    /// The implicit origin of the `ref` argument of this name, spelled
-    /// `origin_of(name)`.
-    Argument(String),
-    /// A binder a declaration spells by this name.
-    Declared(String),
-}
-
-impl Display for OriginBinderName {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Argument(name) => write!(f, "origin_of({name})"),
-            Self::Declared(name) => f.write_str(name),
-        }
-    }
 }
 
 impl<F: Fn(&Context, &str) -> Option<TypeHandle>> PrinterDeclarations for F {
@@ -598,14 +579,6 @@ impl<'c> PrinterContext<'c> {
             .place_name(owner)
     }
 
-    /// What the origin binder `binder` shows as, when the context names
-    /// origins.
-    fn origin_binder(self, binder: u32) -> Option<OriginBinderName> {
-        self.declarations
-            .filter(|_| self.names_origins)?
-            .origin_binder(binder)
-    }
-
     /// The origin a diagnostic shows for `origin`: what a cast casts, when the
     /// context names origins and that one has a name. A cast of an unnamed
     /// origin stays, so the two never read alike.
@@ -615,11 +588,10 @@ impl<'c> PrinterContext<'c> {
         }
         let bare = uncast(self.ctx, origin);
         let (root, _) = root_and_path(self.ctx, bare);
-        let has_name = match root.get(self.ctx) {
-            OriginPayload::Local(_) | OriginPayload::OriginOf(_) => true,
-            OriginPayload::Binder(id) => self.origin_binder(*id).is_some(),
-            _ => false,
-        };
+        let has_name = matches!(
+            root.get(self.ctx),
+            OriginPayload::Local(_) | OriginPayload::OriginOf(_) | OriginPayload::Binder(_)
+        );
         if has_name { bare } else { origin }
     }
 
@@ -995,7 +967,8 @@ impl Display for Source<'_, OriginKey> {
         let printer = self.printer;
         let ctx = printer.ctx;
         let named = printer.names_origins;
-        let (root, path) = root_and_path(ctx, printer.shown_origin(self.part));
+        let shown = printer.shown_origin(self.part);
+        let (root, path) = root_and_path(ctx, shown);
         if let OriginPayload::Local(owner) = root.get(ctx) {
             match printer.place_name(*owner) {
                 Some(name) => write!(f, "origin_of({name}")?,
@@ -1034,14 +1007,14 @@ impl Display for Source<'_, OriginKey> {
             _ => "Imm",
         };
         match root.get(ctx) {
-            OriginPayload::Binder(id) => match printer.origin_binder(*id) {
-                Some(name) => write!(f, "{name}"),
-                None => write!(f, "origin#{id}"),
-            },
-            OriginPayload::OriginOf(id) => match printer.origin_binder(*id) {
-                Some(name) => write!(f, "origin_of({name})"),
-                None => write!(f, "origin_of(origin#{id})"),
-            },
+            // A cast of a declared origin is another origin than the declared one.
+            OriginPayload::Binder(binder)
+                if shown != self.part && ref_binder_owner(&binder.name).is_none() =>
+            {
+                write!(f, "origin_of({})", origin_name(binder))
+            }
+            OriginPayload::Binder(binder) => f.write_str(&origin_name(binder)),
+            OriginPayload::OriginOf(binder) => write!(f, "origin_of({})", origin_name(binder)),
             OriginPayload::SelfRef => f.write_str("origin_of(self)"),
             OriginPayload::Unbound => f.write_str("_"),
             OriginPayload::Implicit { depth, index } => write!(f, "*[{depth},{index}]"),
@@ -1239,6 +1212,15 @@ const fn raw_origin_spelling(mutable: bool) -> &'static str {
     } else {
         "LITImmOrigin"
     }
+}
+
+/// The name an origin parameter shows by: the implicit one of a `ref` argument
+/// `x` as `origin_of(x)`, and a collector's as `args.origin`.
+fn origin_name(binder: &PayloadBinder) -> Cow<'_, str> {
+    ref_binder_owner(&binder.name).map_or_else(
+        || Cow::Borrowed(collector_origin_display(&binder.name).unwrap_or(&binder.name)),
+        |argument| Cow::Owned(format!("origin_of({argument})")),
+    )
 }
 
 /// The mutability slot of an origin's type.

@@ -354,7 +354,8 @@ mod tests {
     use crate::named_types;
     use crate::registered_context;
     use crate::samples::{
-        applied, binder, held, list, list_type, origin_param, plain, read, type_param, type_read,
+        applied, binder, held, list, list_type, origin_param, own_origin, plain, read, type_param,
+        type_read,
     };
 
     /// The parameters the library declares `collector` with.
@@ -366,7 +367,7 @@ mod tests {
         let bool = named_types::bool(ctx);
         let shared = [
             Parameter::of_value(&mutability, bool),
-            origin_param(ctx, &binder(owner, 1, "origin"), 0, slot),
+            origin_param(ctx, &binder(owner, 1, "origin"), slot),
         ];
         let own = match collector {
             LangItem::VariadicPack => {
@@ -427,7 +428,7 @@ mod tests {
         let ctx = registered_context();
         let int = named_types::int(&ctx);
         let bound = RuntimePackType::get(&ctx, vec![int, named_types::bool(&ctx)]).into();
-        let origin = OriginKey::new(&ctx, OriginPayload::Binder(4));
+        let origin = own_origin(&ctx, 4);
         let mut rows = String::new();
         for element in [int, spread(&ctx, &["Writable"]), bound] {
             for convention in [

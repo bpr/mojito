@@ -100,7 +100,7 @@ fn written(ctx: &Context) -> DeclaredStruct {
             name: "Iter".to_string(),
             params: vec![
                 PayloadAssociatedParameter::Value(own(0, "mut")),
-                PayloadAssociatedParameter::Origin(3),
+                PayloadAssociatedParameter::Origin(own(1, "o")),
                 PayloadAssociatedParameter::Type(own(2, "T")),
             ],
             template: bool,

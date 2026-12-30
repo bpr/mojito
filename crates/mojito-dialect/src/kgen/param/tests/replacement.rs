@@ -20,7 +20,8 @@ use crate::lit::origin::{
 use crate::lit::types::{MetaType, OriginMutSlot, RefPackType, RefType};
 use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::samples::{
-    Sample, length_of, list_type, origin, origin_argument, origin_param, shown, traits,
+    Sample, length_of, list_type, origin, origin_argument, origin_binder, origin_param, own_origin,
+    shown, traits,
 };
 use crate::types::{PayloadAddressSpace, PayloadDtype};
 
@@ -266,12 +267,15 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
 
     let t = binder("View", 0, "T");
     let own = type_read(ctx, &t, &["Copyable"]);
-    let mut o = origin_param(ctx, &binder("View", 1, "o"), 1, OriginMutSlot::Known(false));
+    let mut o = origin_param(ctx, &binder("View", 1, "o"), OriginMutSlot::Known(false));
     if let DeclExtra::Origin { lit, .. } = &mut o.decl {
         *lit = true;
     }
     let of_view = list(ctx, [type_param(ctx, &t, &["Copyable"]), o]);
-    let arguments = vec![PayloadTyArg::Ty(own), origin_argument(ctx, origin(ctx, 1))];
+    let arguments = vec![
+        PayloadTyArg::Ty(own),
+        origin_argument(ctx, origin(ctx, &binder("View", 1, "o"))),
+    ];
     let view = shape(ctx, applied(ctx, "View", arguments));
     let view = generator::generator_constant(ctx, of_view.generator(), view);
 
@@ -311,7 +315,7 @@ fn generators_are_bound() {
     let ints = [int(ctx, 9), int(ctx, 2), j];
     let bool = shape(ctx, named_types::bool(ctx));
     let imm = OriginType::get(ctx, OriginMutSlot::Known(false)).into();
-    let origins = [static_at(ctx, false).origin, origin(ctx, 7)];
+    let origins = [static_at(ctx, false).origin, own_origin(ctx, 7)];
     let origins = origins.map(|origin| value::origin_value(ctx, origin, imm));
     let mut text = String::new();
     for (at, generator) in generators(ctx).into_iter().enumerate() {
@@ -494,13 +498,13 @@ fn bound_origins_are_replaced() {
     };
     for value in [
         static_at(ctx, false).origin,
-        origin(ctx, 4),
+        own_origin(ctx, 4),
         untracked(ctx, true),
         OriginKey::new(ctx, OriginPayload::SelfRef),
     ] {
         let mut bound = ParameterEvaluator::new();
-        bound.set_origin_binding(1, value);
-        for (open, expected) in made(origin(ctx, 1)).into_iter().zip(made(value)) {
+        bound.set_origin_binding(&origin_binder(1).id, value);
+        for (open, expected) in made(own_origin(ctx, 1)).into_iter().zip(made(value)) {
             assert_eq!(bound.rebound_param(ctx, open), Ok(expected));
         }
     }
@@ -553,7 +557,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
     let n = param(ctx, "f", 1, "n", int_type);
     let three = int(ctx, 3);
     let reading = |slot| {
-        let o = origin_param(ctx, &binder("g", 0, "o"), 1, slot);
+        let o = origin_param(ctx, &binder("g", 0, "o"), slot);
         list(ctx, [o]).over(ctx, contract)
     };
     let forwarding = |default| {
@@ -652,7 +656,7 @@ fn a_types_slots_and_origins_are_replaced() {
     assert!(order::same_type(ctx, replaced, simd(ctx, Dtype::Int32, 2)));
 
     let element = |index| {
-        let element = step(ctx, origin(ctx, 3), PayloadSeg::Element(index));
+        let element = step(ctx, own_origin(ctx, 3), PayloadSeg::Element(index));
         TypedOrigin::new(ctx, element, OriginMutSlot::Known(true))
     };
     let space = || PayloadAddressSpace::Known(0);
@@ -686,6 +690,43 @@ fn a_types_references_leave_out_a_nested_signatures() {
     assert_eq!(named, [("f".to_string(), 0)]);
 }
 
+/// A function type names an origin parameter outside it one signature further
+/// out: binding that one leaves the function type's own of the same slot, and
+/// a slot of the signature around it is raised with it.
+#[test]
+fn an_origin_outside_a_function_type_is_replaced_within_it() {
+    let ctx = &registered_context();
+    let contract = |depth| {
+        let id = ParamId::signature_slot(depth, 0);
+        origin(ctx, &binder(&id.owner, id.slot, "o"))
+    };
+    let over = |outer| {
+        let views = [contract(0), outer]
+            .map(|named| samples::applied(ctx, "View", vec![origin_argument(ctx, named)]));
+        let own = origin_param(
+            ctx,
+            &binder(CONTRACT_BINDER_OWNER, 0, "o"),
+            OriginMutSlot::Known(true),
+        );
+        list(ctx, [own]).over(ctx, function(ctx, &views, named_types::int(ctx)))
+    };
+    let place = static_at(ctx, false).origin;
+    for (id, named) in [
+        (ParamId::new("f", 0), own_origin(ctx, 0)),
+        (ParamId::signature_slot(0, 0), contract(1)),
+    ] {
+        let open = over(named);
+        let references = parameter_references(ctx, &PayloadTyArg::Ty(open)).expect("walks");
+        let references: Vec<_> = references.iter().map(PayloadBinder::param_id).collect();
+        assert_eq!(references, std::slice::from_ref(&id));
+        for (value, expected) in [(place, place), (contract(0), contract(1))] {
+            let mut bound = ParameterEvaluator::new();
+            bound.set_origin_binding(&id, value);
+            assert_eq!(bound.rebound_type(ctx, open), Ok(over(expected)));
+        }
+    }
+}
+
 /// A reference at a known mutability casts the origin its binder is replaced
 /// by, since the canonical spelling holds no cast of a binder.
 #[test]
@@ -694,12 +735,12 @@ fn a_known_mutability_is_kept_over_a_replaced_origin() {
     let mutable = OriginMutSlot::Known(true);
     let constants = static_at(ctx, false).origin;
     let mut bound = ParameterEvaluator::new();
-    bound.set_origin_binding(3, constants);
+    bound.set_origin_binding(&origin_binder(3).id, constants);
     let cast = mut_cast(ctx, constants, mutable.clone());
     assert_ne!(cast, constants);
     assert_eq!(recast(ctx, constants, &mutable), cast);
     assert_eq!(
-        bound.rebound_type(ctx, reference(ctx, origin(ctx, 3), mutable.clone())),
+        bound.rebound_type(ctx, reference(ctx, own_origin(ctx, 3), mutable.clone())),
         Ok(reference(ctx, cast, mutable))
     );
 }
@@ -711,7 +752,11 @@ fn a_references_mutability_is_a_binders_one_read() {
     let ctx = &registered_context();
     let over = |mutability| {
         let binder = PayloadBinder::from_ref(&mutability);
-        reference(ctx, origin(ctx, 1), OriginMutSlot::of_binder(ctx, &binder))
+        reference(
+            ctx,
+            own_origin(ctx, 1),
+            OriginMutSlot::of_binder(ctx, &binder),
+        )
     };
     let open = over(binder("Box.get", 0, "$self_is_mut"));
     for (slot, name) in ["$b_is_mut", "m"].into_iter().enumerate() {
@@ -728,7 +773,7 @@ fn a_references_mutability_is_a_binders_one_read() {
 fn a_union_references_mutability_is_replaced_by_member() {
     let ctx = &registered_context();
     let over = |slot| {
-        let members = [1, 3].map(|id| origin(ctx, id));
+        let members = [1, 3].map(|id| own_origin(ctx, id));
         reference(ctx, union(ctx, members), slot)
     };
     let [first, second] = [0, 2].map(|slot| {
@@ -759,12 +804,12 @@ fn a_union_references_mutability_is_replaced_by_member() {
 #[test]
 fn a_references_projected_origin_is_replaced() {
     let ctx = &registered_context();
-    let field = |id| step(ctx, origin(ctx, id), PayloadSeg::Field("x".to_string()));
-    let both = |ids: [u32; 2]| union(ctx, ids.map(|id| origin(ctx, id)));
+    let field = |id| step(ctx, own_origin(ctx, id), PayloadSeg::Field("x".to_string()));
+    let both = |ids: [usize; 2]| union(ctx, ids.map(|id| own_origin(ctx, id)));
     let over = |origin| reference(ctx, origin, OriginMutSlot::Known(true));
     let mut bound = ParameterEvaluator::new();
     for (slot, by) in [(1, 7), (3, 8)] {
-        bound.set_origin_binding(slot, origin(ctx, by));
+        bound.set_origin_binding(&origin_binder(slot).id, own_origin(ctx, by));
     }
     assert_eq!(bound.rebound_type(ctx, over(field(1))), Ok(over(field(7))));
     assert_eq!(
@@ -779,14 +824,14 @@ fn a_references_projected_origin_is_replaced() {
 fn an_origins_step_is_rebound() {
     let ctx = &registered_context();
     let index = param(ctx, "S", 0, "index", named_types::int(ctx));
-    let element = |id, index| step(ctx, origin(ctx, id), PayloadSeg::Element(index));
+    let element = |id, index| step(ctx, own_origin(ctx, id), PayloadSeg::Element(index));
     let read = element(1, PayloadIndex::Expr(index));
     let mut bound = bound(&[(("S", 0), int(ctx, 2))]);
     assert_eq!(
         bound.rebound_origin(ctx, read),
         Ok(element(1, PayloadIndex::Known(2)))
     );
-    bound.set_origin_binding(1, origin(ctx, 7));
+    bound.set_origin_binding(&origin_binder(1).id, own_origin(ctx, 7));
     assert_eq!(
         bound.rebound_origin(ctx, read),
         Ok(element(7, PayloadIndex::Known(2)))

@@ -357,8 +357,7 @@ impl ParameterReplacer for PackSlots {
     }
 
     fn binds(&self, binder: &ScopedBinder) -> bool {
-        matches!(binder, ScopedBinder::Param { owner, slot }
-            if self.0.contains_key(&(owner.clone(), *slot)))
+        self.0.contains_key(&(binder.owner.clone(), binder.slot))
     }
 }
 

@@ -15,7 +15,7 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::{is_struct, known, vector};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
-    DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind, PogDefault, VariadicKind,
+    DeclExtra, OptionalBinder, OptionalType, PassingKind, PogDefault, VariadicKind,
 };
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NoneType, ParamListType, ParamType, ParamTypeBody,
@@ -208,7 +208,9 @@ impl Role {
                 mutability: param
                     .mutability_binder(ctx)
                     .map(|binder| binder.name.clone()),
-                raw: raw_origin(param, declared).map(|raw| raw.pog.name.clone()),
+                raw: declared
+                    .raw_origin_of(param)
+                    .map(|raw| raw.pog.name.clone()),
             },
             DeclExtra::Origin { .. } if declared.raw_origin_source(param).is_some() => {
                 Self::RawOrigin
@@ -232,21 +234,6 @@ fn infer_only_sibling<'p>(declared: &'p [Parameter], name: &str) -> Option<&'p P
     declared
         .iter()
         .find(|sibling| sibling.infer_only() && sibling.name() == name)
-}
-
-/// The raw `_mlir_origin` parameter of `declared` the type of the origin
-/// parameter `param` names.
-fn raw_origin<'p, 'g>(
-    param: &DeclaredParam<'_>,
-    declared: &'p DeclaredParams<'g>,
-) -> Option<&'p DeclaredParam<'g>> {
-    match param.decl {
-        DeclExtra::Origin {
-            mlir_origin: OptionalNumber::Some(raw),
-            ..
-        } => declared.origin(*raw),
-        _ => None,
-    }
 }
 
 /// The bound of the type parameter `param`: the trait-valued sibling bounding
@@ -332,7 +319,7 @@ fn checked_reads(
     binders
         .iter()
         .filter_map(|binder| declared.params().iter().find(|sibling| sibling.is(binder)))
-        .chain(raw_origin(param, declared))
+        .chain(declared.raw_origin_of(param))
         .map(|sibling| sibling.keyword().to_string())
         .collect()
 }
@@ -394,8 +381,8 @@ fn checked_type(
                 value: Box::new(ParamArg::Value(value)),
             };
             let mut arguments = vec![keyword("mut", mutability_spelling(ctx, param, span)?)];
-            if *mlir_origin != OptionalNumber::Absent {
-                let raw = raw_origin(param, declared)?;
+            if *mlir_origin != OptionalBinder::Absent {
+                let raw = declared.raw_origin_of(param)?;
                 arguments.push(keyword("_mlir_origin", named(&raw.pog.name, span)));
             }
             mojito_ast::ast::named_subscript(LangItem::Origin.linked(), &arguments, span)

@@ -188,7 +188,7 @@ def raises_an_error() raises:
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Lender.get"
-# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Binder(1) : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>, Field<Binder(1), "value"> : {{.*}})>, <[Ref], <false, true>,
+# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Binder(<"Lender.get", 1, "$self_is_origin">) : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>, Field<Binder(<"Lender.get", 1, "$self_is_origin">), "value"> : {{.*}})>, <[Ref], <false, true>,
 struct Lender:
     var value: Int
 

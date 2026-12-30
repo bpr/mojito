@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-`view`: `kgen.generator`: invalid use of parameter with no declaration `origin#7`
+`view`: `kgen.generator`: invalid use of parameter with no declaration `p` of `view`

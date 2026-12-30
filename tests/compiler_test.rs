@@ -3398,8 +3398,8 @@ fn assert_defs_served_by_template(source: &str, output: &str, served: &[&str]) {
     }
     assert!(
         defs.iter()
-            .all(|name| !name.contains("origin@") && !name.contains("origin#")),
-        "no `def` clone names a place or an origin binder: {defs:?}"
+            .all(|name| !name.contains("origin@") && !name.contains("origin_of(")),
+        "no `def` clone names a place or an origin parameter: {defs:?}"
     );
 }
 

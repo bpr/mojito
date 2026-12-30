@@ -17,7 +17,7 @@ use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::types::NeverType;
 use mojito_dialect::lit::application::application;
 pub use mojito_dialect::lit::origin::OriginKey;
-use mojito_dialect::lit::origin::{OriginParamId, PayloadSeg};
+use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::signature::PayloadCapture;
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::mojito::{PayloadAssociatedType, PayloadAssociatedValue};
@@ -5030,31 +5030,20 @@ impl CheckedClosureStorage {
 
     /// The origin parameter each reference field refers through, as the
     /// struct `owner` declares it after `leading` parameters, in field
-    /// order, each numbered from `numbered`: upstream's
-    /// `outlineAndPromoteOrigins` promotes each captured origin to one, its
-    /// mutability fixed by the field's.
-    pub fn origin_parameters(
-        &self,
-        ctx: &Context,
-        owner: &str,
-        (leading, numbered): (usize, u32),
-    ) -> ParamList {
+    /// order: upstream's `outlineAndPromoteOrigins` promotes each captured
+    /// origin to one, its mutability fixed by the field's.
+    pub fn origin_parameters(&self, ctx: &Context, owner: &str, leading: usize) -> ParamList {
         let mut list = ParamList::new(ctx);
         for (field, reference) in
             (self.fields.iter()).filter_map(|field| Some((field, field.reference.as_ref()?)))
         {
-            let position = leading + reference.origin.0 as usize;
             let mutable = reference.mutability == OriginMutSlot::Known(true);
             let binder = ParamRef {
-                id: ParamId::new(owner, position),
+                id: ParamId::new(owner, leading + reference.position),
                 name: format!("__origin_{}", field.name).into(),
             };
             let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
-            list.declare(Parameter::of_origin(
-                &binder,
-                ty,
-                numbered + reference.origin.0,
-            ));
+            list.declare(Parameter::of_origin(&binder, ty));
         }
         list
     }
@@ -5118,11 +5107,12 @@ pub struct CheckedStorageField {
 pub struct StorageReference {
     #[serde(with = "mojito_dialect::bytecode::recorded")]
     pub mutability: OriginMutSlot,
-    /// The struct's origin parameter the field refers through: its
-    /// position among the reference fields, in capture order, which is its
-    /// position in [`CheckedClosureStorage::origin_arguments`]. The lifted
-    /// struct declares it after the enclosing binders it is applied to.
-    pub origin: OriginParamId,
+    /// The position among the reference fields, in capture order, of the
+    /// origin parameter the field refers through, which is its position in
+    /// [`CheckedClosureStorage::origin_arguments`]. The lifted struct declares
+    /// it after the enclosing binders it is applied to
+    /// ([`CheckedClosureStorage::origin_parameters`]).
+    pub position: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

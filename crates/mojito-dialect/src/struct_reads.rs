@@ -702,7 +702,7 @@ mod tests {
                 [
                     value_param(ctx, "View", 0, "mut"),
                     type_param(ctx, &element, &[]),
-                    origin_param(ctx, &binder("View", 2, "o"), 0, slot),
+                    origin_param(ctx, &binder("View", 2, "o"), slot),
                     value_param(ctx, "View", 3, "n"),
                 ],
                 &[("f0", type_read(ctx, &element, &[])), ("f1", arr)],

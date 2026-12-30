@@ -469,7 +469,7 @@ pub struct PayloadAssociatedType {
 pub enum PayloadAssociatedParameter {
     Type(PayloadBinder),
     Value(PayloadBinder),
-    Origin(u32),
+    Origin(PayloadBinder),
 }
 
 /// A compile-time value member with parameters of its own: its

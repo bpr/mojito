@@ -21,7 +21,8 @@ use crate::lit::types::MetaType;
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{
-    self, binder, function, list, list_type, origin, origin_argument, traits, type_param, type_read,
+    self, binder, function, list, list_type, origin_argument, own_origin, traits, type_param,
+    type_read,
 };
 use crate::types::PayloadDtype;
 
@@ -109,7 +110,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         .chain([
             PayloadTyArg::Ty(int),
             PayloadTyArg::Ty(parameter(ctx)),
-            origin_argument(ctx, origin(ctx, 3)),
+            origin_argument(ctx, own_origin(ctx, 3)),
         ])
         .collect()
 }

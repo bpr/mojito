@@ -61,7 +61,7 @@ map and dependency DAG live in `docs/architecture.md` §Workspace Layout.
 | A type in a declaration table | `mojito_checked::ast_type::AstType`, as a resolved annotation gives it; `MethodSig::{with_types, param_tys, is_same}` | Every type of `StructInfo`, `MethodSig`, `CtMemberReq`, `AliasBody`, `MemberTemplate`, and the scopes. Two types are compared in their context (`AstType::is_equal_canon`), and two signatures by `MethodSig::is_same`. |
 | Inference over handles, and a use's bindings put into a type | `checker::generics::unify::{TypeSolver, ValueSolver, solve_value_args}`, `Checker::{unify, deduced_type}`; `checker::generics::replace::{SolvedTypes, SolvedValues, Solutions, rewritten}`, `Checker::substitute_self`; `checker::origins::{replace_struct_origins, map_member_origins, bind_self_origin_arguments}` (`origins/subst.rs`) | Each walk reads an `AstType`. A type parameter's solution is a handle of a `SolvedTypes`, and a value parameter's a `ParamKey` of a `SolvedValues`, each keyed by the parameter's `ParamId`. `Solutions` holds both, and one `ParameterEvaluator` of `mojito-dialect` puts them into a type. `SolvedValues::of_application` leaves out an argument that is open, and `of_instance` keeps it. Any other replacement is a `ParameterReplacer`. |
 | A parameter list in a declaration table | `mojito_checked::ast_type::TableParams` (`ast_type/table.rs`): a list's `!kgen.generator`, made of a built list (`of`), of a callee's type (`of_callee`), of a fact's list (`of_recorded`), or of a lowered declaration (`of_declared`). `TableClauses`, beside it, holds a member's `where` clauses, and `TableParam` a value: a struct's associated value, an alias's or a member's body, and a constant's application | `StructInfo::params`, `MethodSig::declared`, `ComptimeAlias::params`, `MemberTemplate`'s lists, and `Checker::{self_params, enclosing_params}`, those of the declaration being checked. A rule takes the list and reads `.generator(ctx)` through `DeclaredParams` (`checker/param_lists.rs` holds the reads several share). |
-| A parameter list while it is built, upstream's `TypeCheckedParamList` | `mojito_dialect::kgen::param_list::{ParamList, Parameter}` (`kgen/param_list.rs`), `mojito_dialect::kgen::param::renaming::{Renaming, Renamed}`; the checker's rules over one, `checker/param_lists.rs` | `ParamList::{declare, place_pack, declare_clause, bind_names, number_origins_past, extend, owned_by}` edit the arrays of a generator over nothing, and `over` closes it over a body. A parameter that moves takes every reference to it along (`Renaming`). `Checker::{joined_params, argument_params, function_over, sole_param}` make the lists the check holds. |
+| A parameter list while it is built, upstream's `TypeCheckedParamList` | `mojito_dialect::kgen::param_list::{ParamList, Parameter}` (`kgen/param_list.rs`), `mojito_dialect::kgen::param::renaming::{Renaming, Renamed}`; the checker's rules over one, `checker/param_lists.rs` | `ParamList::{declare, place_pack, declare_clause, bind_names, extend, owned_by}` edit the arrays of a generator over nothing, and `over` closes it over a body. A parameter that moves takes every reference to it along (`Renaming`). `Checker::{joined_params, argument_params, function_over, sole_param}` make the lists the check holds. |
 | A function type built from its spelling | `mojito_checked::ast_type::{SpelledArgument, SpelledContract}`, `AstType::{function, in_environment}` (`ast_type/signature.rs`) | Each argument's name, convention, passing, and whether it is required, with its type or its `!lit.ref`. `SpelledArgument::list` pairs them, and `AstType::function` places a keyword collector before the first keyword-only argument. |
 | Whether two declarations have one signature | `mojito_checked::ast_type::{SignatureTypes::are_same_over, AstType::takes_same_arguments}` (`ast_type/signature.rs`), over `kgen::param::generator::contract_identity` | `overload_support::same_callable_signature` (a redeclaration), `traits_support::{same_resolved_shape, method_satisfies_requirement}` (a default's stub, a witness); `MethodSig::signature_types`. |
 | What a scope binds a name to | `scopes::ScopeValue`, an `AstType` or an `OverloadSet`, upstream's (crate `mojito-checker`, `checker/scopes.rs`) | `Checker::lookup` answers a typed value's `AstType`, and nothing for a set, which has none; `Checker::binds` answers whether a name is bound at all, and `Checker::names_function` whether to one function or several. `declare_with_mutability` is what makes a set, from a module `def` whose name is already bound to one. A use selects one of the set through `Checker::{selected_overload, infer_toward}` (`checker/inference.rs`) and `specialized_callable_value` (`checker/generics.rs`), upstream's `filterOverloadSetForValueType` and `filterOverloadSetForParamBindings`. |
@@ -1006,8 +1006,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   static call bind their declared list's open origin binders in their one solve,
   `resolve_call_params` (`call_inference.rs`, `CalleeBinders::Declared` over
   `declared_origin_binders`; methods through `instantiate_method_generics`,
-  whose declared origin binders `classify_param_list_after` numbers past the
-  struct's parameters, as the signature names them), beside their type and value
+  whose declared origin binders are its own list's), beside their type and value
   binders, rejecting an immutable argument origin for a binder whose `mut=`
   binder the bracket fixed to `True` (`check_bracket_fixed_mutability`, over
   `bracket_mutable_binders`, which `bind_constructor_origins` reads for a
@@ -1995,7 +1994,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`DeclaredParams::origin_bindings`, in `struct_member_at`, `struct_member_generator`,
   and `parameterized_member_application`), so `base_origin.
   _get_owned_interior[name]` names `base_origin`, which `member_subject` types
-  at the binder as the body numbers it (`origin_binder_subject`), and binds a
+  at the binder (`origin_binder_subject`), and binds a
   type pack's list binder as the `RuntimePack` a spread of it (`Tuple[*Ts]`)
   expands to; the elaborator answers a member
   application's origin argument as an erased `PayloadTyArg::Origin`
@@ -3577,9 +3576,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `_mlir_origin: _LitOriginTypeOfMut[mut]`) takes its binder first.
   The check rejects an infer-only binder whose type reads an explicit
   parameter (`inferred_dependency_error`, `checker/declarations.rs`), and
-  a conformance compares a requirement whose own origin binders
-  `own_origins_past` (`checker/traits_support.rs`) numbers past the
-  conformer's parameters, in its types and its view result alike. A struct's unbound
+  a conformance compares a requirement's own origin binders renamed to its
+  witness's, in its types and its view result alike. A struct's unbound
   origin (`Span[T, _]`, a bare `StringSpan`), and a parametric alias's
   (`MutPointer[T, _]`), gains upstream's infer-only `$origin_<arg>:
   Origin[mut=$mut_<arg>]` binder, its `mut` binder first when the
@@ -4859,12 +4857,12 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   or method's `GenericSite` row (`def_signature_in_scope`, `statements.rs`;
   `method_signature_owned_by`, `traits.rs`; `lower_anonymous_callable_type`,
   `declarations.rs`, which scopes a callable type's own list over its signature
-  through `Checker::callable_type_params`, read first by
+  through `Checker::callable_params`, read first by
   `enclosing_origin_type_param`, `origins/binders.rs`). A function whose only
   binders are origins stays a `FuncType`. `origin_binder_decl` also rejects a
   `mut` argument that is not a `Bool`. The checker's `enclosing_params`
-  (`checker.rs`) mirrors `enclosing_type_params` classified, list by list, in
-  the same `OriginParamId` domain; it is set wherever that list is
+  (`checker.rs`) mirrors `enclosing_type_params` classified, list by list, each
+  parameter by its declaration; it is set wherever that list is
   (`enter_struct_scope`/`exit_struct_scope`, `method_signature_owned_by`,
   `traits.rs`; `check_method`, `declarations.rs`; `in_def_context`,
   `statements.rs`; `lower_parameterized_member`, `constraints.rs`). Origin
@@ -4901,8 +4899,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   whose argument over a struct's binder is `MethodSig::owner_origin_binder`. A checker site holding a
   declared AST list (`enclosing_type_params`, a parameterized member's or
   generic alias's `params`) looks an origin binder up through
-  `Checker::origin_binder`/`origin_binder_at` (`generics.rs`), which classify
-  it through `origin_binder_decl` with its siblings in scope, and
+  `Checker::origin_parameter_named`/`origin_binder_at` (`param_lists.rs`,
+  `generics.rs`), which classify it through `origin_binder_decl` with its siblings in scope, and
   `Checker::is_origin_metadata`/`declares_origin_metadata` add the `mut=`
   binder one names; `Checker::declared_origin_mutability`
   (`origins/construct.rs`) gives a reference's mutability through it, the
@@ -4937,7 +4935,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `Checker::own_struct_binder_read` and `Checker::self_struct_params`), and
   every substitution of an instance into a member or field type binds it: the
   checker's receiver substitution (`Checker::substitute_at`,
-  `substitute_at_instance`, both over `Checker::bind_instance_mutabilities`,
+  `substitute_at_instance`, one step over every parameter of the instance,
   `generics.rs`), a parameterized member's application (`type_resolution.rs`),
   a fieldwise construction (`Checker::own_mutability_values`),
   inline-parametric's owner instance (`Instantiation::new`), the emitter's

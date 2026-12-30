@@ -1210,7 +1210,7 @@ mod tests {
             "*Ts",
         );
         assert_parameterized(
-            "def f(var *xs: Int, **options: Int):\n    pass\n",
+            "def f(var *xs: Int, var **options: Int):\n    pass\n",
             &["$xs.origin"],
             "Int",
         );

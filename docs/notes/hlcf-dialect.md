@@ -1153,8 +1153,8 @@ Each `ParamDecl` gives:
   pack, `pos_vararg` for a value pack; its default (a type, a value key,
   or a uniqued callable default);
 - a `DeclExtra`, the Mojito half (R3071): the binder's owner and slot, a
-  type binder's trait binder and callable contract, and an origin binder's
-  number, `lit`, and `mlir_origin`.
+  type binder's trait binder and callable contract, and an origin
+  binder's `lit` and `mlir_origin`, the binder of the raw origin it is made of.
 
 Its `where` clauses are the list's body constraints, each a uniqued
 `ConstraintPayload` with its declaration's index (R3072).

@@ -2415,7 +2415,11 @@ mod tests {
         };
         let result = over(int, union(&ctx, [implicit(0), implicit(1)]), false);
         let receiver = over(AstType::self_type(&ctx), implicit(0), true);
-        let clause = over(int, binder_origin(&ctx, OriginParamId(0)), true);
+        let o = ParamRef {
+            id: ParamId::new("S", 0),
+            name: "o".into(),
+        };
+        let clause = over(int, binder_origin(&ctx, &o), true);
         let types = FunctionTypes {
             receiver: Some(held_ty(&receiver)),
             ..FunctionTypes::positional(
@@ -2431,7 +2435,7 @@ mod tests {
         assert_eq!(sig.result_ty(&ctx).0, int.0);
         assert_eq!(
             sig.owner_origin_binder(&ctx, 1),
-            Some((OriginParamId(0), OriginMutSlot::Known(true)))
+            Some((o, OriginMutSlot::Known(true)))
         );
         // Each `!lit.ref` type is read where it stands, and only the `ref`
         // argument has a clause.

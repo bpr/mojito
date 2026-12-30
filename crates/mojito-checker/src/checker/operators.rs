@@ -1289,7 +1289,7 @@ impl Checker<'_> {
             let referent = self
                 .lookup_reference_parameter(name)
                 .map_or_else(&infer, |reference| Ok(AstType(reference.referent)))?;
-            return address(referent, binder_origin(ctx, binder), mutability);
+            return address(referent, binder_origin(ctx, &binder), mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(value) {

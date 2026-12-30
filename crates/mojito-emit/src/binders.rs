@@ -20,14 +20,14 @@ use mojito_checked::checked::{
 use mojito_checked::closure_uses::{LoopIndex, value_names};
 use mojito_common::owner::OwnerId;
 use mojito_dialect::kgen::constant::condition;
-use mojito_dialect::kgen::declared_params::DeclaredParam;
+use mojito_dialect::kgen::declared_params::{DeclaredParam, named_in};
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, visit};
 use mojito_dialect::kgen::param_list::ParamList;
-use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, origin_references};
+use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::PayloadTyArg;
@@ -237,8 +237,8 @@ struct NodeNames {
     types: Vec<AstType>,
     /// The names of the parameters its types and its expressions read.
     read: HashSet<String>,
-    /// The number of each origin parameter they name.
-    origins: HashSet<u32>,
+    /// Each parameter named where an origin may be, an origin's among them.
+    origins: HashSet<ParamId>,
 }
 
 impl NodeNames {
@@ -307,8 +307,7 @@ impl NodeNames {
         });
         names.read.extend(value_names(ctx, &names.types));
         for ty in &names.types {
-            let named = origin_references(ctx, &PayloadTyArg::Ty(ty.0));
-            names.origins.extend(named.unwrap_or_default());
+            names.origins.extend(named_in(ctx, &PayloadTyArg::Ty(ty.0)));
         }
         names
     }
@@ -319,8 +318,9 @@ impl NodeNames {
         if self.spelled.contains("Self") {
             return true;
         }
-        if let Some(origin) = param.origin_number() {
-            return self.origins.contains(&origin) || self.spelled.contains(&param.pog.name);
+        if param.is_origin() {
+            return self.origins.contains(&param.param_id())
+                || self.spelled.contains(&param.pog.name);
         }
         let ty = matches!(param.decl, DeclExtra::Type { .. });
         if param.is_callable(ctx) || !(ty || param.is_value()) {
@@ -348,10 +348,7 @@ impl NodeNames {
                     Some(ty) => self.types.push(AstType(ty)),
                     None => self.expression(ctx, *key),
                 },
-                PayloadTyArg::Origin { .. } => {
-                    let named = origin_references(ctx, value);
-                    self.origins.extend(named.unwrap_or_default());
-                }
+                PayloadTyArg::Origin { .. } => self.origins.extend(named_in(ctx, value)),
             },
             CheckedParamArg::Named { value, .. } => self.argument(ctx, value),
             CheckedParamArg::Attribute { value: None, .. } | CheckedParamArg::Value(_) => {}
@@ -363,8 +360,7 @@ impl NodeNames {
         visit(ctx, key, &mut |key| {
             (self.read).extend(read_binder(ctx, key).map(|binder| binder.name.clone()));
             if key.origin(ctx).is_some() {
-                let named = origin_references(ctx, &PayloadTyArg::Val(key));
-                self.origins.extend(named.unwrap_or_default());
+                (self.origins).extend(named_in(ctx, &PayloadTyArg::Val(key)));
             }
         });
     }

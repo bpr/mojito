@@ -5,10 +5,10 @@
 use super::*;
 use mojito_checked::checked::{AddressOp, DecidedOp};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OwnerId, PayloadSeg, binder_origin, binder_projection,
-    is_static_storage, is_untracked, loan_origin, mut_cast, names_no_binder, owner_origin,
-    place_owner, pointer_parts, projected_binder, reprojected, root_and_path, static_at,
-    static_mutability, step, uncast, union, untracked,
+    OriginKey, OwnerId, PayloadSeg, binder_origin, binder_projection, is_static_storage,
+    is_untracked, loan_origin, mut_cast, names_no_binder, owner_origin, place_owner, pointer_parts,
+    projected_binder, reprojected, root_and_path, static_at, static_mutability, step, uncast,
+    union, untracked,
 };
 use mojito_dialect::types::PayloadAddressSpace;
 
@@ -21,11 +21,11 @@ pub(in crate::checker) fn mentions_origin_param(ctx: &Context, origin: OriginKey
 pub(in crate::checker) fn mentions_origin_param_but(
     ctx: &Context,
     origin: OriginKey,
-    lent: &[OriginParamId],
+    lent: &[ParamRef],
 ) -> bool {
     match root_and_path(ctx, origin).0.get(ctx) {
         OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
-            !lent.contains(&OriginParamId(*id))
+            !lent.contains(&ParamRef::from(id))
         }
         OriginPayload::Union(members) => members
             .iter()
@@ -369,7 +369,7 @@ impl Checker<'_> {
         // A `ref[o]` binding of the enclosing signature lends `o` itself
         // (`self.ptr()` in a `ref[origin] self` body).
         if let Some((id, mutability)) = self.clause_bound_place(expr) {
-            return lending(binder_origin(self.ctx, id), mutability);
+            return lending(binder_origin(self.ctx, &id), mutability);
         }
         // A lent receiver lends its own origin (`ptr(self)` in an `imm
         // self` body binds `o` to `origin_of(self)`).
@@ -522,7 +522,7 @@ impl Checker<'_> {
             return ty;
         };
         slots.iter().fold(ty, |ty, (slot, origin, mutability)| {
-            self.bind_result_origin_at(ty, &slot.path, slot.slot, *origin, mutability.as_ref())
+            self.bind_result_origin_at(ty, &slot.path, &slot.slot, *origin, mutability.as_ref())
         })
     }
 
@@ -553,7 +553,7 @@ impl Checker<'_> {
                     }
                 }
                 if let Some((id, _)) = self.clause_bound_place(expression) {
-                    return Some(binder_origin(self.ctx, id));
+                    return Some(binder_origin(self.ctx, &id));
                 }
                 (self.reference_actual(expression).ok()).map(|reference| reference.origin.origin)
             })
@@ -893,12 +893,11 @@ impl Checker<'_> {
                     .delegated_receiver_binder_map(object)
                     .unwrap_or_default();
                 let unmapped = std::cell::Cell::new(false);
-                let binder = |id: u32| binder_origin(self.ctx, OriginParamId(id));
                 origin = super::origins::substitute_origin_params(self.ctx, origin, &|id| {
                     let mapped = map
                         .iter()
-                        .find(|(callee_index, _)| *callee_index == id.0)
-                        .map(|(_, enclosing)| binder(*enclosing));
+                        .find(|(callee, _)| *callee == id)
+                        .map(|(_, enclosing)| binder_origin(self.ctx, enclosing));
                     if mapped.is_none() {
                         unmapped.set(true);
                     }
@@ -910,7 +909,7 @@ impl Checker<'_> {
                     if let ([id], 1) = (enclosing.as_slice(), callee_binders) {
                         origin =
                             super::origins::substitute_origin_params(self.ctx, origin, &|_| {
-                                Some(binder(id.0))
+                                Some(binder_origin(self.ctx, id))
                             });
                     } else if !receiver_rooted_at_self(object) {
                         // A parameter-rooted delegation nothing can name
@@ -1035,7 +1034,7 @@ impl Checker<'_> {
         // The concrete origin(s) the receiver's field carrying origin parameter
         // `id` borrows, from the aggregate's construction-time bindings (falling
         // back to the flat receiver origins for a single-origin-param struct).
-        let concrete = |id: OriginParamId| {
+        let concrete = |id: ParamRef| {
             if let Some(bound) = tail.get(&id)
                 && !matches!(
                     bound.get(self.ctx),
@@ -1049,11 +1048,11 @@ impl Checker<'_> {
                 // A direct ref/pointer field names its binder in its checked
                 // type; a struct-typed field's linkage survives only in the
                 // recorded origin application (`var second: EntryCursor[Self.o2]`).
-                let carries = field_carries_origin_param(self.ctx, *ty, id)
+                let carries = field_carries_origin_param(self.ctx, *ty, &id)
                     || info
                         .field_origin_arguments
                         .get(field)
-                        .is_some_and(|pairs| pairs.iter().any(|(_, enclosing)| *enclosing == id.0));
+                        .is_some_and(|pairs| pairs.iter().any(|(_, enclosing)| *enclosing == id));
                 if !carries {
                     continue;
                 }
@@ -1240,7 +1239,7 @@ impl Checker<'_> {
         &self,
         ty: AstType,
         path: &[usize],
-        slot: OriginParamId,
+        slot: &ParamRef,
         origin: OriginKey,
         mutability: Option<&OriginMutSlot>,
     ) -> AstType {
@@ -1280,7 +1279,7 @@ impl Checker<'_> {
             *inner = bound.into();
             return self.applied(name, arguments);
         }
-        let Some(position) = (params.origin_numbers()).position(|number| number == slot.0) else {
+        let Some(position) = (params.origin_references()).position(|binder| binder == *slot) else {
             return ty;
         };
         if let Some(argument) = arguments
@@ -1293,7 +1292,7 @@ impl Checker<'_> {
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         params.place_raw_origins(&mut arguments);
         if whole
-            && let Some(governing) = (params.origin(slot.0))
+            && let Some(governing) = (params.declaring(&slot.id))
                 .and_then(|origin| params.governing_mutability(self.ctx, origin))
             && let Some(index) =
                 (params.params().iter()).position(|param| param.id() == governing.id())

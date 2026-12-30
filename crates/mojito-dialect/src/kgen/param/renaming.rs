@@ -17,6 +17,7 @@ use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{CallableDefaultKey, ConstraintKey};
 use crate::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
+use crate::lit::origin::{OriginKey, renamed_binder};
 use crate::types::{PayloadTyArg, dyn_cast};
 
 /// A parameter's identity: the declaration that owns it, and its slot there.
@@ -171,9 +172,19 @@ impl ParameterReplacer for Renaming {
         }))
     }
 
-    fn binds(&self, binder: &ScopedBinder) -> bool {
-        matches!(binder, ScopedBinder::Param { owner, slot }
-            if self.renamed.contains_key(&(owner.clone(), *slot)))
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let ctx = walk.context();
+        Ok(renamed_binder(ctx, origin, |binder| {
+            self.binder(walk, binder)
+        }))
+    }
+
+    fn binds(&self, ScopedBinder { owner, slot }: &ScopedBinder) -> bool {
+        self.renamed.contains_key(&(owner.clone(), *slot))
     }
 }
 

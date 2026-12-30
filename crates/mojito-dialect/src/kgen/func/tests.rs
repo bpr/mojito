@@ -19,7 +19,7 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     let ctx = &registered_context();
     let int = named_types::int(ctx);
     let func = samples::function(ctx, &[int], int);
-    let o = origin_param(ctx, &binder("g", 0, "o"), 0, OriginMutSlot::Known(true));
+    let o = origin_param(ctx, &binder("g", 0, "o"), OriginMutSlot::Known(true));
     let of_origin = list(ctx, [o.clone()]).over(ctx, func);
     assert!(function(ctx, of_origin).is_some() && !is_parametric_function(ctx, of_origin));
     let t = type_param(ctx, &binder("g", 1, "T"), &[]);

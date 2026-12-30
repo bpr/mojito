@@ -354,7 +354,7 @@ impl Checker<'_> {
         match origin.get(self.ctx) {
             OriginPayload::Binder(id) => {
                 let declared = scope.declared.generator(self.ctx);
-                (DeclaredParams::new(self.ctx, &declared).origin(*id))
+                (DeclaredParams::new(self.ctx, &declared).declaring(&id.param_id()))
                     .and_then(|param| param.declared_mutability(self.ctx))
                     .or_else(bound)
             }
@@ -494,13 +494,13 @@ impl<'s> ClauseScope<'s> {
     /// The origin parameter `operand` names, bare (`o`) or, for the
     /// enclosing struct's, qualified (`Self.o`), as the pin requires there.
     fn binder(&self, ctx: &Context, operand: &Expr) -> Result<Option<OriginKey>, TypeError> {
-        let Some(id) =
+        let Some((position, binder)) =
             origin_binder_name(operand).and_then(|name| origin_named(ctx, self.declared, name))
         else {
             return Ok(None);
         };
-        self.reject_unqualified(operand, id.0 as usize)?;
-        Ok(Some(binder_origin(ctx, id)))
+        self.reject_unqualified(operand, position)?;
+        Ok(Some(binder_origin(ctx, &binder)))
     }
 
     /// Reject a bare reference to the enclosing struct's parameter at
@@ -570,14 +570,13 @@ impl<'s> ClauseScope<'s> {
         let Some(name) = origin_binder_name(operand) else {
             return Ok(None);
         };
-        // A pack's hidden list binder is no parameter the struct spells.
         let declared = self.declared.generator(ctx);
         let declared = DeclaredParams::new(ctx, &declared);
-        let (position, param) = (declared.params().iter())
-            .filter(|param| !param.is_pack_list())
-            .enumerate()
+        // A pack's hidden list binder is no parameter the struct spells.
+        let (position, param) = (declared.params().iter().enumerate())
             .find(|(_, param)| {
                 param.is_value()
+                    && !param.is_pack_list()
                     && param.pog.name == name
                     && admits(AstType(param.value_type(ctx)), ctx)
             })

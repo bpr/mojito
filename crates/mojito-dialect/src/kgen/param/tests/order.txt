@@ -150,24 +150,24 @@ ParamListConcat: param_list.concat(vs, vs)
 GetWitness: T.K
 BindParams: G[n, _]
 LITStruct: L(n, 0)
-Origin: origin#0
-Origin: origin#9
+Origin: o
+Origin: p
 Origin: origin_of(self)
 Origin: origin_of(#3)
 Origin: origin_of(#3.names[_].[2].<element>~)
-Origin: origin_of(origin#1)
+Origin: origin_of(q)
 Origin: ImmStaticOrigin
 Origin: ImmStaticOrigin
-Origin: origin#0._get_owned_interior[name]._get_element[i]
+Origin: o._get_owned_interior[name]._get_element[i]
 Origin: origin_of(self)._subtree
-Origin: origin_of(origin#1).x
+Origin: origin_of(q).x
 Origin:
-Origin: origin#0 | origin_of(#4) | ImmStaticOrigin
+Origin: o | origin_of(#4) | ImmStaticOrigin
 Origin: ImmUntrackedOrigin
 Origin: MutUntrackedOrigin
 Origin: ImmUnsafeAnyOrigin
 Origin: MutUnsafeAnyOrigin
-Origin: ImmOrigin(origin#0)
+Origin: ImmOrigin(o)
 Origin: ImmStaticOrigin.unsafe_mut_cast[m]()
 Origin: _
 Origin: *[0,2]

@@ -14,7 +14,7 @@ use mojito_dialect::conformance::Conformance;
 use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::interp::StoreToMemAttr;
 use mojito_dialect::kgen::constraint::map_operands;
-use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
+use mojito_dialect::kgen::declared_params::{is_spread, named_in, type_arguments};
 use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListGetAttr, ParamListSizeAttr};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
@@ -2616,7 +2616,7 @@ impl Checker<'_> {
                     self.instance_with_origin(
                         &info.params,
                         conversion.constructed,
-                        (id, origin),
+                        (&id, origin),
                         Some(&OriginMutSlot::Known(false)),
                     )
                 }
@@ -3510,6 +3510,7 @@ impl Checker<'_> {
         let solved = Solutions {
             types: bound.subst.clone(),
             values: SolvedValues::of_application(self.ctx, &params, &bound.arguments),
+            origins: Vec::new(),
         };
         let resolve = |ty: AstType| solved.resolved_type(self.ctx, ty).ok();
         Some(
@@ -4064,10 +4065,10 @@ impl Checker<'_> {
         let scope = self.origin_scope();
         let declared = scope.params(self.ctx);
         let mut binders = self.binders_in_scope(&declared);
-        if let Some(mut read) = self.binders_read(expr, names, &declared) {
+        if let Some(mut read) = self.binders_read(expr, names) {
             // A binder the result's type names (an origin its `Span` is over)
             // is one the function is over.
-            read.extend(declared.named_in(self.ctx, &PayloadTyArg::Ty(ty.0)));
+            read.extend(named_in(self.ctx, &PayloadTyArg::Ty(ty.0)));
             // A binder typed over another (a loop's iterator over `T`)
             // brings that one too, and an origin the raw one it is made of.
             loop {
@@ -4075,7 +4076,7 @@ impl Checker<'_> {
                 for (binder, value) in &binders {
                     if read.contains(binder) {
                         let over = PayloadTyArg::Ty(value.ty(self.ctx));
-                        read.extend(declared.named_in(self.ctx, &over));
+                        read.extend(named_in(self.ctx, &over));
                         read.extend(
                             (declared.declaring(binder))
                                 .and_then(|origin| declared.raw_origin_of(origin))
@@ -4158,12 +4159,7 @@ impl Checker<'_> {
     /// one it names. `None` when the binders are not known (a type-shaped
     /// argument, a local value that denotes no parameter expression), where
     /// every binder in scope stands in, as for a call of a nested `def`.
-    fn binders_read(
-        &self,
-        expr: &Expr,
-        names: &[String],
-        declared: &DeclaredParams<'_>,
-    ) -> Option<HashSet<ParamId>> {
+    fn binders_read(&self, expr: &Expr, names: &[String]) -> Option<HashSet<ParamId>> {
         struct Types(bool);
         impl mojito_ast::visit::Visitor for Types {
             fn visit_annotation(&mut self, _annotation: &Expr) {
@@ -4219,7 +4215,7 @@ impl Checker<'_> {
                     let mut typed = false;
                     param::visit(self.ctx, denoted, &mut |part| {
                         if part.origin(self.ctx).is_some() {
-                            read.extend(declared.named_in(self.ctx, &PayloadTyArg::Val(part)));
+                            read.extend(named_in(self.ctx, &PayloadTyArg::Val(part)));
                             return;
                         }
                         let embedded = match part.node(self.ctx) {

@@ -5,7 +5,7 @@ use mojito::dialect::display::PrinterContext;
 use mojito::dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito::dialect::kgen::param::boolean::read_binder;
 use mojito::dialect::kgen::param::value::PayloadValue;
-use mojito::dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
+use mojito::dialect::kgen::pog::{DeclExtra, OptionalBinder, PassingKind};
 use mojito::dialect::kgen::types::GeneratorType;
 use mojito::dialect::lit::origin::{
     OriginPayload, PayloadSeg, PayloadTag, place_parts, places, root_and_path, uncast,
@@ -8468,6 +8468,20 @@ fn an_origin_mismatch_names_a_closure_argument_by_its_closure_trait() {
 }
 
 #[test]
+fn an_origin_mismatch_names_the_parameters_of_two_origins() {
+    // Upstream's diagnostic names both: it lacks evidence for `identical(a,
+    // origin_of(b))`.
+    let error = err(
+        "def hold[a: Origin[mut=True], b: Origin[mut=True]](p: Pointer[Int, a], q: Pointer[Int, b]) -> Pointer[Int, a]:\n    return q\n\ndef main():\n    pass\n",
+    );
+    let shown = error.to_string();
+    assert!(
+        shown.contains("Pointer[Int, a]") && shown.contains("Pointer[Int, b]"),
+        "got {shown}"
+    );
+}
+
+#[test]
 fn struct_origin_arguments_are_part_of_checked_identity() {
     // A view local bound over one origin cannot be rebound to a view over
     // another (upstream: `cannot implicitly convert 'P[origin_of(ys)]' value
@@ -11957,20 +11971,14 @@ fn struct_param_list_declares_origin_binders_in_place() {
             ..
         },
         raw @ Declared {
-            decl:
-                DeclExtra::Origin {
-                    origin: raw_number,
-                    lit: true,
-                    ..
-                },
+            decl: DeclExtra::Origin { lit: true, .. },
             infer_only: true,
             ..
         },
         o @ Declared {
             decl:
                 DeclExtra::Origin {
-                    origin,
-                    mlir_origin: OptionalNumber::Some(named),
+                    mlir_origin: OptionalBinder::Some(named),
                     ..
                 },
             mutability: Some(DeclaredMutability::Binder(binder)),
@@ -11985,8 +11993,8 @@ fn struct_param_list_declares_origin_binders_in_place() {
         panic!("mut, _mlir_origin, origin, n in declared order: {decls:?}");
     };
     assert_eq!(*binder, mutability.id);
-    assert_eq!(named, raw_number);
-    assert_eq!((raw.slot(), o.slot(), *origin, n.slot()), (1, 2, 2, 3));
+    assert_eq!((named.owner.as_str(), named.slot), ("W", 1));
+    assert_eq!((raw.slot(), o.slot(), n.slot()), (1, 2, 3));
     assert_eq!(argument_names(&decls), ["n"]);
 }
 
@@ -12308,7 +12316,7 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     assert!(
         contracts.iter().all(|reference| {
             reference.as_ref().is_some_and(|reference| {
-                *reference.origin.origin.get(ctx) == OriginPayload::Binder(2)
+                matches!(reference.origin.origin.get(ctx), OriginPayload::Binder(o) if o.slot == 2)
             })
         }),
         "'pick' has type {}",

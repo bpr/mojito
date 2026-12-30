@@ -4,10 +4,9 @@
 //! raising of a parameter's free signature indices, its `IndexDepthAdjuster`
 //! (`KGENParameters.h`).
 //!
-//! [`ParameterEvaluator`] binds a declared parameter by its identity, a
-//! signature's slot by its position, and an origin binder by its number. A
-//! type parameter is bound to the parameter that is its type, and a pack to
-//! its list.
+//! [`ParameterEvaluator`] binds a declared parameter by its identity and a
+//! signature's slot by its position. A type parameter is bound to the parameter
+//! that is its type, a pack to its list, and an origin parameter to its origin.
 //!
 //! What answers the queries among the parameters it rebuilds is its
 //! [`parameter_evaluation_context`](super::parameter_evaluation_context), and
@@ -36,11 +35,11 @@ use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBi
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::conformance::trait_set;
 use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr};
-use crate::kgen::param::binder::{signature_depth, signature_owner};
+use crate::kgen::param::binder::{ParamId, signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::lit::attrs::{LITStructAttr, PayloadField};
-use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
+use crate::lit::origin::{OriginKey, OriginPayload, origin_of, renamed_binder};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -50,7 +49,7 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 #[derive(Default)]
 pub struct ParameterEvaluator<'c> {
     decls: HMap<(String, u64), ParamKey>,
-    origins: HMap<u32, OriginKey>,
+    origins: HMap<ParamId, OriginKey>,
     /// One frame per signature, the outermost first.
     frames: Vec<Vec<Option<ParamKey>>>,
     context: Evaluation<'c>,
@@ -76,9 +75,9 @@ impl<'c> ParameterEvaluator<'c> {
         self.set_decl_binding(owner, slot, type_shape(ctx, ty, TypeType::get(ctx).into()));
     }
 
-    /// Bind the origin binder `id` to `origin`.
-    pub fn set_origin_binding(&mut self, id: u32, origin: OriginKey) {
-        self.origins.insert(id, origin);
+    /// Bind the origin parameter `id` to `origin`.
+    pub fn set_origin_binding(&mut self, id: &ParamId, origin: OriginKey) {
+        self.origins.insert(id.clone(), origin);
     }
 
     /// Bind the slots of a signature inside every one already bound.
@@ -247,20 +246,15 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
         let ctx = walk.context();
-        let (id, place) = match origin.get(ctx) {
-            OriginPayload::Binder(id) => (*id, false),
-            OriginPayload::OriginOf(id) => (*id, true),
+        let (binder, place) = match origin.get(ctx) {
+            OriginPayload::Binder(binder) => (binder, false),
+            OriginPayload::OriginOf(binder) => (binder, true),
             _ => return Ok(None),
         };
-        if walk.hides_origin(id) {
-            return Ok(None);
-        }
-        self.origins
-            .get(&id)
+        walk.outside(binder)
+            .and_then(|binder| self.origins.get(&binder.param_id()))
             .map(|bound| {
-                let bound = adjuster_into(walk).map_or(Ok(*bound), |adjuster| {
-                    Replacing::new(ctx, &adjuster).origin(*bound)
-                })?;
+                let bound = origin_raised_into(walk, *bound)?;
                 Ok(if place { origin_of(ctx, bound) } else { bound })
             })
             .transpose()
@@ -277,10 +271,9 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
     }
 
     fn binds(&self, binder: &ScopedBinder) -> bool {
-        match binder {
-            ScopedBinder::Param { owner, slot } => self.decls.contains_key(&(owner.clone(), *slot)),
-            ScopedBinder::Origin(id) => self.origins.contains_key(id),
-        }
+        let ScopedBinder { owner, slot } = binder;
+        self.decls.contains_key(&(owner.clone(), *slot))
+            || (self.origins).contains_key(&ParamId::new(owner, *slot as usize))
     }
 
     fn evaluation_context(&self) -> Evaluation<'_> {
@@ -289,7 +282,8 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
 }
 
 /// Each declared parameter the type or expression `part` names that no
-/// signature within it declares, upstream's `collectParameterReferences`.
+/// signature within it declares, an origin's among them, upstream's
+/// `collectParameterReferences`.
 ///
 /// # Errors
 ///
@@ -300,19 +294,24 @@ pub fn parameter_references(
 ) -> Result<Vec<PayloadBinder>, ParamError> {
     let references = References::default();
     Replacing::new(ctx, &references).ty_arg(part)?;
-    Ok(references.0.into_inner())
+    Ok(references.found.into_inner())
 }
 
-/// The number of each origin parameter the type or expression `part` names that
-/// no signature within it declares ([`parameter_references`]).
+/// Each of [`parameter_references`] but an origin's.
 ///
 /// # Errors
 ///
 /// A type of no kind the replacer lists.
-pub fn origin_references(ctx: &Context, part: &PayloadTyArg) -> Result<Vec<u32>, ParamError> {
-    let references = OriginReferences::default();
+pub fn value_parameter_references(
+    ctx: &Context,
+    part: &PayloadTyArg,
+) -> Result<Vec<PayloadBinder>, ParamError> {
+    let references = References {
+        skips_origins: true,
+        ..References::default()
+    };
     Replacing::new(ctx, &references).ty_arg(part)?;
-    Ok(references.0.into_inner())
+    Ok(references.found.into_inner())
 }
 
 /// `key` inside `by` more parameter scopes: each signature index free in it
@@ -344,6 +343,26 @@ pub fn outside_one_signature(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle
 /// holds is left as it is.
 pub fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
     Replacing::new(ctx, &Folding).param(key)
+}
+
+/// `key`, a parameter from outside `walk`, as the part `walk` is at names it.
+pub fn raised_into<R: ParameterReplacer + ?Sized>(
+    walk: &Replacing<'_, R>,
+    key: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    adjuster_into(walk).map_or(Ok(key), |adjuster| {
+        Replacing::new(walk.context(), &adjuster).param(key)
+    })
+}
+
+/// [`raised_into`] for an origin.
+pub fn origin_raised_into<R: ParameterReplacer + ?Sized>(
+    walk: &Replacing<'_, R>,
+    origin: OriginKey,
+) -> Result<OriginKey, ParamError> {
+    adjuster_into(walk).map_or(Ok(origin), |adjuster| {
+        Replacing::new(walk.context(), &adjuster).origin(origin)
+    })
 }
 
 /// The list of the pack `pack` spreads (`*Us`), typed by the pack's bound: what a parameter pack the spread is passed
@@ -394,11 +413,15 @@ const ANY_TYPE: &str = "AnyType";
 
 /// A replacer that replaces nothing and keeps each parameter it is asked of.
 #[derive(Default)]
-struct References(RefCell<Vec<PayloadBinder>>);
+struct References {
+    found: RefCell<Vec<PayloadBinder>>,
+    /// Whether an origin parameter is left out.
+    skips_origins: bool,
+}
 
 impl References {
     fn note(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) {
-        self.0.borrow_mut().extend(walk.outside(binder));
+        self.found.borrow_mut().extend(walk.outside(binder));
     }
 }
 
@@ -436,26 +459,16 @@ impl ParameterReplacer for References {
         Ok(None)
     }
 
-    fn binds(&self, _binder: &ScopedBinder) -> bool {
-        true
-    }
-}
-
-/// A replacer that replaces nothing and keeps each origin parameter it is asked
-/// of.
-#[derive(Default)]
-struct OriginReferences(RefCell<Vec<u32>>);
-
-impl ParameterReplacer for OriginReferences {
     fn try_replace_origin(
         &self,
         walk: &mut Replacing<'_, Self>,
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
-        if let OriginPayload::Binder(id) | OriginPayload::OriginOf(id) = origin.get(walk.context())
-            && !walk.hides_origin(*id)
+        if let OriginPayload::Binder(binder) | OriginPayload::OriginOf(binder) =
+            origin.get(walk.context())
+            && !self.skips_origins
         {
-            self.0.borrow_mut().push(*id);
+            self.note(walk, binder);
         }
         Ok(None)
     }
@@ -561,6 +574,17 @@ impl ParameterReplacer for IndexDepthAdjuster {
             ParamDeclRefAttr::get(ctx, slot, ty)
         }))
     }
+
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        let ctx = walk.context();
+        Ok(renamed_binder(ctx, origin, |binder| {
+            self.slot(walk, binder)
+        }))
+    }
 }
 
 /// Folds each operator, those kept as written among them, and leaves a type as
@@ -657,16 +681,6 @@ fn adjuster_into<R: ParameterReplacer + ?Sized>(
     (walk.depth() > 0).then(|| IndexDepthAdjuster {
         by: walk.depth().cast_signed(),
         signatures: walk.signatures().cast_signed(),
-    })
-}
-
-/// `key`, a parameter from outside `walk`, as the part `walk` is at names it.
-fn raised_into<R: ParameterReplacer + ?Sized>(
-    walk: &Replacing<'_, R>,
-    key: ParamKey,
-) -> Result<ParamKey, ParamError> {
-    adjuster_into(walk).map_or(Ok(key), |adjuster| {
-        Replacing::new(walk.context(), &adjuster).param(key)
     })
 }
 

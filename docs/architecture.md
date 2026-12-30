@@ -1241,8 +1241,7 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   `CheckedClosureUses` of the binders, in scope order, and whether the body is
   the storage's method, which it is not when it names an enclosing callable
   binder; an enclosing origin the closure names is one of the struct's
-  parameters under the number the enclosing declaration gives it, which no
-  nested declaration reuses, with the parameters that origin is declared by,
+  parameters, with the parameters that origin is declared by,
   `DeclaredParams::with_named`); a storage with no uses recorded is a broken
   invariant the emitter reports. `emitClosureInstance` applies the struct to them and `liftClosure`
   declares them, reusing their spellings, which the check does too
@@ -1807,12 +1806,10 @@ substitution (`replace_struct_origins` over `OriginBindings`), which binds a
 pointer's origin and `mut` arguments as any struct's (a parametric
 `Origin[mut=m]` binder's `m` at the mutability the bound origin decides, an
 `ImmOrigin(o)` argument's `False`) and binds the origin binders its bracket
-left open in `resolve_call_params`'s one solve, as a free call's: a method's
-declared origin binder is numbered past its struct's parameters, as its
-signature names it (`classify_param_list_after`), so a construction binds its
-struct's binders against its initializer's declared parameters with the own
-binders still open (`bind_constructor_pointer_params`), never against the
-solved ones, whose caller's origins may carry a struct binder's number; a `ref
+left open in `resolve_call_params`'s one solve, as a free call's; a construction binds its struct's binders against its
+initializer's declared parameters with the own binders still open
+(`bind_constructor_pointer_params`), never against the solved ones, whose
+caller may be a member of the same struct; a `ref
 [o]` argument over the callable's own binder is typed over the binder itself,
 `OriginPayload::Binder(o)`, as upstream's is, so the bracket's substitution
 rebinds it and the call's origin solve binds a binder left open to the union of
@@ -6241,8 +6238,8 @@ parameter in place, and that nothing reads a parameter or an argument
 `mojito.body` records as removed, then each symbol use. Debug builds run it
 where upstream's pipeline does: after `lower-semantic-cf`, after `lower-lit`,
 after each `inline-parametric`, and after the last pass. Every build runs it on
-an artifact it reads. An origin parameter is looked up by its number, and
-an origin argument of a struct type is held to the `!lit.origin<m>` its
+an artifact it reads. An origin parameter is looked up as every other is, by the
+declaration and slot its use names, and an origin argument of a struct type is held to the `!lit.origin<m>` its
 parameter has at the arguments beside it. Upstream's `simplifyParameters` is not
 ported (R3530), and the pass does not look at an inflated function's declaration
 (R3531).
@@ -7500,9 +7497,7 @@ ref-return clause names it as `args.origin` or `type_of(args).origin`
 (`Checker::lower_ref_clause`, `pack_collector`). `Checker::bind_pack_origin`
 binds the callee's to the collected arguments' places, or to a forwarded pack's
 own origin, before substituting actuals, and the emitted call takes the origin
-of the collector it passes (`variadic_list::bind_collector_origin`). A nested
-`def`'s origins, a collector's included, are numbered past every enclosing
-declaration's, and a closure's storage struct declares each origin its fields,
+of the collector it passes (`variadic_list::bind_collector_origin`). A closure's storage struct declares each origin its fields,
 its signature, or its body names. A reference reached through a `ref` parameter
 (`self.n`, `self.entries[i]`, `pick(x)`, `self._unsafe_unchecked_value()`)
 carries its clause binder's `mut=` binder, not `immutable` (`reference_actual`,

@@ -229,7 +229,7 @@ fn a_moved_callable_default_names_the_moved_parameter() {
 }
 
 /// The origin parameter `name` at `slot`, `raw` as an `!lit.origin` or an
-/// `Origin` whose `_mlir_origin` is the parameter numbered 1.
+/// `Origin` whose `_mlir_origin` is the parameter `raw` at slot 1.
 fn origin_param(
     ctx: &Context,
     slot: usize,
@@ -238,16 +238,15 @@ fn origin_param(
     raw: bool,
 ) -> Parameter {
     let mutability = OriginMutSlot::of_binder(ctx, &PayloadBinder::from_ref(mutable));
-    let number = u32::try_from(slot).expect("small");
     let ty = OriginType::get(ctx, mutability).into();
-    let mut parameter = Parameter::of_origin(&binder("f", slot, name), ty, number);
+    let mut parameter = Parameter::of_origin(&binder("f", slot, name), ty);
     if let DeclExtra::Origin {
         lit, mlir_origin, ..
     } = &mut parameter.decl
     {
         *lit = raw;
         if !raw {
-            *mlir_origin = OptionalNumber::Some(1);
+            *mlir_origin = OptionalBinder::Some(PayloadBinder::from_ref(&binder("f", 1, "raw")));
         }
     }
     parameter
@@ -312,19 +311,9 @@ fn a_clause_goes_to_the_parameter_that_may_own_one() {
 }
 
 #[test]
-fn a_list_is_renumbered_extended_and_reowned() {
+fn a_list_is_extended_and_reowned() {
     let ctx = &registered_context();
     let whole = || list(ctx, origin_list(ctx));
-    let mut made = whole();
-    made.number_origins_past(5);
-    let numbers: Vec<Option<u32>> = (made.generator().decls.iter())
-        .map(|decl| match decl {
-            DeclExtra::Origin { origin, .. } => Some(*origin),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(numbers, [None, None, Some(7), None]);
-
     let mut extended = list(ctx, origin_list(ctx).into_iter().take(2));
     extended.extend(list(ctx, origin_list(ctx).into_iter().skip(2)).generator());
     assert_eq!(extended, whole());
@@ -333,9 +322,9 @@ fn a_list_is_renumbered_extended_and_reowned() {
     let owned = |slot, name| binder("g", slot, name);
     let mutability = PayloadBinder::from_ref(&owned(1, "m"));
     let mutability = OriginMutSlot::of_binder(ctx, &mutability);
-    let mut o = Parameter::of_origin(&owned(2, "o"), OriginType::get(ctx, mutability).into(), 2);
+    let mut o = Parameter::of_origin(&owned(2, "o"), OriginType::get(ctx, mutability).into());
     if let DeclExtra::Origin { mlir_origin, .. } = &mut o.decl {
-        *mlir_origin = OptionalNumber::Some(1);
+        *mlir_origin = OptionalBinder::Some(PayloadBinder::from_ref(&owned(1, "raw")));
     }
     let expected = [
         crate::samples::type_param(ctx, &owned(0, "T"), COPYABLE),

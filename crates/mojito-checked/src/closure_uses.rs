@@ -30,12 +30,11 @@ use mojito_ast::call::CompileTimeParam;
 
 use mojito_common::owner::OwnerId;
 use mojito_dialect::declaration::TraitDeclaration;
-use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, named_in};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::{self, ParamKey};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
-use mojito_dialect::kgen::parameter_evaluator::origin_references;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
@@ -916,8 +915,8 @@ fn closure_uses(
     let mut uses = binder_uses(ctx, tables, def, in_scope);
     uses.name_origins(ctx, &contents);
     let named = |param: &DeclaredParam<'_>| {
-        if let Some(origin) = param.origin_number() {
-            return uses.origins.contains(&origin);
+        if param.is_origin() {
+            return uses.origins.contains(&param.param_id());
         }
         let (id, name) = (param.param_id(), param.keyword());
         values.contains(name)
@@ -951,13 +950,7 @@ fn closure_uses(
         return Ok(None);
     }
     let mut parameters = (binders.owned_at(ctx, name)).map_err(|error| error.to_string())?;
-    // Each is numbered past every origin parameter in scope there, which the
-    // struct declares by its own number.
-    let past = (declared.origin_numbers())
-        .chain(uses.declared_origins)
-        .map(|number| number + 1)
-        .max();
-    let origins = storage.origin_parameters(ctx, name, (binders.len(), past.unwrap_or_default()));
+    let origins = storage.origin_parameters(ctx, name, binders.len());
     parameters.extend(origins.generator());
     let recorded = |list: ParamList| (!list.is_empty()).then(|| AstType(list.finish(ctx)));
     Ok(Some(CheckedClosureUses {
@@ -966,24 +959,19 @@ fn closure_uses(
     }))
 }
 
-/// The binders a closure names ([`binder_uses`]): by identity, by the
-/// spelling of a value binder, and an origin by its number.
+/// The binders a closure names ([`binder_uses`]): by identity, and by the
+/// spelling of a value binder.
 struct BinderUses {
     ids: HashSet<ParamId>,
     names: HashSet<String>,
-    origins: HashSet<u32>,
-    /// The number of each origin parameter the closure and the declarations
-    /// nested in it declare.
-    declared_origins: Vec<u32>,
+    /// Each parameter named where an origin may be, an origin's among them.
+    origins: HashSet<ParamId>,
 }
 
 impl BinderUses {
     /// Add the origin parameters `types` name.
     fn name_origins(&mut self, ctx: &Context, types: &[AstType]) {
-        for ty in types {
-            let named = origin_references(ctx, &PayloadTyArg::Ty(ty.0));
-            self.origins.extend(named.unwrap_or_default());
-        }
+        (self.origins).extend((types.iter()).flat_map(|ty| named_in(ctx, &PayloadTyArg::Ty(ty.0))));
     }
 }
 
@@ -999,8 +987,7 @@ fn applied(ctx: &Context, declared: &ParamList) -> ParamList {
 /// read binds; by name, a value binder such a type, a parameter
 /// expression, or a body read spells. The body includes the declarations
 /// nested in it, as upstream's `usesFromAbove` covers nested ops. The
-/// closure's own parameters shadow the enclosing binders they spell. An origin
-/// is named by its number, which no declaration nested here reuses.
+/// closure's own parameters shadow the enclosing binders they spell.
 fn binder_uses(
     ctx: &Context,
     tables: &CheckedTables,
@@ -1029,12 +1016,7 @@ fn binder_uses(
             .copied()
             .collect()
     }
-    fn origin_numbers(ctx: &Context, signature: &crate::checked::CheckedSignature) -> Vec<u32> {
-        let list = signature.param_list(ctx);
-        list.params(ctx).origin_numbers().collect()
-    }
     let mut types = signature_types(&def.signature);
-    let mut declared_origins = origin_numbers(ctx, &def.signature);
     let mut origins = HashSet::new();
     let mut exprs: Vec<ParamKey> = Vec::new();
     let mut names = HashSet::new();
@@ -1049,7 +1031,6 @@ fn binder_uses(
                 types.extend(statement.binding_ty);
                 if let CheckedStmtOp::Def(nested) = &statement.op {
                     types.extend(signature_types(&nested.signature));
-                    declared_origins.extend(origin_numbers(ctx, &nested.signature));
                 }
             }
             Walked::Expression(expression) => {
@@ -1086,9 +1067,7 @@ fn binder_uses(
                             None if key.value(ctx).is_some() => {}
                             None => exprs.push(*key),
                         },
-                        PayloadTyArg::Origin { .. } => {
-                            origins.extend(origin_references(ctx, argument).unwrap_or_default());
-                        }
+                        PayloadTyArg::Origin { .. } => origins.extend(named_in(ctx, argument)),
                     }
                 }
                 if let CheckedOp::ParamConstant {
@@ -1139,16 +1118,12 @@ fn binder_uses(
             }
         });
     }
-    for expr in &exprs {
-        let named = origin_references(ctx, &PayloadTyArg::Val(*expr));
-        origins.extend(named.unwrap_or_default());
-    }
+    origins.extend((exprs.iter()).flat_map(|expr| named_in(ctx, &PayloadTyArg::Val(*expr))));
     names.extend(value_names(ctx, &types));
     let mut uses = BinderUses {
         ids: HashSet::new(),
         names: HashSet::new(),
         origins,
-        declared_origins,
     };
     uses.name_origins(ctx, &types);
     // `mentions` does not descend into a reference: each referent is

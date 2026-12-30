@@ -18,8 +18,8 @@ use super::declared_params::{Clauses, DeclaredParam, DeclaredParams};
 use super::param::generator::{closed, declared_type, retaining, signature_of};
 use super::param::renaming::{Identity, Renamed, Renaming};
 use super::pog::{
-    BodyConstraint, ConstraintKey, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber,
-    OptionalType, PassingKind, PogDefault, PogList, PogMetadata, VariadicKind,
+    BodyConstraint, ConstraintKey, ConstraintOwner, DeclExtra, OptionalBinder, OptionalType,
+    PassingKind, PogDefault, PogList, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, NoneType, ParamListType};
 use crate::kgen::param::binder::{ParamId, ParamRef};
@@ -63,8 +63,8 @@ impl Parameter {
     }
 
     /// The origin parameter `binder` of the type `ty`, an `!lit.origin` or a
-    /// `!lit.origin_set`, which a signature names by the number `origin`.
-    pub fn of_origin(binder: &ParamRef, ty: TypeHandle, origin: u32) -> Self {
+    /// `!lit.origin_set`.
+    pub fn of_origin(binder: &ParamRef, ty: TypeHandle) -> Self {
         let (owner, slot) = identity(&binder.id);
         Self {
             input: ty,
@@ -72,9 +72,8 @@ impl Parameter {
             decl: DeclExtra::Origin {
                 owner,
                 slot,
-                origin,
                 lit: false,
-                mlir_origin: OptionalNumber::Absent,
+                mlir_origin: OptionalBinder::Absent,
             },
         }
     }
@@ -367,24 +366,6 @@ impl ParamList {
         }
         self.0 = bound;
         Ok(())
-    }
-
-    /// Number each origin parameter past `count` of an enclosing list.
-    pub fn number_origins_past(&mut self, count: usize) {
-        let past = |id: u32| id.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
-        for decl in &mut self.0.decls {
-            if let DeclExtra::Origin {
-                origin,
-                mlir_origin,
-                ..
-            } = decl
-            {
-                *origin = past(*origin);
-                if let OptionalNumber::Some(raw) = mlir_origin {
-                    *raw = past(*raw);
-                }
-            }
-        }
     }
 
     /// Declare every parameter of `list` after the others, as it stands there.

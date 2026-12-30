@@ -9,7 +9,7 @@
   then [9] = 9 // j + 1 : Int
 # __gen[T: Copyable, o: LITImmOrigin] View[T] : __generator_type[T: Copyable, o: LITImmOrigin] AnyType
 [Bool, ImmStaticOrigin] = View[Bool] : Type
-[Bool, origin#7] = View[Bool] : Type
+[Bool, o7] = View[Bool] : Type
 [?, ?, ?, ?, ?] = error: parameter expression 'parameter binding' expects 2 argument(s), found 5
 [] = error: parameter expression 'parameter binding' expects 2 argument(s), found 0
 [Bool, ?] = __gen[o: LITImmOrigin] View[Bool] : __generator_type[o: LITImmOrigin] AnyType

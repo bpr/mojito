@@ -965,6 +965,7 @@ assets/ok/nested_callable_symbol_enclosing_binders.mojo	-	ineligible	no-scalar-e
 assets/ok/nested_callable_symbol_scopes.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_comprehensions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_copy_lifecycle.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/nested_def_bracket_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_capture_storage.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_comptime_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_comptime_reads_enclosing_parameter.mojo	-	ineligible	no-scalar-entry-shape
@@ -1072,6 +1073,7 @@ assets/ok/origin_of_self_pointer_receiver_conventions.mojo	-	ineligible	no-scala
 assets/ok/origin_only_function_type_runtime_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameter_before_value_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameter_function_value.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/origin_parameter_in_function_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameterized_alias_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_parameterized_member_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/origin_placeholder_initialized_local.mojo	-	ineligible	no-scalar-entry-shape

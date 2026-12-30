@@ -140,9 +140,9 @@ pub trait ParameterReplacer {
 
 /// A binder a signature declares, by identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopedBinder {
-    Param { owner: String, slot: u64 },
-    Origin(u32),
+pub struct ScopedBinder {
+    pub owner: String,
+    pub slot: u64,
 }
 
 /// One replacement under way: the replacer, the scopes the walk is in, and
@@ -182,11 +182,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.signatures
     }
 
-    /// Whether a signature around the part redeclares the origin binder `id`.
-    pub fn hides_origin(&self, id: u32) -> bool {
-        self.hidden.contains(&ScopedBinder::Origin(id))
-    }
-
     /// The binder the part names as `binder`, as it is named outside the
     /// walk: a signature's slot a depth nearer for each signature between.
     /// `None` for one a signature around the part declares.
@@ -198,7 +193,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             });
         }
         let (owner, slot) = (binder.owner.clone(), binder.slot);
-        (!self.hidden.contains(&ScopedBinder::Param { owner, slot })).then(|| binder.clone())
+        (!self.hidden.contains(&ScopedBinder { owner, slot })).then(|| binder.clone())
     }
 
     /// The parameter `key` with its parts replaced.
@@ -785,23 +780,33 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         decl: &DeclExtra,
     ) -> Result<(TypeHandle, DeclExtra), ParamError> {
         let ctx = self.ctx;
-        let DeclExtra::Type {
-            owner,
-            slot,
-            trait_param,
-            callable_bound,
-        } = decl
-        else {
-            return Ok((self.ty(input)?, decl.clone()));
+        let (owner, slot, trait_param, callable_bound) = match decl {
+            DeclExtra::Type {
+                owner,
+                slot,
+                trait_param,
+                callable_bound,
+            } => (owner, slot, trait_param, callable_bound),
+            DeclExtra::Value { .. } => return Ok((self.ty(input)?, decl.clone())),
+            DeclExtra::Origin {
+                owner,
+                slot,
+                lit,
+                mlir_origin,
+            } => {
+                let decl = DeclExtra::Origin {
+                    owner: owner.clone(),
+                    slot: *slot,
+                    lit: *lit,
+                    mlir_origin: self.raw_origin(mlir_origin)?,
+                };
+                return Ok((self.ty(input)?, decl));
+            }
         };
         let bounds = dyn_cast::<TraitType>(ctx, input)
             .map(|traits| traits.0.clone())
             .ok_or_else(|| self.unlisted(input))?;
-        let binder = match trait_param {
-            OptionalBinder::Some(binder) => Some(binder),
-            OptionalBinder::Absent => None,
-        };
-        let (bounds, trait_param) = self.trait_bound(&bounds, binder);
+        let (bounds, trait_param) = self.trait_bound(&bounds, trait_param.as_ref());
         let decl = DeclExtra::Type {
             owner: owner.clone(),
             slot: *slot,
@@ -812,6 +817,22 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             },
         };
         Ok((TraitType::get(ctx, bounds).into(), decl))
+    }
+
+    /// The raw binder an origin parameter's type names, under the name it has
+    /// once its own declaration moves.
+    fn raw_origin(&mut self, raw: &OptionalBinder) -> Result<OptionalBinder, ParamError> {
+        let Some(binder) = raw.as_ref() else {
+            return Ok(OptionalBinder::Absent);
+        };
+        let moved = self.origin(Uniqued::new(
+            self.ctx,
+            OriginPayload::Binder(binder.clone()),
+        ))?;
+        Ok(match moved.get(self.ctx) {
+            OriginPayload::Binder(moved) => OptionalBinder::Some(moved.clone()),
+            _ => raw.clone(),
+        })
     }
 
     /// An argument or parameter list: its defaults, and its constraints.
@@ -1062,7 +1083,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         walk: impl FnOnce(&mut Self) -> Result<T, ParamError>,
     ) -> Result<T, ParamError> {
         let outer = self.hidden.len();
-        for binder in decls.iter().flat_map(declared_binders) {
+        for binder in decls.iter().filter_map(declared_binder) {
             if self.replacer.binds(&binder) {
                 self.hidden.push(binder);
             }
@@ -1130,21 +1151,13 @@ struct Memo {
     types: HMap<(TypeHandle, u32, u32), TypeHandle>,
 }
 
-/// The binders a declaration hides: its own, unless its depth tells it, and
-/// an origin's number.
-fn declared_binders(decl: &DeclExtra) -> impl Iterator<Item = ScopedBinder> {
+/// The binder a declaration hides: its own, unless its depth tells it.
+fn declared_binder(decl: &DeclExtra) -> Option<ScopedBinder> {
     let (owner, slot) = decl.id();
-    let own = signature_depth(owner)
-        .is_none()
-        .then(|| ScopedBinder::Param {
-            owner: owner.to_string(),
-            slot,
-        });
-    let origin = match decl {
-        DeclExtra::Origin { origin, .. } => Some(ScopedBinder::Origin(*origin)),
-        _ => None,
-    };
-    own.into_iter().chain(origin)
+    signature_depth(owner).is_none().then(|| ScopedBinder {
+        owner: owner.to_string(),
+        slot,
+    })
 }
 
 /// Whether `argument` is a pack's visible binder's value, the field-less

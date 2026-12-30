@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use expect_test::expect_file;
+use mojito_ast::ast::ref_binder_names;
 
 use super::*;
 use crate::interp::StoreToMemAttr;
@@ -534,14 +535,6 @@ impl PrinterDeclarations for Declarations {
     fn place_name(&self, owner: u32) -> Option<String> {
         (owner == 3).then(|| "xs".to_string())
     }
-
-    fn origin_binder(&self, binder: u32) -> Option<OriginBinderName> {
-        match binder {
-            0 => Some(OriginBinderName::Declared("o".to_string())),
-            1 => Some(OriginBinderName::Argument("y".to_string())),
-            _ => None,
-        }
-    }
 }
 
 /// A struct whose arguments do not stand one to a parameter keeps them all.
@@ -557,14 +550,15 @@ fn a_diagnostic_elides_the_infer_only_arguments() {
     assert_eq!(shown("Pack"), ["Pack[true, Bool]"; 2]);
 }
 
-/// An origin shows by the names in scope. A cast shows as the origin it casts
-/// only when that origin has a name, so a nameless one and its cast differ.
+/// An origin shows by its name. A cast shows as the origin it casts, a declared
+/// parameter's as `origin_of` it, so the two differ.
 #[test]
-fn a_diagnostic_names_the_origins_in_scope() {
+fn a_diagnostic_names_the_origins() {
     let ctx = &registered_context();
     let place = |root| owner_origin(ctx, mojito_common::owner::OwnerId(root));
     let cast = |origin| mut_cast(ctx, origin, OriginMutSlot::Known(false));
-    let binder = |id| origin(ctx, id);
+    let declared = origin(ctx, &binder("f", 0, "o"));
+    let argument = origin(ctx, &binder("f", 1, &ref_binder_names("y").1));
     let interior = |origin| {
         let segment = PayloadSeg::Interior(PayloadTag::Known("element".to_string()));
         step(ctx, origin, segment)
@@ -578,14 +572,13 @@ fn a_diagnostic_names_the_origins_in_scope() {
         "Box[Bool, origin_of(xs._get_owned_interior[\"element\"])]"
     );
     assert_eq!(
-        shown(interior(binder(1))),
+        shown(interior(argument)),
         "Box[Bool, origin_of(y)._get_owned_interior[\"element\"]]"
     );
-    assert_eq!(shown(binder(0)), "Box[Bool, o]");
-    assert_eq!(shown(cast(binder(0))), "Box[Bool, o]");
-    assert_eq!(shown(binder(1)), "Box[Bool, origin_of(y)]");
-    assert_eq!(shown(binder(2)), "Box[Bool, origin#2]");
-    assert_eq!(shown(cast(binder(2))), "Box[Bool, ImmOrigin(origin#2)]");
+    assert_eq!(shown(declared), "Box[Bool, o]");
+    assert_eq!(shown(cast(declared)), "Box[Bool, origin_of(o)]");
+    assert_eq!(shown(argument), "Box[Bool, origin_of(y)]");
+    assert_eq!(shown(cast(argument)), "Box[Bool, origin_of(y)]");
 }
 
 /// `symbol[True, Bool, origin]`.

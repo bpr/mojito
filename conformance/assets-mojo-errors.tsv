@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1641
+# swept-count	1642
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1149,6 +1149,7 @@ assets/type_error/origin_carrying_callable_struct.mojo	compile-reject	agree	erro
 assets/type_error/origin_cast_from_removed.mojo	compile-reject	agree	error: 'ImmOrigin' value has no attribute 'cast_from'
 assets/type_error/origin_delegated_value_return.mojo	compile-reject	agree	error: value of type 'Int' doesn't have a memory origin in origin specifier
 assets/type_error/origin_implicit_conversion_rejects_mut.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/origin_parameter_in_function_type_shared.mojo	compile-reject	agree	error: invalid call to 'app': value passed to 'f' cannot be converted from 'def same[o: MutOrigin](a: Pointer[Int, o], b: Pointer[Int, o]) thin -> Int' to 'def[o: MutOrigin](Pointer[Int, o], Pointer[Int, origin_of(x)]) thin -> Int'
 assets/type_error/origin_parameterized_alias_binder_rejects_non_bool.mojo	compile-reject	agree	error: 'Origin' parameter 'm' has 'Bool' type, but value has type 'IntLiteral[3]'
 assets/type_error/origin_placeholder_field.mojo	compile-reject	agree	error: 'Span[Int, _]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/out_self_init.mojo	compile-reject	agree	error: 'Counter' has an explicitly declared fieldwise initializer

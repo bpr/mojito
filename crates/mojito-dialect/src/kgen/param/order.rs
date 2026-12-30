@@ -22,8 +22,7 @@ use super::value::{
 use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
-    DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PayloadOperand, PogDefault,
-    PogMetadata,
+    DeclExtra, OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogMetadata,
 };
 use crate::kgen::types as kgen;
 use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag, TypedOrigin};
@@ -701,9 +700,9 @@ fn origin_term(ctx: &Context, origin: OriginKey) -> Term {
     path.reverse();
     let root = match root.get(ctx) {
         OriginPayload::Local(owner) => return form(2, [number(*owner), path_term(&path)]),
-        OriginPayload::Binder(id) => form(0, [number(*id)]),
+        OriginPayload::Binder(named) => form(0, [binder(named)]),
         OriginPayload::SelfRef => form(1, []),
-        OriginPayload::OriginOf(id) => form(3, [number(*id)]),
+        OriginPayload::OriginOf(named) => form(3, [binder(named)]),
         OriginPayload::Union(members) => {
             form(6, [list(members, |member| origin_term(ctx, *member))])
         }
@@ -884,7 +883,6 @@ fn decl_term(
         DeclExtra::Origin {
             owner,
             slot,
-            origin,
             lit,
             mlir_origin,
         } => form(
@@ -895,12 +893,8 @@ fn decl_term(
                 passing,
                 text(owner),
                 number(*slot),
-                number(*origin),
                 number(*lit),
-                optional(match mlir_origin {
-                    OptionalNumber::Some(id) => Some(number(*id)),
-                    OptionalNumber::Absent => None,
-                }),
+                optional(mlir_origin.as_ref().map(binder)),
             ],
         ),
     }

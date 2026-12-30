@@ -10,11 +10,11 @@ AnyIndex(Local(1))
 Interior<Local(1), Known("element")>
 Subtree(Local(1))
 Subtree(Field<Local(1), "a">)
-Binder(0)
-OriginOf(0)
+Binder(<"f", 2, "o">)
+OriginOf(<"f", 2, "o">)
 SelfRef
-Element<Binder(0), Known(0)>
-Subtree(Binder(0))
+Element<Binder(<"f", 2, "o">), Known(0)>
+Subtree(Binder(<"f", 2, "o">))
 Field<StaticRoot, "__constants__">
 Untracked(lit.origin <Known(false)>)
 Untracked(lit.origin <Known(true)>)
@@ -24,13 +24,13 @@ Unbound
 MutCast<Local(1) : lit.origin <Known(false)>>
 MutCast<Field<Local(1), "a"> : lit.origin <Known(false)>>
 MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Known(true)>>
-MutCast<Binder(0) : lit.origin <Known(true)>>
-MutCast<OriginOf(0) : lit.origin <Known(true)>>
-MutCast<Binder(0) : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>>
+MutCast<Binder(<"f", 2, "o">) : lit.origin <Known(true)>>
+MutCast<OriginOf(<"f", 2, "o">) : lit.origin <Known(true)>>
+MutCast<Binder(<"f", 2, "o">) : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>>
 Union[Local(1), Local(2)]
 Union[Local(1), Local(2), Local(3)]
 Union[Local(1), Field<StaticRoot, "__constants__">]
-Union[Binder(0), Local(1)]
-Union[Local(1), OriginOf(0)]
+Union[Binder(<"f", 2, "o">), Local(1)]
+Union[Local(1), OriginOf(<"f", 2, "o">)]
 MutCast<Union[Local(1), Local(2)] : lit.origin <Known(false)>>
 Union[]

@@ -1982,8 +1982,8 @@ impl Checker<'_> {
         self.check_consumed_slots((name, names), &slots, conventions, expected, args, kwargs)?;
         let collector = (name, variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
-        let open = |id| binds_from_arguments(self.ctx, &list, &explicit, id);
-        let solved = |id| (origins.as_ref())?.operand(id, self);
+        let open = |id: ParamRef| binds_from_arguments(self.ctx, &list, &explicit, &id);
+        let solved = |id| (origins.as_ref())?.operand(&id, self);
         let operands = SolvedValues::of_instance(
             self.ctx,
             &DeclaredParams::new(self.ctx, &list.generator(self.ctx)),
@@ -2433,7 +2433,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         (patterns, actuals, arguments): (&[AstType], &[AstType], &[Option<&Expr>]),
-        (open, solved): (&[OriginParamId], &SolvedCall),
+        (open, solved): (&[ParamRef], &SolvedCall),
     ) -> Option<Vec<AstType>> {
         let unsolved = |id| {
             open.contains(&id)
@@ -2476,7 +2476,7 @@ impl Checker<'_> {
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
         (names, patterns): (&[String], &[AstType]),
         actuals: &[AstType],
-        (open, compile_time): (&[OriginParamId], &[CompileTimePlace]),
+        (open, compile_time): (&[ParamRef], &[CompileTimePlace]),
     ) -> Result<SolvedCall, TypeError> {
         let lent_names: Vec<String> = names
             .iter()
@@ -2532,9 +2532,9 @@ impl Checker<'_> {
         // reports it ahead of any other parameter. One a parameter names is
         // its argument's to bind, through the argument's conversion when
         // its place does not (a `List` passed as `Span[Int, o]`).
-        let named = |id: OriginParamId| {
+        let named = |id: &ParamRef| {
             lent.iter().any(|pattern| {
-                super::origins::names_origin_binder_in(self.ctx, *pattern, &|named| named == id)
+                super::origins::names_origin_binder_in(self.ctx, *pattern, &|named| named == *id)
             })
         };
         reject_uninferred_origins(
@@ -2579,7 +2579,7 @@ impl Checker<'_> {
         &self,
         params: &TableParams,
         (open, origins): (
-            &[OriginParamId],
+            &[ParamRef],
             Option<&super::origins::ConstructorOriginBindings>,
         ),
     ) -> TableParams {
@@ -2754,7 +2754,7 @@ impl Checker<'_> {
         );
         let mut immutable = Vec::new();
         for id in fixed {
-            if (bindings.bound_mutability(id, self)).and_then(|bound| bound.known()) == Some(false)
+            if (bindings.bound_mutability(&id, self)).and_then(|bound| bound.known()) == Some(false)
             {
                 immutable.push(id);
             }
@@ -2770,7 +2770,7 @@ impl Checker<'_> {
                 immutable.contains(&id)
             }) {
                 let parameter = names.get(index).map_or("?", String::as_str);
-                let expected = spelled_with_binders(self.printer(), params, *pattern);
+                let expected = pattern.display(self.printer());
                 return Err(TypeError::BadCall {
                     func: name.to_string(),
                     reason: format!(
@@ -3080,7 +3080,7 @@ impl Checker<'_> {
         let binder =
             reference.and_then(|reference| own_origin_parameter(self.ctx, reference, params));
         let reference = reference.map(|(_, reference)| reference);
-        let lent = binder
+        let lent = (binder.as_ref())
             .and(reference)
             .and_then(|reference| self.solving_reference_actual(argument, reference));
         let Some(reference) = reference
@@ -3090,7 +3090,7 @@ impl Checker<'_> {
             return (parameter, converted.unwrap_or(actual));
         };
         let address_space = self.place_address_space(argument);
-        if let (Some(id), Some(lent)) = (binder, lent) {
+        if let (Some(id), Some(lent)) = (&binder, lent) {
             return lent_reference_solve_pair(
                 self.ctx,
                 (reference, params),
@@ -3145,11 +3145,7 @@ impl Checker<'_> {
     /// the callee's origin binders (`own`): each slot over one open, and
     /// the `mut=` slot it governs unsolved, as the solved parameter's are.
     /// `None` for a parameter naming none.
-    fn view_target(
-        &self,
-        parameter: AstType,
-        own: &dyn Fn(OriginParamId) -> bool,
-    ) -> Option<AstType> {
+    fn view_target(&self, parameter: AstType, own: &dyn Fn(ParamRef) -> bool) -> Option<AstType> {
         let view = parameter.non_pointer_struct(self.ctx)?;
         if !super::origins::names_origin_binder_in(self.ctx, parameter, own) {
             return None;
@@ -3161,7 +3157,7 @@ impl Checker<'_> {
         }
         let unbound = |argument: &PayloadTyArg| match argument {
             PayloadTyArg::Origin { origin, .. } => match origin.get(self.ctx) {
-                OriginPayload::Binder(id) if own(OriginParamId(*id)) => {
+                OriginPayload::Binder(id) if own(ParamRef::from(id)) => {
                     Some(argument.with_origin(self.ctx, self.unbound_origin()))
                 }
                 _ => None,
@@ -3223,7 +3219,7 @@ impl Checker<'_> {
         // The instance unifies with `target`: one fixing the borrowed
         // origin's `mut=` slot at `True` (`Span[Byte, o]` over `o:
         // MutOrigin`) meets no place lending less than a mutable reference.
-        if super::governing_mutability_argument(self.ctx, params, constructed, id)
+        if super::governing_mutability_argument(self.ctx, params, constructed, &id.id)
             .is_some_and(|slot| truth(self.ctx, slot) == Some(true))
             && self
                 .slot_mutability(origin, lent.as_ref())
@@ -3231,7 +3227,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        Some(self.instance_with_origin(params, constructed, (id, origin), lent.as_ref()))
+        Some(self.instance_with_origin(params, constructed, (&id, origin), lent.as_ref()))
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,
@@ -3331,7 +3327,7 @@ pub(super) struct SolvedCall {
 pub(super) fn lent_reference_solve_pair(
     ctx: &Context,
     (reference, params): (&RefType, &TableParams),
-    id: OriginParamId,
+    id: &ParamRef,
     (parameter, actual): (AstType, AstType),
     lent: &TypedOrigin,
     address_space: &PayloadAddressSpace,
@@ -3339,7 +3335,9 @@ pub(super) fn lent_reference_solve_pair(
     let params = params.generator(ctx);
     let declared = (reference.origin.mutability(ctx))
         .filter(|slot| slot.reads_binder(ctx))
-        .and_then(|_| (DeclaredParams::new(ctx, &params).origin(id.0)?).declared_mutability(ctx))
+        .and_then(|_| {
+            (DeclaredParams::new(ctx, &params).declaring(&id.id)?).declared_mutability(ctx)
+        })
         .unwrap_or(OriginMutSlot::Known(false));
     let declared = RefType {
         referent: parameter.0,
@@ -3360,16 +3358,16 @@ pub(super) fn own_origin_parameter(
     ctx: &Context,
     (name, reference): (&str, &RefType),
     params: &TableParams,
-) -> Option<OriginParamId> {
+) -> Option<ParamRef> {
     let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
         return None;
     };
     let params = params.generator(ctx);
-    (DeclaredParams::new(ctx, &params).origin(*id))
+    (DeclaredParams::new(ctx, &params).declaring(&id.param_id()))
         .filter(|param| {
             mojito_ast::ast::ref_binder_owner(&param.pog.name).is_none_or(|owner| owner == name)
         })
-        .map(|_| OriginParamId(*id))
+        .map(|_| ParamRef::from(id))
 }
 
 /// Reject a call result, its reference `returned` or its `referent` type,
@@ -3525,10 +3523,10 @@ fn binds_from_arguments(
     ctx: &Context,
     params: &TableParams,
     explicit: &ExplicitTypes,
-    id: OriginParamId,
+    id: &ParamRef,
 ) -> bool {
-    super::origins::declared_origin_binders(ctx, params).any(|own| own == id)
-        && !explicit.origins().iter().any(|bound| bound.id == id)
+    super::origins::declared_origin_binders(ctx, params).any(|own| own == *id)
+        && !explicit.origins().iter().any(|bound| bound.id == *id)
 }
 
 /// Reject a use of the declaration `signature` describes when it is
@@ -3597,8 +3595,8 @@ fn bind_unbound_origin_attributes(
         let Some(param) = params.params().get(slot) else {
             continue;
         };
-        if let Some(id) = super::param_lists::origin_number(param)
-            && let Some(origin) = origins.and_then(|origins| origins.tail(ctx, id))
+        if let Some(id) = param.origin_reference()
+            && let Some(origin) = origins.and_then(|origins| origins.tail(ctx, &id))
         {
             attributes.bind(slot, position, Some(param.origin_argument(origin)));
         }
@@ -3616,16 +3614,16 @@ fn reject_unresolved_conversions(
     (name, params): (&str, &TableParams),
     (names, patterns): (&[String], &[AstType]),
     actuals: &[AstType],
-    open: &[OriginParamId],
+    open: &[ParamRef],
     solved: &SolvedCall,
 ) -> Result<(), TypeError> {
-    let bound = |id| {
+    let bound = |id: &ParamRef| {
         solved
             .origins
             .as_ref()
-            .is_some_and(|origins| origins.bound.origins.contains_key(&id))
+            .is_some_and(|origins| origins.bound.origins.contains_key(id))
     };
-    let unresolved = |id| open.contains(&id) && !bound(id);
+    let unresolved = |id: &ParamRef| open.contains(id) && !bound(id);
     let ctx = printer.ctx();
     let Some((index, id)) =
         patterns
@@ -3639,9 +3637,7 @@ fn reject_unresolved_conversions(
                     .is_none_or(|source| source.symbol != view.symbol);
                 let id = view.args.iter().find_map(|argument| match argument {
                     PayloadTyArg::Origin { origin, .. } => match origin.get(ctx) {
-                        OriginPayload::Binder(id) => {
-                            Some(OriginParamId(*id)).filter(|id| unresolved(*id))
-                        }
+                        OriginPayload::Binder(id) => Some(ParamRef::from(id)).filter(&unresolved),
                         _ => None,
                     },
                     _ => None,
@@ -3661,32 +3657,9 @@ fn reject_unresolved_conversions(
              unresolved parameter '{binder}'",
             names.get(index).map_or("?", String::as_str),
             actuals[index].display(printer),
-            spelled_with_binders(printer, params, patterns[index]),
+            patterns[index].display(printer),
         ),
     })
-}
-
-/// `pattern`, a callee's parameter type, with each origin binder of
-/// `params` spelled by its declared name (`Pointer[Int, o]`), as upstream
-/// prints it.
-fn spelled_with_binders(
-    printer: PrinterContext<'_>,
-    params: &TableParams,
-    pattern: AstType,
-) -> String {
-    let ctx = printer.ctx();
-    let params = params.generator(ctx);
-    let params = DeclaredParams::new(ctx, &params);
-    let mut binders: Vec<_> = (params.params().iter())
-        .filter_map(|param| Some((super::param_lists::origin_number(param)?, &param.pog.name)))
-        .collect();
-    binders.sort_by_key(|(id, _)| std::cmp::Reverse(id.0));
-    binders.iter().fold(
-        pattern.display(printer).to_string(),
-        |text, (id, binder)| {
-            text.replace(&printer.source(binder_origin(ctx, *id)).to_string(), binder)
-        },
-    )
 }
 
 /// Reject a call whose bracket (`explicit`) and arguments' places
@@ -3699,10 +3672,10 @@ fn reject_uninferred_origins(
     (name, params): (&str, &TableParams),
     explicit: &ExplicitTypes,
     origins: Option<&super::origins::ConstructorOriginBindings>,
-    named: &dyn Fn(OriginParamId) -> bool,
+    named: &dyn Fn(&ParamRef) -> bool,
 ) -> Result<(), TypeError> {
-    let origin_bound = |id| {
-        named(id)
+    let origin_bound = |id: ParamRef| {
+        named(&id)
             || explicit.origins().iter().any(|bound| bound.id == id)
             || origins.is_some_and(|origins| origins.bound.origins.contains_key(&id))
     };
@@ -3728,7 +3701,7 @@ fn names_declared_binder(ctx: &Context, ty: AstType, params: &TableParams) -> bo
 
 /// Whether `ty` names the parameter `param`.
 fn names_parameter(ctx: &Context, ty: AstType, param: &DeclaredParam<'_>) -> bool {
-    match super::param_lists::origin_number(param) {
+    match param.origin_reference() {
         Some(origin) => super::origins::names_origin_binder_in(ctx, ty, &|id| id == origin),
         None => ty.names_binder(ctx, &param.param_id()),
     }

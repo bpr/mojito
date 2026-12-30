@@ -73,6 +73,16 @@ impl ParamId {
             )),
         }
     }
+
+    /// This parameter as a reference `signatures` further signatures in names
+    /// it, the inverse of [`Self::outside`].
+    #[must_use]
+    pub fn inside(&self, signatures: u32) -> Self {
+        (self.signature_depth()).map_or_else(
+            || self.clone(),
+            |depth| Self::signature_slot(depth + signatures, self.slot),
+        )
+    }
 }
 
 impl serde::Serialize for ParamId {

@@ -36,15 +36,15 @@ fn over(ctx: &Context, name: &str, origin: OriginKey) -> TypeHandle {
     applied(ctx, name, vec![origin_argument(ctx, origin)])
 }
 
-/// `Bag[o: Origin[mut=False]]`, whose origin is numbered 1.
+/// `Bag[o: Origin[mut=False]]`, whose origin is `o1`.
 fn bag(ctx: &Context) -> DeclaredStruct {
     let immutable = OriginMutSlot::Known(false);
-    let own = origin_param(ctx, &binder("Bag", 1, "o1"), 1, immutable);
+    let own = origin_param(ctx, &binder("Bag", 1, "o1"), immutable);
     structure(ctx, "Bag", [own], &[])
 }
 
 /// [`bag`] whose `IteratorType[iterable_mut: Bool, //, iterable_origin:
-/// Origin[mut=iterable_mut]]` is `template`, the member's origin numbered 2.
+/// Origin[mut=iterable_mut]]` is `template`, the member's origin `o2`.
 fn iterable(ctx: &Context, template: TypeHandle) -> DeclaredStruct {
     let mut bag = bag(ctx);
     let mutability = PayloadBinder::from_ref(&member_mut());
@@ -52,7 +52,7 @@ fn iterable(ctx: &Context, template: TypeHandle) -> DeclaredStruct {
         name: "IteratorType".to_string(),
         params: vec![
             PayloadAssociatedParameter::Value(mutability),
-            PayloadAssociatedParameter::Origin(2),
+            PayloadAssociatedParameter::Origin(PayloadBinder::from_ref(&member_origin())),
         ],
         template,
     }];
@@ -62,6 +62,16 @@ fn iterable(ctx: &Context, template: TypeHandle) -> DeclaredStruct {
 /// The `iterable_mut` binder of [`iterable`]'s member.
 fn member_mut() -> ParamRef {
     binder("Bag.IteratorType", 0, "iterable_mut")
+}
+
+/// The `iterable_origin` binder of [`iterable`]'s member.
+fn member_origin() -> ParamRef {
+    binder("Bag.IteratorType", 1, "o2")
+}
+
+/// The origin of [`bag`].
+fn own(ctx: &Context) -> OriginKey {
+    origin(ctx, &binder("Bag", 1, "o1"))
 }
 
 fn mutable(ctx: &Context, mutable: bool) -> PayloadTyArg {
@@ -77,7 +87,7 @@ fn member(ctx: &Context, mutability: bool, origin: OriginKey) -> [PayloadTyArg; 
 #[test]
 fn an_associated_type_binds_the_struct_s_own_origin() {
     let ctx = &mut registered_context();
-    let bag = iterable(ctx, over(ctx, "BagIter", origin(ctx, 1)));
+    let bag = iterable(ctx, over(ctx, "BagIter", own(ctx)));
     let instance = [origin_argument(ctx, storage(ctx))];
     let member = member(ctx, false, unbound(ctx));
     let expected = over(ctx, "BagIter", storage(ctx));
@@ -88,7 +98,7 @@ fn an_associated_type_binds_the_struct_s_own_origin() {
 #[test]
 fn a_self_iterator_binds_its_own_origin() {
     let ctx = &mut registered_context();
-    let own = over(ctx, "Bag", origin(ctx, 1));
+    let own = over(ctx, "Bag", own(ctx));
     let instance = [origin_argument(ctx, storage(ctx))];
     let expected = over(ctx, "Bag", storage(ctx));
     let walk = iterable(ctx, own);
@@ -152,7 +162,10 @@ fn a_member_s_own_mutability_is_bound() {
             vec![mutability, origin_argument(ctx, origin)],
         )
     };
-    let bag = iterable(ctx, bag_iter(ctx, deferred.clone(), origin(ctx, 2)));
+    let bag = iterable(
+        ctx,
+        bag_iter(ctx, deferred.clone(), origin(ctx, &member_origin())),
+    );
     let (storage, unbound) = (storage(ctx), unbound(ctx));
     let instance = [origin_argument(ctx, storage)];
     for (mutability, origin) in [
@@ -172,11 +185,11 @@ fn a_member_s_own_mutability_is_bound() {
 #[test]
 fn an_instance_over_its_own_origin_keeps_the_binder() {
     let ctx = &mut registered_context();
-    let own = over(ctx, "BagIter", origin(ctx, 1));
-    let bag = iterable(ctx, own);
-    let instance = [origin_argument(ctx, origin(ctx, 1))];
+    let iterator = over(ctx, "BagIter", own(ctx));
+    let bag = iterable(ctx, iterator);
+    let instance = [origin_argument(ctx, own(ctx))];
     let member = member(ctx, false, storage(ctx));
     let read = ("IteratorType", &member[..]);
-    assert_associated_type(ctx, (&bag, &instance), read, Some(own));
+    assert_associated_type(ctx, (&bag, &instance), read, Some(iterator));
     assert_associated_type(ctx, (&bag, &[]), read, None);
 }

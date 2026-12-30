@@ -65,7 +65,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(name) = &receiver.kind
             && let Some((id, mutability)) = self.lookup_reference_parameter_binder(name)
         {
-            return rebased(binder_origin(self.ctx, id), mutability);
+            return rebased(binder_origin(self.ctx, &id), mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(receiver) {
@@ -123,7 +123,7 @@ impl Checker<'_> {
             ExprKind::Identifier(name)
                 if let Some((id, _)) = self.lookup_reference_parameter_binder(name) =>
             {
-                Some(binder_origin(self.ctx, id))
+                Some(binder_origin(self.ctx, &id))
             }
             _ if self.lent_receiver(receiver).is_some() => {
                 Some(Uniqued::new(self.ctx, OriginPayload::SelfRef))
@@ -141,7 +141,7 @@ impl Checker<'_> {
     /// its argument's `origin_of(x)`.
     pub(in crate::checker) fn origin_of_reference(&self, origin: OriginKey) -> OriginKey {
         match origin.get(self.ctx) {
-            OriginPayload::Binder(id) if self.is_implicit_ref_binder(OriginParamId(*id)) => origin,
+            OriginPayload::Binder(id) if self.is_implicit_ref_binder(&ParamRef::from(id)) => origin,
             _ => origin_of(self.ctx, origin),
         }
     }
@@ -157,8 +157,8 @@ impl Checker<'_> {
         }
         crate::checker::origins::map_member_origins(self.ctx, ty, &|origin| {
             let settled = replace_origins(self.ctx, origin, &|part| match part.get(self.ctx) {
-                OriginPayload::OriginOf(id) if self.is_implicit_ref_binder(OriginParamId(*id)) => {
-                    Some(Uniqued::new(self.ctx, OriginPayload::Binder(*id)))
+                OriginPayload::OriginOf(id) if self.is_implicit_ref_binder(&ParamRef::from(id)) => {
+                    Some(Uniqued::new(self.ctx, OriginPayload::Binder(id.clone())))
                 }
                 _ => None,
             });
@@ -170,9 +170,9 @@ impl Checker<'_> {
     /// `ref` argument's implicit `x_is_origin`
     /// ([`mojito_ast::ast::ref_binder_names`]), or the origin of its
     /// positional collector ([`DeclaredParam::is_collector_origin`]).
-    pub(in crate::checker) fn is_implicit_ref_binder(&self, id: OriginParamId) -> bool {
+    pub(in crate::checker) fn is_implicit_ref_binder(&self, id: &ParamRef) -> bool {
         DeclaredParams::new(self.ctx, &self.enclosing_params.generator(self.ctx))
-            .origin(id.0)
+            .declaring(&id.id)
             .is_some_and(|param| {
                 param.is_collector_origin()
                     || mojito_ast::ast::ref_binder_owner(&param.pog.name).is_some()

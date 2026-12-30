@@ -440,15 +440,10 @@ impl Checker<'_> {
                 // and a type result is the type template, as upstream keeps a
                 // result its metatype admits.
                 let as_type = (!matches!(&requirement, Some(CtMemberReq::Value(_)))).then(|| {
-                    // The whole list is open while the body is lowered, an
-                    // origin binder numbered past the struct's, so an
+                    // The whole list is open while the body is lowered, so an
                     // origin's `mut=` reads the member's own binder.
                     let declared = self
-                        .classify_param_list_after(
-                            &member_owner,
-                            &member.params,
-                            self.enclosing_type_params.len(),
-                        )
+                        .classify_param_list(&member_owner, &member.params)
                         .map_err(MemberBodyError::Failed)?;
                     self.lower_parameterized_member(
                         &member_owner,
@@ -548,13 +543,11 @@ impl Checker<'_> {
                     }
                 }
                 (_, Some(template)) => {
-                    let param_base = self.enclosing_type_params.len();
                     let definition = ParameterizedMember {
                         binder_owner: member_owner,
                         params: member.params.clone(),
                         template,
                         availability: compiled,
-                        param_base,
                     };
                     // A later member reads an earlier one through `Self`
                     // (`comptime both = Self.plus[1] * 10`).
@@ -896,14 +889,10 @@ impl Checker<'_> {
     ) -> Result<AstType, MemberBodyError> {
         // Member type parameters resolve as their binders, like a generic def's
         // parameters; origin parameters resolve to [`OriginPayload::Binder`] via
-        // `enclosing_type_params`; value parameters resolve to a residual
+        // `enclosing_params`; value parameters resolve to a residual
         // parameter expression through the value scope `declared` opens.
         let saved = self.enclosing_type_params.len();
-        // A list that fails to classify was rejected where it is declared.
-        let classified = self
-            .classify_param_list_after(owner, params, saved)
-            .unwrap_or_else(|_| TableParams::empty(self.ctx));
-        let enclosing = self.joined_params(&self.enclosing_params, &classified);
+        let enclosing = self.joined_params(&self.enclosing_params, declared);
         self.push_param_scope(declared);
         self.enclosing_type_params.extend(params.iter().cloned());
         let saved_params = std::mem::replace(&mut self.enclosing_params, enclosing);
@@ -930,7 +919,11 @@ impl Checker<'_> {
             // width: SIMDLength, //](SIMD[dtype, width]) thin -> …`) is the
             // parametric function type a callable bound's is.
             ExprKind::FunctionType(callable) if !callable.type_params.is_empty() => self
-                .lower_anonymous_callable_type(&format!("$callable:{owner}"), callable, params)
+                .lower_anonymous_callable_type(
+                    &format!("$callable:{owner}"),
+                    callable,
+                    &self.enclosing_params,
+                )
                 .map_err(MemberBodyError::Failed),
             _ => self.body_template(body),
         };
@@ -7074,12 +7067,14 @@ impl Checker<'_> {
     }
 
     /// The `Origin` type an in-scope origin binder `name` is a value of, at
-    /// the binder itself as the body numbers its origin binders (a method's
-    /// past its owner's), so a comptime member read on it
+    /// the binder itself, so a comptime member read on it
     /// (`base_origin._get_owned_interior[name]`) names that binder. `None`
     /// when `name` is no origin binder typed by `Origin`.
     fn origin_binder_subject(&self, name: &str) -> Option<AstType> {
-        let (index, _) = self.enclosing_origin_type_param(name)?;
+        let binder = self
+            .enclosing_origin_type_param(name)?
+            .declared()
+            .reference();
         let ty = self.lookup(name).or_else(|| {
             self.value_parameter_in_scope(name)
                 .and_then(|parameter| self.value_type(parameter))
@@ -7088,7 +7083,7 @@ impl Checker<'_> {
         if !self.is_library_origin(&head) {
             return None;
         }
-        let origin = binder_origin(self.ctx, OriginParamId(index));
+        let origin = binder_origin(self.ctx, &binder);
         let arguments = (arguments.into_iter())
             .map(|argument| match argument {
                 PayloadTyArg::Origin { ty, .. } => PayloadTyArg::Origin { origin, ty },
@@ -7228,8 +7223,8 @@ impl Checker<'_> {
 
     /// Bind each of `params` to its argument in `arguments`: a type parameter
     /// to its type, a type pack to its list, and a value or an origin parameter
-    /// to its value. An origin a part names by its number is not among them
-    /// ([`DeclaredParams::bind_origins`]).
+    /// to its value. What an origin parameter named as an origin stands for is
+    /// not among them ([`DeclaredParams::bind_origins`]).
     pub(super) fn bind_declared(
         &self,
         bindings: &mut ParameterEvaluator<'_>,
@@ -7723,7 +7718,7 @@ pub(super) struct ConstraintEnvironment<'a> {
     /// declaring list, so two lists bound at once (a struct's and its
     /// member's) may share one: a slot bound to two different origins is
     /// ambiguous and stays a parameter.
-    origins: HashMap<OriginParamId, Vec<OriginKey>>,
+    origins: HashMap<ParamRef, Vec<OriginKey>>,
 }
 
 impl<'a> ConstraintEnvironment<'a> {
@@ -7805,24 +7800,24 @@ impl<'a> ConstraintEnvironment<'a> {
             }
         }
         for (slot, origin) in self.origin_bindings(ctx) {
-            evaluator.set_origin_binding(slot.0, origin);
+            evaluator.set_origin_binding(&slot.id, origin);
         }
         evaluator
     }
 
     /// The origin each unambiguously bound origin binder takes, by slot.
-    fn origin_bindings(&self, ctx: &Context) -> HashMap<OriginParamId, OriginKey> {
+    fn origin_bindings(&self, ctx: &Context) -> HashMap<ParamRef, OriginKey> {
         (self.origins.iter())
             .filter_map(|(slot, origins)| {
                 let (origin, others) = origins.split_first()?;
                 (others.iter().all(|other| same_origin(ctx, *origin, *other)))
-                    .then_some((*slot, *origin))
+                    .then(|| (slot.clone(), *origin))
             })
             .collect()
     }
 
     fn bind_param(&mut self, param: &DeclaredParam<'_>, argument: &'a PayloadTyArg) {
-        if let Some((slot, origin)) = origin_number(param).zip(argument.as_origin()) {
+        if let Some((slot, origin)) = param.origin_reference().zip(argument.as_origin()) {
             self.origins.entry(slot).or_default().push(origin);
         }
         self.bound.insert(param.param_id(), argument);

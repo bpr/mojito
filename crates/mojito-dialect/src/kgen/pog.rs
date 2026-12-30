@@ -334,16 +334,14 @@ pub enum DeclExtra {
     },
     #[format("`<` $owner `, ` $slot `>`")]
     Value { owner: String, slot: u64 },
-    /// An origin binder, with the number a signature names it by, whether
-    /// it holds the raw `!lit.origin<m>`, and its raw `_mlir_origin`
-    /// binder's number.
-    #[format("`<` $owner `, ` $slot `, ` $origin `, ` $lit `, ` $mlir_origin `>`")]
+    /// An origin binder, with whether it holds the raw `!lit.origin<m>`, and
+    /// its raw `_mlir_origin` binder.
+    #[format("`<` $owner `, ` $slot `, ` $lit `, ` $mlir_origin `>`")]
     Origin {
         owner: String,
         slot: u64,
-        origin: u32,
         lit: bool,
-        mlir_origin: OptionalNumber,
+        mlir_origin: OptionalBinder,
     },
 }
 
@@ -373,6 +371,16 @@ pub enum OptionalBinder {
     Some(PayloadBinder),
 }
 
+impl OptionalBinder {
+    /// The binder, when there is one.
+    pub const fn as_ref(&self) -> Option<&PayloadBinder> {
+        match self {
+            Self::Some(binder) => Some(binder),
+            Self::Absent => None,
+        }
+    }
+}
+
 /// An optional type.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -381,7 +389,7 @@ pub enum OptionalType {
     Some(TypeHandle),
 }
 
-/// An optional origin number.
+/// An optional position, or slot.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum OptionalNumber {

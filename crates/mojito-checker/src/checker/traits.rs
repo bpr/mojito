@@ -621,11 +621,9 @@ impl Checker<'_> {
             .method_site
             .replace((module.cloned(), trait_name.to_string()));
         self.push_param_scope(&declared);
-        // The signature numbers the requirement's origins from its own list,
-        // so the trait's `_Self` comes after them.
         self.enclosing_type_params
-            .splice(0..0, m.type_params.iter().cloned());
-        self.enclosing_params = self.joined_params(&declared, &self.enclosing_params);
+            .extend(m.type_params.iter().cloned());
+        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
         let checked = self
             .check_parameter_defaults(&m.params, &types, &declared)
             .map(|solves| {
@@ -1504,7 +1502,7 @@ impl Checker<'_> {
                     .lower_anonymous_callable_type(
                         &format!("$callable:{name}"),
                         callable,
-                        declaration.type_params,
+                        &self.enclosing_params,
                     ),
                 _ => self.ty_from_anno(annotation),
             })
@@ -1876,18 +1874,14 @@ impl Checker<'_> {
         owner: &str,
     ) -> Result<(Vec<AstType>, MethodSig), TypeError> {
         let name = declaration.name;
-        let method_params = self.classify_param_list_after(
-            owner,
-            &m.type_params,
-            self.enclosing_type_params.len(),
-        )?;
+        let method_params = self.classify_param_list(owner, &m.type_params)?;
         // The signature reads an origin binder as a value (`where o.mut`).
         self.push_param_scope(&method_params);
         let saved_method_type_params = self.enclosing_type_params.clone();
         let saved_method_params = self.enclosing_params.clone();
         let saved_struct_count = self
             .enclosing_struct_type_params
-            .replace(saved_method_type_params.len());
+            .replace(saved_method_params.len(self.ctx));
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
         // The method's own `where` clause refines its signature exactly as
@@ -2242,10 +2236,7 @@ impl Checker<'_> {
                         method: mname.clone(),
                     })?;
             for req_sig in req_sigs {
-                let want = self.requirement_at(
-                    &own_origins_past(self.ctx, req_sig, struct_info.params.len(self.ctx)),
-                    self_ty,
-                );
+                let want = self.requirement_at(req_sig, self_ty);
                 let satisfies = |got: &MethodSig| {
                     self.method_satisfies_requirement_under(
                         got,
@@ -5137,7 +5128,7 @@ fn method_groups<'a>(declaration: &StructDeclaration<'a>) -> Vec<&'a str> {
 /// origin-binder arguments, and the callable conformance.
 type StructFieldTypes = (
     Vec<(String, AstType)>,
-    HashMap<String, Vec<(u32, u32)>>,
+    HashMap<String, Vec<(ParamRef, ParamRef)>>,
     Option<AstType>,
 );
 

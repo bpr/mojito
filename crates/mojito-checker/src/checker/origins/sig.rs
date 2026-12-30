@@ -5,9 +5,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::origin::{
-    OriginParamId, PayloadSeg, PayloadTag, root_and_path, uncast, union,
-};
+use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, root_and_path, uncast, union};
 use mojito_dialect::types::PayloadAddressSpace;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
@@ -459,7 +457,7 @@ impl Checker<'_> {
         };
         // A binder the result names stands for the `ref` arguments whose
         // clause names it alone, as a call binds it.
-        let mut bound = HashMap::<OriginParamId, Vec<OriginKey>>::new();
+        let mut bound = HashMap::<ParamRef, Vec<OriginKey>>::new();
         let clause_of = |param: &FnParam| (param.convention, param.origin.clone());
         let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
         for (argument, (convention, clause)) in std::iter::once((
@@ -477,6 +475,7 @@ impl Checker<'_> {
                 && let [operand] = &*operands
                 && let Some(id) = origin_binder_name(operand)
                     .and_then(|name| origin_named(self.ctx, clauses.declared, name))
+                    .map(|(_, binder)| binder)
             {
                 (bound.entry(id).or_default()).push(super::argument_slot(self.ctx, argument));
             }
@@ -581,7 +580,7 @@ impl Checker<'_> {
                     (*param, expression)
                 }
             };
-            match origin_number(param) {
+            match param.origin_reference() {
                 Some(slot) if !param.is_origin_set(self.ctx) => {
                     if let Some(origin) = contract(expression) {
                         slots.push(ViewReturnOrigin {
@@ -707,17 +706,20 @@ pub(in crate::checker) fn names_pack_origin(member: &Expr, collector: &str) -> b
         }
 }
 
-/// The number of the `Origin` parameter `name` of `params`, which is no
-/// `OriginSet` one.
+/// The `Origin` parameter `name` of `params`, which is no `OriginSet` one, with
+/// its position there.
 pub(in crate::checker) fn origin_named(
     ctx: &Context,
     params: &TableParams,
     name: &str,
-) -> Option<OriginParamId> {
+) -> Option<(usize, ParamRef)> {
     let params = params.generator(ctx);
-    (DeclaredParams::new(ctx, &params).params().iter())
-        .find(|param| param.is_origin() && param.pog.name == name && !param.is_origin_set(ctx))
-        .and_then(origin_number)
+    (DeclaredParams::new(ctx, &params)
+        .params()
+        .iter()
+        .enumerate())
+    .filter(|(_, param)| param.pog.name == name && !param.is_origin_set(ctx))
+    .find_map(|(position, param)| Some((position, param.origin_reference()?)))
 }
 
 /// The root of every `origin_of(...)` place a result annotation names, in

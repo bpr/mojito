@@ -6,9 +6,9 @@ use mojito_dialect::kgen::param::boolean::{read_binder, truth};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, coerces_to,
-    implicit_origins, is_static, is_untracked, owner_origin, place_owner, provenance_coerces,
-    root_and_path, static_mutability, stepped, substitute_implicit, uncast, union,
+    OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, coerces_to, implicit_origins,
+    is_static, is_untracked, owner_origin, place_owner, provenance_coerces, root_and_path,
+    static_mutability, stepped, substitute_implicit, uncast, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::dyn_cast;
@@ -513,8 +513,11 @@ impl Checker<'_> {
                 &decided,
             )?
         };
-        let declared =
-            at_receiver(self.bind_pack_origin(result.origin.origin, references.collector, call)?);
+        let declared = at_receiver(self.bind_pack_origin(
+            result.origin.origin,
+            references.collector.as_ref(),
+            call,
+        )?);
         let origin = if unbound(declared) {
             let mut lent: Vec<_> = origins.lent.iter().collect();
             lent.sort_by_key(|(index, _)| **index);
@@ -734,13 +737,13 @@ impl Checker<'_> {
     fn bind_pack_origin(
         &self,
         origin: OriginKey,
-        collector: Option<OriginParamId>,
+        collector: Option<&ParamRef>,
         call: &CallArguments<'_>,
     ) -> Result<OriginKey, TypeError> {
-        let names = |collector: &OriginParamId| {
+        let names = |collector: &&ParamRef| {
             let named = std::cell::Cell::new(false);
             substitute_origin_params(self.ctx, origin, &|id| {
-                named.set(named.get() || id == *collector);
+                named.set(named.get() || id == **collector);
                 None
             });
             named.get()
@@ -771,7 +774,7 @@ impl Checker<'_> {
             .collect::<Result<Vec<_>, TypeError>>()?;
         let collected = union(self.ctx, collected.into_iter().flatten());
         Ok(substitute_origin_params(self.ctx, origin, &|id| {
-            (id == collector).then_some(collected)
+            (id == *collector).then_some(collected)
         }))
     }
 

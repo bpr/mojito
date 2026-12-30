@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-`held$inner$__storage`: field `args`: invalid use of parameter with no declaration `origin#7`
+`held$inner$__storage`: field `args`: invalid use of parameter with no declaration `p` of `held$inner$__storage`

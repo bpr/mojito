@@ -60,7 +60,7 @@ pub(super) struct SignatureArguments {
     /// its declared `mut`: upstream types the argument as `!lit.ref<T,
     /// o>`, so `origin_of(x)` is `o` in the signature as in the body
     /// ([`Checker::reference_parameter_clause_binder`]).
-    pub(super) binders: HashMap<String, (OriginParamId, OriginMutSlot)>,
+    pub(super) binders: HashMap<String, (ParamRef, OriginMutSlot)>,
 }
 
 /// A signature's receiver as [`Checker::declare_signature_arguments`]
@@ -320,7 +320,7 @@ impl Checker<'_> {
     pub(super) fn signature_argument_binder(
         &self,
         name: &str,
-    ) -> Option<(OriginParamId, OriginMutSlot)> {
+    ) -> Option<(ParamRef, OriginMutSlot)> {
         self.signature_arguments
             .borrow()
             .last()

@@ -19,13 +19,13 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
-/// An origin binder's number, and a binding owner's: the ids a node names a
-/// parameter or a local by.
+/// A binding owner's number, the id a node names a local by.
 pub use mojito_common::owner::OwnerId;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::binder::{ParamRef, signature_depth};
 use crate::kgen::param::boolean::{
     as_bool, bool_constant, connective, domain_type, mutability_read, nested, read_binder, truth,
 };
@@ -41,12 +41,6 @@ use crate::types::{dyn_cast, isa};
 /// `StaticConstantOrigin`'s field of `#lit.static.origin`.
 pub const STATIC_CONSTANTS: &str = "__constants__";
 
-/// Stable identity of a declared or inferred origin parameter.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub struct OriginParamId(pub u32);
-
 /// One origin's node in a Pliron context. Equal keys of one context are
 /// one payload; a clone into another context re-interns.
 pub type OriginKey = Uniqued<OriginPayload>;
@@ -56,18 +50,18 @@ pub type OriginKey = Uniqued<OriginPayload>;
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum OriginPayload {
-    /// `#kgen.param.decl.ref` to an origin binder, by its
-    /// number: an origin binder is named by index, not by spelling.
-    Binder(u32),
+    /// `#kgen.param.decl.ref<"o"> : !lit.origin<m>`: an origin parameter, by
+    /// its declaration and slot, as every other parameter's use names it.
+    Binder(PayloadBinder),
     /// `#kgen.param.decl.ref<"self">` in an abstract signature with no
     /// bound receiver.
     SelfRef,
     /// `#kgen.param.decl.ref` to a local value, by its binding owner, spelled `$v<n>`.
     Local(u32),
-    /// No upstream attribute: `origin_of(o)` over the origin binder `o`,
+    /// No upstream attribute: `origin_of(o)` over the origin parameter `o`,
     /// which an abstract associated application compares apart from `o`
     /// itself.
-    OriginOf(u32),
+    OriginOf(PayloadBinder),
     /// `#lit.static.origin` at `!lit.origin<false>`: the root of
     /// `StaticConstantOrigin`, never an origin by itself.
     StaticRoot,
@@ -323,16 +317,40 @@ pub fn owner_origin(ctx: &Context, owner: OwnerId) -> OriginKey {
     Uniqued::new(ctx, OriginPayload::Local(owner.0))
 }
 
-/// The origin the binder `id` stands for.
-pub fn binder_origin(ctx: &Context, id: OriginParamId) -> OriginKey {
-    Uniqued::new(ctx, OriginPayload::Binder(id.0))
+/// The origin the origin parameter `binder` stands for.
+pub fn binder_origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
+    Uniqued::new(ctx, OriginPayload::Binder(PayloadBinder::from_ref(binder)))
+}
+
+/// The origin parameter `origin` is; `None` for any other origin, a
+/// projection of one included ([`projected_binder`]).
+pub fn origin_parameter(ctx: &Context, origin: OriginKey) -> Option<ParamRef> {
+    match origin.get(ctx) {
+        OriginPayload::Binder(binder) => binder.reference().ok(),
+        _ => None,
+    }
+}
+
+/// The origin parameter `origin` is, or is `origin_of`, under the name `renamed`
+/// gives it. `None` for one it leaves, and for any other origin.
+pub fn renamed_binder(
+    ctx: &Context,
+    origin: OriginKey,
+    renamed: impl FnOnce(&PayloadBinder) -> Option<PayloadBinder>,
+) -> Option<OriginKey> {
+    let node = match origin.get(ctx) {
+        OriginPayload::Binder(binder) => OriginPayload::Binder(renamed(binder)?),
+        OriginPayload::OriginOf(binder) => OriginPayload::OriginOf(renamed(binder)?),
+        _ => return None,
+    };
+    Some(Uniqued::new(ctx, node))
 }
 
 /// `origin_of` a place whose reference is at `origin`: [`OriginPayload::OriginOf`]
 /// over an origin binder, and any other origin itself.
 pub fn origin_of(ctx: &Context, origin: OriginKey) -> OriginKey {
     match origin.get(ctx) {
-        OriginPayload::Binder(id) => Uniqued::new(ctx, OriginPayload::OriginOf(*id)),
+        OriginPayload::Binder(id) => Uniqued::new(ctx, OriginPayload::OriginOf(id.clone())),
         _ => origin,
     }
 }
@@ -487,7 +505,7 @@ pub fn overlaps(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
     }
     let (left, right) = (root_and_path(ctx, left).0, root_and_path(ctx, right).0);
     match (left.get(ctx), right.get(ctx)) {
-        (OriginPayload::Binder(left), OriginPayload::Binder(right)) => left == right,
+        (OriginPayload::Binder(left), OriginPayload::Binder(right)) => left.is_same(right),
         (OriginPayload::SelfRef, OriginPayload::SelfRef) => true,
         _ => {
             (is_static(ctx, left) && is_static(ctx, right))
@@ -573,7 +591,7 @@ pub fn without_subtree(ctx: &Context, origin: OriginKey) -> OriginKey {
 pub fn projected(ctx: &Context, base: OriginKey, segment: &PayloadSeg) -> Option<OriginKey> {
     match base.get(ctx) {
         OriginPayload::OriginOf(id) => {
-            let binder = Uniqued::new(ctx, OriginPayload::Binder(*id));
+            let binder = Uniqued::new(ctx, OriginPayload::Binder(id.clone()));
             projected(ctx, binder, segment)
         }
         OriginPayload::Union(members) => members
@@ -647,9 +665,10 @@ pub fn pointer_parts(
     let own = static_mutability(ctx, origin);
     match origin.get(ctx) {
         OriginPayload::Unbound | OriginPayload::StaticRoot => None,
-        OriginPayload::OriginOf(id) => {
-            Some((Uniqued::new(ctx, OriginPayload::Binder(*id)), mutability))
-        }
+        OriginPayload::OriginOf(id) => Some((
+            Uniqued::new(ctx, OriginPayload::Binder(id.clone())),
+            mutability,
+        )),
         _ if own.is_some() => (own == mutability.known()).then_some((origin, mutability)),
         OriginPayload::Union(members) => members
             .iter()
@@ -797,7 +816,7 @@ pub fn reduced(ctx: &Context, origin: OriginKey) -> OriginKey {
         }
     };
     match origin.get(ctx) {
-        OriginPayload::OriginOf(id) => Uniqued::new(ctx, OriginPayload::Binder(*id)),
+        OriginPayload::OriginOf(id) => Uniqued::new(ctx, OriginPayload::Binder(id.clone())),
         OriginPayload::Union(members) => {
             let storage: Vec<OriginKey> =
                 members.iter().map(|member| reduced(ctx, *member)).collect();
@@ -1009,7 +1028,7 @@ pub fn loan_origin(ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
             Some(root)
         }
         OriginPayload::OriginOf(id) if path.is_empty() => {
-            Some(Uniqued::new(ctx, OriginPayload::Binder(*id)))
+            Some(Uniqued::new(ctx, OriginPayload::Binder(id.clone())))
         }
         OriginPayload::Union(_) if path.is_empty() => Some(root),
         _ => None,
@@ -1039,8 +1058,10 @@ pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Orde
     };
     let roots = || match (left.get(ctx), right.get(ctx)) {
         (OriginPayload::Binder(left), OriginPayload::Binder(right))
-        | (OriginPayload::OriginOf(left), OriginPayload::OriginOf(right))
-        | (OriginPayload::Local(left), OriginPayload::Local(right)) => left.cmp(right),
+        | (OriginPayload::OriginOf(left), OriginPayload::OriginOf(right)) => {
+            compare_binders(left, right)
+        }
+        (OriginPayload::Local(left), OriginPayload::Local(right)) => left.cmp(right),
         (OriginPayload::Untracked(left), OriginPayload::Untracked(right))
         | (OriginPayload::Any(left), OriginPayload::Any(right)) => {
             compare_mutability(ctx, *left, *right)
@@ -1144,24 +1165,15 @@ pub fn is_binder_projection(ctx: &Context, origin: OriginKey) -> bool {
 }
 
 /// The origin binder `origin` is, or is a projection of.
-pub fn projected_binder(ctx: &Context, origin: OriginKey) -> Option<OriginParamId> {
-    match root_and_path(ctx, origin).0.get(ctx) {
-        OriginPayload::Binder(id) => Some(OriginParamId(*id)),
-        _ => None,
-    }
+pub fn projected_binder(ctx: &Context, origin: OriginKey) -> Option<ParamRef> {
+    origin_parameter(ctx, root_and_path(ctx, origin).0)
 }
 
 /// The origin binder `origin` is or projects below a mutability cast, and the
 /// projection: `o` and `o._get_owned_interior["tag"]._subtree` both name `o`.
-pub fn binder_projection(
-    ctx: &Context,
-    origin: OriginKey,
-) -> Option<(OriginParamId, Vec<PayloadSeg>)> {
+pub fn binder_projection(ctx: &Context, origin: OriginKey) -> Option<(ParamRef, Vec<PayloadSeg>)> {
     let (root, path) = root_and_path(ctx, uncast(ctx, origin));
-    match root.get(ctx) {
-        OriginPayload::Binder(id) => Some((OriginParamId(*id), path)),
-        _ => None,
-    }
+    origin_parameter(ctx, root).map(|binder| (binder, path))
 }
 
 /// The origin that, projected by `tail`, is `origin`: what a pointer over a
@@ -1315,6 +1327,22 @@ fn is_pointer_place(ctx: &Context, origin: OriginKey) -> bool {
             .all(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Element(_))),
         _ => false,
     }
+}
+
+/// The order of two origin parameters, upstream's of the references to them: by
+/// name (`ParamDeclRefAttr::isLessThan`), two that one name spells by their
+/// declarations, and a signature's own by depth and position, whatever spells
+/// them.
+fn compare_binders(left: &PayloadBinder, right: &PayloadBinder) -> Ordering {
+    fn place(binder: &PayloadBinder) -> (Option<u32>, &str, &str, u64) {
+        let depth = signature_depth(&binder.owner);
+        let name = if depth.is_some() { "" } else { &binder.name };
+        (depth, name, &binder.owner, binder.slot)
+    }
+    if left.is_same(right) {
+        return Ordering::Equal;
+    }
+    place(left).cmp(&place(right))
 }
 
 /// The order of the mutabilities two `!lit.origin<m>` types hold, a known one

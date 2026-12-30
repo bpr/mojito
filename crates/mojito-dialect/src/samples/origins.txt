@@ -3,23 +3,23 @@
 !Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
 !Bool = lit.struct <"Bool" []>
 
-Binder(0) // origin#0
-Binder(9) // origin#9
+Binder(<"f", 2, "o">) // o
+Binder(<"f", 9, "p">) // p
 SelfRef // origin_of(self)
-OriginOf(1) // origin_of(origin#1)
+OriginOf(<"f", 3, "q">) // origin_of(q)
 Local(3) // origin_of(#3)
 Subtree(Interior<Element<AnyIndex(Field<Local(3), "names">), Known(2)>, Known("element")>) // origin_of(#3.names[_].[2].<element>~)
-Union[Binder(0), Local(4), Field<StaticRoot, "__constants__">] // origin#0 | origin_of(#4) | ImmStaticOrigin
+Union[Binder(<"f", 2, "o">), Local(4), Field<StaticRoot, "__constants__">] // o | origin_of(#4) | ImmStaticOrigin
 Union[] //
 Field<StaticRoot, "__constants__"> // ImmStaticOrigin
 Untracked(lit.origin <Known(true)>) // MutUntrackedOrigin
 Untracked(lit.origin <Known(false)>) // ImmUntrackedOrigin
 Unbound // _
-MutCast<Binder(0) : lit.origin <Known(false)>> // ImmOrigin(origin#0)
+MutCast<Binder(<"f", 2, "o">) : lit.origin <Known(false)>> // ImmOrigin(o)
 MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Expr(kgen.param_decl_ref <"f", 2, "m"> : !Bool)>> // ImmStaticOrigin.unsafe_mut_cast[m]()
-Element<Interior<Binder(0), Expr(kgen.param_decl_ref <"f", 1, "name"> : kgen.string )>, Expr(kgen.param_decl_ref <"f", 0, "i"> : !Int)> // origin#0._get_owned_interior[name]._get_element[i]
+Element<Interior<Binder(<"f", 2, "o">), Expr(kgen.param_decl_ref <"f", 1, "name"> : kgen.string )>, Expr(kgen.param_decl_ref <"f", 0, "i"> : !Int)> // o._get_owned_interior[name]._get_element[i]
 Subtree(SelfRef) // origin_of(self)._subtree
-Field<OriginOf(1), "x"> // origin_of(origin#1).x
+Field<OriginOf(<"f", 3, "q">), "x"> // origin_of(q).x
 Any(lit.origin <Known(true)>) // MutUnsafeAnyOrigin
 Any(lit.origin <Known(false)>) // ImmUnsafeAnyOrigin
 Implicit<0, 2> // *[0,2]

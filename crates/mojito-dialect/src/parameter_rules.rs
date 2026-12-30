@@ -32,7 +32,7 @@ use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::parameter_replacer::is_pack_value;
-use crate::kgen::pog::{DeclExtra, PassingKind, VariadicKind};
+use crate::kgen::pog::{PassingKind, VariadicKind};
 use crate::kgen::types::{GeneratorType, ParamType, ParamTypeBody, PointerType};
 use crate::kgen::utils::{function, mentions};
 use crate::lit::origin::{OriginKey, OriginPayload};
@@ -417,10 +417,7 @@ fn names_parameter(ctx: &Context, argument: &PayloadTyArg, param: &DeclaredParam
         PayloadTyArg::Ty(ty) => dyn_cast::<ParamType>(ctx, *ty).is_some_and(
             |held| matches!(&held.0, ParamTypeBody::Binder { binder, .. } if param.is(binder)),
         ),
-        PayloadTyArg::Origin { origin, .. } => {
-            matches!(param.decl, DeclExtra::Origin { origin: declared, .. }
-                if *origin.get(ctx) == OriginPayload::Binder(*declared))
-        }
+        PayloadTyArg::Origin { origin, .. } => param.is_origin_read(ctx, *origin),
         PayloadTyArg::Val(_) => {
             param.leaves_open(ctx, argument)
                 || param.pack_list(ctx).is_some() && is_pack_value(ctx, argument)

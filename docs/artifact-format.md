@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 19.0
+# Mojito Artifact Format, Version 20.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <19, 0>]
+  [mojito_artifact_version: mojito.artifact_version <20, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -70,11 +70,15 @@ major 16 wrote a struct type's or a call's origin argument with its kind alone
 (`Origin<o : lit.origin <m>>`, `Origin<o : lit.origin_set >`), major 17 declared
 no origin on a function lifted from a compile-time expression (`$comptime$f$c0`,
 `$default$f$x`), where 18 declares each one the expression names and binds it in the
-function's application (`mojito.param <TYPE | Origin(o)>`), and major 18 named a
+function's application (`mojito.param <TYPE | Origin(o)>`), major 18 named a
 positional collector's origin by one number, `Binder(131072)`, that no function
 declared, where 19 declares it on the function as `args.origin._mlir_origin` and
 `args.origin`, gives it each call's collector's, and declares on a closure's storage
-struct each enclosing origin the closure names.
+struct each enclosing origin the closure names, and major 19 named an origin
+parameter by a number, `Binder(2)`, which its declaration repeated
+(`Origin<"f", 2, 2, false, Some(1)>`), where 20 names the declaration, as every
+other parameter's use does (`Binder(<"f", 2, "o">)`,
+`Origin<"f", 2, false, Some(<"f", 1, "$_mlir_origin_o">)>`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

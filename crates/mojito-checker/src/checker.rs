@@ -39,7 +39,7 @@ use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::conformance::COMPILER_TRAITS;
-use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
+use mojito_dialect::display::{PrinterContext, PrinterDeclarations};
 use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
@@ -68,7 +68,7 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to,
+    OriginKey, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to,
 };
 use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
@@ -449,7 +449,7 @@ pub struct Checker<'c> {
     /// names, by the parameter's owner: `Pointer(to=param)` mints that binder
     /// (upstream's iterator-storage shape `self.src = Pointer(to=xs)` into a
     /// `Pointer[T, Self.o]` field) instead of the parameter slot's place.
-    reference_parameter_binders: HashMap<OwnerId, (OriginParamId, OriginMutSlot)>,
+    reference_parameter_binders: HashMap<OwnerId, (ParamRef, OriginMutSlot)>,
     /// Origin-parameter declarations for callable values, parallel to the
     /// lexical value scopes. The outer vector stored per name has one entry per
     /// overload declaration. Each entry also retains the original compile-time
@@ -470,7 +470,7 @@ pub struct Checker<'c> {
     /// Whether the body being inferred outgrew its range, so its locals no
     /// longer form one.
     owner_range_split: std::cell::Cell<bool>,
-    /// How many leading entries of `enclosing_type_params` are the enclosing
+    /// How many leading parameters of `enclosing_params` are the enclosing
     /// STRUCT's own parameters (method-own parameters are appended after
     /// them while a method checks). Member origin clauses reject bare
     /// references into this prefix; later (method-own) binders stay bare.
@@ -791,13 +791,11 @@ pub struct Checker<'c> {
     /// freely there and crosses nowhere else.
     comptime_positions: std::rc::Rc<std::cell::Cell<usize>>,
     enclosing_type_params: Vec<mojito_ast::ast::TypeParam>,
-    /// `enclosing_type_params` classified, list by list, in the same
-    /// [`OriginParamId`](OriginParamId) domain: each
-    /// origin binder numbered by its position in the concatenation. Origin
-    /// signatures read their binders from it, never from the spelling.
+    /// `enclosing_type_params` classified, list by list: a name in scope
+    /// resolves to the parameter declared here.
     enclosing_params: TableParams,
     /// The binders classified so far of the parameter list being classified
-    /// ([`Self::classify_params_in_scope`]), in the same domain, while a
+    /// ([`Self::classify_params_in_scope`]), while a
     /// later binder's type resolves: `c: Span[T, o]` reads its sibling
     /// `o: Origin[mut=m]` and `m` before the list joins
     /// `enclosing_params`.
@@ -932,7 +930,7 @@ pub struct Checker<'c> {
     /// declares scopes over its own signature, so `Pointer[Int, o]` in
     /// `def[o: ImmOrigin](Pointer[Int, o])` names it
     /// ([`Self::enclosing_origin_type_param`]).
-    callable_type_params: RefCell<Vec<Vec<mojito_ast::ast::TypeParam>>>,
+    callable_params: RefCell<Vec<TableParams>>,
     /// Whether the annotation being resolved belongs to a compiler-generated
     /// (`$`-mangled) declaration, whose spellings rebind already-checked types
     /// and so keep their position's leniency at every nesting depth.
@@ -1487,7 +1485,7 @@ impl<'c> Checker<'c> {
             strict_storage_annotation: std::cell::Cell::new(StorageStrictness::Off),
             annotation_depth: std::cell::Cell::new(0),
             inline_callable_depth: std::cell::Cell::new(0),
-            callable_type_params: RefCell::new(Vec::new()),
+            callable_params: RefCell::new(Vec::new()),
             generated_declaration: std::cell::Cell::new(false),
             storage_origin_demands: RefCell::new(None),
             comprehension_iterables: RefCell::new(FactMap::default()),
@@ -2465,7 +2463,7 @@ impl<'c> Checker<'c> {
         }) else {
             return Vec::new();
         };
-        let constructed = match (selected.borrowed_origin, source) {
+        let constructed = match (&selected.borrowed_origin, source) {
             (Some(id), Some(source)) => match self.reference_argument(source) {
                 Some((origin, lent)) => self.instance_with_origin(
                     &info.params,
@@ -2522,7 +2520,7 @@ impl<'c> Checker<'c> {
         &self,
         params: &TableParams,
         instance: AstType,
-        (id, origin): (OriginParamId, OriginKey),
+        (id, origin): (&ParamRef, OriginKey),
         lent: Option<&OriginMutSlot>,
     ) -> AstType {
         let ctx = self.ctx;
@@ -2533,14 +2531,13 @@ impl<'c> Checker<'c> {
         };
         let params = params.generator(ctx);
         let params = DeclaredParams::new(ctx, &params);
-        let governing = (params.origin(id.0))
+        let governing = (params.declaring(&id.id))
             .and_then(|param| params.governing_mutability(ctx, param))
             .map(DeclaredParam::id);
         let mut arguments = (params.params().iter().zip(&applied.args))
             .map(|(param, argument)| match argument {
                 PayloadTyArg::Origin { origin: held, .. }
-                    if param_lists::origin_number(param) == Some(id)
-                        && *held.get(ctx) == OriginPayload::Unbound =>
+                    if param.has_id(&id.id) && *held.get(ctx) == OriginPayload::Unbound =>
                 {
                     param.origin_argument(origin)
                 }
@@ -2600,8 +2597,8 @@ impl<'c> Checker<'c> {
         // A `mut=` slot the target leaves open takes the mutability the
         // source lends the initializer's own `ref` binder.
         if let Some((_, id)) = declarations::own_reference_binder(ctx, sig)
-            && let Some(lent) = origins.bound_mutability(id, self)
-            && let Some(origin) = origins.tail(ctx, id)
+            && let Some(lent) = origins.bound_mutability(&id, self)
+            && let Some(origin) = origins.tail(ctx, &id)
         {
             let params = self.structs.get(name).map(|info| &info.params);
             let params = params.map(|params| params.generator(ctx));
@@ -2627,7 +2624,7 @@ impl<'c> Checker<'c> {
         origin: OriginKey,
         origins: &crate::checker::origins::ConstructorOriginBindings,
     ) -> OriginKey {
-        origins::substitute_origin_params(self.ctx, origin, &|id| origins.tail(self.ctx, id))
+        origins::substitute_origin_params(self.ctx, origin, &|id| origins.tail(self.ctx, &id))
     }
 
     /// Whether `sig`'s refined `out self`, with the own origin binders
@@ -2773,14 +2770,17 @@ impl<'c> Checker<'c> {
                 }
                 let own_mutabilities = self.own_origin_mutabilities(&sig.declared, &origins);
                 let own_origins = origins::declared_origin_binders(self.ctx, &sig.declared)
-                    .filter_map(|id| Some((id, origins.tail(self.ctx, id)?)))
+                    .filter_map(|id| {
+                        let origin = origins.tail(self.ctx, &id)?;
+                        Some((id, origin))
+                    })
                     .collect::<HashMap<_, _>>();
                 let constructed = self.conversion_constructed(name, sig, &origins, to);
                 // The capability a source place lends a `ref[o]` parameter
                 // over an own binder, which the borrow takes.
                 let lent_mutable = source
                     .and_then(|_| declarations::own_reference_binder(self.ctx, sig))
-                    .and_then(|(_, id)| origins.bound_mutability(id, self)?.known());
+                    .and_then(|(_, id)| origins.bound_mutability(&id, self)?.known());
                 // An own binder at a `mut=` the target fixes at `True` takes
                 // no place that lends less than a mutable reference.
                 let own_mutable =
@@ -3558,24 +3558,6 @@ impl PrinterDeclarations for Checker<'_> {
     fn place_name(&self, owner: u32) -> Option<String> {
         self.owner_name(OwnerId(owner)).map(str::to_string)
     }
-
-    /// A `ref` argument's implicit binder shows as the argument's origin
-    /// (`origin_of(self)`), and the enclosing struct's own binder as its name.
-    fn origin_binder(&self, binder: u32) -> Option<OriginBinderName> {
-        let enclosing = self.enclosing_params.generator(self.ctx);
-        let enclosing = DeclaredParams::new(self.ctx, &enclosing);
-        let argument = (enclosing.origin(binder))
-            .and_then(|param| mojito_ast::ast::ref_binder_owner(&param.pog.name));
-        if let Some(argument) = argument {
-            return Some(OriginBinderName::Argument(argument.to_string()));
-        }
-        let owner = self.self_type()?.non_pointer_struct(self.ctx)?;
-        let info = self.structs.get(&owner.symbol)?;
-        let params = info.params.generator(self.ctx);
-        let declared = DeclaredParams::new(self.ctx, &params);
-        let param = declared.origin(binder)?;
-        Some(OriginBinderName::Declared(param.pog.name.clone()))
-    }
 }
 
 /// The message of the `comptime assert Self.length == 1` of upstream's
@@ -3776,12 +3758,12 @@ impl MethodSig {
         &self,
         ctx: &Context,
         index: usize,
-    ) -> Option<(OriginParamId, OriginMutSlot)> {
+    ) -> Option<(ParamRef, OriginMutSlot)> {
         let reference = self.ref_argument(ctx, index)?;
         let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
             return None;
         };
-        let id = OriginParamId(*id);
+        let id = ParamRef::from(id);
         (!origins::declared_origin_binders(ctx, &self.declared).any(|own| own == id))
             .then(|| Some((id, reference.origin.mutability(ctx)?)))
             .flatten()
@@ -4119,14 +4101,13 @@ struct StructInfo {
     #[serde(skip)]
     declared_member_names: Vec<String>,
     /// For each field whose SOURCE annotation applied origin-binder
-    /// arguments (`var iter: EntryIter[Self.o2]`), the (callee origin-param
-    /// index, enclosing origin-param index) pairs the application bound —
-    /// both in their declaration lists' full-index (`OriginParamId`) domain.
+    /// arguments (`var iter: EntryIter[Self.o2]`), the pairs the application
+    /// bound: the origin parameter of the callee, and the enclosing one.
     /// Origin arguments are erased from checked identity, so this is the
     /// surviving record delegated-call origin clauses resolve binder
     /// correspondences through.
     #[serde(serialize_with = "interface::sorted")]
-    field_origin_arguments: HashMap<String, Vec<(u32, u32)>>,
+    field_origin_arguments: HashMap<String, Vec<(ParamRef, ParamRef)>>,
     /// Associated compile-time facts declared by `comptime NAME = ...` in the
     /// struct body. These live on the type, not on runtime instances.
     associated: struct_types::MemberMap<TableParam>,
@@ -4225,10 +4206,9 @@ impl StructInfo {
         &self,
         ctx: &Context,
         arguments: &[PayloadTyArg],
-    ) -> HashMap<OriginParamId, OriginKey> {
+    ) -> HashMap<ParamRef, OriginKey> {
         let params = self.params.generator(ctx);
-        (DeclaredParams::new(ctx, &params).origin_numbers())
-            .map(OriginParamId)
+        (DeclaredParams::new(ctx, &params).origin_references())
             .zip(arguments.iter().filter_map(PayloadTyArg::as_origin))
             .collect()
     }
@@ -4259,7 +4239,7 @@ impl StructInfo {
         let mut bindings =
             origins::OriginBindings::of_origins(self.instance_origin_bindings(ctx, arguments));
         for param in params.params() {
-            if let Some(id) = origin_number(param)
+            if let Some(id) = param.origin_reference()
                 && let Some(binder) = param.mutability_binder(ctx)
                 && let Some((_, value)) = values.iter().find(|(param, _)| param.is(binder))
             {
@@ -4462,14 +4442,14 @@ fn governing_mutability_argument(
     ctx: &Context,
     params: &TableParams,
     instance: AstType,
-    id: OriginParamId,
+    id: &ParamId,
 ) -> Option<ParamKey> {
     let applied = instance
         .dyn_cast::<StructType>(ctx)
         .filter(|applied| applied.args.len() == params.len(ctx))?;
     let params = params.generator(ctx);
     let params = DeclaredParams::new(ctx, &params);
-    let governing = params.governing_mutability(ctx, params.origin(id.0)?)?;
+    let governing = params.governing_mutability(ctx, params.declaring(id)?)?;
     let slot = (params.params().iter()).position(|param| param.id() == governing.id())?;
     match applied.args.get(slot)? {
         PayloadTyArg::Val(value) => Some(*value),
@@ -4640,13 +4620,13 @@ struct SelectedConversion {
     own_mutabilities: Vec<(ParamId, ParamKey)>,
     /// The origin each of the constructor's own origin binders takes from
     /// the source (`other: StringSpan[other_origin]`).
-    own_origins: HashMap<OriginParamId, OriginKey>,
+    own_origins: HashMap<ParamRef, OriginKey>,
     /// The instance the constructor builds
     /// ([`Checker::conversion_constructed`]).
     constructed: AstType,
     /// The struct origin binder the source's `ref [Self.origin]` clause
     /// binds to the source's place, for a view constructor.
-    borrowed_origin: Option<OriginParamId>,
+    borrowed_origin: Option<ParamRef>,
     /// The materialization of a `@__nonmaterializable` source the
     /// constructor converts the target of.
     materialization: Option<mojito_checked::checked::ConversionMaterialization>,
@@ -4680,10 +4660,8 @@ enum MemberTemplate {
     /// A type body over the member's classified binders (`comptime
     /// Buf[n: Int] = Fixed[n]`), which an application binds by identity.
     /// `decls` are the binders an application binds by position
-    /// ([`DeclaredParams::argument_view`]); `declared` is the whole list, an
-    /// origin binder numbered as the template names it
-    /// (`Origin::Param(param_base + k)`), over which the member read
-    /// unapplied is a generator.
+    /// ([`DeclaredParams::argument_view`]); `declared` is the whole list, over
+    /// which the member read unapplied is a generator.
     Type {
         decls: TableParams,
         declared: TableParams,
@@ -4717,11 +4695,6 @@ struct ParameterizedMember {
     /// enclosing struct arguments and the member application's explicit
     /// arguments.
     availability: TableClauses,
-    /// The index the member's parameters started at in `enclosing_type_params`
-    /// while the template was lowered. An origin parameter at member position `k`
-    /// therefore appears in the template as `Origin::Param(param_base + k)`, which
-    /// concrete substitution uses to bind the application's origin argument.
-    param_base: usize,
 }
 
 impl ParameterizedMember {
@@ -4773,9 +4746,9 @@ impl ParameterizedMember {
                 };
                 let origin = (list.params().iter())
                     .find(|declared| declared.pog.name == param.name)
-                    .and_then(DeclaredParam::origin_number);
+                    .and_then(DeclaredParam::origin_reference);
                 if let Some(origin) = origin {
-                    PayloadAssociatedParameter::Origin(origin)
+                    PayloadAssociatedParameter::Origin(PayloadBinder::from_ref(&origin))
                 } else if is_value(param) {
                     PayloadAssociatedParameter::Value(binder())
                 } else {
@@ -5047,7 +5020,7 @@ type SpelledInitializerArgs = (
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ResultOriginSlot {
     path: Vec<usize>,
-    slot: OriginParamId,
+    slot: ParamRef,
 }
 
 /// One resolved origin slot of a view-returning call's result: the slot, the
@@ -5230,7 +5203,7 @@ impl CallableOriginSignature {
     fn bound_accesses(
         &self,
         ctx: &Context,
-        bracket: &HashMap<OriginParamId, OriginKey>,
+        bracket: &HashMap<ParamRef, OriginKey>,
         solved: Option<&origins::ConstructorOriginBindings>,
     ) -> AccessContract {
         origins::bind_access_contract(ctx, &self.accesses, &|id| {
@@ -5305,10 +5278,10 @@ struct MethodInstantiation {
     /// The method's own origin binders, bound from the arguments' types.
     origin_bindings: Option<origins::ConstructorOriginBindings>,
     /// The method's own origin binders its bracket bound, by binder.
-    bracket_origins: HashMap<OriginParamId, OriginKey>,
+    bracket_origins: HashMap<ParamRef, OriginKey>,
     /// The method's own bare-`ref` binders, its receiver's `self_is_origin`
     /// among them ([`origins::implicit_ref_origins`]).
-    implicit_origins: Vec<OriginParamId>,
+    implicit_origins: Vec<ParamRef>,
 }
 
 impl MethodInstantiation {
@@ -5359,7 +5332,7 @@ impl MethodInstantiation {
         let ctx = checker.ctx;
         let references = origins::CallReferences::of_method(ctx, sig, &open, &bracket);
         match &self.origin_bindings {
-            Some(bindings) => references.binding(ctx, &|id| bindings.operand(id, checker)),
+            Some(bindings) => references.binding(ctx, &|id| bindings.operand(&id, checker)),
             None => references,
         }
         .with_operands(ctx, &operands)

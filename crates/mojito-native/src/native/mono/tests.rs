@@ -29,7 +29,7 @@ use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::{application, pointer_over, simd, static_pointer};
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, TypedOrigin, binder_origin, static_at, untracked,
+    OriginKey, OriginPayload, TypedOrigin, binder_origin, static_at, untracked,
 };
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
@@ -2293,8 +2293,14 @@ fn a_type_s_fields_have_its_own_origins() {
     } = Program::generators(&compiled(source));
     let generators = GeneratorModule::of_module(&ctx, module, None).expect("the module reads");
     let mut specializer = Specializer::new(&ctx, &generators, None, None);
-    let origin = |origin: u32| binder_origin(&ctx, OriginParamId(origin));
-    let pointer = |at: u32, pointee: TypeHandle| {
+    let origin = |slot: usize| {
+        let declared = ParamRef {
+            id: ParamId::new("caller", slot),
+            name: format!("o{slot}").into(),
+        };
+        binder_origin(&ctx, &declared)
+    };
+    let pointer = |at: usize, pointee: TypeHandle| {
         let held = RefType {
             referent: pointee,
             origin: TypedOrigin::new(&ctx, origin(at), OriginMutSlot::Known(false)),

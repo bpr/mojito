@@ -245,14 +245,9 @@ pub fn visible_pack(
     pack(Parameter::of_value(binder, ty))
 }
 
-/// The origin parameter `binder`, numbered `origin`, as mutable as `slot`.
-pub fn origin_param(
-    ctx: &Context,
-    binder: &ParamRef,
-    origin: u32,
-    slot: OriginMutSlot,
-) -> Parameter {
-    Parameter::of_origin(binder, OriginType::get(ctx, slot).into(), origin)
+/// The origin parameter `binder`, as mutable as `slot`.
+pub fn origin_param(ctx: &Context, binder: &ParamRef, slot: OriginMutSlot) -> Parameter {
+    Parameter::of_origin(binder, OriginType::get(ctx, slot).into())
 }
 
 /// The struct `name` of `parameters` that declares its `fields` alone.
@@ -285,9 +280,19 @@ pub fn structure(
     }
 }
 
-/// The origin binder numbered `id`.
-pub fn origin(ctx: &Context, id: u32) -> OriginKey {
-    binder_origin(ctx, crate::lit::origin::OriginParamId(id))
+/// The origin parameter `binder` as an origin.
+pub fn origin(ctx: &Context, binder: &ParamRef) -> OriginKey {
+    binder_origin(ctx, binder)
+}
+
+/// The origin parameter `o<slot>` a function `f` declares in slot `slot`.
+pub fn origin_binder(slot: usize) -> ParamRef {
+    binder("f", slot, &format!("o{slot}"))
+}
+
+/// [`origin_binder`]'s origin.
+pub fn own_origin(ctx: &Context, slot: usize) -> OriginKey {
+    origin(ctx, &origin_binder(slot))
 }
 
 /// A reference to `referent` over `origin`, as mutable as `slot`, in the

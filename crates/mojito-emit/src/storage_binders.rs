@@ -25,6 +25,7 @@ use mojito_dialect::kgen::parameter_replacer::{
 };
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintKey, ConstraintOwner};
 use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
+use mojito_dialect::lit::origin::{OriginKey, renamed_binder};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 
 /// The move of a storage's enclosing binders over the dialects' types: the
@@ -133,6 +134,16 @@ impl ParameterReplacer for StorageReplacement {
         })
     }
 
+    fn try_replace_origin(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(renamed_binder(walk.context(), origin, |binder| {
+            Self::bound(walk, binder, &self.owned).map(|own| own.binder.clone())
+        }))
+    }
+
     fn try_replace_binder(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -147,13 +158,7 @@ impl ParameterReplacer for StorageReplacement {
     }
 
     fn binds(&self, binder: &ScopedBinder) -> bool {
-        match binder {
-            ScopedBinder::Param { owner, slot } => {
-                let id = (owner.clone(), *slot);
-                self.types.contains_key(&id) || self.values.contains_key(&id)
-            }
-            ScopedBinder::Origin(_) => false,
-        }
+        (self.owned).contains_key(&(binder.owner.clone(), binder.slot))
     }
 }
 

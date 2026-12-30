@@ -6,18 +6,18 @@
 //! origins and origin parameters. A call puts its operands' origins in those,
 //! as upstream's `substituteImplicitOriginsIntoValues` does. An origin
 //! parameter is deduced from the `ref` arguments typed over it, so it is
-//! numbered here as one more implicit origin of each.
+//! read here as one more implicit origin of each.
 
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledContract};
-use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::param::binder::ParamRef;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::order;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::parameter_replacer::Replacing;
-use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, place_owner,
-    root_and_path, substitute_implicit, union,
+    OriginKey, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, place_owner, root_and_path,
+    substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use pliron::context::Context;
@@ -25,7 +25,7 @@ use pliron::uniqued_any::Uniqued;
 
 use super::{
     ArgConvention, CalleeType, HashMap, MethodSig, SolvedValues, TableParams, bind_origin_operands,
-    origin_number, rebase_self_origin, substitute_origin_params,
+    rebase_self_origin, substitute_origin_params,
 };
 
 /// One argument of a callee.
@@ -47,7 +47,7 @@ pub(in crate::checker) struct OriginOperand {
 /// What a call binds an origin parameter of its callee to before its
 /// operands are read; `None` for one it does not.
 pub(in crate::checker) type BoundOriginParameters<'b> =
-    &'b dyn Fn(OriginParamId) -> Option<OriginOperand>;
+    &'b dyn Fn(ParamRef) -> Option<OriginOperand>;
 
 /// The `!lit.ref` type of each `ref` argument of a call's callee, and of its
 /// `ref` result, every origin the callee declares named as an implicit one.
@@ -59,7 +59,7 @@ pub(in crate::checker) struct CallReferences {
     pub arguments: Vec<Option<RefType>>,
     pub result: Option<RefType>,
     /// The origin parameter the callee declares for its positional collector.
-    pub collector: Option<OriginParamId>,
+    pub collector: Option<ParamRef>,
     /// The argument each implicit origin is the own one of.
     owners: HashMap<u32, CalleeArgument>,
     /// What the call bound an implicit origin to that is an origin
@@ -76,7 +76,7 @@ impl CallReferences {
         ctx: &Context,
         callee: &CalleeType,
         params: &TableParams,
-        open: &dyn Fn(OriginParamId) -> bool,
+        open: &dyn Fn(ParamRef) -> bool,
         bound: BoundOriginParameters<'_>,
     ) -> Self {
         let arguments = (callee.conventions.iter().enumerate())
@@ -101,7 +101,7 @@ impl CallReferences {
     pub(in crate::checker) fn of_method(
         ctx: &Context,
         sig: &MethodSig,
-        open: &dyn Fn(OriginParamId) -> bool,
+        open: &dyn Fn(ParamRef) -> bool,
         bound: BoundOriginParameters<'_>,
     ) -> Self {
         let arguments = (0..sig.arguments.len())
@@ -339,7 +339,7 @@ impl CallReferences {
     fn of_signature(
         ctx: &Context,
         signature: &Signature<'_>,
-        open: &dyn Fn(OriginParamId) -> bool,
+        open: &dyn Fn(ParamRef) -> bool,
         bound: BoundOriginParameters<'_>,
     ) -> Self {
         let typed: Vec<(CalleeArgument, &RefType, bool)> = (signature.receiver.iter())
@@ -361,7 +361,7 @@ impl CallReferences {
         let params = signature.params.generator(ctx);
         let collector = (DeclaredParams::new(ctx, &params).params().iter())
             .find(|param| param.is_collector_origin())
-            .and_then(origin_number);
+            .and_then(DeclaredParam::origin_reference);
         let mut references = Self {
             collector,
             count: signature.implicit_origins,
@@ -378,16 +378,16 @@ impl CallReferences {
                 }
             }
         }
-        let mut inferred = HashMap::<OriginParamId, Vec<OriginKey>>::new();
+        let mut inferred = HashMap::<ParamRef, Vec<OriginKey>>::new();
         let mut own = Vec::new();
         for (argument, reference, _) in typed.iter().filter(|(.., clause)| *clause) {
             let OriginPayload::Binder(id) = reference.origin.origin.get(ctx) else {
                 continue;
             };
-            let id = OriginParamId(*id);
+            let id = ParamRef::from(id);
             let infers = signature
-                .bare_reference(ctx, id)
-                .map_or_else(|| open(id), |owner| owner == *argument);
+                .bare_reference(ctx, &id)
+                .map_or_else(|| open(id.clone()), |owner| owner == *argument);
             if infers {
                 let origin = references.implicit(ctx);
                 references.owners.insert(references.count - 1, *argument);
@@ -406,7 +406,7 @@ impl CallReferences {
                 },
                 |index| implicit_origin(ctx, index),
             );
-        let bound = |id| match signature.bare_reference(ctx, id) {
+        let bound = |id| match signature.bare_reference(ctx, &id) {
             Some(_) => None,
             None => bound(id),
         };
@@ -497,15 +497,12 @@ pub(in crate::checker) fn infer_bare_references(
     let mut own = ParameterEvaluator::new();
     let mut bare = false;
     for param in declared.params() {
-        let DeclExtra::Origin { origin, .. } = param.decl else {
-            continue;
-        };
-        if mojito_ast::ast::ref_binder_owner(&param.pog.name).is_none() {
+        if !param.is_origin() || mojito_ast::ast::ref_binder_owner(&param.pog.name).is_none() {
             continue;
         }
         bare = true;
         let implicit = &mut spelled.origins.implicit_origins;
-        own.set_origin_binding(*origin, implicit_origin(ctx, *implicit));
+        own.set_origin_binding(&param.param_id(), implicit_origin(ctx, *implicit));
         *implicit += 1;
         if let Some(OriginMutSlot::Expr(read)) = param.declared_mutability(ctx)
             && let Some(binder) = read_binder(ctx, read)
@@ -610,10 +607,10 @@ struct Signature<'s> {
 impl Signature<'_> {
     /// The bare `ref` argument the origin parameter `id` is the implicit one
     /// of (`x_is_origin`).
-    fn bare_reference(&self, ctx: &Context, id: OriginParamId) -> Option<CalleeArgument> {
+    fn bare_reference(&self, ctx: &Context, id: &ParamRef) -> Option<CalleeArgument> {
         let params = self.params.generator(ctx);
         let params = DeclaredParams::new(ctx, &params);
-        let owner = mojito_ast::ast::ref_binder_owner(&params.origin(id.0)?.pog.name)?;
+        let owner = mojito_ast::ast::ref_binder_owner(&params.declaring(&id.id)?.pog.name)?;
         (self.names.iter())
             .position(|name| name == owner)
             .map(CalleeArgument::Regular)

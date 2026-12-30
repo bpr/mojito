@@ -5,9 +5,9 @@
 use super::*;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute,
-    binder_origin, cast_parts, ends_in_subtree, mut_cast, of_attribute, place_owner, projected,
-    reprojected, root_and_path, static_mutability, uncast, union,
+    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute, binder_origin,
+    cast_parts, ends_in_subtree, mut_cast, of_attribute, place_owner, projected, reprojected,
+    root_and_path, static_mutability, uncast, union,
 };
 use mojito_dialect::lit::types::OriginSetType;
 use mojito_dialect::types::PayloadAddressSpace;
@@ -19,7 +19,10 @@ impl Checker<'_> {
     /// (`self.iter` typed `EntryIter[Self.o2]` maps `EntryIter`'s binder to
     /// `o2`). `None` when any hop lacks a recorded application (alias-typed
     /// fields) or the path does not root at `self`.
-    pub(super) fn delegated_receiver_binder_map(&self, object: &Expr) -> Option<Vec<(u32, u32)>> {
+    pub(super) fn delegated_receiver_binder_map(
+        &self,
+        object: &Expr,
+    ) -> Option<Vec<(ParamRef, ParamRef)>> {
         let mut fields = Vec::new();
         let mut root = object;
         while let ExprKind::Member { object, field } = &root.kind {
@@ -31,18 +34,18 @@ impl Checker<'_> {
         }
         fields.reverse();
         let mut owner = (self.self_ty?.non_pointer_struct(self.ctx)?.symbol).clone();
-        let mut current: Option<Vec<(u32, u32)>> = None;
+        let mut current: Option<Vec<(ParamRef, ParamRef)>> = None;
         for field in &fields {
             let info = self.structs.get(&owner)?;
             let hop = info.field_origin_arguments.get(field)?.clone();
-            let composed: Vec<(u32, u32)> = hop
+            let composed: Vec<(ParamRef, ParamRef)> = hop
                 .into_iter()
                 .filter_map(|(child, owner_index)| match &current {
                     None => Some((child, owner_index)),
                     Some(map) => map
                         .iter()
                         .find(|(from, _)| *from == owner_index)
-                        .map(|(_, enclosing)| (child, *enclosing)),
+                        .map(|(_, enclosing)| (child, enclosing.clone())),
                 })
                 .collect();
             let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
@@ -155,7 +158,7 @@ impl Checker<'_> {
         // caller's binder to the callee's.
         let callee_origin_binders = single_origins(self.ctx, &info.params).len();
         let caller_binder = match single_origins(self.ctx, scope.declared()).as_slice() {
-            [origin] if callee_origin_binders == 1 => Some(binder_origin(self.ctx, *origin)),
+            [origin] if callee_origin_binders == 1 => Some(binder_origin(self.ctx, origin)),
             _ => None,
         };
         // A receiver rooted at a bare carrier argument (`ref[c.current().key]`
@@ -294,7 +297,7 @@ impl Checker<'_> {
         };
         let params = info.params.generator(self.ctx);
         let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
-            .and_then(|(_, param)| origin_number(param))?;
+            .and_then(|(_, param)| param.origin_reference())?;
         let applied = self.value_type(value.key())?;
         let applied = applied.dyn_cast::<StructType>(self.ctx)?;
         if applied.symbol != LangItem::Origin.linked() {
@@ -302,7 +305,7 @@ impl Checker<'_> {
         }
         let origin = applied.args.iter().find_map(PayloadTyArg::as_origin)?;
         let (root, path) = root_and_path(self.ctx, origin);
-        if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if *id == own.0) {
+        if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if own.id == id.param_id()) {
             return None;
         }
         let reads = |read: ParamKey, binder: &str| matches!(read.decl_ref(self.ctx), Some(read) if read.name == binder);
@@ -356,14 +359,13 @@ impl Checker<'_> {
         let (binder, path) = applied.args.iter().find_map(|argument| {
             let (root, path) = root_and_path(self.ctx, argument.as_origin()?);
             match root.get(self.ctx) {
-                OriginPayload::Binder(id) => Some((OriginParamId(*id), path)),
+                OriginPayload::Binder(id) => Some((ParamRef::from(id), path)),
                 _ => None,
             }
         })?;
         // A raw `_mlir_origin` binder holds its sibling's origin.
-        let binder = params.origin(binder.0)?;
-        let number = params.raw_origin_source(binder);
-        let binder = number.map_or(Some(binder), |number| params.origin(number))?;
+        let binder = params.declaring(&binder.id)?;
+        let binder = params.raw_origin_source(binder).unwrap_or(binder);
         let position_of =
             |id: &ParamId| (params.params().iter()).position(|param| param.param_id() == *id);
         let position = position_of(&binder.param_id())?;
@@ -677,7 +679,7 @@ impl Checker<'_> {
                         // `origin_of(x)` reads the `!lit.ref<T, o>` it
                         // types `x` as.
                         if let Some((id, _)) = self.clause_bound_place(place) {
-                            return Ok(binder_origin(self.ctx, id));
+                            return Ok(binder_origin(self.ctx, &id));
                         }
                         // `origin_of(self)` names the receiver's own origin,
                         // symbolic in the body as in the signature (upstream's
@@ -719,7 +721,7 @@ impl Checker<'_> {
             // `EntryIter[Self.K, Self.V, iterable_origin]`.
             ExprKind::Identifier(name) => self
                 .enclosing_origin_type_param(name)
-                .map(|(index, _)| binder_origin(self.ctx, OriginParamId(index)))
+                .map(|origin| binder_origin(self.ctx, &origin.declared().reference()))
                 .or_else(|| self.origin_typed_value(name).map(|(origin, _)| origin))
                 .ok_or_else(|| TypeError::TypeMismatch {
                     expected: "origin_of(place) or a builtin Origin value".to_string(),
@@ -728,7 +730,7 @@ impl Checker<'_> {
                 }),
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(n) if n == "Self") => {
                 self.enclosing_origin_type_param(field)
-                    .map(|(index, _)| binder_origin(self.ctx, OriginParamId(index)))
+                    .map(|origin| binder_origin(self.ctx, &origin.declared().reference()))
                     .ok_or_else(|| TypeError::TypeMismatch {
                         expected: "origin_of(place) or a builtin Origin value".to_string(),
                         found: format!("'Self.{field}', which names no in-scope Origin parameter"),
@@ -829,7 +831,7 @@ impl Checker<'_> {
             return Ok((origin, mutability.filter(|_| application.follows_operand)));
         }
         let named_param_mutability = |name: &str| match self.enclosing_origin_type_param(name) {
-            Some((_, origin)) => self.declared_origin_mutability(&origin.declared()),
+            Some(origin) => self.declared_origin_mutability(&origin.declared()),
             None => self
                 .named_origin_value(&ParamArg::Value(Expr::new(
                     ExprKind::Identifier(name.to_string()),
@@ -889,13 +891,9 @@ impl Checker<'_> {
         Ok((origin, mutability))
     }
 
-    /// An in-scope `Origin`-bounded type parameter by name, with its index in
-    /// the enclosing parameter list (the `OriginParamId` domain shared with
-    /// `ref[o]` annotations).
     /// The origin-binder correspondences a field's SOURCE annotation binds:
-    /// (field-struct origin-param index, enclosing origin-param index) pairs,
-    /// both in the full-declaration-list (`OriginParamId`) domain. Origin
-    /// arguments are erased from checked identity, so delegated-call origin
+    /// pairs of the field struct's origin parameter and the enclosing one.
+    /// Origin arguments are erased from checked identity, so delegated-call origin
     /// clauses resolve binder correspondences through this record. The
     /// annotation may apply the struct directly (`EntryIter[Self.o]`) or
     /// through one of the declaring struct's own comptime aliases
@@ -906,20 +904,20 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
         associated: &[mojito_ast::ast::StructComptime],
-    ) -> Option<Vec<(u32, u32)>> {
+    ) -> Option<Vec<(ParamRef, ParamRef)>> {
         let mut binders = Vec::new();
         self.collect_field_origin_binders(annotation, associated, &HashMap::new(), &mut binders)?;
-        let bindings: Vec<(u32, u32)> = binders
+        let bindings: Vec<(ParamRef, ParamRef)> = binders
             .into_iter()
-            .filter_map(|(full_index, binder)| {
+            .filter_map(|(callee, binder)| {
                 self.enclosing_origin_type_param(&binder)
-                    .map(|(enclosing_index, _)| (full_index, enclosing_index))
+                    .map(|enclosing| (callee, enclosing.declared().reference()))
             })
             .collect();
         (!bindings.is_empty()).then_some(bindings)
     }
 
-    /// Collect `(field-struct origin-param full index, enclosing binder name)`
+    /// Collect `(field-struct origin parameter, enclosing binder name)`
     /// pairs from a field annotation. `substitution` maps a parameterized
     /// alias's own binder names to the enclosing binder names its application
     /// supplied; the declaring struct's binders pass through unchanged.
@@ -929,7 +927,7 @@ impl Checker<'_> {
         annotation: &Expr,
         associated: &[mojito_ast::ast::StructComptime],
         substitution: &HashMap<String, String>,
-        out: &mut Vec<(u32, String)>,
+        out: &mut Vec<(ParamRef, String)>,
     ) -> Option<()> {
         use mojito_ast::ast::ParamArg;
         let applied_binder = |argument: &ParamArg| -> Option<String> {
@@ -959,11 +957,11 @@ impl Checker<'_> {
                 return None;
             }
             for ((_, param), argument) in explicit.iter().zip(args.iter()) {
-                let Some(origin) = origin_number(param) else {
+                let Some(origin) = param.origin_reference() else {
                     continue;
                 };
                 if let Some(binder) = applied_binder(argument) {
-                    out.push((origin.0, binder));
+                    out.push((origin, binder));
                 }
             }
             return Some(());
@@ -1023,42 +1021,12 @@ impl Checker<'_> {
         self.collect_field_origin_binders(&member.value, associated, &inner, out)
     }
 
-    /// The in-scope origin binder `name` (an `Origin`, never an
-    /// `OriginSet`) with its index in the list that declares it, the
-    /// `OriginParamId` domain of `ref[o]` annotations, classified by its
-    /// annotation's type ([`Checker::origin_binder`]): the innermost
-    /// function type being lowered declares its own binders over its own
-    /// signature, before the enclosing declaration's
-    /// ([`Checker::callable_type_params`]).
-    pub(in crate::checker) fn enclosing_origin_type_param(
-        &self,
-        name: &str,
-    ) -> Option<(u32, Parameter)> {
-        let find = |params: &[mojito_ast::ast::TypeParam]| {
-            self.origin_binder(params, name)
-                .filter(|(origin, _)| !self.is_origin_set(origin))
-                .map(|(origin, id)| (id.0, origin))
-        };
-        let own = self.callable_type_params.borrow().last().cloned();
-        own.and_then(|own| find(&own))
-            .or_else(|| self.classifying_origin_sibling(name))
-            .or_else(|| find(&self.enclosing_type_params))
-    }
-
-    /// The origin binder `name` among the siblings classified so far of the
-    /// list being classified ([`Checker::classifying_params`]), with
-    /// its number: `o: Origin[mut=m, _mlir_origin=r]` reads the raw `r`
-    /// declared before it.
-    fn classifying_origin_sibling(&self, name: &str) -> Option<(u32, Parameter)> {
-        let classifying = self.classifying_params.borrow();
-        let earlier = classifying.params(self.ctx);
-        let sibling = (earlier.params().iter())
-            .find(|param| param.pog.name == name && param.is_origin())
-            .map(|param| (origin_number(param), Parameter::of(param)))?;
-        let (Some(number), origin) = sibling else {
-            return None;
-        };
-        (!self.is_origin_set(&origin)).then_some((number.0, origin))
+    /// The origin parameter `name` in scope
+    /// ([`Checker::origin_parameter_named`]): an `Origin`, never an
+    /// `OriginSet`.
+    pub(in crate::checker) fn enclosing_origin_type_param(&self, name: &str) -> Option<Parameter> {
+        self.origin_parameter_named(name)
+            .filter(|origin| !self.is_origin_set(origin))
     }
 
     /// Whether the origin parameter `origin` takes an `OriginSet`.
@@ -1067,27 +1035,11 @@ impl Checker<'_> {
     }
 
     /// The in-scope `OriginSet` binder `name`, which
-    /// [`Self::enclosing_origin_type_param`] leaves out, by its index in the
-    /// list that declares it.
-    pub(in crate::checker) fn enclosing_origin_set_binder(
-        &self,
-        name: &str,
-    ) -> Option<OriginParamId> {
-        let set = |params: &[mojito_ast::ast::TypeParam]| {
-            self.origin_binder(params, name)
-                .filter(|(origin, _)| self.is_origin_set(origin))
-                .map(|(_, id)| id)
-        };
-        let own = self.callable_type_params.borrow().last().cloned();
-        own.map_or_else(
-            || set(&self.enclosing_type_params),
-            |own| {
-                self.origin_binder(&own, name).map_or_else(
-                    || set(&self.enclosing_type_params),
-                    |(origin, id)| self.is_origin_set(&origin).then_some(id),
-                )
-            },
-        )
+    /// [`Self::enclosing_origin_type_param`] leaves out.
+    pub(in crate::checker) fn enclosing_origin_set_binder(&self, name: &str) -> Option<ParamRef> {
+        self.origin_parameter_named(name)
+            .filter(|origin| self.is_origin_set(origin))
+            .map(|origin| origin.declared().reference())
     }
 
     /// The `Origin` construction whose raw attribute is `origin` at
@@ -1311,7 +1263,7 @@ impl Checker<'_> {
             .and_then(|applied| applied.args.iter().find_map(PayloadTyArg::as_origin))?;
         let params = info.params.generator(self.ctx);
         let own = raw_origin_param(&DeclaredParams::new(self.ctx, &params))
-            .and_then(|(_, param)| origin_number(param))?;
+            .and_then(|(_, param)| param.origin_reference())?;
         Some((|| {
             let (base, _) = self.resolve_origin_param_arg(&substitute_binding(
                 ParamArg::Value((**object).clone()),
@@ -1626,7 +1578,12 @@ impl Checker<'_> {
             && !bindings.iter().any(|(binder, _)| binder == "Self");
         Some(if reads_own_binder {
             self.enclosing_origin_type_param(MLIR_ORIGIN_BINDER)
-                .map(|(index, _)| (binder_origin(self.ctx, OriginParamId(index)), true))
+                .map(|origin| {
+                    (
+                        binder_origin(self.ctx, &origin.declared().reference()),
+                        true,
+                    )
+                })
                 .ok_or_else(|| raw_origin_operand_mismatch("origin"))
         } else {
             self.resolve_origin_param_arg(&substitute_binding(raw, bindings))
@@ -1679,7 +1636,7 @@ impl Checker<'_> {
 fn instantiate_origin_method(
     ctx: &Context,
     template: OriginKey,
-    own: &[OriginParamId],
+    own: &[ParamRef],
     base: OriginKey,
     bound: &[(String, OriginMutSlot)],
 ) -> Option<OriginKey> {
@@ -1705,7 +1662,7 @@ fn instantiate_origin_method(
     let (root, path) = root_and_path(ctx, template);
     match root.get(ctx) {
         OriginPayload::Binder(id) if path.is_empty() => {
-            own.contains(&OriginParamId(*id)).then_some(base)
+            own.contains(&ParamRef::from(id)).then_some(base)
         }
         OriginPayload::SelfRef | OriginPayload::Unbound => None,
         OriginPayload::Local(_) => Some(template),

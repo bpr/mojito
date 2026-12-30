@@ -966,6 +966,7 @@ assets/ok/nested_callable_symbol_enclosing_binders.mojo	main	exe-differential	sa
 assets/ok/nested_callable_symbol_scopes.mojo	main	exe-differential	sanitized
 assets/ok/nested_comprehensions.mojo	main	exe-differential	sanitized
 assets/ok/nested_copy_lifecycle.mojo	main	exe-differential	sanitized
+assets/ok/nested_def_bracket_origin.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_capture_storage.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_comptime_call.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_comptime_reads_enclosing_parameter.mojo	main	exe-differential	sanitized
@@ -1073,6 +1074,7 @@ assets/ok/origin_of_self_pointer_receiver_conventions.mojo	main	exe-differential
 assets/ok/origin_only_function_type_runtime_parameter.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameter_before_value_parameter.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameter_function_value.mojo	main	exe-differential	sanitized
+assets/ok/origin_parameter_in_function_type.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameterized_alias_binder.mojo	main	exe-differential	sanitized
 assets/ok/origin_parameterized_member_application.mojo	main	exe-differential	sanitized
 assets/ok/origin_placeholder_initialized_local.mojo	main	exe-differential	sanitized

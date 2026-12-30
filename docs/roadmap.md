@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3823**.
+Next free ID: **R3824**.
 
 ## Ordered Work
 
@@ -3754,35 +3754,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2399 A nested `def`'s origin binder declares a slot its
-  signature does not name, so its bracket origin never binds**
-
-  A nested function's `DeclExtra::Origin` carries its source index, while
-  its signature names the binder past the enclosing scope's binders, so
-  `Checker::bind_bracket_origins` finds no `OriginPayload::Binder` to
-  substitute.
-  - Probe: `def inner[o: MutOrigin](p: Pointer[Int, o]) -> Int` nested in
-    `outer2(x: Int)` and called as `inner[origin_of(y)](Pointer(to=y))`
-    over a local `y` is rejected ("expected Pointer[Int, origin#1], found
-    Pointer[Int, origin@…]"), where the pin runs it.
-  - Probe: a nested function value `var f = inner[o=ImmOrigin(origin_of(y))]`
-    over `def inner[mut: Bool, //, o: Origin[mut=mut]](p: Pointer[Int, o])`
-    is rejected at its call the same way, where the pin prints `708` for
-    `outer[3](4)` returning `f(Pointer(to=y)) * 100 + g(Pointer(to=y))`.
-  - Probe: `def inner[t: Origin[mut=m]](q: Pointer[Int, t]) -> Int` nested in
-    `outer[m: Bool, //, o: Origin[mut=m]](p: Pointer[Int, o])` and called as
-    `inner(p)` stops with "failed to infer parameter 'origin_of(_mlir_origin)'".
-    Over `inner[k: Bool, //, t: Origin[mut=k]]` it stops on `'k'`, and
-    `inner[o](p)` with "expected Pointer[Int, origin#4], found Pointer[Int,
-    origin#2]". The pin runs all three.
-  - The lever: number a nested declaration's origin binders as its
-    signature does when they are classified
-    (`Checker::classify_param_list_after`), so each list names one slot.
-    `ParamList::number_origins_past` renumbers a built list.
-  - Found while landing R2358 (2026-11-19).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2435 A pointer's origin cast to a `Bool` parameter's mutability
   keeps the cast's own binder**
 
@@ -4246,6 +4217,23 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
 Track: `calls`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3823 A call infers no origin parameter from a function's type**
+
+  `def app[z: MutOrigin](f: def(Pointer[Int, z]) thin -> Int) -> Int`, called as
+  `app(f)` over an `f: def(Pointer[Int, w]) thin -> Int`, is refused with "type
+  mismatch for argument to 'app'", where the pin infers `z` as `w` and runs it.
+  - An argument that lends `z` (`p: Pointer[Int, z]`) binds it, and the function
+    type then takes the binding.
+  - Probe: `app(get[origin_of(x)])` over `get[w: MutOrigin](p: Pointer[Int, w])`
+    is refused the same way.
+  - Lever: `bind_callable_tail_pattern` (`checker/origins/construct.rs`) descends
+    applications, references, and tuples. A function type's arguments and result
+    are the parts it leaves out. A part that names the function type's own
+    parameter binds nothing.
+  - Found while landing R3818 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3647 A lambda must parenthesize and type its arguments**
 
@@ -16044,23 +16032,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3818 An origin parameter is named by a number, where upstream names its
-  declaration**
-
-  `OriginPayload::Binder` and `OriginOf` hold the position a signature gives the
-  origin, where upstream's `#kgen.param.decl.ref<"o"> : !lit.origin<m>` holds
-  the parameter, as every other parameter's use does here.
-  - Two declarations in scope at once share their numbers, so a substitution
-    must bind a struct's origins before its type arguments go in
-    (`Checker::substitute_at_with`, `resolve_parameterized_member`).
-  - `DeclExtra::Origin` keeps the number beside the parameter's own `ParamId`,
-    and `Scope::origins` in `transforms/verify_parameters.rs` looks it up apart
-    from the other parameters.
-  - Done when both hold a `ParamId`, and the number is gone from `DeclExtra`.
-  - Found while landing R3068 (2026-12-30).
-  - Depends on R3816 and R3817 (each such name has a declaration first).
-  - Model: Opus, Planned.
-
 - [ ] **R3819 An origin holds no `!lit.origin<m>` of its own**
 
   Upstream types every origin attribute. Here a struct type's argument, a
@@ -16259,9 +16230,8 @@ follow-ups the landed producer stages filed come last.
   A declaration keeps fields upstream's generator type has no room for, so
   `kgen.generator` holds a Mojito `DeclExtra` per declaration
   (`crates/mojito-dialect/src/kgen/pog.rs`).
-  - Probe: a binder's owner and slot, an origin binder's number, `lit`,
-    and `mlir_origin` have no slot. Upstream names a declaration by its
-    position.
+  - Probe: a binder's owner and slot, `lit`, and `mlir_origin` have no slot.
+    Upstream names a declaration by its position.
   - Probe: a type binder bounded by a trait binder or a callable contract
     has input type `!lit.trait<bounds>`, where upstream's is the
     `!kgen.param<…>` or function type itself.

@@ -17,7 +17,7 @@ use mojito_dialect::kgen::param::operator;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
 use mojito_dialect::lit::application::declared_application;
-use mojito_dialect::lit::origin::{OriginParamId, OriginPayload, binder_origin, static_at};
+use mojito_dialect::lit::origin::{OriginPayload, binder_origin, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::registered_context;

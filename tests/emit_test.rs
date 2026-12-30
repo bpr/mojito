@@ -65,8 +65,9 @@ use mojito::dialect::kgen::declared_params::DeclaredParams;
 use mojito::dialect::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, load_package,
 };
+use mojito::dialect::kgen::param::PayloadBinder;
 use mojito::dialect::kgen::param_list::ParamList;
-use mojito::dialect::kgen::pog::{DeclExtra, OptionalNumber};
+use mojito::dialect::kgen::pog::{DeclExtra, OptionalBinder};
 use mojito::dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito::dialect::lit::var::RefLoadOp;
 use mojito::dialect::location::{RegSpan, op_spans};
@@ -2097,7 +2098,7 @@ fn an_origin_binder_records_its_raw_sibling() {
                     DeclExtra::Origin { lit: true, .. },
                     DeclExtra::Origin {
                         lit: false,
-                        mlir_origin: OptionalNumber::Some(1),
+                        mlir_origin: OptionalBinder::Some(PayloadBinder { slot: 1, .. }),
                         ..
                     },
                 ]

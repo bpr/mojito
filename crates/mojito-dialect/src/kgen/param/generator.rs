@@ -6,7 +6,7 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use super::binder::CONTRACT_BINDER_OWNER;
+use super::binder::{CONTRACT_BINDER_OWNER, ParamId};
 use super::conversion::constant_as;
 use super::domain::{is_type, spellable_type, spelled, value_type};
 use super::error::ParamError;
@@ -346,7 +346,13 @@ pub fn same_signature(ctx: &Context, left: &GeneratorType, right: &GeneratorType
                 mlir_origin: more_mlir_origin,
                 ..
             },
-        ) => lit == more_lit && mlir_origin == more_mlir_origin,
+        ) => {
+            lit == more_lit
+                && match (mlir_origin.as_ref(), more_mlir_origin.as_ref()) {
+                    (Some(left), Some(right)) => left.is_same(right),
+                    (left, right) => left.is_none() && right.is_none(),
+                }
+        }
         _ => false,
     };
     left.decls.len() == right.decls.len()
@@ -431,10 +437,10 @@ fn bindings<'c>(
         };
         let (owner, slot) = decl.id();
         bindings.set_decl_binding(owner, slot, value);
-        if let DeclExtra::Origin { origin, .. } = decl
-            && let Some(PayloadNode::Origin(value)) = value.node(ctx)
+        if let DeclExtra::Origin { .. } = decl
+            && let Some(origin) = value.origin(ctx)
         {
-            bindings.set_origin_binding(*origin, *value);
+            bindings.set_origin_binding(&ParamId::new(owner, slot as usize), origin);
         }
     }
     bindings
